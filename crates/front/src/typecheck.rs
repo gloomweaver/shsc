@@ -2473,7 +2473,7 @@ impl<'a> Checker<'a> {
         }
         if args > 0 {
             if let HExpr::Var(v) = self.h.exprs[head.0 as usize] {
-                if let TyNode::Forall(vs, ..) = self.t.tys.node(self.t.var_ty[v.0 as usize]) {
+                if let TyNode::Forall(vs, ..) = self.t.tys.node(self.t.var_ty.get(v.0 as usize).copied().unwrap_or(self.k.unit)) {
                     let behind = |v: TvId| self.t.tys.behind.get(&v).copied().unwrap_or(0);
                     depth += self.t.tys.list(vs).take_while(|v| behind(*v) < args).count();
                 }
