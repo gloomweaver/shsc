@@ -78,7 +78,7 @@ parser with bracket and keyword matching, so the pass can be tested alone.
 
 ## Core
 
-- Core is checked between passes in debug builds (`mid::lint`). Newtypes and GADT
+- Core is checked between passes in debug builds and by `shsc dump` (`mid::lint`). Newtypes and GADT
   equalities leave no trace in it: the checker compares types up to unfolding,
   and takes types on trust below a match on a GADT.
 - A type variable can be `loose`, which means equal to every type. Copies of
@@ -87,6 +87,20 @@ parser with bracket and keyword matching, so the pass can be tested alone.
 - `constants` moves constant expressions, closed local functions and join points
   to the top level. Cheap arithmetic on evaluated numbers is never delayed.
 - Dictionaries are passed evaluated.
+- Both kinds of build run the same passes (`mid::optimise`), except that
+  call-pattern specialisation and leaving out `assert` are for `-O` only. Code for
+  splices runs without those as well.
+- An `INLINE` pragma allows a much larger body to be inlined, once the function has
+  as many arguments as its definition has patterns. Phase numbers are read and
+  ignored; there are no rewrite rules.
+- `unpack` stores a strict field without its box if its type has one constructor
+  with one unlifted field, and with an `UNPACK` pragma up to six fields of any
+  single-constructor type.
+- `fusion` makes one loop of functions that build and consume lists. It works on the
+  recursive functions themselves, not through rules.
+- `SHSC_KEEP=1 shsc dump opt FILE` optimises and checks every definition of every
+  module that is loaded, not only what `main` needs. Run it on programs that import
+  whole packages after a change to a pass.
 
 ## Runtime
 
