@@ -42,6 +42,8 @@ import Data.Typeable
 import Debug.Trace
 import Foreign
 import Foreign.C.Types
+import GHC.ResponseFile (unescapeArgs)
+import Language.Haskell.TH.Syntax (mkName, nameBase)
 import Numeric
 import Text.Printf
 import Text.Read (readEither, readMaybe)
