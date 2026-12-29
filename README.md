@@ -20,7 +20,7 @@ echo "to be or not to be" | shsc run words.hs
 
 ## Status
 
-Early, and not a replacement for GHC. This is recreational coding.
+Early, and not a replacement for GHC. For recreational coding.
 
 - It handles Haskell 2010 and a growing part of `GHC2024`. The largest gaps are type and
   data families, associated types and generics.

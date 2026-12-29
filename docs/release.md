@@ -1,45 +1,30 @@
 # Making a release
 
-A release is a tag `vVERSION` here, a GitHub release with the VS Code extension, and
-a new version in the Homebrew tap, `gloomweaver/homebrew-tap`. These steps are done by
-hand for now. Each is one command, so that CI can take them over. The commands of
-steps 2 to 4 need `VERSION=0.2.0` or so in the shell.
+A release is a tag `vVERSION`. GitHub Actions then tests it, builds an archive for each
+system and the VS Code extension, and publishes them (`.github/workflows/ci.yml`). The
+Homebrew tap, `gloomweaver/homebrew-tap`, is updated by hand for now.
 
-1. **Version.** It stands in one place, `version` in `Cargo.toml`. Change it, run
-   `cargo check` (which updates `Cargo.lock`) and the tests, commit, and push `main`.
-   The first release needs no change, as the version is 0.1.0 already.
+1. **Version.** It stands in one place, `version` in `Cargo.toml`. Change it and run
+   `cargo check`, which updates `Cargo.lock`. Write what is new to
+   `docs/releases/vVERSION.md`. Commit, push `main` and wait until its checks are green.
 
-2. **Tag** that commit:
+2. **Tag** that commit, here for version 0.2.0:
 
    ```bash
-   git tag -a "v$VERSION" -m "shsc $VERSION" && git push origin "v$VERSION"
+   git tag -a v0.2.0 -m "shsc 0.2.0" && git push origin v0.2.0
    ```
 
-   A tag that is out is never moved: the formula names its commit too, and Homebrew
-   stops when they differ.
+   A tag that is out is never moved: Homebrew checks the archives against their
+   checksums.
 
-3. **GitHub release**, with the extension. `pack.sh` takes the version from
-   `Cargo.toml`, so both always have the same one. It needs Node, pnpm and Python 3.11.
-
-   ```bash
-   editors/vscode/pack.sh && gh release create "v$VERSION" --verify-tag --generate-notes editors/vscode/shsc.vsix
-   ```
-
-4. **Homebrew tap.** This writes the new tag and its commit into `Formula/shsc.rb`.
-   Run it in the shsc repository, on a machine with Homebrew and the tap:
+3. **Homebrew tap**, once the release is there. In a checkout of the tap, this takes the
+   checksums from the release and writes them into `Formula/shsc.rb`:
 
    ```bash
-   brew bump-formula-pr --write-only --commit --tag="v$VERSION" --revision="$(git rev-parse "v$VERSION^{commit}")" gloomweaver/tap/shsc
-   ```
-
-   Then try it, and push the tap:
-
-   ```bash
-   brew reinstall --build-from-source gloomweaver/tap/shsc && brew test gloomweaver/tap/shsc
-   ```
-
-   ```bash
-   git -C "$(brew --repository gloomweaver/tap)" push
+   ./update.sh 0.2.0 && git commit -am "shsc 0.2.0" && git push
    ```
 
 People get it with `brew update && brew upgrade shsc`.
+
+`tools/package.sh` builds the archive for the machine it runs on, and
+`editors/vscode/pack.sh` the extension.

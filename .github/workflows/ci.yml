@@ -1,0 +1,102 @@
+# Tests every push. For a tag `vVERSION` it also publishes a release with an archive
+# for each system and the VS Code extension: docs/release.md.
+name: CI
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_PROFILE_RELEASE_DEBUG: "false"
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest Ubuntu there is, as programs need the C library they were built
+        # with or a later one.
+        os: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: clang for optimized builds
+        run: |
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/llvm.asc > /dev/null
+          echo "deb http://apt.llvm.org/jammy/ llvm-toolchain-jammy-20 main" | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update -q && sudo apt-get install -qy clang-20 pkg-config cmake
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --release --locked
+      - run: tools/package.sh
+      - name: The archive works by itself
+        run: |
+          mkdir "$RUNNER_TEMP/try" && tar -xzf dist/*.tar.gz -C "$RUNNER_TEMP/try" --strip-components=1
+          mv lib lib.away && cd "$RUNNER_TEMP/try"
+          cat > hello.hs <<'HS'
+          import qualified Data.Map as M
+          import C "string.h" as S
+          main :: IO ()
+          main = do
+            print (M.toList (M.fromListWith (+) [(even n, n) | n <- [1 .. 10 :: Int]]))
+            S.strlen "four" >>= print
+          HS
+          printf '%s\n' '[(False,25),(True,30)]' 4 > want
+          ./shsc run hello.hs | diff - want
+          ./shsc run -O hello.hs | diff - want
+          echo '6 * 7' | ./shsci | grep 42
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.os }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  extension:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: editors/vscode/package.json
+      - run: editors/vscode/pack.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: extension
+          path: editors/vscode/shsc.vsix
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, extension]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: files
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          grep -qx "version = \"${TAG#v}\"" Cargo.toml || { echo "Cargo.toml has another version than $TAG"; exit 1; }
+          cd files && sha256sum -- * | tee SHA256SUMS
+          notes=../docs/releases/$TAG.md
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "shsc ${TAG#v}" --notes-file "$notes" -- *
