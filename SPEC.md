@@ -9,7 +9,8 @@ Goal: beat GHC's compile times while growing from Haskell 2010 to `GHC2024`.
 | Implementation language | Rust, stable toolchain | chosen as default, can still change |
 | Building hs2 itself | debug builds may use rustc's Cranelift backend (`./dev`); it must never be needed | chosen |
 | Measuring compile speed | always with an optimized (`--release`) build of hs2 | chosen |
-| Haskell codegen backend | open. Recommended: the Cranelift library with one optimizing pipeline and no separate dev mode | open until STG lands |
+| Haskell dev builds | Cranelift library, first backend to be built | chosen |
+| Haskell optimized builds | generated C compiled with clang; direct LLVM only if nofib shows the C route holds runtime speed back | chosen |
 | Compilation unit | whole program: parse and check every module, drop unreachable code, then generate code | chosen for Stage 1 |
 | Dependencies | none in the compiler apart from a codegen library | rule |
 
