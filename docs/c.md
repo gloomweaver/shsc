@@ -283,8 +283,9 @@ gets and builds it. The editor never does that by itself.
   [C code in packages](packages.md#c-code-in-packages).
 - Template Haskell splices are the exception: they run while compiling, with your rights, also those
   in packages. See [Splices run code while compiling](splices.md#splices-run-code-while-compiling).
-- Flags that could load code into the compiler or write files, such as `-fplugin` or
-  `-o`, are refused, also when they come from `shsc.yaml`. An editor uses them too.
+- Only flags that shsc knows are accepted in `cflags` and `libs`: those that say where things are
+  and how the code is to be read. Others, such as `-fplugin` or `-o`, could load code into the
+  compiler or write files, and are refused, also when they come from `shsc.yaml`. An editor uses them too.
 - clang, pkg-config and the linker are started without a shell.
 - A header is only parsed when a file is opened in an editor. A library's code runs
   when your program does, and in `shsci`.

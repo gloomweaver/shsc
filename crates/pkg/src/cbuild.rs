@@ -12,7 +12,7 @@
 //! Plain C files are only compiled. A project with a build system (`ctools`) runs its
 //! own scripts, so this is only for libraries that the project itself asks for, and an
 //! editor never builds.
-use crate::clib::{always, harmless, pkg_config, units, CLib, Found, How, Origin};
+use crate::clib::{accepted, always, pkg_config, units, CLib, Found, How, Origin};
 use crate::fetch::sha256;
 use crate::ctools::{archives, closed, copy_archive, ext, files, first, library, missing, run, Build, Compiled, Tool};
 use crate::lock::{Pin, LOCK};
@@ -877,7 +877,7 @@ fn needed(dot: &str) -> Vec<Vec<String>> {
         };
         // A target of the project itself has a shape of its own.
         for u in units(&w) {
-            if harmless(&u[0], true) && (u[0].starts_with('-') || Path::new(&u[0]).is_file()) && !out.contains(&u) {
+            if accepted(&u, true) && (u[0].starts_with('-') || Path::new(&u[0]).is_file()) && !out.contains(&u) {
                 out.push(u);
             }
         }

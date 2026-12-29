@@ -241,25 +241,95 @@ pub(crate) fn units(l: &[String]) -> Vec<Vec<String>> {
     out
 }
 
-pub(crate) fn harmless(w: &str, linking: bool) -> bool {
-    let starts = |l: &[&str]| l.iter().any(|p| w.starts_with(p));
-    if linking {
-        let file = |e: &str| w.ends_with(e) || w.contains(&format!("{e}."));
-        return starts(&["-L", "-l", "-F", "-pthread", "-framework", "-weak_framework", "-needed_framework"]) || linker(w) || !w.starts_with(['-', '@']) && (w.ends_with(".a") || w.ends_with(".o") || w.ends_with(".dylib") || file(".so"));
+/// A value that the compiler takes as it is. One that starts with `@` would be read as a
+/// file with more arguments, and one with `-` as a flag.
+fn value(v: &str) -> bool {
+    !v.is_empty() && !v.starts_with(['@', '-']) && !v.contains(['\0', '\n'])
+}
+fn word(v: &str, more: &str) -> bool {
+    !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || more.contains(c))
+}
+
+/// What `-f` flags may be, without `-f` and `no-`: those that say how to read or compile
+/// the code. Everything else is refused, as some of the others load code or write files.
+const SETTINGS: [&str; 62] = [
+    "PIC", "pic", "PIE", "pie", "wrapv", "trapv", "strict-aliasing", "strict-overflow", "strict-enums", "strict-flex-arrays", "signed-char",
+    "unsigned-char", "short-enums", "short-wchar", "common", "exceptions", "unwind-tables", "asynchronous-unwind-tables", "omit-frame-pointer",
+    "stack-protector", "stack-protector-strong", "stack-protector-all", "stack-clash-protection", "stack-check", "cf-protection", "fast-math",
+    "math-errno", "finite-math-only", "associative-math", "reciprocal-math", "signed-zeros", "trapping-math", "unsafe-math-optimizations",
+    "rounding-math", "fp-contract", "fp-model", "excess-precision", "builtin", "inline", "inline-functions", "keep-inline-functions",
+    "function-sections", "data-sections", "ms-extensions", "gnu89-inline", "blocks", "lax-vector-conversions", "openmp", "tree-vectorize",
+    "vectorize", "slp-vectorize", "unroll-loops", "plt", "semantic-interposition", "delete-null-pointer-checks", "merge-all-constants",
+    "visibility", "visibility-inlines-hidden", "pack-struct", "tls-model", "dollars-in-identifiers", "freestanding",
+];
+
+fn setting(w: &str) -> bool {
+    let Some(w) = w.strip_prefix("-f") else { return false };
+    let w = w.strip_prefix("no-").unwrap_or(w);
+    let (name, v) = w.split_once('=').map_or((w, None), |(n, v)| (n, Some(v)));
+    let known = SETTINGS.contains(&name) || name.strip_prefix("builtin-").is_some_and(|n| word(n, "_"));
+    known && v.is_none_or(|v| word(v, "_.+,-"))
+}
+
+/// Whether a flag, with the word that belongs to it, only says where things are and how
+/// to read the code. Flags that are not known here are refused.
+pub(crate) fn accepted(u: &[String], linking: bool) -> bool {
+    let Some(w) = u.first().map(String::as_str) else { return false };
+    if u.len() > 2 || u.iter().any(|w| w.starts_with('@') || w.contains(['\0', '\n'])) {
+        return false;
     }
-    let f = w.starts_with("-f") && !starts(&["-fplugin", "-fpass-plugin", "-fuse-ld", "-fcrash", "-fmodule", "-fprofile", "-fsave", "-foptimization-record-file", "-fdiagnostics"]);
-    f || starts(&["-I", "-D", "-U", "-F", "-isystem", "-iquote", "-idirafter", "-include", "-std=", "-pthread", "-m", "-W"]) && !starts(&["-Wl,", "-Wa,", "-Wp,", "-mllvm", "-mlink"])
+    if let Some(v) = u.get(1) {
+        return match w {
+            "-framework" | "-weak_framework" | "-needed_framework" => valid_name(v),
+            "-isystem" | "-iquote" | "-idirafter" | "-include" => !linking && value(v),
+            _ => false,
+        };
+    }
+    if TAKES.contains(&w) {
+        return false;
+    }
+    let after = |l: &[&str]| l.iter().find_map(|p| w.strip_prefix(p));
+    if linking {
+        if let Some(n) = w.strip_prefix("-l") {
+            return n.strip_prefix(':').map_or_else(|| valid_name(n), value);
+        }
+        if let Some(d) = after(&["-L", "-F"]) {
+            return value(d);
+        }
+        let file = |e: &str| w.ends_with(e) || w.contains(&format!("{e}."));
+        return w == "-pthread" || linker(w) || !w.starts_with('-') && (w.ends_with(".a") || w.ends_with(".o") || w.ends_with(".dylib") || file(".so"));
+    }
+    if let Some(d) = after(&["-isystem", "-iquote", "-idirafter", "-include", "-I", "-F"]) {
+        return value(d);
+    }
+    if let Some(n) = after(&["-D", "-U"]) {
+        return n.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
+    }
+    if let Some(v) = w.strip_prefix("-std=") {
+        return word(v, "+:.");
+    }
+    if let Some(m) = w.strip_prefix("-m") {
+        return word(m, "_.+=,-") && m.starts_with(|c: char| c.is_ascii_alphanumeric()) && !["llvm", "link", "odule", "ain-"].iter().any(|p| m.starts_with(p));
+    }
+    if let Some(x) = w.strip_prefix("-W") {
+        return word(x, "_+=-");
+    }
+    w == "-pthread" || setting(w)
 }
 
 /// Settings of the linker that only say how to use the libraries.
 fn linker(w: &str) -> bool {
     let Some(w) = w.strip_prefix("-Wl,") else { return false };
+    // The linker reads a word with `@` as a file of arguments, but for these of macOS.
+    let place = |v: &str| value(v) || ["@loader_path", "@executable_path", "@rpath"].iter().any(|p| v == *p || v.strip_prefix(p).is_some_and(|r| r.starts_with('/')));
     let mut l = w.split(',');
     while let Some(o) = l.next() {
         let ok = match o {
-            "-rpath" | "-rpath-link" | "-z" | "-framework" => l.next().is_some_and(|v| !v.starts_with('-')),
+            "-rpath" | "-rpath-link" => l.next().is_some_and(place),
+            "-z" => l.next().is_some_and(|v| word(v, "=-_")),
+            "-framework" => l.next().is_some_and(valid_name),
             "--as-needed" | "--no-as-needed" | "--start-group" | "--end-group" | "--whole-archive" | "--no-whole-archive" | "-Bstatic" | "-Bdynamic" | "--enable-new-dtags" | "-search_paths_first" | "-headerpad_max_install_names" => true,
-            o => o.starts_with("-rpath="),
+            o => o.strip_prefix("-rpath=").is_some_and(place),
         };
         if !ok {
             return false;
@@ -270,17 +340,16 @@ fn linker(w: &str) -> bool {
 
 /// Checks flags that were given by hand.
 pub fn check(flags: &[String], linking: bool) -> Result<(), String> {
-    let mut it = flags.iter();
-    while let Some(w) = it.next() {
-        if w == "-Xlinker" {
-            return Err("write `-Wl,FLAG' for `-Xlinker FLAG'".into());
-        }
-        if !harmless(w, linking) {
+    if flags.iter().any(|w| w == "-Xlinker") {
+        return Err("write `-Wl,FLAG' for `-Xlinker FLAG'".into());
+    }
+    for u in units(flags) {
+        if !accepted(&u, linking) {
+            if u.len() == 1 && TAKES.contains(&u[0].as_str()) {
+                return Err(format!("`{}' needs a value", u[0]));
+            }
             let what = if linking { "--libs" } else { "--cflags" };
-            return Err(format!("the flag `{w}' is not accepted in {what}"));
-        }
-        if TAKES.contains(&w.as_str()) && it.next().is_none() {
-            return Err(format!("`{w}' needs a value"));
+            return Err(format!("the flag `{}' is not accepted in {what}", u.join(" ")));
         }
     }
     Ok(())
@@ -426,7 +495,7 @@ pub(crate) fn pkg_config(names: &[&str], dirs: &[PathBuf]) -> Option<Found> {
         }
         // Leave out what has no place here, such as `-R`.
         let l = words(&String::from_utf8(o.stdout).ok()?).ok()?;
-        Some(units(&l).into_iter().filter(|u| harmless(&u[0], linking)).collect::<Vec<_>>().concat())
+        Some(units(&l).into_iter().filter(|u| accepted(u, linking)).collect::<Vec<_>>().concat())
     };
     let (cflags, libs) = (ask("--cflags", false)?, ask("--libs", true)?);
     let v = command().arg("--modversion").arg(names[0]).output().ok().and_then(|o| String::from_utf8(o.stdout).ok());
@@ -503,9 +572,17 @@ mod tests {
         for good in ["-I x -DA=1 -std=c11", "-include a.h -Wno-all"] {
             assert!(ok(good, false), "{good}");
         }
-        for bad in ["-fplugin=e.so", "-Xclang", "@f", "-I", "-lx", "-o y"] {
+        for good in ["-fPIC -fno-strict-aliasing -fvisibility=hidden -fno-builtin-memcpy", "-march=native -msse4.2 -Wall -Wno-unused", "-isystem i -iquote q -framework Cocoa"] {
+            assert!(ok(good, false), "{good}");
+        }
+        for bad in ["-fplugin=e.so", "-Xclang", "@f", "-I", "-lx", "-o y", "-fsomething-new=x", "-fvisibility=a/b", "-Wp,x", "-mllvm", "-D", "-D=1"] {
             assert!(!ok(bad, false), "{bad}");
         }
+        // A value is checked like the flag that it belongs to.
+        for (bad, linking) in [("-framework @f", false), ("-framework @f", true), ("-framework -x", true), ("-include @f", false), ("-isystem -x", false), ("-I @f", false), ("-L @f", true), ("-l @f", true), ("-Wl,-rpath,@f", true), ("-Wl,-rpath=@f", true), ("-Wl,-z,@f", true), ("-Wl,-framework,@f", true)] {
+            assert!(!ok(bad, linking), "{bad}");
+        }
+        assert!(ok("-Wl,-rpath,@loader_path/../lib -Wl,-rpath,/l -Wl,-z,relro -l:libx.a", true));
         assert!(ok("-L/l -lx -Wl,-rpath,/l -framework Cocoa /l/libx.a", true));
         for bad in ["-o y", "@f", "-Wl,-plugin,e.so", "-Wl,-Map=x", "-fuse-ld=x", "-Wl,-rpath,/l,-plugin,e.so"] {
             assert!(!ok(bad, true), "{bad}");

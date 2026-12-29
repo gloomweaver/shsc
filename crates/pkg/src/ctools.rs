@@ -521,7 +521,7 @@ impl Build<'_> {
                     Some(f) => f.libs,
                     None => continue,
                 },
-                None if w == "-framework" || w == "-weak_framework" => u,
+                None if (w == "-framework" || w == "-weak_framework") && crate::clib::accepted(&u, true) => u,
                 None if w == "-pthread" => u,
                 // Homebrew and pkg-config give whole paths, too.
                 None if w.starts_with('/') && !Path::new(w).starts_with(self.src) && library(Path::new(w)) && ext(Path::new(w)) != "a" => u,

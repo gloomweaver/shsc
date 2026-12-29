@@ -349,7 +349,9 @@ pub fn archives(units: &[Unit], mods: &[Source]) -> Result<Vec<String>, String> 
             cxx |= c;
         }
         if cfg!(target_os = "macos") {
-            out.extend(parts.frameworks.iter().flat_map(|f| ["-framework".to_string(), f.clone()]));
+            // Only names: a package does not give flags.
+            let name = |f: &&String| !f.is_empty() && f.chars().all(|c| c.is_ascii_alphanumeric() || "_-+.".contains(c)) && !f.starts_with(['-', '+', '.']);
+            out.extend(parts.frameworks.iter().filter(name).flat_map(|f| ["-framework".to_string(), f.clone()]));
         }
     }
     if cxx {

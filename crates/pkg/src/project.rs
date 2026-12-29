@@ -800,7 +800,7 @@ impl Builder<'_> {
         }
         // Only those that say how to read the code, see `docs/c.md', "What is trusted".
         let mut flags: Vec<String> = defines(&macros);
-        flags.extend(k.cc_options.iter().filter(|f| ["-D", "-U", "-std=", "-m", "-f"].iter().any(|p| f.starts_with(p)) && crate::clib::harmless(f, false)).cloned());
+        flags.extend(k.cc_options.iter().filter(|f| ["-D", "-U", "-std=", "-m", "-f"].iter().any(|p| f.starts_with(p)) && crate::clib::accepted(std::slice::from_ref(f), false)).cloned());
         let parts = cimport::parts::Parts {
             name: l.name.clone(),
             version: l.version.to_string(),
