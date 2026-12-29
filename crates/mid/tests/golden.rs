@@ -55,7 +55,6 @@ fn snapshots() {
 /// The checker has to notice broken Core, or its silence means nothing.
 #[test]
 fn lint_finds_errors() {
-    use mid::core::*;
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut names = Interner::new();
     let mut l = load::Loader::new(&mut names, vec![root.join("../../lib")]);
