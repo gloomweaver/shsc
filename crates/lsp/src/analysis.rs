@@ -4,7 +4,7 @@
 //! milliseconds. Only the parsed library is kept between runs.
 use crate::text::{narrow, words, Word};
 use front::hir::{ModId, VarId};
-use front::load::{Loader, Source};
+use front::load::{Loader, Source, Unit};
 use front::rename::{self, Ref, Ty, Val};
 use front::typecheck;
 use repl::Front;
@@ -20,6 +20,11 @@ pub struct Engine {
     pub lib: PathBuf,
     /// Extra source folders, from `-i`.
     pub dirs: Vec<PathBuf>,
+    /// Reads a project with a `shsc.mod`.
+    pub units: fn(&Path) -> Result<Vec<Unit>, String>,
+    projects: HashMap<PathBuf, Project>,
+    /// Things to tell the user.
+    pub notes: Vec<String>,
     /// Text of the open files.
     pub open: HashMap<PathBuf, String>,
     /// Library modules parsed so far; their `deps` are indices into this.
@@ -27,6 +32,12 @@ pub struct Engine {
     pooled: FxMap<Sym, usize>,
     /// Library modules that each file needed the last time.
     needs: HashMap<PathBuf, Vec<Sym>>,
+}
+
+/// A project with a `shsc.mod`, and when that and the lockfile were changed.
+struct Project {
+    stamp: [Option<std::time::SystemTime>; 2],
+    units: Vec<Unit>,
 }
 
 pub struct Analysis {
@@ -59,6 +70,9 @@ impl Engine {
             reserved,
             lib,
             dirs,
+            units: |_| Ok(Vec::new()),
+            projects: HashMap::new(),
+            notes: Vec::new(),
             open: HashMap::new(),
             pool: Vec::new(),
             pooled: FxMap::default(),
@@ -85,6 +99,32 @@ impl Engine {
     }
     pub fn text(&self, p: &Path) -> Option<String> {
         self.open.get(p).cloned().or_else(|| std::fs::read_to_string(p).ok())
+    }
+
+    /// The units of the project around `file`, and the one it belongs to. A file
+    /// of a package counts to the project that uses the package.
+    pub fn project(&mut self, file: &Path) -> (Vec<Unit>, u32) {
+        let dir = file.ancestors().skip(1).find(|d| d.join("shsc.mod").is_file()).map(Path::to_path_buf);
+        let Some(dir) = dir else {
+            for p in self.projects.values() {
+                let k = p.units.iter().skip(1).position(|u| u.dirs.iter().any(|d| file.starts_with(d)));
+                if let Some(k) = k {
+                    return (p.units.clone(), k as u32 + 1);
+                }
+            }
+            return (vec![Unit::default()], 0);
+        };
+        let stamp = ["shsc.mod", "shsc.lock"].map(|f| std::fs::metadata(dir.join(f)).and_then(|m| m.modified()).ok());
+        let p = self.projects.get(&dir).filter(|p| p.stamp == stamp);
+        let units = p.map(|p| p.units.clone()).unwrap_or_else(|| {
+            let units = (self.units)(&dir).unwrap_or_else(|e| {
+                self.notes.push(e);
+                Vec::new()
+            });
+            self.projects.insert(dir, Project { stamp, units: units.clone() });
+            units
+        });
+        (if units.is_empty() { vec![Unit::default()] } else { units }, 0)
     }
 
     /// Folders to look for the imports of `file` in.
@@ -180,8 +220,14 @@ impl Engine {
         file: &Path,
         then: impl FnOnce(&[Source], usize, Vec<(String, Diag)>, &mut Interner) -> T,
     ) -> Result<(T, usize, Vec<Source>), String> {
-        let mut dirs = self.roots(file);
-        dirs.push(self.lib.clone());
+        let (mut units, unit) = self.project(file);
+        if unit == 0 {
+            let mut dirs = self.roots(file);
+            dirs.append(&mut units[0].dirs);
+            let mut seen = std::collections::HashSet::new();
+            dirs.retain(|d| seen.insert(d.clone()));
+            units[0].dirs = dirs;
+        }
         // The pool holds the library as it is on disk.
         let own_lib = self.open.keys().any(|p| p.starts_with(&self.lib)) || file.starts_with(&self.lib);
         if own_lib {
@@ -191,19 +237,19 @@ impl Engine {
         let mut want = self.needs.get(&key).cloned().unwrap_or_default();
         loop {
             let (mods, from) = self.borrow(&want);
-            let mut l = Loader::resume(&mut self.names, dirs.clone(), mods);
+            let mut l = Loader::with_units(&mut self.names, units.clone(), self.lib.clone()).with_modules(mods);
             l.recover = true;
             l.overlay = std::mem::take(&mut self.open);
             let base = l.names.intern(front::load::BASE);
-            let mut r = l.module(base, "");
+            let mut r = l.library(base);
             // Modules needed last time go first, so that they stay in the pool.
             for w in &want {
-                r = r.and_then(|_| l.module(*w, ""));
+                r = r.and_then(|_| l.library(*w));
             }
             let name = file.display().to_string();
             let r = r.and_then(|_| match l.mods.iter().position(|m| m.file == name) {
                 Some(i) => Ok(i),
-                None => l.file(file, None),
+                None => l.file_of(unit, file),
             });
             let (mods, errors) = (std::mem::take(&mut l.mods), std::mem::take(&mut l.errors));
             self.open = std::mem::take(&mut l.overlay);
@@ -253,6 +299,13 @@ impl Engine {
                 })
                 .collect();
             errors.extend(later);
+            // What is missing may have settled the type.
+            let gaps: Vec<String> = errors
+                .iter()
+                .filter(|(_, d)| ["parse error", "could not find", "not in scope"].iter().any(|m| d.msg.contains(m)))
+                .map(|e| e.0.clone())
+                .collect();
+            errors.retain(|(f, d)| !d.msg.starts_with("ambiguous type variable") || !gaps.contains(f));
             (Front { out, typed, at: m }, m, errors)
         })?;
         let (f, m, errors) = r;

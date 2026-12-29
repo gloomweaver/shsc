@@ -818,9 +818,14 @@ fn import_items(a: &mut Analysis, e: &mut Engine, head: &str, qual: &str, word: 
 }
 
 /// Every module that an import could name.
-fn modules(a: &Analysis, e: &Engine) -> Vec<String> {
-    let mut out = Vec::new();
+fn modules(a: &Analysis, e: &mut Engine) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let (units, unit) = e.project(&a.file);
+    for d in &units[unit as usize].deps {
+        out.extend(units[*d as usize].exposed.iter().flatten().cloned());
+    }
     let mut dirs = e.roots(&a.file);
+    dirs.extend(units[unit as usize].dirs.iter().cloned());
     dirs.push(e.lib.clone());
     for d in dirs {
         for f in haskell_files(&d) {

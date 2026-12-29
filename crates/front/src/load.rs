@@ -123,10 +123,21 @@ impl<'a> Loader<'a> {
 
     /// Goes on from modules that were loaded before.
     pub fn resume(names: &'a mut Interner, dirs: Vec<PathBuf>, mods: Vec<Source>) -> Loader<'a> {
-        let mut l = Loader::new(names, dirs);
-        l.state = mods.iter().enumerate().map(|(i, m)| ((m.unit, m.name), Some(i))).collect();
-        l.mods = mods;
-        l
+        Loader::new(names, dirs).with_modules(mods)
+    }
+    pub fn with_modules(mut self, mods: Vec<Source>) -> Loader<'a> {
+        self.state = mods.iter().enumerate().map(|(i, m)| ((m.unit, m.name), Some(i))).collect();
+        self.mods = mods;
+        self
+    }
+
+    /// A module of the bundled library, whatever the packages have.
+    pub fn library(&mut self, name: Sym) -> Result<usize, String> {
+        self.within(LIB, |l| l.module(name, ""))
+    }
+    /// A file that belongs to a unit other than the program.
+    pub fn file_of(&mut self, unit: u32, path: &Path) -> Result<usize, String> {
+        self.within(unit, |l| l.file(path, None))
     }
 
     /// Loads `file` and everything it imports. `Shsc.Base` always comes first.

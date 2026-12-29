@@ -10,6 +10,7 @@ mod text;
 use analysis::{Analysis, Def, Engine};
 use features::Offer;
 use front::hir::VarKind;
+use front::load::Unit;
 use front::rename::{Ref, Val};
 use json::Json;
 use std::collections::{HashMap, HashSet};
@@ -80,7 +81,8 @@ fn notify(method: &str, params: Json) {
     send(obj! { "jsonrpc": "2.0", "method": method, "params": params });
 }
 
-pub fn main(lib: PathBuf, dirs: Vec<PathBuf>) -> ExitCode {
+/// `units` says what the project in a folder with a `shsc.mod` is made of.
+pub fn main(lib: PathBuf, dirs: Vec<PathBuf>, units: fn(&Path) -> Result<Vec<Unit>, String>) -> ExitCode {
     let lib = lib.canonicalize().unwrap_or(lib);
     let dirs = dirs.into_iter().map(|d| d.canonicalize().unwrap_or(d)).collect();
     let mut s = Server {
@@ -96,6 +98,7 @@ pub fn main(lib: PathBuf, dirs: Vec<PathBuf>) -> ExitCode {
         requests: 0,
         down: false,
     };
+    s.e.units = units;
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         let mut r = std::io::stdin().lock();
@@ -235,6 +238,9 @@ impl Server {
             }
         }
         self.found.insert(f.into(), by_file);
+        for m in std::mem::take(&mut self.e.notes) {
+            notify("window/showMessage", obj! { "type": 2, "message": m });
+        }
         self.publish();
     }
 

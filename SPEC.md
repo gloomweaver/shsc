@@ -92,6 +92,8 @@ JSON reader and writer included. Setup is in `docs/editors.md`.
 - A crash of the compiler costs one answer, not the server. `crates/lsp/src/fuzz.rs`
   damages programs at random; run it longer with
   `FUZZ_ROUNDS=250 tools/capped.sh cargo test -p lsp`.
+- **Packages.** The units of a project come from `packages::for_editor`, which neither
+  fetches nor writes: the editor never waits for the network.
 - `crates/shsc/tests/lsp.rs` plays editor sessions.
 
 ## Stages

@@ -324,6 +324,14 @@ pub fn watch(inputs: &Inputs) -> load::Watch {
     Box::new(move |p, b| inputs.borrow_mut().push((p.to_path_buf(), b.map(fetch::sha256))))
 }
 
+/// The units of the project in `dir`. An editor must not wait for the network or
+/// have files changed under it, so this only uses what `shsc get` has fetched.
+pub fn for_editor(dir: &Path) -> Res<Vec<load::Unit>> {
+    let (m, home) = (Manifest::read(dir)?, Home::find()?);
+    let lock = project::ready(&home, &m)?;
+    Ok(project::units(&home, &m, &lock)?.into_iter().map(unit).collect())
+}
+
 fn unit(u: project::Unit) -> load::Unit {
     load::Unit {
         name: u.name,

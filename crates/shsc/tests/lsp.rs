@@ -451,3 +451,45 @@ fn protocol() {
     e.tell("exit", Json::Null);
     assert_eq!(e.server.wait().unwrap().code(), Some(0));
 }
+
+#[test]
+fn packages_of_a_project() {
+    // A package where `shsc get` would have put it.
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("lsp/packages-home");
+    let _ = std::fs::remove_dir_all(&home);
+    let put = |f: &str, t: &str| {
+        std::fs::create_dir_all(home.join(f).parent().unwrap()).unwrap();
+        std::fs::write(home.join(f), t).unwrap();
+    };
+    let cabal = "cabal-version: 2.4\nname: nice\nversion: 1.0\nlibrary\n  exposed-modules: Data.Nice\n  build-depends: base\n  default-language: Haskell2010\n";
+    put("tmp/nice.cabal", cabal);
+    put("tmp/Data/Nice.hs", "module Data.Nice where\n\n-- | As it was.\nnice :: a -> a\nnice x = x\n");
+    let tree = pkg::store::tree_hash(&home.join("tmp")).unwrap();
+    let entry = format!("nice-1.0-{}", &tree[..16]);
+    std::fs::create_dir_all(home.join("store")).unwrap();
+    std::fs::rename(home.join("tmp"), home.join("store").join(&entry)).unwrap();
+    let (archive, hash) = (pkg::fetch::sha256(b"nice"), pkg::fetch::sha256(cabal.as_bytes()));
+    put(&format!("archives/{archive}"), &format!("{entry} {tree}\n"));
+    put(&format!("cabal/{hash}.cabal"), cabal);
+    std::env::set_var("SHSC_HOME", &home);
+
+    let main = "import Data.Nice\n\nmain = print (nice 'c')\n";
+    let mut e = Editor::new("packages", &[("Main.hs", main), ("shsc.mod", "name p\nversion 0.1\n\nrequire nice ==1.0\n")]);
+    // Nothing has been fetched for it yet, and the editor does not do that.
+    let p = e.problems("Main.hs");
+    assert!(p.len() == 1 && p[0].contains("Data.Nice"), "{p:?}");
+    assert!(e.asked.iter().any(|m| m["params"]["message"].str().is_some_and(|m| m.contains("shsc get"))));
+    assert!(!e.dir.join("shsc.lock").exists());
+
+    let mut l = pkg::project::Lock::parse(&format!("shsc-lock 1\nhackage nice 1.0 archive={archive} cabal={hash} revision=0 tree={tree}\n")).unwrap();
+    l.set_key(&pkg::project::Manifest::read(&e.dir).unwrap());
+    l.save(&e.dir).unwrap();
+    e.edit("Main.hs", "'c'", "'d'");
+    assert_eq!(e.problems("Main.hs"), [""; 0]);
+    let s = e.hover("nice '", 0);
+    assert!(s.contains("nice :: a -> a") && s.contains("As it was."), "{s}");
+    let d = e.about("definition", "Main.hs", "nice '", 0);
+    assert!(d["uri"].str().unwrap().ends_with("/Data/Nice.hs"), "{d}");
+    e.edit("Main.hs", "import Data.Nice\n", "import Data.Nice\nimport Data.N\n");
+    assert!(labels(&e.complete("Data.N\n", 6)).contains(&"Nice"));
+}

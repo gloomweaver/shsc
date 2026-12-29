@@ -92,12 +92,17 @@ impl Repo {
     }
 
     /// The files of the whole repository at a commit.
+    fn key(&self, commit: &str) -> String {
+        format!("github+{}+{commit}", self.path.replace('/', "+"))
+    }
+    pub fn fetched(&self, home: &Home, commit: &str) -> Option<Entry> {
+        home.by_archive(&self.key(commit))
+    }
     pub fn fetch(&self, home: &Home, commit: &str) -> Result<Entry, String> {
-        let label = self.path.replace('/', "+");
-        let key = format!("github+{label}+{commit}");
-        if let Some(e) = home.by_archive(&key) {
+        if let Some(e) = self.fetched(home, commit) {
             return Ok(e);
         }
+        let (label, key) = (self.path.replace('/', "+"), self.key(commit));
         eprintln!("Fetching github.com/{} {}", self.path, &commit[..12]);
         // The archive's own hash depends on how GitHub compressed it that day. What
         // the lockfile holds is the hash of the files.

@@ -65,7 +65,8 @@ fn run() -> ExitCode {
         // Editors add `--stdio` out of habit.
         ["lsp", ref rest @ ..] if rest.iter().all(|a| *a == "--stdio" || a.starts_with("-i")) => {
             let dirs = rest.iter().filter_map(|a| a.strip_prefix("-i")).map(PathBuf::from);
-            return lsp::main(lib_dir(), dirs.collect());
+            std::env::set_var("SHSC_OFFLINE", "1");
+            return lsp::main(lib_dir(), dirs.collect(), packages::for_editor);
         }
         ["dump", what @ ("hir" | "types" | "core" | "opt" | "stg"), file] => dump_program(what, file),
         ["--version"] => {

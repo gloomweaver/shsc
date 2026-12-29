@@ -682,6 +682,20 @@ pub fn lock(home: &Home, m: &Manifest) -> Result<Lock, String> {
     Ok(l)
 }
 
+/// The lockfile, if it fits the project and every package is on this machine.
+/// Fetches and writes nothing.
+pub fn ready(home: &Home, m: &Manifest) -> Result<Lock, String> {
+    let l = Lock::read(&m.dir)?.unwrap_or_else(|| Lock { key: String::new(), packages: Vec::new() });
+    let have = |l: &Locked| match &l.from {
+        From::Hackage { archive, .. } => home.by_archive(archive).is_some(),
+        From::Github { repo, commit, .. } => repo.fetched(home, commit).is_some(),
+    };
+    if m.requires.is_empty() || l.key == m.key() && l.packages.iter().all(have) {
+        return Ok(l);
+    }
+    Err(format!("the packages in {} have not been fetched; run `shsc get'", m.dir.join(FILE).display()))
+}
+
 // ----- what to compile -----
 
 /// Modules that are compiled together: the project, or one library of a package.
