@@ -626,9 +626,14 @@ impl Ds<'_> {
     fn selected(&mut self, tvs: &[TvId], r: V, field: Ty, dicts: usize, mut e: E) -> E {
         let mut tvs = tvs.to_vec();
         let mut params = Vec::new();
-        if let TyNode::Forall(vs, _, mut t) = self.c.tys.node(field) {
+        // A context without variables, as in `forall. C m => t', is just a function by now.
+        let (vs, mut t) = match self.c.tys.node(field) {
+            TyNode::Forall(vs, _, t) => (self.c.tys.vec(vs), t),
+            _ => (vec![], field),
+        };
+        if !vs.is_empty() {
             let mut s = Vec::new();
-            for v in self.c.tys.vec(vs) {
+            for v in vs {
                 let w = self.c.tys.new_tv(self.c.tys.tv_names[v.0 as usize]);
                 tvs.push(w);
                 s.push((v, self.c.tys.var(w)));
@@ -636,6 +641,8 @@ impl Ds<'_> {
             t = self.c.tys.subst(t, &s);
             let args: Vec<Ty> = s.into_iter().map(|x| x.1).collect();
             e = self.c.ty_app(e, &args);
+        }
+        if dicts > 0 {
             for _ in 0..dicts {
                 let (d, rest) = self.c.tys.as_fun(t).unwrap();
                 params.push(self.c.fresh("d", d));
@@ -1312,6 +1319,9 @@ impl Ds<'_> {
                     let evs: Vec<E> = s.evs.into_iter().map(|e| self.ev(e)).collect();
                     x = self.c.app(x, &evs);
                 }
+                if matches!(self.c.names.str(self.h.var(v).name), "unsafeCoerce" | "unsafeCoerce#") {
+                    x = self.cast_to_dict(w, x);
+                }
             }
             None if self.knots.iter().any(|k| k.0 == v) => {
                 let k = self.knots.iter_mut().find(|k| k.0 == v).unwrap();
@@ -1347,6 +1357,47 @@ impl Ds<'_> {
             }
         }
         x
+    }
+    /// `unsafeCoerce f`, where `f` is a newtype around `forall s. C s => t` or `C => t` and is made a
+    /// function of what the only method of `C` is. In ghc that method is the dictionary, and
+    /// packages make instances from values this way. Here the function boxes its argument.
+    fn cast_to_dict(&mut self, w: V, x: E) -> E {
+        let CE::TyApp(_, l) = self.c.at(x) else { return x };
+        let [from, to] = self.c.vec(l)[..] else { return x };
+        let inner = self.c.expose(from);
+        let (vs, t) = match self.c.tys.node(inner) {
+            TyNode::Forall(vs, _, t) => (self.c.tys.vec::<TvId>(vs), t),
+            _ => (vec![], inner),
+        };
+        let (Some((d, rest)), Some((arg, _))) = (self.c.tys.as_fun(t), self.c.tys.as_fun(to)) else { return x };
+        let TyNode::Dict(cls, _) = self.c.tys.node(d) else { return x };
+        let k = self.c.dict_con(cls);
+        if self.c.con_of(k).fields.len() != 1 || matches!(self.c.tys.node(arg), TyNode::Dict(..)) {
+            return x;
+        }
+        // Which type the variables stand for makes no difference.
+        let unit = self.c.tys.con(self.h.known.t_unit, &[]);
+        let s: Vec<(TvId, Ty)> = vs.into_iter().map(|v| (v, unit)).collect();
+        let (d, rest) = (self.c.tys.subst(d, &s), self.c.tys.subst(rest, &s));
+        let TyNode::Dict(_, l) = self.c.tys.node(d) else { return x };
+        let args = self.c.tys.vec(l);
+        let s = self.c.con_subst(k, &args);
+        let field = self.c.con_of(k).fields[0];
+        let field = self.c.tys.subst(field, &s);
+        // \f a -> cast (cast f (D:C (cast a)))
+        let (f, a) = (self.c.fresh("f", from), self.c.fresh("a", arg));
+        let (cast, fv, av) = (self.c.var(w), self.c.var(f), self.c.var(a));
+        let method = self.c.ty_app(cast, &[arg, field]);
+        let method = self.c.app(method, &[av]);
+        let (ts, fs) = (self.c.mk_tys(&args), self.c.mk(&[method]));
+        let dict = self.c.e(CE::Con(k, ts, fs));
+        let takes = self.c.tys.func(d, rest);
+        let g = self.c.ty_app(cast, &[from, takes]);
+        let g = self.c.app(g, &[fv, dict]);
+        let (_, result) = self.c.tys.as_fun(to).unwrap();
+        let g2 = self.c.ty_app(cast, &[rest, result]);
+        let body = self.c.app(g2, &[g]);
+        self.c.lam(&[f, a], body)
     }
     fn global_or_local(&mut self, v: VarId) -> V {
         let w = self.vmap[v.0 as usize];
