@@ -40,6 +40,8 @@ What is part of every system, such as `math.h`, needs no `shsc link`.
 
 `shsc.yaml` and `shsc.lock` are described in [packages.md](packages.md).
 
+`examples/snake` is a small game with raylib: `shsc run` in that folder starts it.
+
 ## C files of your own
 
 `import C` also takes a C file. It becomes part of the program and there is nothing to
