@@ -1,4 +1,5 @@
 mod fmt;
+mod lint;
 mod packages;
 
 use front::hir::{Hir, ModId};
@@ -75,13 +76,13 @@ fn run() -> ExitCode {
             Ok(())
         }
         ["--help"] => {
-            println!("{USAGE}\n{}\n{}", packages::USAGE, fmt::USAGE);
+            println!("{USAGE}\n{}\n{}{}", packages::USAGE, fmt::USAGE, lint::USAGE);
             Ok(())
         }
-        ref a => match packages::command(a).or_else(|| fmt::command(a)) {
+        ref a => match packages::command(a).or_else(|| fmt::command(a)).or_else(|| lint::command(a)) {
             Some(r) => r,
             None => {
-                eprintln!("{USAGE}\n{}\n{}", packages::USAGE, fmt::USAGE);
+                eprintln!("{USAGE}\n{}\n{}{}", packages::USAGE, fmt::USAGE, lint::USAGE);
                 return ExitCode::from(2);
             }
         },
@@ -197,7 +198,7 @@ fn program(what: &str, file: &str, project: &Option<packages::Project>, inputs: 
     l.program(path)?;
     let mods = l.mods;
     time.lap("parse");
-    let r = rename::rename(&mods, &mut names, false);
+    let r = rename::rename(&mods, &mut names);
     report(&r.hir, &r.errors)?;
     time.lap("rename");
     let last = ModId(mods.len() as u32 - 1);

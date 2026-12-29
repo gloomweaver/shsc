@@ -9,6 +9,7 @@
 - uses, rename across files, outline, search for names in the project
 - completion, which also adds missing imports
 - the types of a function's arguments while you write a call
+- the advice of `shsc lint` while you type, with quick fixes
 - formatting in the style of `shsc fmt`, also on every save if you want
 - quick fixes: add a type signature, import a name, correct a spelling
 

@@ -64,7 +64,7 @@ pub struct Unit {
 pub type Macro = (String, Option<Vec<String>>, String);
 
 /// The bundled library, which every unit sees.
-const LIB: u32 = u32::MAX;
+pub const LIB: u32 = u32::MAX;
 
 /// Told about every file that is read, or looked for and missing.
 pub type Watch = Box<dyn FnMut(&Path, Option<&[u8]>)>;

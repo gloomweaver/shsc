@@ -10,7 +10,7 @@ fn core_of(file: &Path) -> [String; 2] {
     let mut l = load::Loader::new(&mut names, vec![root.join("../../lib")]);
     l.program(file).unwrap();
     let mods = l.mods;
-    let r = rename::rename(&mods, &mut names, false);
+    let r = rename::rename(&mods, &mut names);
     let show = |e: &[(ModId, syntax::span::Diag)]| {
         e.iter().map(|(m, d)| d.render(&r.hir.modules[m.0 as usize].file, &r.hir.modules[m.0 as usize].src)).collect::<Vec<_>>()
     };
@@ -61,7 +61,7 @@ fn lint_finds_errors() {
     let mut l = load::Loader::new(&mut names, vec![root.join("../../lib")]);
     l.program(&root.join("tests/golden/patterns.hs")).unwrap();
     let mods = l.mods;
-    let r = rename::rename(&mods, &mut names, false);
+    let r = rename::rename(&mods, &mut names);
     let (t, _) = typecheck::check(&r.hir, &mut names, r.main);
     let mut c = mid::desugar::desugar(&r.hir, t, &mut names, r.main.unwrap());
     let int = c.tys.con(r.hir.known.int_h, &[]);

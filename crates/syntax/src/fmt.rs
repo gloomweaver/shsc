@@ -14,6 +14,11 @@ use crate::span::{Diag, Span};
 /// Columns by which nested code moves in.
 const STEP: u32 = 2;
 
+/// Whether the text is a complete module.
+pub fn parses(src: &str) -> bool {
+    Source::read(src).is_ok()
+}
+
 /// The text in standard style.
 pub fn format(src: &str) -> Result<String, Box<Diag>> {
     let whole = |m: &str| Box::new(Diag::new(Span::default(), m));

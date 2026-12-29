@@ -199,7 +199,7 @@ impl Session {
         text += "\n";
         let i = self.loading(|l| l.text(INPUT.into(), text, None, None)).map_err(no_location)?;
         // An import may name things that do not exist.
-        let r = rename::rename(&self.mods, &mut self.names, false);
+        let r = rename::rename(&self.mods, &mut self.names);
         if !r.errors.is_empty() {
             let e = self.render(&r.errors, 0, usize::MAX);
             self.settle();
@@ -254,7 +254,7 @@ impl Session {
     fn check(&mut self) -> (Option<Front>, Errors) {
         let (mods, names) = (&self.mods, &mut self.names);
         let r = guarded(|| {
-            let mut out = rename::rename(mods, names, false);
+            let mut out = rename::rename(mods, names);
             if !out.errors.is_empty() {
                 return (None, std::mem::take(&mut out.errors));
             }

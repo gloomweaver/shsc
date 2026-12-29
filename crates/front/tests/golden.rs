@@ -20,7 +20,7 @@ fn passes(file: &Path) -> (String, String) {
         return (e + "\n", String::new());
     }
     let mods = l.mods;
-    let r = rename::rename(&mods, &mut names, false);
+    let r = rename::rename(&mods, &mut names);
     if !r.errors.is_empty() {
         return (render(&r.hir, &r.errors), String::new());
     }

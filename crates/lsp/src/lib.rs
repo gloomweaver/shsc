@@ -23,6 +23,25 @@ use std::time::Duration;
 use syntax::span::{Diag, Span};
 use text::*;
 
+/// Runs the rules of `shsc lint` over files, one after the other.
+pub struct Lint(Engine);
+
+impl Lint {
+    pub fn new(lib: PathBuf, units: fn(&Path) -> Result<Vec<Unit>, String>) -> Lint {
+        let mut e = Engine::new(lib.canonicalize().unwrap_or(lib), Vec::new());
+        e.units = units;
+        Lint(e)
+    }
+    /// The text that was checked and what was found, or the errors in the way.
+    pub fn file(&mut self, f: &Path) -> Result<(String, Vec<front::lint::Finding>), Vec<String>> {
+        let r = self.0.lint(&f.canonicalize().unwrap_or(f.into()));
+        for m in std::mem::take(&mut self.0.notes) {
+            eprintln!("{m}");
+        }
+        r
+    }
+}
+
 struct Server {
     e: Engine,
     units: Units,
@@ -235,6 +254,7 @@ impl Server {
                         by_file.entry(g.into()).or_default().push(problem(text, d, units));
                     }
                 }
+                by_file.get_mut(f).unwrap().extend(a.lint.iter().map(|l| advice(&src, l, units)));
             }
         }
         self.found.insert(f.into(), by_file);
@@ -516,6 +536,16 @@ impl Server {
                 out.push(obj! { "title": format!("Add type signature: {text}"), "kind": "quickfix", "edit": edit });
             }
         }
+        for l in a.lint.iter().filter(|l| !l.fix.is_empty() && l.diag.span.lo <= hi && lo <= l.diag.span.hi) {
+            let edits = l.fix.iter().map(|(s, t)| obj! { "range": range(&src, *s, units), "newText": t.clone() }).collect();
+            let title = match l.rule {
+                "unused-import" => "Remove what is not used",
+                _ => "Simplify",
+            };
+            out.push(obj! {
+                "title": title, "kind": "quickfix", "diagnostics": vec![advice(&src, l, units)], "edit": file_edit(f, edits),
+            });
+        }
         let file = a.f.out.hir.modules[a.m].file.clone();
         let near: Vec<Diag> = (a.errors.iter())
             .filter(|(g, d)| *g == file && d.span.lo <= hi && lo <= d.span.hi)
@@ -739,6 +769,16 @@ fn problem(src: &str, d: &Diag, u: Units) -> Json {
         }
     }
     obj! { "range": range(src, s, u), "severity": 1, "source": "shsc", "message": d.msg.clone() }
+}
+/// A finding of `shsc lint`: a warning, or only a remark when it is about style.
+fn advice(src: &str, l: &front::lint::Finding, u: Units) -> Json {
+    let d = problem(src, &l.diag, u).with("code", l.rule);
+    match l.rule {
+        // Editors show these faded.
+        "unused-import" | "unused-definition" | "unreachable" => d.with("severity", 2).with("tags", vec![1]),
+        "missing-pattern" => d.with("severity", 2),
+        _ => d.with("severity", 3),
+    }
 }
 fn text_edit(src: &str, at: u32, text: &str, u: Units) -> Json {
     obj! { "range": range(src, Span::new(at, at), u), "newText": text }

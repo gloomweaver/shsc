@@ -350,3 +350,20 @@ contexts, promoted constructors (`'[]`), `deriving Typeable`, and the modules
 | Files of those it cannot read, or with CPP and the like, left alone | 4,839 |
 | GHC 9.10.3 reads the file the same before and after (`-ddump-parsed`), random sample | 688 of 688 |
 | Checking all 110 files of the base library | 0.025 s |
+
+## Lint
+
+`shsc lint` on 29 December 2026, against the warnings of GHC 9.10.3 (`tools/lint-check.py`)
+on the 305 files of nofib's `spectral`, `real` and `imaginary` that both read.
+
+| Rule | Both | Only GHC | Only shsc |
+| --- | --- | --- | --- |
+| `missing-pattern`, `unreachable` | 379 | 157 | 0 |
+| `unused-import` | 114 | 11 | 1 |
+| `unused-definition` | 72 | 1,237 | 1 |
+| `shadowing` | 327 | 222 | 0 |
+
+Both findings that only shsc has are right: one name in an import list and one function
+that only calls itself, which GHC reports on another line. Most of what only GHC has is in
+files with CPP, where the rules hold back, names of the Prelude that are hidden, and unused
+parts of patterns. The whole base library takes 0.5 s, 515 files of nofib 1.7 s.

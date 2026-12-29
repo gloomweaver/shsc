@@ -150,6 +150,8 @@ pub struct Index {
     /// token in it that spells the name.
     pub refs: Vec<(ModId, Span, Ref)>,
     pub own: Vec<Own>,
+    /// Local variables with the variable of this module that they hide.
+    pub shadows: Vec<(VarId, VarId)>,
     /// Local variables in scope at the place asked for.
     pub locals: Vec<VarId>,
 }
@@ -157,7 +159,6 @@ pub struct Index {
 pub struct Output {
     pub hir: Hir,
     pub errors: Vec<(ModId, Diag)>,
-    pub warnings: Vec<(ModId, Diag)>,
     /// `main` of the last module.
     pub main: Option<VarId>,
     pub scopes: Vec<Scope>,
@@ -185,13 +186,11 @@ struct Renamer<'a> {
     s_go: Sym,
     s_v: Sym,
     s_newtype: Sym,
-    warn_shadowing: bool,
     indexed: bool,
     index: Index,
     /// Module and offset for `Index::locals`.
     probe: Option<(usize, u32)>,
     errors: Vec<(ModId, Diag)>,
-    warnings: Vec<(ModId, Diag)>,
 }
 
 /// How text made for the prompt refers to `Shsc.Interactive`.
@@ -199,19 +198,18 @@ pub const PROMPT_QUAL: &str = "G'";
 const MAX_TUPLE: u32 = 15;
 const DEFAULT_FIXITY: (Assoc, u32) = (Assoc::Left, 9);
 
-pub fn rename(mods: &[Source], names: &mut Interner, warn_shadowing: bool) -> Output {
-    run(mods, names, warn_shadowing, false, None)
+pub fn rename(mods: &[Source], names: &mut Interner) -> Output {
+    run(mods, names, false, None)
 }
 
 /// Also fills in `Output::index`, with the locals in scope at `probe`.
 pub fn rename_indexed(mods: &[Source], names: &mut Interner, probe: Option<(usize, u32)>) -> Output {
-    run(mods, names, false, true, probe)
+    run(mods, names, true, probe)
 }
 
 fn run(
     mods: &[Source],
     names: &mut Interner,
-    warn_shadowing: bool,
     indexed: bool,
     probe: Option<(usize, u32)>,
 ) -> Output {
@@ -264,12 +262,10 @@ fn run(
         s_go,
         s_v,
         s_newtype,
-        warn_shadowing,
         indexed,
         index: Index::default(),
         probe,
         errors: Vec::new(),
-        warnings: Vec::new(),
     };
     for i in 0..mods.len() {
         r.module(i);
@@ -280,7 +276,7 @@ fn run(
         Some(Val::Var(v)) => Some(*v),
         _ => None,
     };
-    Output { hir: r.h, errors: r.errors, warnings: r.warnings, main, scopes: r.scopes, index: r.index }
+    Output { hir: r.h, errors: r.errors, main, scopes: r.scopes, index: r.index }
 }
 
 impl<'a> Renamer<'a> {
@@ -401,16 +397,15 @@ impl<'a> Renamer<'a> {
 
     fn declare(&mut self, name: Sym, span: Span) -> VarId {
         let v = self.new_var(name, VarKind::Local, span);
-        if self.warn_shadowing && !self.in_derived {
+        if self.indexed && !self.in_derived {
             let old = self.local.get(&name).copied().or_else(|| {
                 match self.scopes[self.m].tops.vals.get(&name) {
                     Some(Val::Var(v)) => Some(*v),
                     _ => None,
                 }
             });
-            if old.is_some() {
-                let m = format!("`{}' shadows an existing binding", self.names.str(name));
-                self.warnings.push((self.mid(), Diag::new(span, m)));
+            if let Some(old) = old {
+                self.index.shadows.push((v, old));
             }
         }
         let old = self.local.insert(name, v);

@@ -4,6 +4,7 @@
 //! milliseconds. Only the parsed library is kept between runs.
 use crate::text::{narrow, words, Word};
 use front::hir::{ModId, VarId};
+use front::lint::{self, Finding};
 use front::load::{Loader, Source, Unit};
 use front::rename::{self, Ref, Ty, Val};
 use front::typecheck;
@@ -52,6 +53,8 @@ pub struct Analysis {
     /// Uses of names in the file, in order, each with the span of the name.
     pub refs: Vec<(Span, Ref)>,
     pub errors: Vec<(String, Diag)>,
+    /// What `shsc lint` says, for a file without errors.
+    pub lint: Vec<Finding>,
 }
 
 /// Where a name is defined.
@@ -104,6 +107,9 @@ impl Engine {
     /// The units of the project around `file`, and the one it belongs to. A file
     /// of a package counts to the project that uses the package.
     pub fn project(&mut self, file: &Path) -> (Vec<Unit>, u32) {
+        if file.starts_with(&self.lib) {
+            return (vec![Unit::default()], front::load::LIB);
+        }
         let dir = file.ancestors().skip(1).find(|d| d.join("shsc.mod").is_file()).map(Path::to_path_buf);
         let Some(dir) = dir else {
             for p in self.projects.values() {
@@ -284,8 +290,31 @@ impl Engine {
         }
     }
 
+    /// What `shsc lint` has to say about a file, with the text it is about.
+    pub fn lint(&mut self, file: &Path) -> Result<(String, Vec<Finding>), Vec<String>> {
+        let lines = self.text(file).map_or(0, |t| t.lines().count());
+        let name = file.display().to_string();
+        let r = self.with(file, |mods, m, errors, names| {
+            let out = rename::rename_indexed(mods, names, None);
+            let of = |f: &str| mods.iter().find(|x| x.file == f).map_or("", |x| &x.src);
+            let mut bad: Vec<String> = errors.iter().map(|(f, d)| d.show(f, of(f))).collect();
+            bad.extend(out.errors.iter().map(|(m, d)| d.show(&mods[m.0 as usize].file, &mods[m.0 as usize].src)));
+            if !bad.is_empty() {
+                return Err(bad);
+            }
+            // With an `#include` in it, places in the text are not places in the file.
+            let found = if mods[m].src.lines().count() == lines { lint::lint(mods, &out, m, names) } else { Vec::new() };
+            Ok((mods[m].src.clone(), found))
+        });
+        match r {
+            Ok((r, ..)) => r,
+            Err(e) => Err(vec![if e.contains(": error: ") { e } else { format!("{name}: error: {e}") }]),
+        }
+    }
+
     /// `at` is an offset for which the local variables in scope are wanted.
     pub fn analyse(&mut self, file: &Path, at: Option<u32>) -> Result<Analysis, String> {
+        let lines = self.text(file).map_or(0, |t| t.lines().count());
         let (r, first, tail) = self.with(file, |mods, m, mut errors, names| {
             let out = rename::rename_indexed(mods, names, at.map(|o| (m, o)));
             let (typed, wrong) = typecheck::check(&out.hir, names, out.main);
@@ -306,13 +335,15 @@ impl Engine {
                 .map(|e| e.0.clone())
                 .collect();
             errors.retain(|(f, d)| !d.msg.starts_with("ambiguous type variable") || !gaps.contains(f));
-            (Front { out, typed, at: m }, m, errors)
+            let whole = lines == mods[m].src.lines().count();
+            let found = if errors.is_empty() && whole { lint::lint(mods, &out, m, names) } else { Vec::new() };
+            (Front { out, typed, at: m }, m, errors, found)
         })?;
-        let (f, m, errors) = r;
+        let (f, m, errors, lint) = r;
         let src = f.out.hir.modules[m].src.clone();
         let words = self.words(&src);
         let refs = refs_of(&f.out, &words, m);
-        Ok(Analysis { file: file.into(), f, m, first, tail, words, refs, errors })
+        Ok(Analysis { file: file.into(), f, m, first, tail, words, refs, errors, lint })
     }
 
     /// All uses in the file of what is defined at `def`, and its name there.

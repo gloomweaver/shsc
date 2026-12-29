@@ -151,7 +151,15 @@ impl Editor {
     }
     fn problems_now(&self, f: &str) -> Vec<String> {
         let show = |d: &Json| format!("{}:{}", d["range"]["start"]["line"].num().unwrap() + 1, d["message"].str().unwrap());
-        self.problems.get(&self.uri(f)).map_or(Vec::new(), |v| v.iter().map(show).collect())
+        self.of_severity(f, |n| n == 1).iter().map(show).collect()
+    }
+    /// The advice of `shsc lint`.
+    fn advice(&self, f: &str) -> Vec<String> {
+        self.of_severity(f, |n| n > 1).iter().map(|d| d["message"].str().unwrap().to_string()).collect()
+    }
+    fn of_severity(&self, f: &str, want: fn(usize) -> bool) -> Vec<Json> {
+        let l = self.problems.get(&self.uri(f)).into_iter().flatten();
+        l.filter(|d| want(d["severity"].num().unwrap())).cloned().collect()
     }
     fn hints(&mut self) -> Vec<String> {
         let end = obj! { "line": 10000, "character": 0 };
@@ -508,4 +516,17 @@ fn formatting() {
     // Unfinished code stays as it is.
     e.edit("Main.hs", "f x = x + 1", "f x  = (x");
     assert!(ask(&mut e).is_null());
+}
+
+#[test]
+fn advice() {
+    let main = "import Data.List (nub, sort)\n\nmain :: IO ()\nmain = print (first (nub [1 :: Int]))\n\nfirst :: [a] -> a\nfirst (x : _) = x\n";
+    let mut e = Editor::new("advice", &[("Main.hs", main)]);
+    assert_eq!(e.problems("Main.hs"), [""; 0]);
+    assert_eq!(e.advice("Main.hs"), ["`sort' is imported from `Data.List' but not used", "`first' has no match for: []"]);
+    let fix = e.actions("sort");
+    assert!(fix.iter().any(|a| a["title"].str() == Some("Remove what is not used")), "{fix:?}");
+    // Errors come first; advice waits until they are gone.
+    e.edit("Main.hs", "= x\n", "= y\n");
+    assert_eq!((e.problems("Main.hs").len(), e.advice("Main.hs").len()), (1, 0));
 }

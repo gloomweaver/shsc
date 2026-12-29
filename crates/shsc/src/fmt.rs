@@ -96,16 +96,20 @@ fn one(f: &Path, name: &str, check: bool) -> Res<bool> {
         return Ok(false);
     }
     if !check {
-        // A full disk or a crash must not leave half a file, so the new text goes
-        // next to the old one first. A linked file is written through the link.
-        let real = f.canonicalize().map_err(io)?;
-        let tmp = real.with_extension(format!("hs.{}.tmp", std::process::id()));
-        let mode = std::fs::metadata(&real).map_err(io)?.permissions();
-        let done = std::fs::write(&tmp, out).and_then(|_| std::fs::set_permissions(&tmp, mode)).and_then(|_| std::fs::rename(&tmp, &real));
-        if let Err(e) = done {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(io(e));
-        }
+        write_file(f, &out).map_err(io)?;
     }
     Ok(true)
+}
+
+/// Replaces the text of a file. A full disk or a crash must not leave half of it, so the
+/// new text goes next to the old one first. A linked file is written through the link.
+pub fn write_file(f: &Path, text: &str) -> std::io::Result<()> {
+    let real = f.canonicalize()?;
+    let tmp = real.with_extension(format!("hs.{}.tmp", std::process::id()));
+    let mode = std::fs::metadata(&real)?.permissions();
+    let done = std::fs::write(&tmp, text).and_then(|_| std::fs::set_permissions(&tmp, mode)).and_then(|_| std::fs::rename(&tmp, &real));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
 }
