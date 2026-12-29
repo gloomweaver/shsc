@@ -1,3 +1,4 @@
+-- | Computations on top of another monad that may end without a result.
 module Control.Monad.Trans.Maybe (MaybeT (..), hoistMaybe) where
 
 import Control.Applicative
@@ -5,6 +6,7 @@ import Control.Monad
 import Control.Monad.IO.Class
 import Control.Monad.Trans.Class
 
+-- | A computation on top of the monad @m@ that stops at the first 'Nothing'.
 newtype MaybeT m a = MaybeT {runMaybeT :: m (Maybe a)}
 
 instance (Functor m) => Functor (MaybeT m) where fmap f = MaybeT . fmap (fmap f) . runMaybeT
@@ -27,5 +29,6 @@ instance MonadTrans MaybeT where lift = MaybeT . liftM Just
 
 instance (MonadIO m) => MonadIO (MaybeT m) where liftIO = lift . liftIO
 
+-- | Goes on with the value, or stops at 'Nothing'.
 hoistMaybe :: (Applicative m) => Maybe b -> MaybeT m b
 hoistMaybe = MaybeT . pure

@@ -1,10 +1,12 @@
 {-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 
+-- | A functor that holds something else than it says.
 module Data.Functor.Const (Const (..)) where
 
 import Shsc.Base (IsString, Ix)
 
+-- | Holds the first type and ignores the second.
 newtype Const a b = Const {getConst :: a}
   deriving newtype (Eq, Ord, Bounded, Enum, Num, Real, Integral, Fractional, Floating, RealFrac, RealFloat, Ix, IsString, Semigroup, Monoid)
 

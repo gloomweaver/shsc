@@ -1,6 +1,7 @@
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE NoImplicitPrelude #-}
 
+-- | The memory of the program.
 module System.Mem (performGC, performMajorGC, performMinorGC, performBlockingMajorGC, setAllocationCounter, getAllocationCounter, enableAllocationLimit, disableAllocationLimit) where
 
 import Data.Int (Int64)
@@ -9,7 +10,9 @@ import Shsc.Conc (done#)
 
 foreign import prim "c:hs_gc" gc# :: World# -> Ret# Int#
 
-performGC, performMajorGC, performMinorGC, performBlockingMajorGC :: IO ()
+performMajorGC, performMinorGC, performBlockingMajorGC :: IO ()
+-- | Collects memory that is no longer used now. That is hardly ever needed.
+performGC :: IO ()
 performGC = done# gc#
 performMajorGC = done# gc#
 performMinorGC = done# gc#

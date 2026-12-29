@@ -1,5 +1,6 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 
+-- | Reading and writing numbers in other forms than 'show' and 'read'.
 module Numeric
   ( showSigned,
     showIntAtBase,
@@ -35,11 +36,16 @@ showSigned showPos p x
   | x < 0 = showParen (p > 6) (showChar '-' . showPos (negate x))
   | otherwise = showPos x
 
+-- | Shows a number that is not negative.
 showInt :: (Integral a) => a -> ShowS
 showInt n r
   | n < 0 = errorWithoutStackTrace "Numeric.showInt: can't show negative numbers"
   | otherwise = shows (toInteger n) r
 
+-- | Shows a number in any base, with a function for the digits.
+--
+-- >>> showIntAtBase 3 intToDigit 14 ""
+-- "112"
 showIntAtBase :: (Integral a) => a -> (Int -> Char) -> a -> ShowS
 showIntAtBase base toChr n0 r0
   | base <= 1 = errorWithoutStackTrace "Numeric.showIntAtBase: applied to unsupported base"
@@ -48,9 +54,22 @@ showIntAtBase base toChr n0 r0
   where
     showIt (n, d) r = let c = toChr (fromIntegral d); r' = c : r in c `seq` (if n == 0 then r' else showIt (quotRem n base) r')
 
-showHex, showOct, showBin :: (Integral a) => a -> ShowS
+-- | Shows a number as binary, without a prefix. It must not be negative.
+--
+-- >>> showBin 5 ""
+-- "101"
+showBin :: (Integral a) => a -> ShowS
+-- | Shows a number as hexadecimal, without a prefix. It must not be negative.
+--
+-- >>> showHex 255 ""
+-- "ff"
+showHex :: (Integral a) => a -> ShowS
 showHex = showIntAtBase 16 intToDigit
+
+-- | Shows a number as octal, without a prefix. It must not be negative.
+showOct :: (Integral a) => a -> ShowS
 showOct = showIntAtBase 8 intToDigit
+
 showBin = showIntAtBase 2 intToDigit
 
 -- The digits come from the value as a Double or a Float.
@@ -68,17 +87,34 @@ digitsFor fmt d x = if floatDigits x == 24 then formatRealFloat fmt d (narrow x)
       | isNegativeZero v = -0.0
       | otherwise = case decodeFloat v of (m, n) -> encodeFloat m n
 
-showEFloat, showFFloat, showGFloat, showFFloatAlt :: (RealFloat a) => Maybe Int -> a -> ShowS
+showFFloatAlt :: (RealFloat a) => Maybe Int -> a -> ShowS
+-- | Shows a fraction with an exponent, and with this many digits after the point.
+--
+-- >>> showEFloat (Just 2) 1234.5 ""
+-- "1.23e3"
+showEFloat :: (RealFloat a) => Maybe Int -> a -> ShowS
 showEFloat d x = showString (digitsFor FFExponent d x)
+
+-- | Shows a fraction without an exponent, and with this many digits after the point.
+--
+-- >>> showFFloat (Just 2) 3.14159 ""
+-- "3.14"
+showFFloat :: (RealFloat a) => Maybe Int -> a -> ShowS
 showFFloat d x = showString (digitsFor FFFixed d x)
+
+-- | Like 'showFFloat' for numbers from 0.1 to 10,000,000, otherwise like 'showEFloat'.
+showGFloat :: (RealFloat a) => Maybe Int -> a -> ShowS
 showGFloat d x
   | x /= 0 && (abs x < 0.1 || abs x >= 10000000) = showEFloat d x
   | otherwise = showFFloat d x
+
 showFFloatAlt d x = let s = digitsFor FFFixed d x in showString (if '.' `elem` s then s else s ++ ".")
 
+-- | Shows a fraction as 'show' does.
 showFloat :: (RealFloat a) => a -> ShowS
 showFloat x = showString (digitsFor FFGeneric Nothing x)
 
+-- | The digits of a fraction in a base, and where the point is.
 floatToDigits :: (RealFloat a) => Integer -> a -> ([Int], Int)
 floatToDigits _ 0 = ([0], 0)
 floatToDigits 10 x = case decodeFloat x of
@@ -99,23 +135,39 @@ floatToDigits base x = gen (toRational x)
 fromRat :: (RealFloat a) => Rational -> a
 fromRat = fromRational
 
+-- | Reads a number in any base, with functions for what is a digit and what it is worth.
 readInt :: (Num a) => a -> (Char -> Bool) -> (Char -> Int) -> ReadS a
 readInt base isDig valDigit r = case span isDig r of
   ([], _) -> []
   (ds, t) -> [(foldl (\n d -> n * base + fromIntegral (valDigit d)) 0 ds, t)]
 
-readBin, readDec, readOct, readHex :: (Eq a, Num a) => ReadS a
+-- | Reads a binary number without a prefix.
+readBin :: (Eq a, Num a) => ReadS a
 readBin = readInt 2 (`elem` "01") digitToInt
+
+-- | Reads a decimal number.
+readDec :: (Eq a, Num a) => ReadS a
 readDec = readInt 10 isDigit digitToInt
+
+-- | Reads an octal number without a prefix.
+readOct :: (Eq a, Num a) => ReadS a
 readOct = readInt 8 isOctDigit digitToInt
+
+-- | Reads a hexadecimal number without a prefix.
+--
+-- >>> readHex "ff" :: [(Int, String)]
+-- [(255,"")]
+readHex :: (Eq a, Num a) => ReadS a
 readHex = readInt 16 isHexDigit digitToInt
 
+-- | Reads a number that may have a minus in front.
 readSigned :: (Real a) => ReadS a -> ReadS a
 readSigned readPos = readParen False read'
   where
     read' r = read'' r ++ [(negate x, t) | ("-", s) <- lex r, (x, t) <- read'' s]
     read'' r = [(n, s) | (str, s) <- lex r, (n, "") <- readPos str]
 
+-- | Reads a fraction.
 readFloat :: (RealFrac a) => ReadS a
 readFloat r =
   [(fromRational ((n % 1) * 10 ^^ (k - d)), t) | (n, d, s) <- readFix r, (k, t) <- readExp s]
@@ -144,6 +196,7 @@ showGFloatAlt d x
     point s = case break (== 'e') s of
       (m, e) -> (if '.' `elem` m then m else m ++ ".") ++ e
 
+-- | Shows a fraction as hexadecimal, which is exact.
 showHFloat :: (RealFloat a) => a -> ShowS
 showHFloat = showString . fmt
   where

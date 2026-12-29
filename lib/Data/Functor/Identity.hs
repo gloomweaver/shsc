@@ -1,11 +1,13 @@
 {-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 
+-- | A functor that adds nothing.
 module Data.Functor.Identity (Identity (..)) where
 
 import Control.Monad.Fix
 import Shsc.Base (IsString, Ix)
 
+-- | Only the value. It serves where a monad is asked for but no effect is needed.
 newtype Identity a = Identity {runIdentity :: a}
   deriving newtype (Eq, Ord, Bounded, Enum, Num, Real, Integral, Fractional, Floating, RealFrac, RealFloat, Ix, IsString, Semigroup, Monoid)
 

@@ -14,12 +14,17 @@ data Array i e = Array !i !i !Int (Array# e)
 
 data STArray s i e = STArray !i !i !Int (MutArray# e)
 
+-- | An array of plain numbers or characters. It is smaller and faster than an 'Array', and
+-- all of its elements are evaluated.
 data UArray i e = UArray !i !i !Int ByteArray#
 
+-- | A 'UArray' that can be changed in 'ST'.
 data STUArray s i e = STUArray !i !i !Int MutByteArray#
 
+-- | An array that can be changed in 'IO'.
 newtype IOArray i e = IOArray (STArray RealWorld i e)
 
+-- | A 'UArray' that can be changed in 'IO'.
 newtype IOUArray i e = IOUArray (STUArray RealWorld i e)
 
 instance Eq (STArray s i e) where STArray _ _ _ a == STArray _ _ _ b = isTrue# (sameMutArray# a b)
@@ -40,6 +45,11 @@ create (l, u) x fill = case safeRangeSize (l, u) of
     Ret# m -> case fill n m world# of
       Ret# _ -> Array l u n (unsafeFreeze# m)
 
+-- | Makes an array from its bounds and a list of positions with values. A position that is
+-- missing fails when it is read.
+--
+-- >>> array (1, 3) [(i, i * i) | i <- [1 .. 3]] ! 2
+-- 4
 array :: (Ix i) => (i, i) -> [(i, e)] -> Array i e
 array b ies =
   create
@@ -51,6 +61,10 @@ array b ies =
          in go ies w
     )
 
+-- | Makes an array from its bounds and its elements in order.
+--
+-- >>> listArray ('a', 'c') [10, 20, 30] ! 'b'
+-- 20
 listArray :: (Ix i) => (i, i) -> [e] -> Array i e
 listArray b es =
   create
@@ -64,26 +78,32 @@ listArray b es =
          in go 0# es w
     )
 
+-- | The element at a position. It fails outside of the bounds. The time does not depend on
+-- the size.
 (!) :: (Ix i) => Array i e -> i -> e
 (!) arr@(Array l u n _) i = unsafeAt arr (safeIndex (l, u) n i)
 
 unsafeAt :: Array i e -> Int -> e
 unsafeAt (Array _ _ _ a) (I# k) = case indexArray# a k of Ret# e -> e
 
+-- | The lowest and the highest position.
 bounds :: Array i e -> (i, i)
 bounds (Array l u _ _) = (l, u)
 
 numElements :: Array i e -> Int
 numElements (Array _ _ n _) = n
 
+-- | All positions in order.
 indices :: (Ix i) => Array i e -> [i]
 indices (Array l u _ _) = range (l, u)
 
+-- | All elements in order.
 elems :: Array i e -> [e]
 elems arr@(Array _ _ n _) = go 0
   where
     go k = if k >= n then [] else unsafeAt arr k : go (k + 1)
 
+-- | All positions with their elements.
 assocs :: (Ix i) => Array i e -> [(i, e)]
 assocs arr = zip (indices arr) (elems arr)
 
@@ -96,6 +116,11 @@ copyOf arr@(Array l u n@(I# n#) a) fill = case newArray# n# arrEleBottom world# 
      in case copy 0# world# of
           Ret# _ -> case fill n m world# of Ret# _ -> Array l u n (unsafeFreeze# m)
 
+-- | A copy with some elements replaced. The whole array is copied, so make many changes at
+-- once, or in 'ST'.
+--
+-- >>> elems (listArray (0, 2) "abc" // [(1, 'x')])
+-- "axc"
 (//) :: (Ix i) => Array i e -> [(i, e)] -> Array i e
 arr@(Array l u _ _) // ies =
   copyOf
@@ -114,12 +139,18 @@ accumInto f b ies n m w = go ies w
       I# k -> case readArray# m k w of
         Ret# old -> case f old a of !new -> case writeArray# m k new w of Ret# _ -> go r w
 
+-- | Makes an array by adding up what falls on each position, from a first value.
+--
+-- >>> elems (accumArray (+) 0 (0, 3) [(1, 1), (3, 1), (1, 1)])
+-- [0,2,0,1]
 accumArray :: (Ix i) => (e -> a -> e) -> e -> (i, i) -> [(i, a)] -> Array i e
 accumArray f z b ies = create b z (accumInto f b ies)
 
+-- | A copy with values added to some elements.
 accum :: (Ix i) => (e -> a -> e) -> Array i e -> [(i, a)] -> Array i e
 accum f arr@(Array l u _ _) ies = copyOf arr (accumInto f (l, u) ies)
 
+-- | An array that takes its elements from other positions of the first one.
 ixmap :: (Ix i, Ix j) => (i, i) -> (i -> j) -> Array j e -> Array i e
 ixmap b f arr = array b [(i, arr ! f i) | i <- range b]
 
@@ -305,11 +336,19 @@ instance (Ix i, Ord e, IArray UArray e) => Ord (UArray i e) where
 instance (Ix i, Show i, Show e, IArray UArray e) => Show (UArray i e) where
   showsPrec p a = showParen (p > 9) (showString "array " . showsPrec 11 (iaBounds a) . showChar ' ' . showsPrec 11 (iAssocs a))
 
+-- | Arrays that can be changed, with the monad where that happens.
 class (Monad m) => MArray a e m where
+  -- | The lowest and the highest position.
   getBounds :: (Ix i) => a i e -> m (i, i)
+
   getNumElements :: (Ix i) => a i e -> m Int
+
+  -- | Makes an array with the same value everywhere.
   newArray :: (Ix i) => (i, i) -> e -> m (a i e)
+
+  -- | Makes an array without values of its own; zeros for plain numbers.
   newArray_ :: (Ix i) => (i, i) -> m (a i e)
+
   unsafeRead :: (Ix i) => a i e -> Int -> m e
   unsafeWrite :: (Ix i) => a i e -> Int -> e -> m ()
   newArray_ b = newArray b arrEleBottom
@@ -356,16 +395,22 @@ instance (Unboxed e) => MArray IOUArray e IO where
   unsafeRead (IOUArray a) k = stToIO' (unsafeRead a k)
   unsafeWrite (IOUArray a) k x = stToIO' (unsafeWrite a k x)
 
+-- | The element at a position. It fails outside of the bounds.
 readArray :: (MArray a e m, Ix i) => a i e -> i -> m e
 readArray m i = getBounds m >>= \b -> getNumElements m >>= \n -> unsafeRead m (safeIndex b n i)
 
+-- | Replaces the element at a position. It fails outside of the bounds.
 writeArray :: (MArray a e m, Ix i) => a i e -> i -> e -> m ()
 writeArray m i x = getBounds m >>= \b -> getNumElements m >>= \n -> unsafeWrite m (safeIndex b n i) x
 
-modifyArray, modifyArray' :: (MArray a e m, Ix i) => a i e -> i -> (e -> e) -> m ()
+-- | Changes the element at a position and evaluates it.
+modifyArray' :: (MArray a e m, Ix i) => a i e -> i -> (e -> e) -> m ()
+-- | Changes the element at a position. The result is not evaluated.
+modifyArray :: (MArray a e m, Ix i) => a i e -> i -> (e -> e) -> m ()
 modifyArray m i f = readArray m i >>= \x -> writeArray m i (f x)
 modifyArray' m i f = readArray m i >>= \x -> let x' = f x in x' `seq` writeArray m i x'
 
+-- | Makes an array from its elements in order.
 newListArray :: (MArray a e m, Ix i) => (i, i) -> [e] -> m (a i e)
 newListArray b es =
   newArray_ b >>= \m ->
@@ -376,12 +421,15 @@ newListArray b es =
           | otherwise = unsafeWrite m k x >> go (k + 1) r
      in go 0 es >> return m
 
+-- | Makes an array with an action that gives each element.
 newGenArray :: (MArray a e m, Ix i) => (i, i) -> (i -> m e) -> m (a i e)
 newGenArray b f = newArray_ b >>= \m -> mapM_ (\(k, i) -> f i >>= unsafeWrite m k) (zip (enumFrom 0) (range b)) >> return m
 
+-- | All elements in order, read now.
 getElems :: (MArray a e m, Ix i) => a i e -> m [e]
 getElems m = getNumElements m >>= \n -> mapM (unsafeRead m) (enumFromTo 0 (n - 1))
 
+-- | All positions with their elements, read now.
 getAssocs :: (MArray a e m, Ix i) => a i e -> m [(i, e)]
 getAssocs m = getBounds m >>= \b -> getElems m >>= \es -> return (zip (range b) es)
 
@@ -392,16 +440,26 @@ mapArray f m =
       newArray_ b >>= \r ->
         mapM_ (\k -> unsafeRead m k >>= \x -> unsafeWrite r k (f x)) (enumFromTo 0 (n - 1)) >> return r
 
-freeze, unsafeFreeze :: (Ix i, MArray a e m, IArray b e) => a i e -> m (b i e)
+-- | The same array as one that does not change, without a copy. The old one must not be
+-- changed after that.
+unsafeFreeze :: (Ix i, MArray a e m, IArray b e) => a i e -> m (b i e)
+-- | A copy that does not change.
+freeze :: (Ix i, MArray a e m, IArray b e) => a i e -> m (b i e)
 freeze m = getBounds m >>= \b -> getElems m >>= \es -> return $! iListArray b es
 unsafeFreeze = freeze
 
-thaw, unsafeThaw :: (Ix i, IArray a e, MArray b e m) => a i e -> m (b i e)
+-- | The same array as one that can be changed, without a copy. The old one must not be used
+-- after that.
+unsafeThaw :: (Ix i, IArray a e, MArray b e m) => a i e -> m (b i e)
+-- | A copy that can be changed.
+thaw :: (Ix i, IArray a e, MArray b e m) => a i e -> m (b i e)
 thaw arr = newListArray (iaBounds arr) (iElems arr)
 unsafeThaw = thaw
 
+-- | Fills an array in 'ST' and gives it without a copy.
 runSTArray :: (forall s. ST s (STArray s i e)) -> Array i e
 runSTArray st = runST (st >>= \(STArray l u n m) -> return (Array l u n (unsafeFreeze# m)))
 
+-- | Like 'runSTArray', for plain numbers and characters.
 runSTUArray :: (forall s. ST s (STUArray s i e)) -> UArray i e
 runSTUArray st = runST (st >>= \(STUArray l u n m) -> return (UArray l u n (unsafeFreezeBytes# m)))

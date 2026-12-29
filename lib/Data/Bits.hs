@@ -4,6 +4,7 @@
 {-# LANGUAGE StandaloneDeriving #-}
 {-# LANGUAGE NoImplicitPrelude #-}
 
+-- | Working with the bits of numbers.
 module Data.Bits (Bits (..), FiniteBits (..), And (..), Ior (..), Xor (..), Iff (..), oneBits, toIntegralSized, bitDefault, testBitDefault, popCountDefault, (.^.), (.>>.), (.<<.), (!>>.), (!<<.)) where
 
 import Data.Functor.Const (Const (..))
@@ -18,19 +19,94 @@ infixl 6 `xor`, .^.
 
 infixl 5 .|.
 
+-- | Types whose bits can be reached. Bit 0 is the lowest one.
 class (Eq a) => Bits a where
-  (.&.), (.|.), xor :: a -> a -> a
+  -- | Bits that are set in both.
+  --
+  -- >>> 12 .&. 10
+  -- 8
+  (.&.) :: a -> a -> a
+
+  -- | Bits that are set in at least one.
+  --
+  -- >>> 12 .|. 10
+  -- 14
+  (.|.) :: a -> a -> a
+
+  -- | Bits that are set in exactly one.
+  --
+  -- >>> 12 `xor` 10
+  -- 6
+  xor :: a -> a -> a
+
+  -- | Turns all bits around.
   complement :: a -> a
-  shift, rotate :: a -> Int -> a
+
+  -- | Shifts to the left, or to the right for a negative number.
+  shift :: a -> Int -> a
+
+  -- | Like 'shift', and what falls out on one side comes in on the other.
+  rotate :: a -> Int -> a
+
+  -- | No bit set.
   zeroBits :: a
+
+  -- | Only this bit set.
+  --
+  -- >>> bit 4 :: Int
+  -- 16
   bit :: Int -> a
-  setBit, clearBit, complementBit :: a -> Int -> a
+
+  -- | Sets a bit.
+  setBit :: a -> Int -> a
+
+  -- | Clears a bit.
+  clearBit :: a -> Int -> a
+
+  -- | Turns a bit around.
+  complementBit :: a -> Int -> a
+
+  -- | Is this bit set?
+  --
+  -- >>> testBit 5 0
+  -- True
   testBit :: a -> Int -> Bool
+
+  -- | The number of bits, or 'Nothing' for types without a limit.
   bitSizeMaybe :: a -> Maybe Int
+
   bitSize :: a -> Int
+
+  -- | Can the type hold negative numbers?
   isSigned :: a -> Bool
-  shiftL, unsafeShiftL, shiftR, unsafeShiftR, rotateL, rotateR :: a -> Int -> a
+
+  -- | Shifts to the left. The number must not be negative.
+  --
+  -- >>> 1 `shiftL` 10
+  -- 1024
+  shiftL :: a -> Int -> a
+
+  -- | Like 'shiftL', without a check. The number must be less than the size of the type.
+  unsafeShiftL :: a -> Int -> a
+
+  -- | Shifts to the right. Of a negative number the sign stays.
+  shiftR :: a -> Int -> a
+
+  -- | Like 'shiftR', without a check. The number must be less than the size of the type.
+  unsafeShiftR :: a -> Int -> a
+
+  -- | Rotates to the left.
+  rotateL :: a -> Int -> a
+
+  -- | Rotates to the right.
+  rotateR :: a -> Int -> a
+
+  -- | The number of bits that are set.
+  --
+  -- >>> popCount 255
+  -- 8
   popCount :: a -> Int
+
   shift x n
     | n >= 0 = shiftL x n
     | otherwise = shiftR x (negate n)
@@ -52,8 +128,20 @@ class (Eq a) => Bits a where
   rotateL x i = rotate x i
   rotateR x i = rotate x (negate i)
 
+-- | Types with a fixed number of bits.
 class (Bits b) => FiniteBits b where
-  finiteBitSize, countLeadingZeros, countTrailingZeros :: b -> Int
+  -- | The number of bits. The argument is not evaluated.
+  finiteBitSize :: b -> Int
+
+  -- | The number of zeros above the highest bit that is set.
+  countLeadingZeros :: b -> Int
+
+  -- | The number of zeros below the lowest bit that is set.
+  --
+  -- >>> countTrailingZeros (8 :: Int)
+  -- 3
+  countTrailingZeros :: b -> Int
+
   countLeadingZeros x = (w - 1) - go (w - 1)
     where
       go i
@@ -82,6 +170,7 @@ popCountDefault = go 0
       | w == 0 = c
       | otherwise = c `seq` go (c + 1) (w .&. (w - 1))
 
+-- | 'xor' as an operator.
 (.^.) :: (Bits a) => a -> a -> a
 (.^.) = xor
 
@@ -91,6 +180,10 @@ popCountDefault = go 0
 (!>>.) = unsafeShiftR
 (!<<.) = unsafeShiftL
 
+-- | Converts between types of whole numbers, or gives 'Nothing' if the number does not fit.
+--
+-- >>> toIntegralSized 300 :: Maybe Word8
+-- Nothing
 toIntegralSized :: (Integral a, Integral b, Bits a, Bits b) => a -> Maybe b
 toIntegralSized x = let y = fromIntegral x in if toInteger x == toInteger y then Just y else Nothing
 
@@ -192,6 +285,7 @@ instance Bits Integer where
 big :: (BigInt# -> BigInt# -> BigInt#) -> Integer -> Integer -> Integer
 big op a b = norm# (op (toBig# a) (toBig# b))
 
+-- | All bits set.
 oneBits :: (FiniteBits a) => a
 oneBits = complement zeroBits
 
@@ -203,26 +297,37 @@ deriving newtype instance (Bits a) => Bits (Const a b)
 
 deriving newtype instance (FiniteBits a) => FiniteBits (Const a b)
 
-newtype And a = And {getAnd :: a} deriving newtype (Bounded, Enum, Bits, FiniteBits, Eq) deriving stock (Show, Read)
+-- | Numbers joined by '(.&.)'.
+newtype And a = And {getAnd :: a}
+  deriving newtype (Bounded, Enum, Bits, FiniteBits, Eq)
+  deriving stock (Show, Read)
 
 instance (Bits a) => Semigroup (And a) where And x <> And y = And (x .&. y)
 
 instance (FiniteBits a) => Monoid (And a) where mempty = And oneBits
 
-newtype Ior a = Ior {getIor :: a} deriving newtype (Bounded, Enum, Bits, FiniteBits, Eq) deriving stock (Show, Read)
+-- | Numbers joined by '(.|.)'.
+newtype Ior a = Ior {getIor :: a}
+  deriving newtype (Bounded, Enum, Bits, FiniteBits, Eq)
+  deriving stock (Show, Read)
 
 instance (Bits a) => Semigroup (Ior a) where Ior x <> Ior y = Ior (x .|. y)
 
 instance (Bits a) => Monoid (Ior a) where mempty = Ior zeroBits
 
-newtype Xor a = Xor {getXor :: a} deriving newtype (Bounded, Enum, Bits, FiniteBits, Eq) deriving stock (Show, Read)
+-- | Numbers joined by 'xor'.
+newtype Xor a = Xor {getXor :: a}
+  deriving newtype (Bounded, Enum, Bits, FiniteBits, Eq)
+  deriving stock (Show, Read)
 
 instance (Bits a) => Semigroup (Xor a) where Xor x <> Xor y = Xor (x `xor` y)
 
 instance (Bits a) => Monoid (Xor a) where mempty = Xor zeroBits
 
 -- | True where both bits are the same.
-newtype Iff a = Iff {getIff :: a} deriving newtype (Bounded, Enum, Bits, FiniteBits, Eq) deriving stock (Show, Read)
+newtype Iff a = Iff {getIff :: a}
+  deriving newtype (Bounded, Enum, Bits, FiniteBits, Eq)
+  deriving stock (Show, Read)
 
 instance (FiniteBits a) => Semigroup (Iff a) where Iff x <> Iff y = Iff (complement (x `xor` y))
 

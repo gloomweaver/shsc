@@ -1,5 +1,6 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 
+-- | Errors of 'IO': telling them apart, and making them.
 module System.IO.Error
   ( IOError,
     IOErrorType,
@@ -52,12 +53,15 @@ where
 
 import Shsc.Base
 
+-- | Like 'try', for errors of 'IO' only.
 tryIOError :: IO a -> IO (Either IOError a)
 tryIOError = try
 
+-- | Changes the errors that an action throws.
 modifyIOError :: (IOError -> IOError) -> IO a -> IO a
 modifyIOError f io = catch io (\e -> ioError (f e))
 
+-- | Makes an error from its kind, a place, and perhaps a file.
 mkIOError :: IOErrorType -> String -> Maybe Handle -> Maybe FilePath -> IOError
 mkIOError t loc h f = IOError h t loc "" Nothing f
 
@@ -67,15 +71,33 @@ annotateIOError (IOError h t _ s c f) loc h' f' = IOError (h <|> h') t loc s c (
 ioeGetErrorType :: IOError -> IOErrorType
 ioeGetErrorType (IOError _ t _ _ _ _) = t
 
-isAlreadyExistsError, isDoesNotExistError, isAlreadyInUseError, isFullError, isEOFError, isIllegalOperation, isPermissionError, isUserError, isResourceVanishedError :: IOError -> Bool
+isAlreadyInUseError, isFullError, isIllegalOperation, isResourceVanishedError :: IOError -> Bool
+-- | Was something there already?
+isAlreadyExistsError :: IOError -> Bool
 isAlreadyExistsError = (== AlreadyExists) . ioeGetErrorType
+
+-- | Was something missing, such as a file?
+isDoesNotExistError :: IOError -> Bool
 isDoesNotExistError = (== NoSuchThing) . ioeGetErrorType
+
 isAlreadyInUseError = (== ResourceBusy) . ioeGetErrorType
+
 isFullError = (== ResourceExhausted) . ioeGetErrorType
+
 isResourceVanishedError = (== ResourceVanished) . ioeGetErrorType
+
+-- | Was the end of the input reached?
+isEOFError :: IOError -> Bool
 isEOFError = (== EOF) . ioeGetErrorType
+
 isIllegalOperation = (== IllegalOperation) . ioeGetErrorType
+
+-- | Was something not allowed?
+isPermissionError :: IOError -> Bool
 isPermissionError = (== PermissionDenied) . ioeGetErrorType
+
+-- | Was it made with 'userError'?
+isUserError :: IOError -> Bool
 isUserError = (== UserError) . ioeGetErrorType
 
 alreadyExistsErrorType, doesNotExistErrorType, eofErrorType, illegalOperationErrorType, permissionErrorType, userErrorType, alreadyInUseErrorType, fullErrorType, resourceVanishedErrorType :: IOErrorType
@@ -106,13 +128,17 @@ ioeSetErrorType e t = e {ioe_type = t}
 ioeSetHandle :: IOError -> Handle -> IOError
 ioeSetHandle e h = e {ioe_handle = Just h}
 
-ioeGetLocation, ioeGetErrorString :: IOError -> String
+ioeGetLocation :: IOError -> String
 ioeGetLocation (IOError _ _ l _ _ _) = l
+
+-- | The message of the error.
+ioeGetErrorString :: IOError -> String
 ioeGetErrorString (IOError _ t _ s _ _) = if t == UserError then s else show t
 
 ioeGetHandle :: IOError -> Maybe Handle
 ioeGetHandle (IOError h _ _ _ _ _) = h
 
+-- | The file the error is about.
 ioeGetFileName :: IOError -> Maybe FilePath
 ioeGetFileName (IOError _ _ _ _ _ f) = f
 

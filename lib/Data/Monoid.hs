@@ -1,10 +1,13 @@
-{-# LANGUAGE DerivingStrategies, StandaloneDeriving #-}
 {-# LANGUAGE DeriveTraversable #-}
+{-# LANGUAGE DerivingStrategies #-}
+{-# LANGUAGE StandaloneDeriving #-}
 
+-- | Ways to join values, each as a type of its own.
 module Data.Monoid (Monoid (..), Semigroup, (<>), Dual (..), Endo (..), All (..), Any (..), Sum (..), Product (..), First (..), Last (..), Alt (..), Ap (..)) where
 
 import Shsc.Base (Alternative (..), Endo (..), MonadPlus (..), NonEmpty (..), ap, liftA2)
 
+-- | Joins in the opposite order.
 newtype Dual a = Dual {getDual :: a} deriving (Eq, Ord, Read, Show, Bounded, Functor, Foldable, Traversable)
 
 instance (Semigroup a) => Semigroup (Dual a) where Dual a <> Dual b = Dual (b <> a)
@@ -15,18 +18,24 @@ instance Applicative Dual where pure = Dual; Dual f <*> Dual a = Dual (f a)
 
 instance Monad Dual where Dual a >>= k = k a
 
+-- | Joined by '(&&)'.
 newtype All = All {getAll :: Bool} deriving (Eq, Ord, Read, Show, Bounded)
 
 instance Semigroup All where All a <> All b = All (a && b)
 
 instance Monoid All where mempty = All True
 
+-- | Joined by '(||)'.
 newtype Any = Any {getAny :: Bool} deriving (Eq, Ord, Read, Show, Bounded)
 
 instance Semigroup Any where Any a <> Any b = Any (a || b)
 
 instance Monoid Any where mempty = Any False
 
+-- | Numbers joined by addition.
+--
+-- >>> getSum (foldMap Sum [1 .. 10])
+-- 55
 newtype Sum a = Sum {getSum :: a} deriving (Eq, Ord, Read, Show, Bounded, Num, Functor, Foldable, Traversable)
 
 instance (Num a) => Semigroup (Sum a) where Sum a <> Sum b = Sum (a + b)
@@ -37,6 +46,7 @@ instance Applicative Sum where pure = Sum; Sum f <*> Sum a = Sum (f a)
 
 instance Monad Sum where Sum a >>= k = k a
 
+-- | Numbers joined by multiplication.
 newtype Product a = Product {getProduct :: a} deriving (Eq, Ord, Read, Show, Bounded, Num, Functor, Foldable, Traversable)
 
 instance (Num a) => Semigroup (Product a) where Product a <> Product b = Product (a * b)
@@ -47,6 +57,7 @@ instance Applicative Product where pure = Product; Product f <*> Product a = Pro
 
 instance Monad Product where Product a >>= k = k a
 
+-- | Keeps the first value that is there. "Data.Semigroup" has another one without 'Maybe'.
 newtype First a = First {getFirst :: Maybe a} deriving (Eq, Ord, Read, Show, Functor, Foldable, Traversable)
 
 instance Semigroup (First a) where
@@ -60,6 +71,7 @@ instance Applicative First where pure = First . Just; (<*>) = ap
 
 instance Monad First where First m >>= k = First (m >>= getFirst . k)
 
+-- | Keeps the last value that is there. "Data.Semigroup" has another one without 'Maybe'.
 newtype Last a = Last {getLast :: Maybe a} deriving (Eq, Ord, Read, Show, Functor, Foldable, Traversable)
 
 instance Semigroup (Last a) where
@@ -72,6 +84,7 @@ instance Applicative Last where pure = Last . Just; (<*>) = ap
 
 instance Monad Last where Last m >>= k = Last (m >>= getLast . k)
 
+-- | Joined by '(<|>)'.
 newtype Alt f a = Alt {getAlt :: f a} deriving (Eq, Ord, Read, Show)
 
 deriving newtype instance (Num (f a)) => Num (Alt f a)
@@ -96,6 +109,7 @@ instance (Alternative f) => Semigroup (Alt f a) where Alt a <> Alt b = Alt (a <|
 
 instance (Alternative f) => Monoid (Alt f a) where mempty = Alt empty
 
+-- | Results of actions, joined.
 newtype Ap f a = Ap {getAp :: f a} deriving (Eq, Ord, Read, Show)
 
 deriving newtype instance (Enum (f a)) => Enum (Ap f a)

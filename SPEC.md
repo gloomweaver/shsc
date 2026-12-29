@@ -163,7 +163,7 @@ Comments in Haddock's form, `-- |` before and `-- ^` after, also in `lib/`.
 - It is used by hover and `completionItem/resolve` in the language server and by `:doc`
   at the prompt. For C, the comment next to the declaration in the header is shown.
 - **Examples are tests.** `crates/shsc/tests/docs.rs` types every `>>>` in `lib/` at the
-  prompt. `SHSC_DOCS_WITH='ghci -v0 -ignore-dot-ghci -package containers'` does the same
+  prompt. `SHSC_DOCS_WITH='ghci -v0 -ignore-dot-ghci -package containers -package transformers -package array'` does the same
   with GHC, so that a comment does not describe a mistake of ours.
 - In the library: say in a sentence or two what a function does and what surprises
   people, in our own words. Each name gets a signature of its own.

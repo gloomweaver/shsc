@@ -1,3 +1,4 @@
+-- | Computations with a state that is handed on from step to step.
 module Control.Monad.Trans.State.Strict
   ( State,
     state,
@@ -26,8 +27,10 @@ import Control.Monad.IO.Class
 import Control.Monad.Trans.Class
 import Data.Functor.Identity
 
+-- | A computation with a state of type @s@ on top of the monad @m@.
 newtype StateT s m a = StateT {runStateT :: s -> m (a, s)}
 
+-- | A computation with a state of type @s@ and no other effects.
 type State s = StateT s Identity
 
 instance (Functor m) => Functor (StateT s m) where
@@ -55,27 +58,40 @@ instance MonadTrans (StateT s) where lift m = StateT (\s -> m >>= \a -> return (
 
 instance (MonadIO m) => MonadIO (StateT s m) where liftIO = lift . liftIO
 
+-- | Makes a step from a function that gives a result and the new state.
 state :: (Monad m) => (s -> (a, s)) -> StateT s m a
 state f = StateT (return . f)
 
+-- | Runs a computation from a first state; gives its result and the last state.
+--
+-- >>> runState (do { n <- get; put (n + 1); pure (n * 2) }) 5
+-- (10,6)
 runState :: State s a -> s -> (a, s)
 runState m = runIdentity . runStateT m
 
+-- | Runs a computation and gives only its result.
 evalState :: State s a -> s -> a
 evalState m s = fst (runState m s)
 
+-- | Runs a computation and gives only the last state.
+--
+-- >>> execState (mapM_ (\x -> modify' (+ x)) [1 .. 10]) 0
+-- 55
 execState :: State s a -> s -> s
 execState m s = snd (runState m s)
 
 mapState :: ((a, s) -> (b, s)) -> State s a -> State s b
 mapState f = mapStateT (Identity . f . runIdentity)
 
+-- | Changes the state before a computation.
 withState :: (s -> s) -> State s a -> State s a
 withState = withStateT
 
+-- | Like 'evalState', on top of another monad.
 evalStateT :: (Monad m) => StateT s m a -> s -> m a
 evalStateT m s = runStateT m s >>= \(a, _) -> return a
 
+-- | Like 'execState', on top of another monad.
 execStateT :: (Monad m) => StateT s m a -> s -> m s
 execStateT m s = runStateT m s >>= \(_, s') -> return s'
 
@@ -85,15 +101,22 @@ mapStateT f m = StateT (f . runStateT m)
 withStateT :: (s -> s) -> StateT s m a -> StateT s m a
 withStateT f m = StateT (runStateT m . f)
 
+-- | The state at this point.
 get :: (Monad m) => StateT s m s
 get = state (\s -> (s, s))
 
+-- | Replaces the state.
 put :: (Monad m) => s -> StateT s m ()
 put s = state (\_ -> ((), s))
 
-modify, modify' :: (Monad m) => (s -> s) -> StateT s m ()
+-- | Changes the state with a function and evaluates it.
+modify' :: (Monad m) => (s -> s) -> StateT s m ()
+-- | Changes the state with a function. It is not evaluated, so many changes pile up in
+-- memory; 'modify'' avoids that.
+modify :: (Monad m) => (s -> s) -> StateT s m ()
 modify f = state (\s -> ((), f s))
 modify' f = get >>= \s -> put $! f s
 
+-- | Something computed from the state.
 gets :: (Monad m) => (s -> a) -> StateT s m a
 gets f = state (\s -> (f s, s))

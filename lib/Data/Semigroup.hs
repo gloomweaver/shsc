@@ -1,6 +1,8 @@
-{-# LANGUAGE DerivingStrategies, StandaloneDeriving #-}
 {-# LANGUAGE DeriveTraversable #-}
+{-# LANGUAGE DerivingStrategies #-}
+{-# LANGUAGE StandaloneDeriving #-}
 
+-- | Types that can be joined, and ways to do it.
 module Data.Semigroup (Semigroup (..), Min (..), Max (..), First (..), Last (..), WrappedMonoid (..), Dual (..), Endo (..), All (..), Any (..), Sum (..), Product (..), Arg (..), ArgMin, ArgMax, diff, cycle1, mtimesDefault, stimesMonoid, stimesIdempotent, stimesIdempotentMonoid) where
 
 import Control.Monad.Fix
@@ -10,18 +12,24 @@ import Data.Bitraversable
 import Data.Monoid (All (..), Any (..), Dual (..), Endo (..), Product (..), Sum (..))
 import Shsc.Base (NonEmpty (..), Semigroup (..))
 
+-- | Keeps the smallest.
 newtype Min a = Min {getMin :: a} deriving (Eq, Ord, Read, Show, Bounded, Num, Functor, Foldable, Traversable)
 
 instance (Ord a) => Semigroup (Min a) where Min a <> Min b = Min (min a b); stimes = stimesIdempotent
 
 instance (Ord a, Bounded a) => Monoid (Min a) where mempty = maxBound
 
+-- | Keeps the largest.
+--
+-- >>> sconcat (fmap Max (3 :| [7, 5]))
+-- Max {getMax = 7}
 newtype Max a = Max {getMax :: a} deriving (Eq, Ord, Read, Show, Bounded, Num, Functor, Foldable, Traversable)
 
 instance (Ord a) => Semigroup (Max a) where Max a <> Max b = Max (max a b); stimes = stimesIdempotent
 
 instance (Ord a, Bounded a) => Monoid (Max a) where mempty = minBound
 
+-- | Keeps the first.
 newtype First a = First {getFirst :: a} deriving (Eq, Ord, Read, Show, Bounded, Functor, Foldable, Traversable)
 
 instance Semigroup (First a) where
@@ -29,6 +37,7 @@ instance Semigroup (First a) where
   stimes = stimesIdempotent
   sconcat (a :| _) = a
 
+-- | Keeps the last.
 newtype Last a = Last {getLast :: a} deriving (Eq, Ord, Read, Show, Bounded, Functor, Foldable, Traversable)
 
 instance Semigroup (Last a) where _ <> b = b; stimes = stimesIdempotent
@@ -106,7 +115,7 @@ instance (Monoid m) => Semigroup (WrappedMonoid m) where WrapMonoid a <> WrapMon
 
 instance (Monoid m) => Monoid (WrappedMonoid m) where mempty = WrapMonoid mempty
 
--- | A key with something that comparisons do not look at.
+-- | A value that is compared, with another one that only comes along.
 data Arg a b = Arg a b deriving (Show, Read, Functor, Foldable, Traversable)
 
 type ArgMin a b = Min (Arg a b)
@@ -132,6 +141,7 @@ diff = Endo . (<>)
 cycle1 :: (Semigroup m) => m -> m
 cycle1 xs = xs' where xs' = xs <> xs'
 
+-- | Joins a value with itself this many times; 0 gives 'mempty'.
 mtimesDefault :: (Integral b, Monoid a) => b -> a -> a
 mtimesDefault n x
   | n == 0 = mempty

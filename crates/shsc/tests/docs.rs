@@ -1,5 +1,5 @@
 //! The `>>>` examples in the library's comments, typed at the prompt.
-//! `SHSC_DOCS_WITH='ghci -v0 -ignore-dot-ghci -package containers'` tries them with GHC
+//! `SHSC_DOCS_WITH='ghci -v0 -ignore-dot-ghci -package containers -package transformers -package array'` tries them with GHC
 //! instead, so that the comments are true for both.
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -13,6 +13,12 @@ import Control.Concurrent
 import Control.Exception
 import Control.Monad
 import Control.Monad.ST
+import Control.Monad.Trans.Except
+import Control.Monad.Trans.Reader
+import Control.Monad.Trans.State.Strict
+import Control.Monad.Trans.Writer (runWriter, tell)
+import Data.Array
+import Data.Bifunctor
 import Data.Bool
 import Data.Char
 import Data.Coerce
@@ -22,20 +28,24 @@ import Data.Function
 import Data.Functor hiding (unzip)
 import Data.IORef
 import Data.List
+import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe
 import Data.Monoid
 import Data.Ord
 import Data.Ratio
 import Data.STRef
-import Data.Semigroup (sconcat, stimes)
+import Data.Semigroup (Max (..), sconcat, stimes)
+import Data.Tree
 import Data.Traversable
 import Data.Tuple
 import Data.Typeable
 import Debug.Trace
 import Foreign
 import Foreign.C.Types
+import Numeric
 import Text.Printf
 import Text.Read (readEither, readMaybe)
+import qualified Data.List.NonEmpty as NonEmpty
 import qualified Data.Map as Map
 import qualified Data.Map.Strict as Strict
 import qualified Data.Set as Set

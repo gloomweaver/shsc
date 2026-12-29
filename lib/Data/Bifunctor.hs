@@ -1,13 +1,27 @@
+-- | Changing both sides of pairs and of 'Either'.
 module Data.Bifunctor (Bifunctor (..)) where
 
 import Data.Functor.Const (Const (..))
 
+-- | Types with two sides that a function can be applied to.
 class Bifunctor p where
   {-# MINIMAL bimap | first, second #-}
+
+  -- | Applies one function to each side.
+  --
+  -- >>> bimap length show ("abc", 5)
+  -- (3,"5")
   bimap :: (a -> b) -> (c -> d) -> p a c -> p b d
   bimap f g = first f . second g
+
+  -- | Applies a function to the first side.
+  --
+  -- >>> first (+ 1) (1, 'a')
+  -- (2,'a')
   first :: (a -> b) -> p a c -> p b c
   first f = bimap f id
+
+  -- | Applies a function to the second side, like 'fmap'.
   second :: (b -> c) -> p a b -> p a c
   second = bimap id
 

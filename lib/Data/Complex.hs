@@ -1,28 +1,40 @@
 {-# LANGUAGE DeriveTraversable #-}
 
+-- | Complex numbers.
 module Data.Complex (Complex (..), realPart, imagPart, mkPolar, cis, polar, magnitude, phase, conjugate) where
 
 infix 6 :+
 
+-- | A number with a real and an imaginary part, written @1 :+ 2@.
 data Complex a = !a :+ !a deriving (Eq, Show, Read, Functor, Foldable, Traversable)
 
-realPart, imagPart :: Complex a -> a
+-- | The imaginary part.
+imagPart :: Complex a -> a
+-- | The real part.
+realPart :: Complex a -> a
 realPart (x :+ _) = x
 imagPart (_ :+ y) = y
 
+-- | Changes the sign of the imaginary part.
 conjugate :: (Num a) => Complex a -> Complex a
 conjugate (x :+ y) = x :+ negate y
 
+-- | A number from its distance to 0 and its angle.
 mkPolar :: (Floating a) => a -> a -> Complex a
 mkPolar r theta = (r * cos theta) :+ (r * sin theta)
 
+-- | The number at distance 1 with this angle.
 cis :: (Floating a) => a -> Complex a
 cis theta = cos theta :+ sin theta
 
+-- | The distance to 0 and the angle.
 polar :: (RealFloat a) => Complex a -> (a, a)
 polar z = (magnitude z, phase z)
 
-magnitude, phase :: (RealFloat a) => Complex a -> a
+-- | The angle, from -pi to pi.
+phase :: (RealFloat a) => Complex a -> a
+-- | The distance to 0.
+magnitude :: (RealFloat a) => Complex a -> a
 magnitude (x :+ y) = scaleFloat k (sqrt (sqr (scaleFloat mk x) + sqr (scaleFloat mk y)))
   where
     k = max (exponent x) (exponent y)

@@ -1,4 +1,4 @@
--- | Strings of C. Text travels as UTF-8.
+-- | Text for C. It is stored as UTF-8.
 module Foreign.C.String (CString, CStringLen, peekCString, peekCStringLen, newCString, newCStringLen, withCString, withCStringLen, charIsRepresentable, castCharToCChar, castCCharToChar, castCharToCUChar, castCUCharToChar, castCharToCSChar, castCSCharToChar, peekCAString, peekCAStringLen, newCAString, newCAStringLen, withCAString, withCAStringLen, CWString, CWStringLen, peekCWString, peekCWStringLen, newCWString, newCWStringLen, withCWString, withCWStringLen) where
 
 import Data.Char (chr, ord)
@@ -7,8 +7,10 @@ import Foreign.C.Types
 import Shsc.Base (utf8)
 import Shsc.Foreign
 
+-- | The address of a text in C, which ends with a zero byte.
 type CString = Ptr CChar
 
+-- | The address of a text in C, and how many bytes it has.
 type CStringLen = (Ptr CChar, Int)
 
 type CWString = Ptr CWchar
@@ -37,15 +39,21 @@ decode (b : bs)
         (cs, rest) = splitAt k bs
         r = foldl (\a c -> a * 64 + fromIntegral c - 0x80) start cs
 
-peekCString, peekCAString :: CString -> IO String
+peekCAString :: CString -> IO String
+-- | Copies a text from C.
+peekCString :: CString -> IO String
 peekCString p = fmap decode (peekArray0 0 (castPtr p))
 peekCAString p = fmap (map castCCharToChar) (peekArray0 0 p)
 
-peekCStringLen, peekCAStringLen :: CStringLen -> IO String
+peekCAStringLen :: CStringLen -> IO String
+-- | Copies a text of a known length from C.
+peekCStringLen :: CStringLen -> IO String
 peekCStringLen (p, n) = fmap decode (peekArray n (castPtr p))
 peekCAStringLen (p, n) = fmap (map castCCharToChar) (peekArray n p)
 
-newCString, newCAString :: String -> IO CString
+newCAString :: String -> IO CString
+-- | Copies a text to new memory, which has to be freed with 'free'.
+newCString :: String -> IO CString
 newCString s = fmap castPtr (newArray0 0 (encode s))
 newCAString s = newArray0 0 (map castCharToCChar s)
 
@@ -53,11 +61,16 @@ newCStringLen, newCAStringLen :: String -> IO CStringLen
 newCStringLen s = let b = encode s in fmap (\p -> (castPtr p, length b)) (newArray b)
 newCAStringLen s = fmap (\p -> (p, length s)) (newArray (map castCharToCChar s))
 
-withCString, withCAString :: String -> (CString -> IO a) -> IO a
+withCAString :: String -> (CString -> IO a) -> IO a
+-- | Copies a text to memory that lasts only as long as the function runs, for passing it to
+-- C.
+withCString :: String -> (CString -> IO a) -> IO a
 withCString s f = withArray0 0 (encode s) (f . castPtr)
 withCAString s f = withArray0 0 (map castCharToCChar s) f
 
-withCStringLen, withCAStringLen :: String -> (CStringLen -> IO a) -> IO a
+withCAStringLen :: String -> (CStringLen -> IO a) -> IO a
+-- | Like 'withCString', with the length instead of a zero byte at the end.
+withCStringLen :: String -> (CStringLen -> IO a) -> IO a
 withCStringLen s f = withArrayLen (encode s) (\n p -> f (castPtr p, n))
 withCAStringLen s f = withArrayLen (map castCharToCChar s) (\n p -> f (p, n))
 

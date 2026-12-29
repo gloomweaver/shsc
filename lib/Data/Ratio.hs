@@ -1,9 +1,14 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 
+-- | Exact fractions.
 module Data.Ratio (Ratio, Rational, (%), numerator, denominator, approxRational) where
 
 import Shsc.Base
 
+-- | The simplest fraction within a distance of the number.
+--
+-- >>> approxRational pi 0.01
+-- 22 % 7
 approxRational :: (RealFrac a) => a -> a -> Rational
 approxRational rat eps = simplest (toRational rat - toRational eps) (toRational rat + toRational eps)
   where
