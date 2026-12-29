@@ -268,6 +268,7 @@ impl<'a> Parser<'a> {
                 return Ok(());
             }
             let (mark, errs, first) = (self.mark(), self.errors.len(), self.l.position());
+            let start = (k, self.prev_end, self.l.depth());
             let e = match item(self) {
                 Ok(()) => match self.cur().kind {
                     Tok::Semi | Tok::VSemi => continue,
@@ -292,6 +293,13 @@ impl<'a> Parser<'a> {
             self.brackets = brackets;
             if self.l.depth() >= depth {
                 self.l.resync(depth);
+            }
+            if start == (self.cur().kind, self.prev_end, self.l.depth()) && first == self.l.position() {
+                // Nothing here can be made sense of.
+                if k == Tok::Eof {
+                    return Ok(());
+                }
+                self.next();
             }
             for t in &self.lexed.toks[first - 1..self.l.position()] {
                 if matches!(t.kind, Tok::VarId | Tok::ConId | Tok::VarSym | Tok::ConSym) {
@@ -1461,7 +1469,12 @@ impl<'a> Parser<'a> {
                 self.cur().kind,
                 Tok::Do | Tok::Backslash | Tok::Case | Tok::Let | Tok::If
             );
+            let at = self.prev_end;
             let e = if block { self.operand()? } else { self.aexp()? };
+            if self.prev_end == at {
+                // A stand-in for something that cannot be an argument.
+                break;
+            }
             self.save(e);
         }
         let args = self.list(m);

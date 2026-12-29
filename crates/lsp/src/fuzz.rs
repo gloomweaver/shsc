@@ -75,6 +75,16 @@ fn ask(e: &mut Engine, f: &Path, src: &str, r: &mut Rng) {
     features::complete(&mut a, e, &[], at);
 }
 
+/// `FUZZ_FILE=x.hs`: one kept file again.
+#[test]
+fn one_file() {
+    let Some(f) = std::env::var_os("FUZZ_FILE") else { return };
+    let lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib").canonicalize().unwrap();
+    let src = std::fs::read_to_string(&f).unwrap();
+    let go = move || ask(&mut Engine::new(lib, Vec::new()), Path::new(&f), &src, &mut Rng(1));
+    std::thread::Builder::new().stack_size(256 << 20).spawn(go).unwrap().join().unwrap();
+}
+
 #[test]
 fn damaged_programs_get_answers() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
@@ -94,6 +104,10 @@ fn damaged_programs_get_answers() {
                             let mut r = Rng(0x9e37_79b9_7f4a_7c15 ^ ((n as u64) << 32) ^ (i + 1));
                             r.below(1);
                             let s = damage(&src, &mut r);
+                            if std::env::var_os("FUZZ_TRACE").is_some() {
+                                let out = std::env::temp_dir().join(format!("ghs-fuzz-now-{t}.hs"));
+                                std::fs::write(out, &s).unwrap();
+                            }
                             let run = std::panic::AssertUnwindSafe(|| ask(&mut e, f, &s, &mut r));
                             if std::panic::catch_unwind(run).is_err() {
                                 let out = std::env::temp_dir().join(format!("ghs-fuzz-{n}-{i}.hs"));

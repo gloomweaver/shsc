@@ -1,0 +1,20 @@
+>1:1 VarId a
+ 1:3 Equals
+ 1:5 Str ""
+ 1:10 VarSym ++
+ 1:13 Str "é"
+ 1:19 VarSym ++
+ 1:22 Str ""
+ 1:36 VarSym ++
+ 1:39 Str ""
+>2:1 VarId b
+ 2:3 Equals
+ 2:5 Str "\u{1}\u{1}\u{e}HA gap"
+>4:1 VarId c
+ 4:3 Equals
+>5:0 Eof
+error:1:7: error: lexical error in string escape
+error:1:16: error: lexical error in string escape
+error:1:34: error: lexical error in string escape
+error:1:41: error: lexical error in string escape
+error:4:5: error: lexical error in string gap

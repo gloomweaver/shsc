@@ -602,13 +602,18 @@ impl<'a> Lexer<'a> {
                     }
                     self.pos += 1;
                 }
-                b'\\' => match self.escape() {
-                    Some(c) => out.push(c),
-                    None => {
-                        self.err(self.pos, "lexical error in string escape");
-                        self.pos += 1;
+                b'\\' => {
+                    let after = self.pos + 1;
+                    match self.escape() {
+                        Some(c) => out.push(c),
+                        None => {
+                            self.err(self.pos, "lexical error in string escape");
+                            if self.pos == after && !matches!(self.at(0), b'\n' | 0) {
+                                self.bump();
+                            }
+                        }
                     }
-                },
+                }
                 _ => {
                     out.push(self.ch().unwrap() as u32);
                     self.bump();
@@ -647,8 +652,11 @@ impl<'a> Lexer<'a> {
         }
         if c == b'^' {
             let d = self.at(1);
-            self.pos += 2;
-            return (b'@'..=b'_').contains(&d).then(|| (d - b'@') as u32);
+            self.pos += 1;
+            return (b'@'..=b'_').contains(&d).then(|| {
+                self.pos += 1;
+                (d - b'@') as u32
+            });
         }
         let radix = match c {
             b'0'..=b'9' => 10,
