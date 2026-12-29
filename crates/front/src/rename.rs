@@ -213,7 +213,7 @@ pub struct Renamer<'a> {
 }
 
 /// How text made for the prompt refers to `Shsc.Interactive`.
-pub const PROMPT_QUAL: &str = "G'";
+pub const PROMPT_QUAL: &str = "P'";
 const MAX_TUPLE: u32 = 15;
 /// Alternatives of an unboxed sum.
 const MAX_SUM: u8 = 8;
