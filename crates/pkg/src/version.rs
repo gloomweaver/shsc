@@ -65,6 +65,25 @@ impl Range {
         }
     }
 
+    /// The same without upper bounds.
+    pub fn newer(&self) -> Range {
+        let two = |a: &Range, b: &Range| (Box::new(a.newer()), Box::new(b.newer()));
+        match self {
+            Range::Lt(_) | Range::Le(_) => Range::Any,
+            Range::Eq(v) | Range::Wild(v) | Range::Major(v) => Range::Ge(v.clone()),
+            Range::And(a, b) => match two(a, b) {
+                (a, b) if *a == Range::Any => *b,
+                (a, b) if *b == Range::Any => *a,
+                (a, b) => Range::And(a, b),
+            },
+            Range::Or(a, b) => {
+                let (a, b) = two(a, b);
+                Range::Or(a, b)
+            }
+            r => r.clone(),
+        }
+    }
+
     pub fn parse(s: &str) -> Result<Range, String> {
         let mut p = P { s, i: 0, depth: 0 };
         p.space();
@@ -212,6 +231,8 @@ mod tests {
         assert!(has("== 1.2.*", "1.2") && has("==1.2.*", "1.2.9.1") && !has("==1.2.*", "1.3"));
         assert!(has("^>=1.2.3", "1.2.4") && !has("^>=1.2.3", "1.3") && !has("^>= 1.2.3", "1.2.2"));
         assert!(has("^>=2", "2.0.5") && !has("^>=2", "2.1"));
+        assert_eq!(Range::parse(">=4.7 && <5").unwrap().newer(), Range::parse(">=4.7").unwrap());
+        assert_eq!(Range::parse("^>=1.2 || ==1.3.*").unwrap().newer(), Range::parse(">=1.2 || >=1.3").unwrap());
         assert!(has("^>= { 1.1, 2.3.4 }", "2.3.5") && !has("^>= { 1.1, 2.3.4 }", "2.2"));
         assert!(has("(<1 || >2) && -any", "3") && !has("<1||>2", "1.5"));
         assert!(!has("==1.2", "1.2.0"), "1.2 and 1.2.0 are different versions");

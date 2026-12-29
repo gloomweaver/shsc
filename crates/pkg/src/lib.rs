@@ -10,6 +10,8 @@ pub mod store;
 pub mod solve;
 pub mod github;
 pub mod project;
+pub mod hpack;
+pub mod import;
 mod lock;
 mod manifest;
 pub mod old;

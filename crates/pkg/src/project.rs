@@ -1,12 +1,12 @@
 //! A project: `shsc.yaml`, which people write, and `shsc.lock`, which shsc writes.
 //! Here the versions of its packages are chosen, and what to compile is put together.
-use crate::cabal::{self, Cabal, Component, Dep};
+use crate::cabal::{self, Cabal, Component, Dep, Newer};
 use crate::github::Repo;
 use crate::index::Index;
 use crate::solve::{self, Flags, Offer, Pick, Want, ROOT};
 use crate::store::{io, Entry, Home};
 use crate::version::{Range, Version};
-use crate::fetch;
+use crate::{fetch, hpack};
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 pub use crate::lock::{From, Lock, Locked, LockedC, Pin, LOCK};
 use crate::clib::{CLib, How, Origin};
-pub use crate::manifest::{repo_name, package_name, Bin, Manifest, Require, FILE};
+pub use crate::manifest::{library_entry, repo_name, package_name, Bin, Manifest, Require, FILE};
 
 /// Packages that come with the compiler, with the versions GHC 9.10.3 has.
 /// Hackage's copies of those marked `true` cannot replace them. The others are used
@@ -68,6 +68,7 @@ pub struct Packages<'a> {
     asked: Vec<String>,
     index: OnceCell<Index>,
     fixed: HashMap<String, Fixed>,
+    newer: Newer,
     cache: RefCell<HashMap<String, Option<Rc<Vec<Offer>>>>>,
 }
 
@@ -93,7 +94,7 @@ impl solve::Source for Packages<'_> {
             let mut rs: Vec<_> = p.releases.into_iter().filter(|r| r.archive.is_some()).collect();
             // What the maintainers advise against is the last resort.
             rs.sort_by_key(|r| !p.preferred.has(&r.version));
-            let mut os: Vec<Offer> = rs.iter().map(|r| Offer { version: r.version.clone(), cabal: r.parse().map(Rc::new) }).collect();
+            let mut os: Vec<Offer> = rs.iter().map(|r| Offer { version: r.version.clone(), cabal: r.parse().map(|c| Rc::new(Cabal { newer: self.newer.clone(), ..c })) }).collect();
             if let Some(v) = own {
                 os.retain(|o| o.version != v);
                 os.insert(0, bare(name, v));
@@ -127,6 +128,11 @@ fn describe_path(name: &str, path: &str, base: &Path) -> Result<(Cabal, Option<M
     }
     Ok(r)
 }
+/// The name of the package in a repository, which has to be fetched for that.
+pub fn name_of(home: &Home, repo: &Repo, at: &str) -> Result<String, String> {
+    let commit = repo.commit(Some(at))?.0;
+    Ok(describe(repo, &repo.fetch(home, &commit)?.dir)?.0.name)
+}
 /// The name of the package in a folder.
 pub fn name_in(dir: &Path, label: &str) -> Result<String, String> {
     Ok(describe_in(dir, label)?.0.name)
@@ -138,6 +144,9 @@ fn describe_in(dir: &Path, label: &str) -> Result<(Cabal, Option<Manifest>), Str
         return Ok((Cabal::parse(&m.as_cabal()?)?, Some(m)));
     }
     let here = cabal_files(dir);
+    if here.is_empty() && dir.join(hpack::FILE).is_file() {
+        return Ok((hpack::read(dir)?.0, None));
+    }
     match &here[..] {
         [f] => {
             let t = std::fs::read(f).map_err(|e| io(f, e))?;
@@ -153,8 +162,6 @@ fn describe_in(dir: &Path, label: &str) -> Result<(Cabal, Option<Manifest>), Str
             dirs.sort();
             let hint = if !dirs.is_empty() {
                 format!("; it holds these packages:\n  {}", dirs.join("\n  "))
-            } else if dir.join("package.yaml").is_file() {
-                "; it only has a package.yaml, which hpack turns into one".into()
             } else {
                 String::new()
             };
@@ -164,13 +171,13 @@ fn describe_in(dir: &Path, label: &str) -> Result<(Cabal, Option<Manifest>), Str
     }
 }
 
-fn cabal_files(d: &Path) -> Vec<PathBuf> {
+pub(crate) fn cabal_files(d: &Path) -> Vec<PathBuf> {
     let it = std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path());
     it.filter(|p| p.extension().is_some_and(|e| e == "cabal") && p.is_file()).collect()
 }
 
 /// Joins paths and takes out `.` and `..`, without asking the disk.
-fn join(a: &str, b: &str) -> String {
+pub(crate) fn join(a: &str, b: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
     let root = b.starts_with('/') || a.starts_with('/');
     for p in if b.starts_with('/') { "" } else { a }.split('/').chain(b.split('/')).filter(|p| !p.is_empty() && *p != ".") {
@@ -255,7 +262,7 @@ pub fn choose<'a>(home: &'a Home, m: &Manifest, old: Option<&Lock>, up: Update) 
         Update::All => false,
     };
     let locked: Vec<&Locked> = old.iter().flat_map(|l| &l.packages).filter(|p| keep(&p.name)).collect();
-    let mut src = Packages { home, roots: Vec::new(), asked: Vec::new(), index: OnceCell::new(), fixed: HashMap::new(), cache: RefCell::default() };
+    let mut src = Packages { home, roots: Vec::new(), asked: Vec::new(), index: OnceCell::new(), fixed: HashMap::new(), newer: m.newer.clone(), cache: RefCell::default() };
     let mut wants = Vec::new();
     let any = |name: &str| Want { name: name.into(), libs: vec![String::new()], range: Range::Any };
     // Repositories name other repositories; what the project itself says wins.
@@ -272,13 +279,17 @@ pub fn choose<'a>(home: &'a Home, m: &Manifest, old: Option<&Lock>, up: Update) 
             let (d, _) = describe(r, &r.fetch(home, &commit)?.dir)?;
             c.add_dep(&d.name);
         }
+        c.newer = m.newer.clone();
         Ok(c)
     };
     let mut i = 0;
     while let Some((r, root)) = queue.get(i).cloned() {
         i += 1;
         match r {
-            Require::Hackage { name, libs, range } if root => wants.push(Want { name, libs, range }),
+            Require::Hackage { name, libs, range } if root => {
+                let range = m.newer.range(&m.name, &name, &range);
+                wants.push(Want { name, libs, range })
+            }
             Require::Hackage { .. } => {}
             Require::Path { name, path } => {
                 if let Some(f) = src.fixed.get(&name) {
@@ -337,8 +348,8 @@ pub fn choose<'a>(home: &'a Home, m: &Manifest, old: Option<&Lock>, up: Update) 
     for (name, v) in &m.assume {
         src.fixed.insert(name.clone(), Fixed { offers: Rc::new(vec![bare(name, v.clone())]), from: None });
     }
-    let prefer = locked.iter().map(|l| (l.name.clone(), l.version.clone())).collect();
-    let picks = solve::solve(&src, &wants, prefer, m.flags.clone().into_iter().collect())?;
+    let prefer = m.prefer.iter().cloned().chain(locked.iter().map(|l| (l.name.clone(), l.version.clone()))).collect();
+    let picks = solve::solve(&src, &wants, prefer, m.flags.clone().into_iter().collect(), m.tries)?;
     Ok((picks, src))
 }
 
@@ -549,7 +560,7 @@ pub fn units(home: &Home, m: &Manifest, lock: &Lock) -> Result<Vec<Unit>, String
             From::Github { repo, .. } => describe(repo, &e.dir),
             From::Path(p) => describe_path(&l.name, p, &m.dir),
         };
-        let (mut c, inner) = c.map_err(|e| format!("{}: {e}", l.name))?;
+        let (mut c, inner): (Cabal, _) = c.map_err(|e| format!("{}: {e}", l.name))?;
         for r in inner.iter().flat_map(|m| &m.requires) {
             if let Require::Github { repo, .. } = r {
                 let is = |l: &&Locked| matches!(&l.from, From::Github { repo: r, .. } if r == repo);
@@ -557,6 +568,7 @@ pub fn units(home: &Home, m: &Manifest, lock: &Lock) -> Result<Vec<Unit>, String
                 c.add_dep(&l.name);
             }
         }
+        c.newer = m.newer.clone();
         cabals.push(c);
     }
     let versions: BTreeMap<&str, Version> = BUILTIN
@@ -656,7 +668,8 @@ impl Builder<'_> {
         let mut flags: Flags = c.flags.iter().map(|f| (f.name.clone(), f.default)).collect();
         flags.extend(l.flags.clone());
         let lb = c.lib(lib).ok_or_else(|| bad(format!("it has no library `{lib}'")))?;
-        let k: Component = lb.component(&cabal::Env { flags: &flags }).map_err(bad)?;
+        let mut k: Component = lb.component(&cabal::Env { flags: &flags }).map_err(bad)?;
+        k.deps.iter_mut().for_each(|d| d.range = c.newer.range(&l.name, &d.name, &d.range));
         let within = |ps: &[String]| -> Result<Vec<PathBuf>, String> {
             let ok = |p: &String| Path::new(p).components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir));
             match ps.iter().find(|p| !ok(p)) {

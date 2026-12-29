@@ -529,6 +529,8 @@ pub struct Project {
     plan: String,
     /// For when the linker misses something.
     pub unlinked: Vec<String>,
+    /// What shsc cannot do for a package, by its name.
+    pub warnings: Vec<(String, String)>,
     lock: Lock,
     c_libs: std::cell::OnceCell<Res<clib::Found>>,
 }
@@ -545,11 +547,12 @@ impl Project {
         let Settled { lock, units, .. } = settle(&home, &m, locked)?;
         let links = links(&m, &lock);
         let unlinked = unlinked(&links, &units);
+        let warnings = units.iter().flat_map(|u| u.warnings.iter().map(|w| (u.name.clone(), w.clone()))).collect();
         let units: Vec<load::Unit> = units.into_iter().map(unit).collect();
         // What is in a folder is not known by its files, since there may be new ones.
         let folders = links.iter().filter(|l| l.1.sources.is_empty()).filter_map(|(dir, l)| if let Origin::Path(p) = &l.origin { Some(cbuild::stamp_all(&dir.join(p))) } else { None });
         let plan = format!("{units:?} {:?} {:?} {:?}", links, lock.c_libs, folders.collect::<Vec<_>>());
-        Ok(Some(Project { m, home, units, plan, unlinked, lock, c_libs: Default::default() }))
+        Ok(Some(Project { m, home, units, plan, unlinked, warnings, lock, c_libs: Default::default() }))
     }
 
     /// Finds the C libraries of the project.

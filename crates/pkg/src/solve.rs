@@ -61,7 +61,10 @@ impl Choice {
                 "" => "it has no library".to_string(),
                 _ => format!("it has no library `{key}'"),
             })?;
-            let c = l.component(&Env { flags: &self.flags })?;
+            let mut c = l.component(&Env { flags: &self.flags })?;
+            for d in &mut c.deps {
+                d.range = self.cabal.newer.range(&self.cabal.name, &d.name, &d.range);
+            }
             if c.buildable { Ok(c) } else { Err("it says that it cannot be built here".into()) }
         };
         self.libs.borrow_mut().entry(key.to_string()).or_insert_with(|| Rc::new(make())).clone()
@@ -85,6 +88,7 @@ pub struct Solver<'a> {
     flags: HashMap<String, Flags>,
     choices: RefCell<HashMap<(String, usize), Rc<Vec<Rc<Choice>>>>>,
     steps: u32,
+    most: u32,
     /// The deepest failure so far, for the message.
     worst: (usize, String),
 }
@@ -96,8 +100,9 @@ pub fn solve(
     wants: &[Want],
     prefer: HashMap<String, Version>,
     flags: HashMap<String, Flags>,
+    tries: Option<u32>,
 ) -> Result<BTreeMap<String, Pick>, String> {
-    let mut s = Solver { source, prefer, flags, choices: RefCell::default(), steps: 0, worst: (0, String::new()) };
+    let mut s = Solver { source, prefer, flags, choices: RefCell::default(), steps: 0, most: tries.unwrap_or(MAX_STEPS), worst: (0, String::new()) };
     let mut st = State::default();
     for w in wants {
         st.wants.entry(w.name.clone()).or_default().push((ROOT.into(), w.range.clone()));
@@ -209,8 +214,8 @@ impl Solver<'_> {
             }
             for c in self.choices(name, i, o).iter() {
                 self.steps += 1;
-                if self.steps > MAX_STEPS {
-                    return Err(format!("gave up choosing package versions after {MAX_STEPS} tries; ask for exact versions of some packages\n{}", self.worst.1));
+                if self.steps > self.most {
+                    return Err(format!("gave up choosing package versions after {} tries; ask for exact versions of some packages\n{}", self.most, self.worst.1));
                 }
                 let mut next = st.clone();
                 next.picks.insert(name.clone(), c.clone());
@@ -320,7 +325,7 @@ mod tests {
         let wants: Vec<Want> =
             crate::cabal::deps(wants).unwrap().into_iter().map(|d| Want { name: d.name, libs: d.libs, range: d.range }).collect();
         let prefer = prefer.iter().map(|(k, v)| (k.to_string(), Version::parse(v).unwrap())).collect();
-        let r = solve(&fake(src), &wants, prefer, HashMap::new())?;
+        let r = solve(&fake(src), &wants, prefer, HashMap::new(), None)?;
         Ok(r.iter().map(|(n, p)| format!("{n}-{}", p.version)).collect::<Vec<_>>().join(" "))
     }
 

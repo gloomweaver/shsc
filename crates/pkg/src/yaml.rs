@@ -3,6 +3,7 @@
 //! The parser is the `saphyr-parser` crate. Every word stays the text that it is in
 //! the file, so `version: 1.10` is not a number and `no` is not `false`; whoever reads
 //! a field says what it accepts. Edits change the text of one entry and nothing else.
+use std::collections::HashMap;
 use saphyr_parser::{Event, Marker, Parser, ScalarStyle};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -40,11 +41,23 @@ struct Reader<'a> {
     bytes: Vec<usize>,
     /// Where the last event ended, in bytes.
     end: usize,
+    /// For files of other programs: what anchors stand for, and how many nodes were
+    /// copied, which has a limit.
+    anchors: Option<HashMap<usize, Node>>,
+    copied: usize,
 }
 
 pub fn parse(src: &str) -> Res<Node> {
+    read(src, None)
+}
+/// Reads YAML of other programs, with anchors, `<<` and text over several lines. It
+/// cannot be changed with the functions below.
+pub fn parse_any(src: &str) -> Res<Node> {
+    read(src, Some(HashMap::new()))
+}
+fn read(src: &str, anchors: Option<HashMap<usize, Node>>) -> Res<Node> {
     let bytes = if src.is_ascii() { vec![] } else { src.char_indices().map(|c| c.0).chain([src.len()]).collect() };
-    let mut r = Reader { p: Parser::new_from_str(src), src, bytes, end: 0 };
+    let mut r = Reader { p: Parser::new_from_str(src), src, bytes, end: 0, anchors, copied: 0 };
     let mut root = None;
     loop {
         let (e, m, _) = r.next()?;
@@ -91,14 +104,19 @@ impl<'a> Reader<'a> {
         if depth > 50 {
             return at(line, "too many levels");
         }
-        let plain = |anchor: usize, tag: bool| if anchor > 0 || tag { at(line, "anchors (`&') and tags (`!') are not supported; write quotes around text that begins with one") } else { Ok(()) };
+        let any = self.anchors.is_some();
+        let plain = |anchor: usize, tag: bool| if !any && (anchor > 0 || tag) { at(line, "anchors (`&') and tags (`!') are not supported; write quotes around text that begins with one") } else { Ok(()) };
+        let name = match &e {
+            Event::Scalar(_, _, a, _) | Event::SequenceStart(a, _) | Event::MappingStart(a, _) => *a,
+            _ => 0,
+        };
         let mut n = Node { v: Val::Empty, line, lo, hi: lo, flow: self.src[lo..].starts_with(['[', '{']) };
         match e {
             Event::Scalar(s, style, anchor, tag) => {
                 plain(anchor, tag.is_some())?;
                 n.flow = false;
-                n.hi = if style == ScalarStyle::Plain { self.end } else { quoted_end(self.src, lo) };
-                if matches!(style, ScalarStyle::Literal | ScalarStyle::Folded) {
+                n.hi = if any || style == ScalarStyle::Plain { self.end } else { quoted_end(self.src, lo) };
+                if !any && matches!(style, ScalarStyle::Literal | ScalarStyle::Folded) {
                     return at(line, "`|' and `>' begin text over several lines; write quotes around the value");
                 }
                 if style != ScalarStyle::Plain || !s.is_empty() {
@@ -127,14 +145,25 @@ impl<'a> Reader<'a> {
                     }
                     let k = self.node(e, m, depth + 1)?;
                     let name = k.word()?;
-                    if l.iter().any(|x| x.0.word() == Ok(name)) {
+                    if !(any && name == "<<") && l.iter().any(|x| x.0.word() == Ok(name)) {
                         return at(k.line, format!("`{name}' is there twice"));
                     }
                     let (e, m, _) = self.next()?;
                     let v = self.node(e, m, depth + 1)?;
                     l.push((k, v));
                 }
+                if any {
+                    l = merged(l);
+                }
                 n.v = Val::Map(l);
+            }
+            Event::Alias(a) if any => {
+                let Some(x) = self.anchors.as_ref().unwrap().get(&a) else { return at(line, "this name stands for nothing") };
+                self.copied += x.size();
+                if self.copied > 100_000 {
+                    return at(line, "too much is repeated");
+                }
+                return Ok(Node { line, ..x.clone() });
             }
             Event::Alias(_) => return at(line, "write quotes around text that begins with `*'"),
             _ => return at(line, "cannot understand this"),
@@ -146,11 +175,41 @@ impl<'a> Reader<'a> {
         }) {
             n.hi = last;
         }
+        if let Some(a) = self.anchors.as_mut().filter(|_| name > 0) {
+            a.insert(name, n.clone());
+        }
         Ok(n)
     }
 }
 
+/// Puts the entries of maps under `<<` where there is no other for the key.
+fn merged(l: Vec<(Node, Node)>) -> Vec<(Node, Node)> {
+    let (more, mut out): (Vec<_>, Vec<_>) = l.into_iter().partition(|x| x.0.word() == Ok("<<"));
+    for (_, v) in more {
+        let maps = match v.v {
+            Val::List(l) => l,
+            _ => vec![v],
+        };
+        for m in maps {
+            let Val::Map(l) = m.v else { continue };
+            for e in l {
+                if !out.iter().any(|x| x.0.word() == e.0.word()) {
+                    out.push(e);
+                }
+            }
+        }
+    }
+    out
+}
+
 impl Node {
+    fn size(&self) -> usize {
+        1 + match &self.v {
+            Val::List(l) => l.iter().map(Node::size).sum(),
+            Val::Map(l) => l.iter().map(|x| 1 + x.1.size()).sum(),
+            _ => 0,
+        }
+    }
     pub fn word(&self) -> Res<&str> {
         match &self.v {
             Val::Word(s) => Ok(s),
@@ -324,6 +383,16 @@ mod tests {
             assert!(e.starts_with(why), "{bad}: {e}");
         }
         assert!(parse(&"[".repeat(5000)).is_err() && parse(&"[".repeat(60)).is_err());
+    }
+
+    #[test]
+    fn of_others() {
+        let n = parse_any("a: &x\n  p: 1\n  q: [2]\nb:\n  <<: *x\n  p: 3\nc:\n- *x\nd: |\n  two\n  lines\ne: 1\n").unwrap();
+        let b = n.get("b").unwrap();
+        assert_eq!((b.get("p").unwrap().word(), b.get("q").unwrap().words()), (Ok("3"), Ok(vec!["2"])));
+        assert_eq!((n.get("c").unwrap().list().unwrap()[0].get("p").unwrap().word(), n.get("d").unwrap().word()), (Ok("1"), Ok("two\nlines\n")));
+        let laughs: String = (1..30).map(|i| format!("a{i}: &a{i} [*a{0}, *a{0}, *a{0}]\n", i - 1)).collect();
+        assert!(parse_any(&format!("a0: &a0 ha\n{laughs}")).unwrap_err().contains("too much"));
     }
 
     #[test]

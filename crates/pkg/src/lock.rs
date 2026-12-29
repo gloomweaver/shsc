@@ -209,11 +209,11 @@ impl Lock {
         let mut roots = Vec::new();
         for r in &m.requires {
             let found = match r {
-                Require::Hackage { name, range, .. } => match self.packages.iter().find(|l| l.name == *name) {
-                    Some(l) if range.has(&l.version) => l,
-                    Some(l) => return Err(format!("{FILE} asks for {name} {range}, but the lockfile has {}", l.version)),
-                    None if fixed(name) && builtin(name).is_some_and(|v| range.has(&v)) => continue,
-                    None => return Err(format!("{name} is new in {FILE}")),
+                Require::Hackage { name, range, .. } => match (self.packages.iter().find(|l| l.name == *name), m.newer.range(&m.name, name, range)) {
+                    (Some(l), range) if range.has(&l.version) => l,
+                    (Some(l), range) => return Err(format!("{FILE} asks for {name} {range}, but the lockfile has {}", l.version)),
+                    (None, range) if fixed(name) && builtin(name).is_some_and(|v| range.has(&v)) => continue,
+                    (None, _) => return Err(format!("{name} is new in {FILE}")),
                 },
                 Require::Path { name, path } => {
                     let is = |l: &&Locked| l.name == *name && l.from == From::Path(path.clone());

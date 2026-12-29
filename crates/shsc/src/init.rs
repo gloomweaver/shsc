@@ -1,6 +1,7 @@
 //! `shsc init`: a project that builds and runs at once. Around Haskell files that are
 //! there already, only `shsc.yaml` and `.gitignore` are new. Nothing is overwritten.
-use pkg::{project, store::io, yaml::quote};
+use pkg::project::{self, Bin, Manifest};
+use pkg::{import, store::io, yaml::quote};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -22,16 +23,17 @@ pub fn command(folder: Option<&str>) -> Res<()> {
     // Without a needless `./' in front.
     let shown: PathBuf = dir.components().filter(|c| *c != std::path::Component::CurDir).collect();
     std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
-    let made = make(dir, true)?;
-    made.files.iter().for_each(|f| eprintln!("Made {}", shown.join(f).display()));
-    if let Some(c) = made.cabal {
-        eprintln!("note: {c} is not read; add the packages that it lists with `shsc install PACKAGE'");
-    }
     let cd = match shown.to_string_lossy() {
         p if p.is_empty() => String::new(),
-        p if p.contains(|c: char| !c.is_alphanumeric() && !"/._-".contains(c)) => format!("cd '{}' && ", p.replace('\'', "'\\''")),
-        p => format!("cd {p} && "),
+        p => format!("cd {} && ", shell(&p)),
     };
+    if vacant(dir)? {
+        if let Some(p) = import::read(dir)? {
+            return crate::import::finish(dir, &shown, p);
+        }
+    }
+    let made = make(dir, true)?;
+    made.files.iter().for_each(|f| eprintln!("Made {}", shown.join(f).display()));
     match &made.bins[..] {
         [] => eprintln!("There is no program among the files here, so add one to `bins' in {} to run it", project::FILE),
         [_] => eprintln!("Next: {cd}shsc run"),
@@ -40,23 +42,33 @@ pub fn command(folder: Option<&str>) -> Res<()> {
     Ok(())
 }
 
+/// A path as a shell reads it.
+pub fn shell(p: &str) -> String {
+    let odd = p.contains(|c: char| !c.is_alphanumeric() && !"/._-".contains(c));
+    if odd { format!("'{}'", p.replace('\'', "'\\''")) } else { p.into() }
+}
+
 #[derive(Default)]
 pub struct Made {
     files: Vec<&'static str>,
     /// Names and files of the programs.
     bins: Vec<(String, String)>,
-    cabal: Option<String>,
+}
+
+/// Is there no `shsc.yaml` yet? One of the old files has to become it first.
+fn vacant(dir: &Path) -> Res<bool> {
+    if dir.join(pkg::old::FILE).exists() {
+        return Err(format!("there is a {} here; `shsc install' makes a {} from it", pkg::old::FILE, project::FILE));
+    }
+    Ok(dir.join(project::FILE).symlink_metadata().is_err())
 }
 
 /// Writes the files of a project. Without `whole`, only `shsc.yaml`.
 pub fn make(dir: &Path, whole: bool) -> Res<Made> {
     let dir = &std::fs::canonicalize(dir).map_err(|e| io(dir, e))?;
     let has = |f: &str| dir.join(f).symlink_metadata().is_ok();
-    if has(project::FILE) {
+    if !vacant(dir)? {
         return Err(format!("{} exists already", dir.join(project::FILE).display()));
-    }
-    if has(pkg::old::FILE) {
-        return Err(format!("there is a {} here; `shsc install' makes a {} from it", pkg::old::FILE, project::FILE));
     }
     let name = package(&dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
     let mut made = Made::default();
@@ -87,14 +99,14 @@ pub fn make(dir: &Path, whole: bool) -> Res<Made> {
         write(&dir.join(".gitignore"), &format!("# Programs, from `shsc build'\n{l}"))?;
         made.files.push(".gitignore");
     }
-    write(&dir.join(project::FILE), &manifest(&name, &sources, &made.bins))?;
+    let bins = made.bins.iter().map(|(b, f)| Bin { name: b.clone(), main: f.into(), ..Bin::default() }).collect();
+    let m = Manifest { name, version: "0.1.0".into(), sources: sources.iter().map(|s| s.to_string()).collect(), bins, ..Manifest::default() };
+    write(&dir.join(project::FILE), &manifest(&m))?;
     made.files.insert(0, project::FILE);
-    let there = std::fs::read_dir(dir).map_err(|e| io(dir, e))?.flatten().map(|e| e.file_name().to_string_lossy().into_owned());
-    made.cabal = there.filter(|f| f.len() > 6 && f.ends_with(".cabal")).min();
     Ok(made)
 }
 
-fn write(p: &Path, text: &str) -> Res<()> {
+pub fn write(p: &Path, text: &str) -> Res<()> {
     let f = std::fs::OpenOptions::new().write(true).create_new(true).open(p);
     f.and_then(|mut f| f.write_all(text.as_bytes())).map_err(|e| io(p, e))
 }
@@ -114,7 +126,7 @@ fn package(folder: &str) -> String {
 }
 
 /// `shsc build` writes a program next to `shsc.yaml`, so no folder can have its name.
-fn free(dir: &Path, bins: &[(String, String)], name: String) -> String {
+pub fn free(dir: &Path, bins: &[(String, String)], name: String) -> String {
     let mut n = name.trim_start_matches(['-', '_']).to_string();
     if n.is_empty() {
         n = "main".into();
@@ -157,53 +169,94 @@ fn has_modules(dir: &Path, depth: u32) -> bool {
         || depth < 3 && std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).any(|p| upper(&p) && p.is_dir() && has_modules(&p, depth + 1))
 }
 
+/// Words as a list in YAML, over several lines if it is long.
+fn list(key: &str, l: &[String]) -> String {
+    let l: Vec<String> = l.iter().map(|w| quote(w)).collect();
+    let one = format!("{key}: [{}]", l.join(", "));
+    if one.len() < 100 && !l.iter().any(|w| w.contains([',', '[', ']', '{', '}'])) {
+        return one + "\n";
+    }
+    let ind = " ".repeat(key.len() - key.trim_start().len());
+    format!("{key}:\n{}", l.iter().map(|w| format!("{ind}  - {w}\n")).collect::<String>())
+}
+
 /// The text of `shsc.yaml`. What is commented out would be right without the `#`.
-fn manifest(name: &str, sources: &[&str], bins: &[(String, String)]) -> String {
-    let source = match sources {
-        [] => "src".into(),
-        [one] => one.to_string(),
-        l => format!("[{}]", l.join(", ")),
+pub fn manifest(m: &Manifest) -> String {
+    let source = match &m.sources[..] {
+        [] => "source: src".into(),
+        [one] => format!("source: {}", quote(one)),
+        l => list("source", l).trim_end().to_string(),
     };
-    let programs = match bins {
-        [] => format!("# bins:                      # the programs\n#   - name: {}\n#     main: src/Main.hs\n", quote(name)),
-        l => {
-            let l: String = l.iter().map(|(n, f)| format!("  - name: {}\n    main: {}\n", quote(n), quote(f))).collect();
-            format!("bins:                        # the programs; with several, `shsc run --bin NAME`\n{l}  # - name: tool\n  #   main: app/Tool.hs\n")
+    let mut out = format!(
+        "# All settings: https://github.com/gloomweaver/shsc/blob/main/docs/packages.md\nname: {}\nversion: {}\n{source:<28} # the folder with modules, or a list\n",
+        quote(&m.name),
+        m.version
+    );
+    match &m.extensions[..] {
+        [] => out += "# extensions: [LambdaCase]   # on in every module\n",
+        l => out += &list("extensions", l),
+    }
+    for (key, l) in [("cpp-options", &m.cpp_options), ("include-dirs", &m.include_dirs)] {
+        if !l.is_empty() {
+            out += &list(key, l);
         }
-    };
-    let source = format!("source: {source}");
-    format!(
-        "# All settings: https://github.com/gloomweaver/shsc/blob/main/docs/packages.md
-name: {}
-version: 0.1.0
-{source:<28} # the folder with modules, or a list
-# extensions: [LambdaCase]   # on in every module
-
-{programs}
-dependencies:                # `shsc install split` adds a package
-  # split: ^>=0.2.5
-  # github.com/user/repo: v1.2
-
-# flags:                     # cabal flags of packages
-#   hashable: {{random-initial-seed: true}}
-
-c-libs:                      # `shsc link sqlite3` adds a C library
-  # sqlite3: \">=3.40\"
-
+    }
+    match &m.bins[..] {
+        [] => out += &format!("\n# bins:                      # the programs\n#   - name: {}\n#     main: src/Main.hs\n", quote(&m.name)),
+        l => {
+            out += "\nbins:                        # the programs; with several, `shsc run --bin NAME`\n";
+            for b in l {
+                out += &format!("  - name: {}\n    main: {}\n", quote(&b.name), quote(&b.main.to_string_lossy()));
+                if !b.sources.is_empty() {
+                    out += &list("    source", &b.sources);
+                }
+                if let Some(e) = &b.extensions {
+                    out += &list("    extensions", e);
+                }
+            }
+            out += "  # - name: tool\n  #   main: app/Tool.hs\n";
+        }
+    }
+    out += "\ndependencies:                # `shsc install split` adds a package\n";
+    for r in &m.requires {
+        let (k, v) = r.entry();
+        out += &format!("  {}: {v}\n", quote(&k));
+    }
+    if m.requires.is_empty() {
+        out += "  # split: ^>=0.2.5\n  # github.com/user/repo: v1.2\n";
+    }
+    if !m.newer.0.is_empty() {
+        out += &format!("\n# Packages whose upper bounds do not count, or PACKAGE:DEPENDENCY\n{}", list("allow-newer", &m.newer.0));
+    }
+    if m.flags.is_empty() {
+        out += "\n# flags:                     # cabal flags of packages\n#   hashable: {random-initial-seed: true}\n";
+    } else {
+        out += "\nflags:                       # cabal flags of packages\n";
+        for (p, fs) in &m.flags {
+            let l: Vec<String> = fs.iter().map(|(f, on)| format!("{}: {on}", quote(f))).collect();
+            out += &format!("  {}: {{{}}}\n", quote(p), l.join(", "));
+        }
+    }
+    out += "\nc-libs:                      # `shsc link sqlite3` adds a C library\n";
+    for l in &m.links {
+        let (k, v) = project::library_entry(l);
+        out += &format!("  {}: {v}\n", quote(&k));
+    }
+    if m.links.is_empty() {
+        out += "  # sqlite3: \">=3.40\"\n";
+    }
+    out + "
 profiles:
   dev:                       # quick to compile
     optimize: false
   release:                   # with --release; needs clang
     optimize: true
-",
-        quote(name)
-    )
+"
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pkg::project::Manifest;
 
     #[test]
     fn names() {
@@ -214,13 +267,14 @@ mod tests {
 
     #[test]
     fn text() {
-        for bins in [vec![], vec![("a".to_string(), "a b.hs".to_string()), ("true".into(), "app/Main.hs".into())]] {
-            for sources in [&[][..], &["src", "."]] {
-                let t = manifest("true", sources, &bins);
+        let bin = |n: &str, f: &str| Bin { name: n.into(), main: f.into(), ..Bin::default() };
+        for bins in [vec![], vec![bin("a", "a b.hs"), bin("true", "app/Main.hs")]] {
+            for sources in [&[][..], &["src".to_string(), ".".into()]] {
+                let t = manifest(&Manifest { name: "true".into(), version: "1.10".into(), sources: sources.to_vec(), bins: bins.clone(), ..Manifest::default() });
                 let m = Manifest::parse(Path::new("/p"), t.clone()).unwrap();
                 assert_eq!((m.name.as_str(), m.optimize(false), m.optimize(true)), ("true", false, true));
                 assert!(m.requires.is_empty() && m.links.is_empty());
-                assert_eq!(m.sources, if sources.is_empty() { &["src"][..] } else { sources });
+                assert_eq!(m.sources, if sources.is_empty() { vec!["src".to_string()] } else { sources.to_vec() });
                 // The examples in comments are right.
                 // Those start their line; what is behind a setting explains it.
                 let bare = |l: &str| if l.trim_start().starts_with("# ") { l.replacen("# ", "", 1) } else { l.to_string() };
@@ -236,7 +290,7 @@ mod tests {
     #[test]
     fn edits() {
         use pkg::{clib::CLib, project::Require, version::Range};
-        let t = manifest("a", &[], &[("a".into(), "src/Main.hs".into())]);
+        let t = manifest(&Manifest { name: "a".into(), version: "1".into(), bins: vec![Bin { name: "a".into(), main: "src/Main.hs".into(), ..Bin::default() }], ..Manifest::default() });
         let mut m = Manifest::parse(Path::new("/p"), t.clone()).unwrap();
         let split = Require::Hackage { name: "split".into(), libs: vec![String::new()], range: Range::Any };
         m.set(&split, Some(split.clone())).unwrap();

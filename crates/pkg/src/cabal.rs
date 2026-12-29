@@ -22,6 +22,27 @@ pub struct Cabal {
     /// The main library first, if there is one, then the named ones.
     pub libs: Vec<Library>,
     pub has_exe: bool,
+    pub exes: Vec<Library>,
+    /// Test suites, benchmarks and foreign libraries: the kind and the name.
+    pub others: Vec<(String, String)>,
+    /// Whose upper bounds do not count, as in `allow-newer`.
+    pub newer: Newer,
+}
+
+/// `NAME` for what everyone says about that package, `WHO:NAME` for what one says,
+/// where `*` stands for all.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Newer(pub Vec<String>);
+
+impl Newer {
+    pub fn covers(&self, who: &str, name: &str) -> bool {
+        let is = |p: &str, n: &str| p == "*" || p == n;
+        self.0.iter().any(|r| r.split_once(':').map_or(is(r, name), |(w, n)| is(w, who) && is(n, name)))
+    }
+    /// What `who` accepts of a package.
+    pub fn range(&self, who: &str, name: &str, r: &Range) -> Range {
+        if self.covers(who, name) { r.newer() } else { r.clone() }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -55,6 +76,17 @@ pub struct Component {
     pub c_libs: Vec<String>,
     pub signatures: Vec<String>,
     pub buildable: bool,
+    // What only matters to a project that is taken over from Cabal.
+    pub main: String,
+    pub language: String,
+    pub ghc_options: Vec<String>,
+    pub cc_options: Vec<String>,
+    /// Fields that shsc has nothing for, which are not empty.
+    pub unused: Vec<String>,
+    /// `NAME RANGE`, for pkg-config.
+    pub pkgconfig: Vec<String>,
+    /// Conditions about the system or processor, and whether they hold here.
+    pub platform: Vec<(String, bool)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -231,7 +263,7 @@ impl Tree<'_> {
 }
 
 /// Words separated by commas or space.
-fn words(v: &str) -> impl Iterator<Item = String> + '_ {
+pub fn words(v: &str) -> impl Iterator<Item = String> + '_ {
     v.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty()).map(|w| {
         let inner = w.strip_prefix('"').and_then(|w| w.strip_suffix('"'));
         inner.unwrap_or(w).to_string()
@@ -240,7 +272,9 @@ fn words(v: &str) -> impl Iterator<Item = String> + '_ {
 
 impl Cabal {
     pub fn parse(src: &str) -> Result<Cabal, String> {
-        let nodes = tree(src)?;
+        Cabal::from_nodes(tree(src)?)
+    }
+    pub fn from_nodes(nodes: Vec<Node>) -> Result<Cabal, String> {
         let mut c = Cabal { build_type: "Simple".into(), ..Cabal::default() };
         let mut commons: Vec<(String, Vec<Node>)> = Vec::new();
         let mut top = Vec::new();
@@ -268,7 +302,11 @@ impl Cabal {
                         let at = if lib.name.is_empty() { 0 } else { c.libs.len() };
                         c.libs.insert(at, lib);
                     }
-                    "executable" => c.has_exe = true,
+                    "executable" => {
+                        c.has_exe = true;
+                        c.exes.push(Library { name: arg, body: inline(body, &commons)? });
+                    }
+                    "test-suite" | "benchmark" | "foreign-library" => c.others.push((kind, arg)),
                     "flag" => {
                         let get = |k: &str| {
                             body.iter().find_map(|n| match n {
@@ -401,8 +439,18 @@ fn fill(ns: &[Node], env: &Env, c: &mut Component) -> Result<(), String> {
                 "default-extensions" | "extensions" => c.extensions.extend(words(value)),
                 "cpp-options" => c.cpp_options.extend(words(value)),
                 "extra-libraries" => c.c_libs.extend(words(value)),
+                "main-is" => c.main = value.trim().trim_matches('"').to_string(),
+                "default-language" => c.language = value.trim().to_string(),
+                "ghc-options" => c.ghc_options.extend(words(value)),
+                "cc-options" | "cxx-options" => c.cc_options.extend(words(value)),
+                "frameworks" | "ld-options" | "extra-lib-dirs" | "extra-bundled-libraries" if !value.trim().is_empty() => {
+                    c.unused.push(format!("{name}: {}", words(value).collect::<Vec<_>>().join(" ")))
+                }
                 // `NAME >= 1, NAME`
-                "pkgconfig-depends" => c.c_libs.extend(value.split(',').filter_map(|d| d.split_whitespace().next()).map(str::to_string)),
+                "pkgconfig-depends" => {
+                    c.pkgconfig.extend(value.split(',').map(|d| d.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|d| !d.is_empty()));
+                    c.c_libs.extend(value.split(',').filter_map(|d| d.split_whitespace().next()).map(str::to_string))
+                }
                 "include-dirs" => c.include_dirs.extend(words(value)),
                 "c-sources" | "cxx-sources" | "asm-sources" | "cmm-sources" | "js-sources" => {
                     if name != "js-sources" {
@@ -413,6 +461,17 @@ fn fill(ns: &[Node], env: &Env, c: &mut Component) -> Result<(), String> {
                 _ => {}
             },
             Node::Section { kind, arg, body } => match kind.as_str() {
+                "if" | "elif" if ["os(", "os (", "arch(", "arch ("].iter().any(|w| arg.contains(w)) && (kind == "if" || !taken) => {
+                    let now = cond(arg, env)?;
+                    let p = (arg.clone(), now);
+                    if !c.platform.contains(&p) {
+                        c.platform.push(p);
+                    }
+                    taken = now;
+                    if now {
+                        fill(body, env, c)?;
+                    }
+                }
                 "if" => {
                     taken = cond(arg, env)?;
                     if taken {
@@ -438,8 +497,30 @@ fn fill(ns: &[Node], env: &Env, c: &mut Component) -> Result<(), String> {
     Ok(())
 }
 
+/// The fields that count, with conditionals decided; other sections stay.
+pub fn decide(ns: Vec<Node>, env: &Env) -> Result<Vec<Node>, String> {
+    let (mut out, mut taken) = (Vec::new(), true);
+    for n in ns {
+        match n {
+            Node::Section { kind, arg, body } if matches!(&*kind, "if" | "elif" | "else") => {
+                let go = match &*kind {
+                    "if" => cond(&arg, env)?,
+                    "elif" => !taken && cond(&arg, env)?,
+                    _ => !taken,
+                };
+                taken = go || kind != "if" && taken;
+                if go {
+                    out.extend(decide(body, env)?);
+                }
+            }
+            n => out.push(n),
+        }
+    }
+    Ok(out)
+}
+
 /// Splits at commas outside of braces and parentheses.
-fn split_commas(v: &str) -> Vec<&str> {
+pub fn split_commas(v: &str) -> Vec<&str> {
     let (mut out, mut depth, mut start) = (Vec::new(), 0i32, 0);
     for (i, c) in v.char_indices() {
         match c {

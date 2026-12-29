@@ -27,7 +27,7 @@
 //!   release:
 //!     optimize: true
 //! ```
-use crate::cabal;
+use crate::cabal::{self, Newer};
 use crate::clib::{self, CLib, Origin};
 use crate::github::Repo;
 use crate::solve::Flags;
@@ -68,7 +68,7 @@ impl Bin {
 #[derive(Clone, Debug, Default)]
 pub struct Manifest {
     pub dir: PathBuf,
-    pub(crate) text: String,
+    pub text: String,
     pub name: String,
     pub version: String,
     pub sources: Vec<String>,
@@ -76,15 +76,20 @@ pub struct Manifest {
     /// `-DNAME=VALUE`, for modules with CPP.
     pub cpp_options: Vec<String>,
     pub include_dirs: Vec<String>,
-    pub(crate) bins: Vec<Bin>,
+    pub bins: Vec<Bin>,
     pub requires: Vec<Require>,
     pub flags: BTreeMap<String, Flags>,
     /// C libraries, for `import C`.
     pub links: Vec<CLib>,
     /// Whether to optimize, in the profiles `dev` and `release`.
-    optimize: [Option<bool>; 2],
+    pub optimize: [Option<bool>; 2],
     /// Packages taken as given like those of the compiler. Only tools set this.
     pub assume: Vec<(String, Version)>,
+    /// Versions to try first, from the lockfile of another tool.
+    pub prefer: Vec<(String, Version)>,
+    /// How long to search for versions. Only tools set this.
+    pub tries: Option<u32>,
+    pub newer: Newer,
 }
 
 impl Require {
@@ -99,6 +104,7 @@ impl Require {
     /// Key and value under `dependencies`.
     pub fn entry(&self) -> (String, String) {
         use yaml::quote;
+        let quote = |s: &str| quote(if s == Range::Any.to_string() { "*" } else { s });
         match self {
             Require::Hackage { name, libs, range } if *libs == [""] => (name.clone(), quote(&range.to_string())),
             Require::Hackage { name, libs, range } => (format!("{name}:{{{}}}", libs.join(",")), quote(&range.to_string())),
@@ -126,7 +132,6 @@ impl Require {
             };
         }
         let range = match v.word()? {
-            "*" => ">=0",
             r if Version::parse(r).is_some() => return at(v.line, format!("write `^>={r}' for versions like {r}, or `=={r}' for exactly this one")),
             r => r,
         };
@@ -167,7 +172,7 @@ impl Manifest {
     pub fn parse(dir: &Path, text: String) -> Result<Manifest, String> {
         let mut m = Manifest { dir: dir.to_path_buf(), version: "0".into(), ..Manifest::default() };
         let root = yaml::parse(&text)?;
-        for (k, v) in root.only(&["name", "version", "source", "extensions", "cpp-options", "include-dirs", "bins", "dependencies", "flags", "c-libs", "profiles"])? {
+        for (k, v) in root.only(&["name", "version", "source", "extensions", "cpp-options", "include-dirs", "bins", "dependencies", "allow-newer", "flags", "c-libs", "profiles"])? {
             match k.word()? {
                 "name" => m.name = named(v, package_name, "a package")?,
                 "version" => match v.word()? {
@@ -218,6 +223,19 @@ impl Manifest {
                         m.requires.push(r);
                     }
                 }
+                "allow-newer" => match v.word() {
+                    Ok("true") => m.newer = Newer(vec!["*".into()]),
+                    Ok("false") => {}
+                    _ => {
+                        for w in v.words()? {
+                            let ok = |n: &str| n == "*" || package_name(n);
+                            if !w.split_once(':').map_or(ok(w), |(a, b)| ok(a) && ok(b)) {
+                                return at(v.line, format!("write the name of a package, or `package:dependency', not `{w}'"));
+                            }
+                            m.newer.0.push(w.into());
+                        }
+                    }
+                },
                 "flags" => {
                     for (p, fs) in v.map()? {
                         let mut to = Flags::new();
@@ -281,7 +299,7 @@ impl Manifest {
         };
         let m = Manifest::parse(&self.dir, text).ok().filter(|m| m.requires.iter().map(Require::entry).eq(want.iter().map(Require::entry)));
         let m = m.ok_or_else(|| format!("cannot change the dependencies in {FILE} the way they are written there; please do it by hand"))?;
-        *self = Manifest { assume: std::mem::take(&mut self.assume), ..m };
+        *self = Manifest { assume: std::mem::take(&mut self.assume), prefer: std::mem::take(&mut self.prefer), tries: self.tries, ..m };
         Ok(i.is_some())
     }
 
@@ -310,7 +328,7 @@ impl Manifest {
         }
         let m = Manifest::parse(&self.dir, text).ok().filter(|m| m.links == want);
         let m = m.ok_or_else(|| format!("cannot change the c-libs in {FILE} the way they are written there; please do it by hand"))?;
-        *self = Manifest { assume: std::mem::take(&mut self.assume), ..m };
+        *self = Manifest { assume: std::mem::take(&mut self.assume), prefer: std::mem::take(&mut self.prefer), tries: self.tries, ..m };
         Ok(i.is_some())
     }
 
@@ -444,7 +462,7 @@ pub fn repo_name(r: &Repo) -> String {
     r.dir.rsplit('/').next().filter(|d| !d.is_empty()).or(r.path.split('/').nth(1)).unwrap_or("").into()
 }
 /// Key and value under `c-libs`.
-fn library_entry(l: &CLib) -> (String, String) {
+pub fn library_entry(l: &CLib) -> (String, String) {
     // In a flow map a comma would end a value, so most have quotes.
     let text = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
     let mut s = Vec::new();
@@ -502,7 +520,7 @@ fn program_name(s: &str) -> bool {
     s.starts_with(|c: char| c.is_ascii_alphanumeric()) && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
 }
 
-fn modules(dir: &Path, prefix: &str, out: &mut Vec<String>) -> Result<(), String> {
+pub(crate) fn modules(dir: &Path, prefix: &str, out: &mut Vec<String>) -> Result<(), String> {
     for e in std::fs::read_dir(dir).map_err(|e| io(dir, e))? {
         let p = e.map_err(|e| io(dir, e))?.path();
         let (Some(stem), ext) = (p.file_stem().and_then(|s| s.to_str()), p.extension()) else { continue };
