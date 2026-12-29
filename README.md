@@ -2,7 +2,7 @@
 
 A Haskell compiler slopped from scratch in Rust, made to compile fast. One program
 holds the compiler, a prompt like ghci, a package manager, a formatter, a linter and
-a language server. This is a recreational coding project.
+a language server.
 
 ```haskell
 import qualified Data.Map as M
@@ -20,7 +20,7 @@ echo "to be or not to be" | shsc run words.hs
 
 ## Status
 
-Early, and not a replacement for GHC.
+Early, and not a replacement for GHC. This is recreational coding.
 
 - It handles Haskell 2010 and a growing part of `GHC2024`. The largest gaps are type and
   data families, associated types and generics.
