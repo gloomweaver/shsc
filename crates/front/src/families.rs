@@ -197,6 +197,7 @@ impl Types {
         match (self.node(pat), self.node(t)) {
             (TyNode::Var(v), _) => match s.iter().find(|(w, _)| *w == v) {
                 Some((_, u)) => *u == t,
+                None if self.unlike(v, t) => false,
                 None => {
                     s.push((v, t));
                     true
@@ -279,6 +280,8 @@ impl Types {
             xs.len() == ys.len() && xs.into_iter().zip(ys).all(|(x, y)| me.unifiable(x, y, s))
         };
         match (self.node(a), self.node(b)) {
+            (TyNode::Var(v), _) if self.unlike(v, b) => false,
+            (_, TyNode::Var(v)) if self.unlike(v, a) => false,
             (TyNode::Var(_) | TyNode::Meta(_), _) => {
                 s.push((a, b));
                 true

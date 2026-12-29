@@ -149,6 +149,8 @@ pub struct Checker<'a> {
     /// See `Scope::late`: new ones, and whether there ever were any.
     pub late: Vec<(Ty, Ty)>,
     pub any_late: bool,
+    /// Comparing the heads of two instances.
+    pub heads: bool,
     pub closed: FxMap<Ty, EvId>,
     pub by_class: Vec<Vec<InstId>>,
     pub eq_classes: Vec<bool>,
@@ -247,6 +249,7 @@ pub fn resume(done: Option<Checked>, h: &Hir, names: &mut Interner, main: Option
         scopes: vec![Scope { parent: ScopeId(0), givens: Vec::new(), eqs: Vec::new(), fams: Vec::new(), any_eq: false, open: false, quantified: false, local: false, late: Vec::new() }],
         late: Vec::new(),
         any_late: false,
+        heads: false,
         wanted: Vec::new(),
         depth: 0,
         too_deep: false,
@@ -763,14 +766,7 @@ impl<'a> Checker<'a> {
                 // Quantifiers of a result move to the front, so that a type
                 // has them in one place only: `a -> forall f. ..` is
                 // `forall f. a -> ..`.
-                if let TyNode::Forall(..) = self.t.tys.node(b) {
-                    let b = self.freshen(b);
-                    let TyNode::Forall(vs, ps, r) = self.t.tys.node(b) else { unreachable!() };
-                    let (vs, ps) = (self.t.tys.vec(vs), self.t.tys.vec(ps));
-                    let r = self.t.tys.func(a, r);
-                    return self.t.tys.forall(&vs, &ps, r);
-                }
-                self.t.tys.func(a, b)
+                self.func_to(a, b)
             }
             HTy::Forall(vs, b) => {
                 let mark = self.tvs.len();
@@ -915,8 +911,35 @@ impl<'a> Checker<'a> {
         let (tvs, b) = &self.synonyms[&c];
         let s: Vec<(TvId, Ty)> = tvs.iter().copied().zip(args.iter().copied()).collect();
         let b = *b;
-        let r = self.t.tys.subst(b, &s);
+        let mut r = self.t.tys.subst(b, &s);
+        if s.iter().any(|x| matches!(self.t.tys.node(x.1), TyNode::Forall(..))) {
+            r = self.float(r);
+        }
         self.t.tys.apps(r, &args[n..])
+    }
+    /// `a -> b` with the quantifiers of `b` in front.
+    fn func_to(&mut self, a: Ty, b: Ty) -> Ty {
+        if let TyNode::Forall(..) = self.t.tys.node(b) {
+            let b = self.freshen(b);
+            let TyNode::Forall(vs, ps, r) = self.t.tys.node(b) else { unreachable!() };
+            let (vs, ps) = (self.t.tys.vec(vs), self.t.tys.vec(ps));
+            let r = self.t.tys.func(a, r);
+            return self.t.tys.forall(&vs, &ps, r);
+        }
+        self.t.tys.func(a, b)
+    }
+    /// Moves quantifiers of results to the front where a synonym's argument put one.
+    fn float(&mut self, t: Ty) -> Ty {
+        if let Some((a, b)) = self.t.tys.as_fun(t) {
+            let (a, b) = (self.float(a), self.float(b));
+            return self.func_to(a, b);
+        }
+        if let TyNode::Forall(vs, ps, b) = self.t.tys.node(t) {
+            let (vs, ps) = (self.t.tys.vec(vs), self.t.tys.vec(ps));
+            let b = self.float(b);
+            return self.quantify(vs, ps, b);
+        }
+        t
     }
 
     // ----- declarations -----
@@ -924,6 +947,11 @@ impl<'a> Checker<'a> {
     /// Equations of type families, and data family instances as equations.
     fn families(&mut self, a: Mark, z: Mark) {
         let h = self.h;
+        self.t.tys.lit_kinds = (Kind::Con(h.known.natural), Kind::Con(h.known.symbol));
+        for i in self.t.tys.con_kinds.len()..h.tycons.len() {
+            let c = &h.tycons[i];
+            self.t.tys.con_kinds.push((c.kinds.len() as u32, self.plain_kind(c.kind)));
+        }
         for i in a.tycons..z.tycons {
             let c = &h.tycons[i as usize];
             if let Some(f) = c.family {
@@ -959,6 +987,11 @@ impl<'a> Checker<'a> {
             self.wild = true;
             let mut lhs: Vec<Ty> = e.lhs.iter().map(|t| self.ty(*t)).collect();
             self.wild = false;
+            self.annotate(&e.kinds, &[], &tvs);
+            if let Some(i) = e.inst {
+                let i = &h.insts[i.0 as usize];
+                self.annotate(&i.kinds, &i.ctx, &tvs);
+            }
             let rhs = match e.rhs {
                 EqnRhs::Ty(t) => self.ty(t),
                 EqnRhs::Data(c) => {
@@ -1255,6 +1288,40 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// A kind without synonyms.
+    fn plain_kind(&self, k: Kind) -> Kind {
+        let Kind::Con(c) = k else { return k };
+        let Some(t) = self.h.tycon(c).synonym.filter(|t| *t != TId::NONE) else { return k };
+        match self.h.tys[t.0 as usize] {
+            HTy::Con(d) => self.plain_kind(Kind::Con(d)),
+            HTy::Star => Kind::Type,
+            HTy::Fun(..) => Kind::Arrow,
+            _ => Kind::Unknown,
+        }
+    }
+    /// Notes the kinds of an instance's variables: those that are written and
+    /// those that follow from classes in the context.
+    fn annotate(&mut self, kinds: &[(Sym, Kind)], ctx: &[TId], tvs: &[TvId]) {
+        let h = self.h;
+        let mut set = |s: Sym, k: Kind| {
+            let k = self.plain_kind(k);
+            let v = tvs.iter().find(|v| self.t.tys.tv_names[v.0 as usize] == s);
+            if let (Some(v), true) = (v, k != Kind::Unknown) {
+                self.t.tys.tv_kinds.entry(*v).or_insert(k);
+            }
+        };
+        kinds.iter().for_each(|(s, k)| set(*s, *k));
+        for t in ctx {
+            let HTy::App(f, l) = h.tys[t.0 as usize] else { continue };
+            let HTy::Class(c) = h.tys[f.0 as usize] else { continue };
+            for (a, k) in h.list(l).zip(&h.class(c).kinds) {
+                if let HTy::Var(s) = h.tys[a.0 as usize] {
+                    set(s, *k);
+                }
+            }
+        }
+    }
+
     fn class_types(&mut self, new: std::ops::Range<u32>) {
         for i in new {
             let c = &self.h.classes[i as usize];
@@ -1304,6 +1371,7 @@ impl<'a> Checker<'a> {
             }
             let args: Vec<Ty> = inst.args.iter().map(|t| self.ty(*t)).collect();
             let ctx: Vec<Ty> = self.context(&inst.ctx);
+            self.annotate(&inst.kinds, &inst.ctx, &tvs);
             let via = inst.via.map(|t| self.ty(t));
             self.tvs.clear();
             let dicts = self.dict_vars(&ctx);

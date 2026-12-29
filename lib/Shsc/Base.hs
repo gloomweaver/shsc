@@ -4090,13 +4090,16 @@ newtype SSymbol s = UnsafeSSymbol String
 
 newtype SChar c = UnsafeSChar Char
 
-class KnownNat n where natSing :: SNat n
+class KnownNat (n :: Natural) where natSing :: SNat n
 
-class KnownSymbol s where symbolSing :: SSymbol s
+class KnownSymbol (s :: Symbol) where symbolSing :: SSymbol s
 
 class KnownChar c where charSing :: SChar c
 
 infixl 7 `Div`, `Mod`
+
+-- What nothing is known about.
+type family Any# :: k
 
 type family (a :: Natural) + (b :: Natural) :: Natural
 

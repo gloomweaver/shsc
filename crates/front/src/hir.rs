@@ -59,6 +59,20 @@ pub struct DCon {
     pub span: Span,
 }
 
+/// What is known about the kind of a type. There is no kind inference: this
+/// only tells instances apart that would be the same without it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Kind {
+    #[default]
+    Unknown,
+    Type,
+    Constraint,
+    /// Takes arguments.
+    Arrow,
+    Con(TyConId),
+}
+syntax::save_enum! { Kind { 0 Unknown, 1 Type, 2 Constraint, 3 Arrow, 4 Con(a) } }
+
 #[derive(Clone)]
 pub struct TyCon {
     pub name: Sym,
@@ -71,6 +85,9 @@ pub struct TyCon {
     /// A number, string or character in a type.
     pub lit: Option<Lit>,
     pub family: Option<FamInfo>,
+    /// Of the parameters and of the whole, as far as they are written.
+    pub kinds: Vec<Kind>,
+    pub kind: Kind,
     pub span: Span,
 }
 
@@ -94,6 +111,8 @@ pub struct TyEqn {
     pub inst: Option<InstId>,
     /// In a class, for instances that do not say.
     pub default: bool,
+    /// Of variables that are written with one.
+    pub kinds: Vec<(Sym, Kind)>,
     pub module: ModId,
     pub span: Span,
 }
@@ -118,6 +137,7 @@ pub struct Class {
     pub default_sigs: Vec<Option<TId>>,
     /// Pairs of variable positions: these determine those.
     pub deps: Vec<(Vec<u32>, Vec<u32>)>,
+    pub kinds: Vec<Kind>,
     pub fixity: Option<(Assoc, u32)>,
     pub span: Span,
 }
@@ -136,6 +156,7 @@ pub struct Inst {
     pub via_newtype: bool,
     /// Or of this type instead, from `deriving via`.
     pub via: Option<TId>,
+    pub kinds: Vec<(Sym, Kind)>,
     pub span: Span,
 }
 
@@ -450,7 +471,7 @@ known! {
         addr_h "Addr#", bytes_h "ByteArray#", mut_bytes_h "MutByteArray#", world "World#", ret "Ret#", pair_h "(#,#)", ev_h "Ev#",
         f_add "+", f_sub "-", f_mul "*", f_pow "^", f_div "Div", f_mod "Mod", f_log2 "Log2", f_cmp "CmpLit#",
         f_append "AppendSymbol", f_cons "ConsSymbol", f_head "HeadChar#", f_tail "TailSymbol#",
-        f_ord "CharToNat", f_chr "NatToChar",
+        f_ord "CharToNat", f_chr "NatToChar", any "Any#", natural "Natural", symbol "Symbol",
     }
     classes {
         c_eq "Eq", c_ord "Ord", c_show "Show", c_num "Num", c_integral "Integral",
@@ -467,10 +488,10 @@ save_plain!(
 );
 save_struct! {
     DCon { name, module, tycon, tag, args, strict, fields, ex_vars, ctx, result, infix, fixity, span }
-    TyCon { name, module, vars, cons, newtype, synonym, fixity, lit, family, span }
-    TyEqn { fam, lhs, rhs, inst, default, module, span }
-    Class { name, module, vars, supers, methods, sigs, defaults, default_sigs, deps, fixity, span }
-    Inst { class, module, ctx, args, methods, infer_ctx, via_newtype, via, span }
+    TyCon { name, module, vars, cons, newtype, synonym, fixity, lit, family, kinds, kind, span }
+    TyEqn { fam, lhs, rhs, inst, default, kinds, module, span }
+    Class { name, module, vars, supers, methods, sigs, defaults, default_sigs, deps, kinds, fixity, span }
+    Inst { class, module, ctx, args, methods, infer_ctx, via_newtype, via, kinds, span }
     Foreign { var, entity, prim, ty }
     PatSyn { builder, matcher, con, none, both }
     Hir {

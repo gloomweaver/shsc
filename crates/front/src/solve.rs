@@ -355,9 +355,22 @@ impl Checker<'_> {
                 let own: Vec<EvId> = dicts.iter().map(|d| self.new_ev(Ev::Given(*d))).collect();
                 let tys: Vec<Ty> = vs.iter().map(|v| self.t.tys.var(*v)).collect();
                 let e = self.new_ev(Ev::App(ev, tys, own, h));
-                let e = self.new_ev(Ev::Super(e, i as u32));
-                let q = self.t.tys.forall(&vs, &ps, q);
-                let e = self.new_ev(Ev::Abs(q, Abs { tvs: vs.clone(), dicts }, e));
+                let mut e = self.new_ev(Ev::Super(e, i as u32));
+                let (mut tvs, mut all, mut dicts, mut head) = (vs.clone(), ps.clone(), dicts, q);
+                if let TyNode::Forall(ws, qs, h) = self.t.tys.node(q) {
+                    // Both quantifiers together are one.
+                    let (ws, qs) = (self.t.tys.vec(ws), self.t.tys.vec(qs));
+                    let more = self.dict_vars(&qs);
+                    let own: Vec<EvId> = more.iter().map(|d| self.new_ev(Ev::Given(*d))).collect();
+                    let tys: Vec<Ty> = ws.iter().map(|v| self.t.tys.var(*v)).collect();
+                    e = self.new_ev(Ev::App(e, tys, own, h));
+                    tvs.extend(ws);
+                    all.extend(qs);
+                    dicts.extend(more);
+                    head = h;
+                }
+                let q = self.t.tys.forall(&tvs, &all, head);
+                let e = self.new_ev(Ev::Abs(q, Abs { tvs, dicts }, e));
                 self.add_given_at(q, e, out, depth + 1);
             }
             return;
@@ -484,6 +497,7 @@ impl Checker<'_> {
         let h = self.h;
         let mut any = false;
         for (from, to) in &h.class(c).deps {
+            // What is given says more than instances, which may fit anything.
             let mut found = None;
             let mut s = self.scope;
             while s.0 != 0 && found.is_none() {
@@ -503,6 +517,16 @@ impl Checker<'_> {
                 }
                 s = self.scopes[s.0 as usize].parent;
             }
+            if let Some(l) = found {
+                any = true;
+                self.determine(to, &l, args, span);
+            }
+        }
+        if any {
+            return true;
+        }
+        for (from, to) in &h.class(c).deps {
+            let mut found: Option<Vec<Ty>> = None;
             for i in 0..self.by_class[c.0 as usize].len() {
                 if found.is_some() {
                     break;
@@ -930,7 +954,7 @@ impl Checker<'_> {
                         // Overlap: the more specific head wins.
                         Some((b, _)) => {
                             let head = self.t.inst_tys[id.0 as usize].args.clone();
-                            matches!(self.match_inst(*b, &head), Match::Yes(_))
+                            self.covers(*b, &head)
                         }
                     };
                     if better {
@@ -1079,8 +1103,31 @@ impl Checker<'_> {
                 Outcome::Done
             }
             TyNode::Meta(_) | TyNode::App(..) | TyNode::Fam(..) => Outcome::Stuck,
+            // Kinds are not kept, so what is given for a kind may not say for which.
+            TyNode::Var(_) => match self.given_open(c) {
+                Some(m) if self.unify(m, t) => Outcome::Stuck,
+                _ => Outcome::Impossible,
+            },
             _ => Outcome::Impossible,
         }
+    }
+    /// The argument of a given `c ?`.
+    fn given_open(&self, c: ClassId) -> Option<Ty> {
+        let mut s = self.scope;
+        while s.0 != 0 {
+            for (g, _) in &self.scopes[s.0 as usize].givens {
+                if let TyNode::Dict(d, l) = self.t.tys.node(*g) {
+                    let a = self.t.tys.list(l).next().map(|t| self.head(t));
+                    if let (true, Some(a)) = (c == d, a) {
+                        if matches!(self.t.tys.node(a), TyNode::Meta(_)) {
+                            return Some(a);
+                        }
+                    }
+                }
+            }
+            s = self.scopes[s.0 as usize].parent;
+        }
+        None
     }
 
     /// `WithDict c m`, where the class `c` has nothing but one method, of type
@@ -1105,8 +1152,7 @@ impl Checker<'_> {
         let args = self.t.inst_tys[i.0 as usize].args.clone();
         for j in self.by_class[c.0 as usize].clone() {
             let other = self.t.inst_tys[j.0 as usize].args.clone();
-            let same = matches!(self.match_inst(j, &args), Match::Yes(_))
-                && matches!(self.match_inst(i, &other), Match::Yes(_));
+            let same = self.covers(j, &args) && self.covers(i, &other);
             let repl = |i: InstId| self.h.modules[self.h.insts[i.0 as usize].module.0 as usize].repl;
             if same && repl(i) && repl(j) {
                 // Typed again at the prompt: the new one counts.
@@ -1147,6 +1193,13 @@ impl Checker<'_> {
         }
     }
 
+    /// Whether an instance is for everything that another one with this head is for.
+    fn covers(&mut self, i: InstId, head: &[Ty]) -> bool {
+        self.heads = true;
+        let r = matches!(self.match_inst(i, head), Match::Yes(_));
+        self.heads = false;
+        r
+    }
     fn match_inst(&mut self, i: InstId, args: &[Ty]) -> Match {
         let head = self.t.inst_tys[i.0 as usize].args.clone();
         let mut s = Vec::new();
@@ -1175,6 +1228,9 @@ impl Checker<'_> {
         let t = self.head(t);
         match (self.t.tys.node(pat), self.t.tys.node(t)) {
             (TyNode::Var(v), _) => match s.iter().find(|(w, _)| *w == v) {
+                None if self.t.tys.unlike(v, t) => None,
+                // A variable of any kind is more than one of this kind.
+                None if self.heads && self.t.tys.tv_kinds.contains_key(&v) && matches!(self.t.tys.node(t), TyNode::Var(w) if !self.t.tys.tv_kinds.contains_key(&w)) => None,
                 None => {
                     s.push((v, t));
                     Some(true)

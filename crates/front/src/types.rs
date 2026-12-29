@@ -1,5 +1,6 @@
 //! Hash-consed types, shared by the type checker and Core. Equal types have
 //! equal ids, so most comparisons are one integer comparison.
+use crate::hir::Kind;
 use crate::hir::{ClassId, Hir, TyConId};
 use syntax::ast::List;
 use syntax::intern::{FxMap, Interner, Sym};
@@ -78,6 +79,12 @@ pub struct Types {
     /// Variables that some context equates with another type; Core leaves such
     /// equalities implicit.
     pub loose: Vec<bool>,
+    /// What is known about variables of instances and classes.
+    pub tv_kinds: FxMap<TvId, Kind>,
+    /// By type constructor: how many arguments it takes and what it is then.
+    pub con_kinds: Vec<(u32, Kind)>,
+    /// Of literals.
+    pub lit_kinds: (Kind, Kind),
     any: Option<Ty>,
     /// `->`, set once at the start.
     pub fun: u32,
@@ -146,6 +153,30 @@ impl Types {
         self.tv_names.push(name);
         self.loose.push(false);
         TvId(self.tv_names.len() as u32 - 1)
+    }
+
+    pub fn kind_of(&self, t: Ty) -> Kind {
+        match self.node(t) {
+            TyNode::Var(v) => self.tv_kinds.get(&v).copied().unwrap_or_default(),
+            TyNode::Con(c, l) => match self.con_kinds.get(c.0 as usize) {
+                Some((n, _)) if l.len < *n => Kind::Arrow,
+                Some((n, k)) if l.len == *n => *k,
+                _ => Kind::Unknown,
+            },
+            TyNode::Lit(_) => match self.as_lit(t) {
+                Some(TyLit::Num(_)) => self.lit_kinds.0,
+                Some(TyLit::Str(_)) => self.lit_kinds.1,
+                _ => Kind::Unknown,
+            },
+            _ => Kind::Unknown,
+        }
+    }
+    /// Whether the kinds of a variable and a type are known to differ.
+    pub fn unlike(&self, v: TvId, t: Ty) -> bool {
+        match self.tv_kinds.get(&v) {
+            None => false,
+            Some(k) => ![Kind::Unknown, *k].contains(&self.kind_of(t)),
+        }
     }
 
     /// Interns the type spelled by `self.key`; children start at `kids`.
@@ -655,5 +686,5 @@ fn hash(key: &[u32]) -> usize {
 syntax::save_plain!(Ty, TvId, TyNode);
 syntax::save_enum! { TyLit { 0 Num(a), 1 Str(a), 2 Char(a) } }
 syntax::save_struct! {
-    Types { nodes, flags, args, table, reduced, key, tv_names, loose, any, fun, world, ret, pair, ev, tuples, cunit, cpair, fams, lits, lit_ids }
+    Types { nodes, flags, args, table, reduced, key, tv_names, loose, tv_kinds, con_kinds, lit_kinds, any, fun, world, ret, pair, ev, tuples, cunit, cpair, fams, lits, lit_ids }
 }

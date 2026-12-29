@@ -273,6 +273,8 @@ pub struct Renamer<'a> {
     data_insts: FxMap<DeclId, TyConId>,
     /// Where this module's part of `Hir::syns` starts.
     syn_base: u32,
+    /// Kind variables of the synonym at hand, which nothing is known about.
+    kinds: Vec<Sym>,
     /// Variables that the pattern being renamed leaves to other bindings.
     apart: Vec<Sym>,
 }
@@ -344,6 +346,7 @@ pub fn resume(
         fam_reps,
         data_insts: FxMap::default(),
         syn_base: 0,
+        kinds: vec![],
         apart: Vec::new(),
     };
     for i in from..to {
@@ -771,6 +774,8 @@ impl<'a> Renamer<'a> {
                 fixity: None,
                 lit: None,
                 family: None,
+                kinds: vec![Kind::Unknown; n],
+                kind: if name.starts_with("(#") { Kind::Unknown } else { Kind::Type },
                 span: sp,
             });
             r.scopes[0].tops.types.insert(s, Ty::Con(id));
@@ -1185,6 +1190,8 @@ impl<'a> Renamer<'a> {
             fixity: None,
             lit: None,
             family: Some(FamInfo { data: f.data, closed: f.closed, inj, class }),
+            kinds: vec![],
+            kind: Kind::Unknown,
             span,
         });
         let t = Ty::Con(TyConId(self.h.tycons.len() as u32 - 1));
@@ -1211,6 +1218,8 @@ impl<'a> Renamer<'a> {
             fixity: None,
             lit: None,
             family: None,
+            kinds: vec![],
+            kind: Kind::Unknown,
             span: self.a.decl_span(d),
         });
         self.data_insts.insert(d, TyConId(self.h.tycons.len() as u32 - 1));
@@ -1297,6 +1306,8 @@ impl<'a> Renamer<'a> {
                         fixity: None,
                         lit: None,
                         family: None,
+                        kinds: vec![],
+                        kind: Kind::Unknown,
                         span,
                     });
                     self.add_type(d.name, Ty::Con(id), span);
@@ -1312,6 +1323,8 @@ impl<'a> Renamer<'a> {
                         fixity: None,
                         lit: None,
                         family: None,
+                        kinds: vec![],
+                        kind: Kind::Unknown,
                         span,
                     });
                     self.add_type(name, Ty::Con(id), span);
@@ -1340,6 +1353,7 @@ impl<'a> Renamer<'a> {
                         defaults: vec![],
                         default_sigs: vec![],
                         deps,
+                        kinds: vec![],
                         fixity: None,
                         span,
                     });
@@ -1444,6 +1458,8 @@ impl<'a> Renamer<'a> {
                 fixity: None,
                 lit: None,
                 family: None,
+                kinds: vec![],
+                kind: Kind::Unknown,
                 span,
             });
             let tycon = TyConId(self.h.tycons.len() as u32 - 1);
@@ -1806,6 +1822,60 @@ impl<'a> Renamer<'a> {
         }
         out
     }
+    /// The kind that `t` is, if that is easy to say.
+    fn kind(&self, t: TypeId) -> Kind {
+        match self.a[t] {
+            Type::Star => Kind::Type,
+            Type::Fun(..) => Kind::Arrow,
+            Type::App(f, _) => self.kind(f),
+            Type::List(_) => Kind::Con(self.h.known.list),
+            Type::Con(n) => match self.find_ty(n)[..] {
+                [Ty::Con(c)] => {
+                    let t = self.h.tycon(c);
+                    let builtin = self.names.str(self.h.modules[t.module.0 as usize].name) == "Data.Kind";
+                    match self.names.str(t.name) {
+                        "Type" if builtin => Kind::Type,
+                        "Constraint" if builtin => Kind::Constraint,
+                        _ => Kind::Con(c),
+                    }
+                }
+                _ => Kind::Unknown,
+            },
+            _ => Kind::Unknown,
+        }
+    }
+    fn param_kinds(&self, vars: List<TypeId>) -> Vec<Kind> {
+        self.a.list(vars).map(|v| if let Type::Kinded(_, k) = self.a[v] { self.kind(k) } else { Kind::Unknown }).collect()
+    }
+    /// Variables in `t` that are written with a kind.
+    fn kinded(&self, t: TypeId, out: &mut Vec<(Sym, Kind)>) {
+        match self.a[t] {
+            Type::Kinded(v, k) => match (self.a[v], self.kind(k)) {
+                (_, Kind::Unknown) => self.kinded(v, out),
+                (Type::Var(v), k) => out.push((v, k)),
+                _ => self.kinded(v, out),
+            },
+            Type::App(f, l) => {
+                self.kinded(f, out);
+                self.a.list(l).for_each(|t| self.kinded(t, out));
+            }
+            Type::Fun(a, b) | Type::Equal(a, b) => {
+                self.kinded(a, out);
+                self.kinded(b, out);
+            }
+            Type::List(t) | Type::Bang(t) => self.kinded(t, out),
+            Type::Tuple(l) | Type::Ops(l) | Type::PromotedList(l) | Type::PromotedTuple(l) => self.a.list(l).for_each(|t| self.kinded(t, out)),
+            Type::Forall(vs, t) => {
+                self.a.list(vs).for_each(|t| self.kinded(t, out));
+                self.kinded(t, out);
+            }
+            Type::Qual(c, t) => {
+                self.a.list(c).for_each(|t| self.kinded(t, out));
+                self.kinded(t, out);
+            }
+            _ => {}
+        }
+    }
     /// The type constructor that stands for a data constructor in types.
     fn promote(&mut self, c: DConId, span: Span) -> TId {
         if let Some(t) = self.promoted.get(&c) {
@@ -1813,7 +1883,11 @@ impl<'a> Renamer<'a> {
         }
         let name = format!("'{}", self.names.str(self.h.con(c).name));
         let t = self.type_atom(&name, None);
-        self.h.tycons[t.0 as usize].fixity = self.h.con(c).fixity;
+        let d = &self.h.cons[c.0 as usize];
+        let tc = &mut self.h.tycons[t.0 as usize];
+        tc.fixity = d.fixity;
+        tc.kinds = vec![Kind::Unknown; d.strict.len()];
+        tc.kind = Kind::Con(d.tycon);
         self.promoted.insert(c, t);
         self.t(HTy::Con(t), span)
     }
@@ -1828,6 +1902,8 @@ impl<'a> Renamer<'a> {
             fixity: None,
             lit,
             family: None,
+            kinds: vec![],
+            kind: Kind::Unknown,
             span: Span::default(),
         });
         TyConId(self.h.tycons.len() as u32 - 1)
@@ -1902,6 +1978,7 @@ impl<'a> Renamer<'a> {
     fn ty(&mut self, t: TypeId) -> TId {
         let span = self.a.type_span(t);
         let node = match self.a[t] {
+            Type::Var(s) if self.kinds.contains(&s) => HTy::Con(self.h.known.any),
             Type::Var(s) => HTy::Var(s),
             // Without a tick a constructor is meant when there is no such type.
             Type::Con(n) if self.find_ty(n).is_empty() && (matches!(self.find_val(n)[..], [Val::Con(_)]) || self.builtin_con(n.n).is_some()) => self.promoted_name(n, span),
@@ -2078,10 +2155,18 @@ impl<'a> Renamer<'a> {
             self.err(span, format!("an equation of `{}' needs {n} arguments", self.show_name(head)));
             return;
         }
+        let mut kinds = Vec::new();
+        args.iter().for_each(|t| self.kinded(*t, &mut kinds));
         let lhs = args.into_iter().map(|t| self.ty(t)).collect();
-        self.h.eqns.push(TyEqn { fam, lhs, rhs, inst, default, module: self.mid(), span });
+        self.h.eqns.push(TyEqn { fam, lhs, rhs, inst, default, kinds, module: self.mid(), span });
     }
 
+    fn family_kinds(&mut self, i: u32) {
+        let f = self.a.family[i as usize];
+        if let Ty::Con(tc) = self.own_type(f.name) {
+            self.h.tycons[tc.0 as usize].kinds = self.param_kinds(f.vars);
+        }
+    }
     fn type_bodies(&mut self) {
         for d in &self.a.decls {
             let span = self.a.decl_span(*d);
@@ -2089,17 +2174,33 @@ impl<'a> Renamer<'a> {
                 Decl::Data(i) => {
                     let d = self.a.data[i as usize];
                     let Ty::Con(tc) = self.own_type(d.name) else { continue };
+                    let mut kinds = self.param_kinds(d.vars);
+                    kinds.resize(kinds.len() + d.more as usize, Kind::Unknown);
+                    let prim = self.mid().0 == 0 && self.names.str(d.name).ends_with('#');
+                    let t = &mut self.h.tycons[tc.0 as usize];
+                    (t.kinds, t.kind) = (kinds, if prim { Kind::Unknown } else { Kind::Type });
                     self.con_bodies(d, tc, span);
                 }
                 Decl::Family(i) => {
+                    self.family_kinds(i);
                     for d in self.a.list(self.a.family[i as usize].eqs) {
                         self.type_inst(d, None, false);
                     }
                 }
                 Decl::TyInst(..) | Decl::DataInst(_) => self.type_inst(*d, None, false),
-                Decl::TypeSyn(name, _, t) => {
+                Decl::TypeSyn(name, vars, t) => {
                     let Ty::Con(tc) = self.own_type(name) else { continue };
+                    let mut kinds = Vec::new();
+                    for v in self.a.list(vars).collect::<Vec<TypeId>>() {
+                        if let Type::Kinded(_, k) = self.a[v] {
+                            self.type_vars(k, &mut kinds);
+                        }
+                    }
+                    let own = self.binder_syms(vars);
+                    kinds.retain(|k| !own.contains(k));
+                    self.kinds = kinds;
                     let t = self.ty(t);
+                    self.kinds.clear();
                     self.h.tycons[tc.0 as usize].synonym = Some(t);
                 }
                 Decl::Foreign(n, entity, t) => {
@@ -2259,12 +2360,17 @@ impl<'a> Renamer<'a> {
                         }
                     }
                     for d in self.a.list(c.decls) {
+                        if let Decl::Family(i) = self.a[d] {
+                            self.family_kinds(i);
+                        }
                         self.type_inst(d, None, true);
                     }
+                    let kinds = self.param_kinds(c.vars);
                     let c = &mut self.h.classes[cls.0 as usize];
                     c.supers = supers;
                     // A second class of the same name, which is an error, adds its methods.
                     c.sigs.extend(sigs);
+                    c.kinds = kinds;
                 }
                 Decl::Instance(i) => {
                     let inst = self.a.inst[i as usize];
@@ -2293,6 +2399,8 @@ impl<'a> Renamer<'a> {
                             None
                         }
                     };
+                    let mut kinds = Vec::new();
+                    self.kinded(inst.head, &mut kinds);
                     let args = args.into_iter().map(|t| self.ty(t)).collect();
                     // Kept even when broken, so that bodies line up by index.
                     let class = class.unwrap_or(ClassId::NONE);
@@ -2306,6 +2414,7 @@ impl<'a> Renamer<'a> {
                         infer_ctx: self.in_derived && !has_ctx,
                         via_newtype: false,
                         via: None,
+                        kinds,
                         span,
                     });
                     let id = InstId(self.h.insts.len() as u32 - 1);
