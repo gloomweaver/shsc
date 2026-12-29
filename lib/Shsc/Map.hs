@@ -218,9 +218,20 @@ alterF f k m = fmap (maybe (delete k m) (\x -> insert k x m)) (f (lookup k m))
 glue :: Map k a -> Map k a -> Map k a
 glue Tip r = r
 glue l Tip = l
-glue l r
-  | size l > size r = let ((km, m), l') = deleteFindMax l in balance km m l' r
-  | otherwise = let ((km, m), r') = deleteFindMin r in balance km m l r'
+glue l@(Bin sl kx x lx rx) r@(Bin sr ky y ly ry)
+  | sl > sr = case maxSure kx x lx rx of View k m l' -> balance k m l' r
+  | otherwise = case minSure ky y ly ry of View k m r' -> balance k m l r'
+
+-- An entry and the map without it, which is there at once: no lazy pair keeps
+-- the old map.
+data View k a = View k a !(Map k a)
+
+-- For the parts of a node.
+minSure, maxSure :: k -> a -> Map k a -> Map k a -> View k a
+minSure kx x Tip r = View kx x r
+minSure kx x (Bin _ ky y ly ry) r = case minSure ky y ly ry of View k m l' -> View k m (balance kx x l' r)
+maxSure kx x l Tip = View kx x l
+maxSure kx x l (Bin _ ky y ly ry) = case maxSure ky y ly ry of View k m r' -> View k m (balance kx x l r')
 
 -- | The entry with the largest key, and the map without it. It fails for an empty map; see
 -- 'maxViewWithKey'.
@@ -229,12 +240,10 @@ deleteFindMax :: Map k a -> ((k, a), Map k a)
 -- 'minViewWithKey'.
 deleteFindMin :: Map k a -> ((k, a), Map k a)
 deleteFindMin t = case t of
-  Bin _ k x Tip r -> ((k, x), r)
-  Bin _ k x l r -> let (km, l') = deleteFindMin l in (km, balance k x l' r)
+  Bin _ kx x l r -> case minSure kx x l r of View k m t' -> ((k, m), t')
   Tip -> (error "Map.deleteFindMin: can not return the minimal element of an empty map", Tip)
 deleteFindMax t = case t of
-  Bin _ k x l Tip -> ((k, x), l)
-  Bin _ k x l r -> let (km, r') = deleteFindMax r in (km, balance k x l r')
+  Bin _ kx x l r -> case maxSure kx x l r of View k m t' -> ((k, m), t')
   Tip -> (error "Map.deleteFindMax: can not return the maximal element of an empty map", Tip)
 
 link :: k -> a -> Map k a -> Map k a -> Map k a
@@ -517,8 +526,10 @@ withoutKeys m s = filterWithKey (\k _ -> S.notMember k s) m
 fromList :: (Ord k) => [(k, a)] -> Map k a
 fromList xs
   | increasing xs = fromDistinctAscList xs
-  | otherwise = P.foldl' (\m (k, x) -> insert k x m) Tip xs
+  | otherwise = go Tip xs
   where
+    go !m [] = m
+    go m ((k, x) : ys) = go (insert k x m) ys
     increasing ((a, _) : r@((b, _) : _)) = a < b && increasing r
     increasing _ = True
 
@@ -532,7 +543,10 @@ fromListWith f = fromListWithKey (\_ x y -> f x y)
 
 -- | Like 'fromListWith', and the function also gets the key.
 fromListWithKey :: (Ord k) => (k -> a -> a -> a) -> [(k, a)] -> Map k a
-fromListWithKey f = P.foldl' (\t (k, x) -> insertWithKey f k x t) Tip
+fromListWithKey f = go Tip
+  where
+    go !m [] = m
+    go m ((k, x) : ys) = go (insertWithKey f k x m) ys
 
 -- | Like 'fromAscList', for keys from the largest to the smallest.
 fromDescList :: (Eq k) => [(k, a)] -> Map k a

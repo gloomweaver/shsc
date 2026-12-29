@@ -272,18 +272,24 @@ fromSet f s = map id (L.fromSet f s)
 -- | Makes a map from entries in any order, and evaluates the values. If a key comes several
 -- times, the last one counts.
 fromList :: (Ord k) => [(k, a)] -> Map k a
-fromList = P.foldl' (\m (k, x) -> insert k x m) Tip
+fromList = go Tip
+  where
+    go !m [] = m
+    go m ((k, x) : ys) = go (insert k x m) ys
 
 -- | Makes a map, combines the values of equal keys and evaluates them. This counts things:
 --
 -- >>> Strict.fromListWith (+) [(c, 1) | c <- "banana"]
 -- fromList [('a',3),('b',1),('n',2)]
 fromListWith :: (Ord k) => (a -> a -> a) -> [(k, a)] -> Map k a
-fromListWith f = P.foldl' (\t (k, x) -> insertWith f k x t) Tip
+fromListWith f = fromListWithKey (\_ x y -> f x y)
 
 -- | Like 'fromListWith', and the function also gets the key.
 fromListWithKey :: (Ord k) => (k -> a -> a -> a) -> [(k, a)] -> Map k a
-fromListWithKey f = P.foldl' (\t (k, x) -> insertWithKey f k x t) Tip
+fromListWithKey f = go Tip
+  where
+    go !m [] = m
+    go m ((k, x) : ys) = go (insertWithKey f k x m) ys
 
 -- | Like 'fromAscList', for keys from the largest to the smallest.
 fromDescList :: (Eq k) => [(k, a)] -> Map k a

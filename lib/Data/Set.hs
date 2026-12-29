@@ -184,21 +184,30 @@ delete !x = go
 glue :: Set a -> Set a -> Set a
 glue Tip r = r
 glue l Tip = l
-glue l r
-  | size l > size r = let (m, l') = deleteFindMax l in balance m l' r
-  | otherwise = let (m, r') = deleteFindMin r in balance m l r'
+glue l@(Bin sl x lx rx) r@(Bin sr y ly ry)
+  | sl > sr = case maxSure x lx rx of View m l' -> balance m l' r
+  | otherwise = case minSure y ly ry of View m r' -> balance m l r'
+
+-- An element and the set without it, which is there at once: no lazy pair keeps
+-- the old set.
+data View a = View a !(Set a)
+
+-- For the parts of a node.
+minSure, maxSure :: a -> Set a -> Set a -> View a
+minSure x Tip r = View x r
+minSure x (Bin _ y ly ry) r = case minSure y ly ry of View m l' -> View m (balance x l' r)
+maxSure x l Tip = View x l
+maxSure x l (Bin _ y ly ry) = case maxSure y ly ry of View m r' -> View m (balance x l r')
 
 -- | The largest element and the set without it. It fails for an empty set; see 'maxView'.
 deleteFindMax :: Set a -> (a, Set a)
 -- | The smallest element and the set without it. It fails for an empty set; see 'minView'.
 deleteFindMin :: Set a -> (a, Set a)
 deleteFindMin t = case t of
-  Bin _ x Tip r -> (x, r)
-  Bin _ x l r -> let (m, l') = deleteFindMin l in (m, balance x l' r)
+  Bin _ x l r -> case minSure x l r of View m t' -> (m, t')
   Tip -> (error "Set.deleteFindMin: can not return the minimal element of an empty set", Tip)
 deleteFindMax t = case t of
-  Bin _ x l Tip -> (x, l)
-  Bin _ x l r -> let (m, r') = deleteFindMax r in (m, balance x l r')
+  Bin _ x l r -> case maxSure x l r of View m t' -> (m, t')
   Tip -> (error "Set.deleteFindMax: can not return the maximal element of an empty set", Tip)
 
 -- | Joins trees of any size around an element.
@@ -408,8 +417,10 @@ toDescList = foldl (flip (:)) []
 fromList :: (Ord a) => [a] -> Set a
 fromList xs
   | increasing xs = fromDistinctAscList xs
-  | otherwise = P.foldl' (flip insert) Tip xs
+  | otherwise = go Tip xs
   where
+    go !s [] = s
+    go s (y : ys) = go (insert y s) ys
     increasing (a : r@(b : _)) = a < b && increasing r
     increasing _ = True
 

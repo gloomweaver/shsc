@@ -18,6 +18,7 @@ Goal: beat GHC's compile times while growing from Haskell 2010 to `GHC2024`.
 | Packages | `shsc.yaml` and `shsc.lock` in the project, like Cargo's files but in YAML (read with the crate `saphyr-parser`), one read-only store for the machine, a backtracking resolver because Hackage has upper bounds, no code of a package ever run. See `docs/packages.md` | chosen |
 | Formatter | The style of Ormolu, without options, on the lexer, layout and parser of the compiler; the result is read back and compared before a file is written. See `docs/fmt.md` | chosen |
 | Lint | A few rules on renamed modules, so names mean what the compiler means; silent when not sure; the same findings in the editors. See `docs/lint.md` | chosen |
+| Reuse of memory in place | Tried with a whole-program analysis instead of reference counts: correct, but nofib stays as fast as before. See `docs/reuse.md` | not used |
 
 ## Pipeline
 
