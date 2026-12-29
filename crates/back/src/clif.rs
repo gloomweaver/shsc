@@ -352,7 +352,7 @@ pub fn emit<M: Module>(
                 }
             }
         };
-        let hs: Vec<_> = (1..threads).map(|_| s.spawn(work)).collect();
+        let hs: Vec<_> = (1..threads).map(|_| std::thread::Builder::new().stack_size(1 << 28).spawn_scoped(s, work).unwrap()).collect();
         let mut all = vec![work()];
         all.extend(hs.into_iter().map(|h| h.join().unwrap()));
         all
@@ -930,12 +930,13 @@ impl Gen<'_> {
         }
     }
 
-    fn expr(&mut self, s: &Stg, to: To) {
+    fn expr(&mut self, mut s: &Stg, to: To) {
+        // Tables written as lists have thousands of these inside of each other.
+        while let Stg::Let(bs, b) = s {
+            self.lets(bs);
+            s = b;
+        }
         match s {
-            Stg::Let(bs, b) => {
-                self.lets(bs);
-                self.expr(b, to);
-            }
             Stg::Case(s, v, alts, d) => self.case(s, *v, alts, d.as_deref(), to),
             Stg::Join(j, vs, r, b, rec) => {
                 let blk = self.block(vs.len());

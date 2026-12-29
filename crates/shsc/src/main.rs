@@ -148,6 +148,7 @@ fn run() -> ExitCode {
     }
     // An editor must not wait for a download, and a check should not need one.
     let _ = front::splice::BUILD.set(splices);
+    let _ = load::GENERATE.set(pkg::generators::haskell);
     let ready = args.first().is_some_and(|a| a == "lsp" || a == "lint");
     let _ = load::REMOTE.set(if ready { remote::ready } else { remote::fetch });
     if args.first().is_some_and(|a| a == "build" || a == "run") {

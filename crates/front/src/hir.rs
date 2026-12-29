@@ -74,8 +74,10 @@ pub enum Kind {
     /// Takes arguments.
     Arrow,
     Con(TyConId),
+    /// `ZeroBitType`: of `State# s` and `Proxy# a`.
+    Token,
 }
-syntax::save_enum! { Kind { 0 Unknown, 1 Type, 2 Constraint, 3 Arrow, 4 Con(a) } }
+syntax::save_enum! { Kind { 0 Unknown, 1 Type, 2 Constraint, 3 Arrow, 4 Con(a), 5 Token } }
 
 #[derive(Clone)]
 pub struct TyCon {
@@ -347,6 +349,8 @@ pub struct Hir {
     pub groups: Vec<Group>,
     /// String literals that go through `fromString`.
     pub over_strs: syntax::intern::FxSet<u32>,
+    /// Variables in `tys` that are written with the kind `ZeroBitType`.
+    pub tokens: syntax::intern::FxSet<u32>,
     /// Splices that were not run may have given instances.
     pub loose: bool,
     pub lits: Vec<Lit>,
@@ -508,7 +512,7 @@ save_struct! {
     PatSyn { builder, matcher, con, none, both }
     Hir {
         marks, syns, pat_tys, syn_of, modules, vars, cons, tycons, classes, insts, eqns, foreigns, sigs, top, defaults, exprs, espans,
-        pats, pspans, tys, tspans, stmts, matches, mspans, rhss, binds, groups, over_strs, loose, lits, extra, known,
+        pats, pspans, tys, tspans, stmts, matches, mspans, rhss, binds, groups, over_strs, tokens, loose, lits, extra, known,
     }
 }
 /// Without what only modules of the prompt and C headers have; those are never saved.

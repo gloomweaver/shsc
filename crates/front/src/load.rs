@@ -249,6 +249,13 @@ pub type FindRemote = fn(&str, &Path) -> Result<(String, Option<Remote>), String
 /// The program sets this, as this crate does not fetch anything.
 pub static REMOTE: std::sync::OnceLock<FindRemote> = std::sync::OnceLock::new();
 
+/// Files that a module can be in. For all but the first two others write the Haskell.
+const SOURCES: [&str; 6] = [".hs", ".lhs", ".hsc", ".x", ".y", ".ly"];
+/// The Haskell file for one that alex or happy reads; without the flag nothing is run.
+pub type Generate = fn(&Path, bool) -> Result<PathBuf, String>;
+/// The program sets this as well.
+pub static GENERATE: std::sync::OnceLock<Generate> = std::sync::OnceLock::new();
+
 /// Name, parameters if it takes any, and what replaces it.
 pub type Macro = (String, Option<Vec<String>>, String);
 
@@ -488,7 +495,7 @@ impl<'a> Loader<'a> {
     }
 
     fn find(&mut self, dir: &Path, rel: &str) -> Option<PathBuf> {
-        self.find_with(dir, rel, &[".hs", ".lhs", ".hsc"])
+        self.find_with(dir, rel, &SOURCES)
     }
 
     fn find_with(&mut self, dir: &Path, rel: &str, exts: &[&str]) -> Option<PathBuf> {
@@ -652,7 +659,7 @@ impl<'a> Loader<'a> {
     fn whose(&self, unit: u32, package: Option<&str>, name: &str) -> Option<(u32, String, Option<PathBuf>)> {
         let rel = name.replace('.', "/");
         let there = |d: &Path| {
-            [".hs", ".lhs", ".hsc"].iter().map(|e| d.join(format!("{rel}{e}"))).find(|p| self.overlay.contains_key(p) || p.is_file())
+            SOURCES.iter().map(|e| d.join(format!("{rel}{e}"))).find(|p| self.overlay.contains_key(p) || p.is_file())
         };
         if unit != LIB {
             let u = &self.units[unit as usize];
@@ -704,7 +711,7 @@ impl<'a> Loader<'a> {
         }
         let rel = text.replace('.', "/");
         for d in dirs {
-            for (ext, tool) in [("x", "alex"), ("y", "happy"), ("ly", "happy"), ("chs", "c2hs")] {
+            for (ext, tool) in [("chs", "c2hs")] {
                 if d.join(format!("{rel}.{ext}")).is_file() {
                     e.push_str(&format!("; there is a {rel}.{ext}, but shsc does not run {tool}"));
                 }
@@ -724,6 +731,14 @@ impl<'a> Loader<'a> {
 
     pub fn file(&mut self, path: &Path, want: Option<Sym>) -> Result<usize, String> {
         let (mut file, mut read) = (path.display().to_string(), path.to_path_buf());
+        if path.extension().is_some_and(|e| e == "x" || e == "y" || e == "ly") {
+            if let Some(w) = &mut self.watch {
+                w(path, std::fs::read(path).ok().as_deref());
+            }
+            let f = GENERATE.get().ok_or_else(|| format!("{file}: error: this file has to be turned into Haskell first"))?;
+            read = f(path, self.make)?;
+            file = read.display().to_string();
+        }
         if path.extension().is_some_and(|e| e == "hsc") {
             if let Some(w) = &mut self.watch {
                 w(path, std::fs::read(path).ok().as_deref());

@@ -365,6 +365,14 @@ impl<'a> Checker<'a> {
         self.tv_is.push(None);
         self.t.tys.new_tv(name)
     }
+    /// A variable like `v`.
+    pub fn copy_tv(&mut self, v: TvId) -> TvId {
+        let w = self.new_tv(self.t.tys.tv_names[v.0 as usize]);
+        if self.t.tys.tokens.contains(&v) {
+            self.t.tys.tokens.insert(w);
+        }
+        w
+    }
     /// Follows solved metavariables and given equalities at the root.
     #[inline]
     pub fn head(&self, mut t: Ty) -> Ty {
@@ -562,7 +570,7 @@ impl<'a> Checker<'a> {
                 let mut s1 = Vec::new();
                 let mut s2 = Vec::new();
                 for (v, w) in vs.iter().zip(&ws) {
-                    let sk = self.new_tv(self.t.tys.tv_names[v.0 as usize]);
+                    let sk = self.copy_tv(*v);
                     let sk = self.t.tys.var(sk);
                     s1.push((*v, sk));
                     s2.push((*w, sk));
@@ -776,10 +784,15 @@ impl<'a> Checker<'a> {
         let span = self.h.tspans[t.0 as usize];
         match self.h.tys[t.0 as usize] {
             HTy::Var(s) => match self.tv_named(s) {
-                Some(v) => match self.tv_alias.iter().rev().find(|a| a.0 == v) {
-                    Some(a) => a.1,
-                    None => self.t.tys.var(v),
-                },
+                Some(v) => {
+                    if !self.h.tokens.is_empty() && self.h.tokens.contains(&t.0) {
+                        self.t.tys.tokens.insert(v);
+                    }
+                    match self.tv_alias.iter().rev().find(|a| a.0 == v) {
+                        Some(a) => a.1,
+                        None => self.t.tys.var(v),
+                    }
+                }
                 None => {
                     let m = format!("type variable not in scope: `{}'", self.names.str(s));
                     self.err(span, m);
@@ -956,6 +969,13 @@ impl<'a> Checker<'a> {
     fn con_ty(&mut self, c: TyConId, args: Vec<Ty>, span: Span) -> Ty {
         let tc = self.h.tycon(c);
         let n = tc.vars.len();
+        if tc.kinds.contains(&Kind::Token) {
+            for (t, _) in args.iter().zip(&tc.kinds).filter(|x| *x.1 == Kind::Token) {
+                if let TyNode::Var(v) = self.t.tys.node(*t) {
+                    self.t.tys.tokens.insert(v);
+                }
+            }
+        }
         if let Some(f) = tc.family {
             if !f.data && args.len() < n {
                 let m = format!("type family `{}' should have {n} arguments", self.names.str(tc.name));
@@ -1179,7 +1199,7 @@ impl<'a> Checker<'a> {
             }
             for v in &tvs {
                 if !s.iter().any(|x| x.0 == *v) {
-                    let w = self.new_tv(self.t.tys.tv_names[v.0 as usize]);
+                    let w = self.copy_tv(*v);
                     new.push(w);
                     s.push((*v, self.t.tys.var(w)));
                 }
@@ -1594,7 +1614,7 @@ impl<'a> Checker<'a> {
         let mut s = Vec::new();
         let mut ws = Vec::new();
         for v in vs {
-            let w = self.new_tv(self.t.tys.tv_names[v.0 as usize]);
+            let w = self.copy_tv(v);
             s.push((v, self.t.tys.var(w)));
             ws.push(w);
         }
@@ -1673,6 +1693,7 @@ impl<'a> Checker<'a> {
                 }
             }
             self.infer_part(part);
+            part.iter().for_each(|b| self.selector_type(*b));
         }
     }
 
@@ -1687,6 +1708,23 @@ impl<'a> Checker<'a> {
             HPat::Lazy(p) | HPat::Bang(p) | HPat::Sig(p, _) | HPat::View(_, p) => self.pat_vars(p, out),
             HPat::Wild | HPat::Lit(..) => {}
         }
+    }
+
+    /// The selector of a field with a type that has quantifiers: these come in the order in
+    /// which they are written, as the code that is made for it has them.
+    fn selector_type(&mut self, b: BindId) {
+        let h = self.h;
+        let BindKind::Fun(v, _) = h.bind(b).kind else { return };
+        let VarKind::Selector(tc) = h.var(v).kind else { return };
+        let at = h.tycon(tc).cons.iter().find_map(|c| Some((*c, h.con(*c).fields.iter().position(|f| *f == v)?)));
+        let Some((c, i)) = at else { return };
+        let ct = &self.t.cons[c.0 as usize];
+        let (mut tvs, result, field) = (ct.univ.clone(), ct.result, ct.fields[i]);
+        let TyNode::Forall(vs, ps, t) = self.t.tys.node(field) else { return };
+        tvs.extend(self.t.tys.vec::<TvId>(vs));
+        let ps = self.t.tys.vec(ps);
+        let t = self.t.tys.funcs(&[result], t);
+        self.t.var_ty[v.0 as usize] = self.t.tys.forall(&tvs, &ps, t);
     }
 
     fn infer_part(&mut self, part: &[BindId]) {
@@ -2047,7 +2085,7 @@ impl<'a> Checker<'a> {
                     // The rest of the alternative sees the hidden types.
                     self.level += 1;
                     for v in ex {
-                        let w = self.new_tv(self.t.tys.tv_names[v.0 as usize]);
+                        let w = self.copy_tv(v);
                         s.push((v, self.t.tys.var(w)));
                         abs.tvs.push(w);
                     }
@@ -2176,7 +2214,7 @@ impl<'a> Checker<'a> {
         let mut s = Vec::new();
         let mut tvs = Vec::new();
         for v in vs {
-            let w = self.new_tv(self.t.tys.tv_names[v.0 as usize]);
+            let w = self.copy_tv(v);
             s.push((v, self.t.tys.var(w)));
             tvs.push(w);
         }
@@ -2223,6 +2261,7 @@ impl<'a> Checker<'a> {
                     let t = self.head(t);
                     let k = self.k;
                     if cls == self.h.known.c_is_string && self.is_list(t) {
+                        self.expect(k.string, t, span);
                         self.t.expr_ty[e.0 as usize] = k.string;
                         return k.string;
                     }

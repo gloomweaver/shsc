@@ -1935,8 +1935,10 @@ impl<'a> Renamer<'a> {
             Type::Con(n) => match self.find_ty(n)[..] {
                 [Ty::Con(c)] => {
                     let t = self.h.tycon(c);
-                    let builtin = self.names.str(self.h.modules[t.module.0 as usize].name) == "Data.Kind";
+                    let module = self.names.str(self.h.modules[t.module.0 as usize].name);
+                    let builtin = module == "Data.Kind";
                     match self.names.str(t.name) {
+                        "ZeroBitType" if module == "GHC.Types" => Kind::Token,
                         "Type" if builtin => Kind::Type,
                         "Constraint" if builtin => Kind::Constraint,
                         _ => Kind::Con(c),
@@ -2122,7 +2124,14 @@ impl<'a> Renamer<'a> {
                 let c = self.mk(c);
                 HTy::Qual(c, self.ty(t))
             }
-            Type::Kinded(t, _) | Type::Bang(t) => return self.ty(t),
+            Type::Kinded(t, k) => {
+                let r = self.ty(t);
+                if self.kind(k) == Kind::Token {
+                    self.h.tokens.insert(r.0);
+                }
+                return r;
+            }
+            Type::Bang(t) => return self.ty(t),
             Type::Equal(a, b) => {
                 let a = self.ty(a);
                 HTy::Equal(a, self.ty(b))
@@ -2305,6 +2314,10 @@ impl<'a> Renamer<'a> {
                     let t = self.ty(t);
                     self.kinds.clear();
                     self.h.tycons[tc.0 as usize].synonym = Some(t);
+                    let kinds = self.param_kinds(vars);
+                    if kinds.contains(&Kind::Token) {
+                        self.h.tycons[tc.0 as usize].kinds = kinds;
+                    }
                 }
                 Decl::Foreign(n, entity, t) => {
                     let Some(Val::Var(v)) = self.scopes[self.m].tops.vals.get(&n).copied() else {
