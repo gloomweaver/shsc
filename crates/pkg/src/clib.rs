@@ -7,6 +7,7 @@
 //! compiler or write files are refused, because an editor uses them as well.
 use crate::github::Repo;
 use crate::manifest::FILE;
+use cimport::bodies::Code;
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -52,6 +53,8 @@ pub struct Found {
     pub dirs: Vec<PathBuf>,
     /// Files that change when it is built again.
     pub watch: Vec<PathBuf>,
+    /// Where its functions are written, if it is built from source.
+    pub code: Vec<Code>,
 }
 
 /// How a library was found.

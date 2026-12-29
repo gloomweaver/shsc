@@ -160,9 +160,15 @@ works as well, with the type you give it.
 ## In the editor and at the prompt
 
 The language server completes after `X.`, shows the Haskell type with the C declaration
-and its comment, and goes to the definition in the header. If the header or the library
-is missing, the import says so. A library from source shows up there once `shsc install`,
-`build` or `run` has built it. After `shsc link` the open files are checked again.
+and its comment. Go to Definition and Go to Implementation open the C code of the
+function, if shsc builds the library: files of your own, folders and GitHub. It is the
+code that was built, so of several files for different systems it opens the right one. Go
+to Declaration opens the header, and so do all three for libraries of the system, macros
+and types. Sources and headers in `~/.shsc` are read-only, as other projects use them too.
+
+If the header or the library is missing, the import says so. A library from source shows
+up there once `shsc install`, `build` or `run` has built it. After `shsc link` the open
+files are checked again.
 
 `import C` works in `shsci` too, with the libraries of the project it is started in.
 

@@ -617,6 +617,41 @@ fn c_files() {
     assert!(p[0].starts_with("2:clang cannot read `own.c': ") && p[0].contains("own.c:1:28: error: use of undeclared identifier 'm'"), "{p:?}");
 }
 
+/// The definition of a C function is its body, and the declaration is in the header.
+#[test]
+fn c_bodies() {
+    let main = "import C \"vec.h\" as V\n\nmain :: IO ()\nmain = do\n  V.twice 2 >>= print\n  V.vec_len 2 >>= print\n  V.where_am_i\n  V.inside 2 >>= print\n  print V.LIMIT\n  V.gone\n";
+    let yaml = "name: vecs\nc-libs:\n  vec: {sources: [c/vec.c, c/other.c], cflags: -DGOOD}\n";
+    let header = "#define LIMIT 3\nint twice(int);\nint vec_len(int);\nvoid where_am_i(void);\nstatic inline int inside(int n) { return n; }\nvoid gone(void);\n";
+    let other = "static int twice(int n) { return n; }\nint other(void) { return twice(1); }\n";
+    let vec = "#include \"vec.h\"\n#define FN(name) int vec_##name(int n)\n#ifdef GOOD\n#include \"good.c\"\n#else\n#include \"bad.c\"\n#endif\n/* twice() */\nint\ntwice(int n)\n{\n  return 2 * n;\n}\n  FN(len) { return n; }\n";
+    let mut e = Editor::new("cbodies", &[
+        ("Main.hs", main), ("shsc.yaml", yaml), ("c/vec.h", header), ("c/other.c", other), ("c/vec.c", vec),
+        ("c/good.c", "\nvoid where_am_i(void) {}\n"), ("c/bad.c", "void where_am_i(void) {}\n"),
+    ]);
+    e.problems("Main.hs");
+    let mut to = |kind: &str, name: &str| {
+        let d = e.about(kind, "Main.hs", name, 1);
+        let (r, f) = (&d["range"], d["uri"].str().unwrap_or("").rsplit('/').next().unwrap().to_string());
+        let n = |j: &Json| j.num().unwrap();
+        format!("{f}:{}:{}-{}", n(&r["start"]["line"]) + 1, n(&r["start"]["character"]), n(&r["end"]["character"]))
+    };
+    for kind in ["definition", "implementation"] {
+        assert_eq!(to(kind, "twice"), "vec.c:10:0-5");
+        assert_eq!(to(kind, "vec_len"), "vec.c:14:2-23");
+        assert_eq!(to(kind, "where_am_i"), "good.c:2:5-15");
+        // Only in the header.
+        assert_eq!(to(kind, "inside"), "vec.h:5:18-24");
+        assert_eq!(to(kind, "LIMIT"), "vec.h:1:8-13");
+        assert_eq!(to(kind, "gone"), "vec.h:6:5-9");
+    }
+    assert_eq!(to("declaration", "twice"), "vec.h:2:4-9");
+    assert_eq!(to("declaration", "main ="), "Main.hs:4:0-4");
+    std::fs::write(e.dir.join("c/vec.c"), vec.replace("int\ntwice", "int twice")).unwrap();
+    let d = e.about("definition", "Main.hs", "twice", 1);
+    assert_eq!(d["range"]["start"]["line"].num(), Some(8));
+}
+
 /// From every character of a name, the editor is told the whole of it.
 #[test]
 fn links_cover_whole_names() {

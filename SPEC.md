@@ -177,6 +177,10 @@ pragmas for linking: a source file never says where a library is.
   its `.pc` files say how to use it, and cmake's graph of targets which libraries of the
   system it needs, since an archive does not. Results are in `~/.shsc/c`, keyed by source,
   options and compiler. Other build systems are refused with a way out.
+- **Bodies of C functions** (`cimport::bodies`), for Go to Definition: the preprocessor runs
+  with the flags of the build and its output is searched for functions, which settles
+  `#if`, included files and macros. After a cmake build of a repository this list is kept
+  next to the library. For files that can change it is made when it is needed.
 - **The editor builds nothing.** It uses what is there and does not report functions
   of C files in the project as missing.
 - **Packages get no say.** Flags come only from the project's own file. What a package

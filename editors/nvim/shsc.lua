@@ -20,6 +20,7 @@ vim.api.nvim_create_autocmd("LspAttach", {
     local map = function(key, f, desc) vim.keymap.set("n", key, f, { buffer = ev.buf, desc = desc }) end
     -- Neovim itself has K (type), grn (rename), gra (quick fix), grr (uses), gO (outline).
     map("gd", vim.lsp.buf.definition, "Go to definition")
+    map("gD", vim.lsp.buf.declaration, "Go to declaration, for C the header")
     map("<leader>f", function() vim.lsp.buf.format({ name = "shsc" }) end, "Format as shsc fmt does")
     -- `vim.g.shsc_format_on_save = true` in init.lua formats whenever a file is saved.
     vim.api.nvim_create_autocmd("BufWritePre", {

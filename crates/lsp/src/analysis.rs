@@ -108,7 +108,9 @@ impl Engine {
         crate::features::symbols(&ast, src, &ws, &self.names)
     }
     pub fn text(&self, p: &Path) -> Option<String> {
-        self.open.get(p).cloned().or_else(|| std::fs::read_to_string(p).ok())
+        // C files are not always UTF-8.
+        let read = || std::fs::read(p).ok().map(|b| String::from_utf8(b).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()));
+        self.open.get(p).cloned().or_else(read)
     }
 
     /// The units of the project around `file`, and the one it belongs to. A file
@@ -384,6 +386,28 @@ impl Engine {
         refs.into_iter()
             .filter(|(_, r)| *same.entry(format!("{r:?}")).or_insert_with(|| self.def(&out, *r).as_ref() == Some(def)))
             .collect()
+    }
+
+    /// Where a C function that `file` uses is written, if its library was built from
+    /// source. `def` only finds the header.
+    pub fn body(&mut self, file: &Path, out: &rename::Output, r: Ref) -> Option<Def> {
+        let (c, item) = header(out, r, &self.names)?;
+        let name = item.map(|i| i.symbol.clone()).filter(|s| !s.is_empty())?;
+        let own = c.code();
+        let units = self.project(file).0;
+        let b = own.iter().chain(units.first().into_iter().flat_map(|u| &u.c_code)).find_map(|c| c.find(&name))?;
+        let text = self.text(&b.file)?;
+        let at: usize = text.split_inclusive('\n').take(b.line.max(1) as usize - 1).map(str::len).sum();
+        let line = text.get(at..)?.lines().next().unwrap_or("");
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let whole = |i: &usize| !line[..*i].ends_with(word) && !line[i + name.len()..].starts_with(word);
+        // A macro may put the name together. Then it is all of the line.
+        let (lo, len) = match line.match_indices(&name).map(|m| m.0).find(whole) {
+            Some(i) => (i, name.len()),
+            None => (line.len() - line.trim_start().len(), line.trim().len()),
+        };
+        let lo = (at + lo) as u32;
+        Some(Def { file: b.file.display().to_string(), span: Span::new(lo, lo + len as u32) })
     }
 
     /// The definition of what a name refers to.

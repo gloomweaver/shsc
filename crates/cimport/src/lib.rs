@@ -4,6 +4,7 @@
 //!
 //! clang only parses here. Nothing that it reads is run, and it gets its
 //! arguments directly, not through a shell.
+pub mod bodies;
 mod gen;
 mod json;
 mod types;
@@ -363,6 +364,12 @@ fn macros(pre: &str) -> (Vec<Macro>, Vec<String>) {
 }
 
 impl CModule {
+    /// The code of `import C "x.c"`, which is no library.
+    pub fn code(&self) -> Option<bodies::Code> {
+        let file = self.files.first().filter(|_| is_source(&self.header))?.clone();
+        let args = [vec![clang().ok()?.display().to_string()], self.flags.clone()].concat();
+        Some(bodies::Code::Units(vec![bodies::Unit { dir: PathBuf::new(), args, file, unless_main: false }]))
+    }
     /// Is it a function of the header, by its name in C?
     pub fn declares(&self, c: &str) -> bool {
         self.items.iter().any(|i| i.symbol == c && !c.is_empty())

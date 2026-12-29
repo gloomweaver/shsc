@@ -73,6 +73,8 @@ pub struct Unit {
     pub c_dirs: Vec<PathBuf>,
     /// Files that change when a C library is built again.
     pub c_watch: Vec<PathBuf>,
+    /// The sources of C libraries.
+    pub c_code: Vec<cimport::bodies::Code>,
 }
 
 /// Name, parameters if it takes any, and what replaces it.

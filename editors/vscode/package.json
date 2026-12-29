@@ -67,6 +67,10 @@
     "configurationDefaults": {
       "[haskell]": {
         "editor.wordSeparators": "`~!@#$%^&*()-=+[{]}\\|;:\",.<>/?"
+      },
+      "files.readonlyInclude": {
+        "**/.shsc/store/**": true,
+        "**/.shsc/c/**": true
       }
     }
   },

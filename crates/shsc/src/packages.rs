@@ -653,6 +653,7 @@ pub fn for_editor(dir: &Path) -> Res<Vec<load::Unit>> {
                 us[0].libs.extend(f.libs);
                 us[0].c_dirs.extend(f.dirs);
                 us[0].c_watch.extend(f.watch);
+                us[0].c_code.extend(f.code);
             }
             Err(e) => us[0].c_errors.push(e),
         }

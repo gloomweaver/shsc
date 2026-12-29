@@ -45,8 +45,8 @@ impl Lint {
 struct Server {
     e: Engine,
     units: Units,
-    /// The editor takes links instead of plain places.
-    links: bool,
+    /// Requests for which the editor takes links instead of plain places.
+    links: Vec<&'static str>,
     roots: Vec<PathBuf>,
     versions: HashMap<PathBuf, Json>,
     /// Open files to check again, the one edited last first.
@@ -109,7 +109,7 @@ pub fn main(lib: PathBuf, dirs: Vec<PathBuf>, units: fn(&Path) -> Result<Vec<Uni
     let mut s = Server {
         e: Engine::new(lib, dirs),
         units: Units::Utf16,
-        links: false,
+        links: Vec::new(),
         roots: Vec::new(),
         versions: HashMap::new(),
         dirty: Vec::new(),
@@ -377,14 +377,19 @@ impl Server {
                 obj! { "contents": obj! { "kind": "markdown", "value": s }, "range": range(&src, span, units) }
             }).into(),
             "textDocument/signatureHelp" => features::signature(a, &mut self.e, at).into(),
-            "textDocument/definition" | "textDocument/typeDefinition" => {
+            "textDocument/definition" | "textDocument/typeDefinition" | "textDocument/declaration" | "textDocument/implementation" => {
                 let r = a.name_near(at).and_then(|(s, r)| {
                     if method.ends_with("typeDefinition") { features::type_def(a, r, s) } else { Some(r) }
                 });
                 let from = a.name_near(at).map(|(s, _)| range(&src, a.written(s), units));
-                let d = r.and_then(|r| self.e.def(&a.f.out, r));
+                // Of C, the header is the declaration.
+                let body = ["definition", "implementation"].iter().any(|m| method.ends_with(&format!("/{m}")));
+                let d = r.and_then(|r| {
+                    let body = if body { self.e.body(&f, &a.f.out, r) } else { None };
+                    body.or_else(|| self.e.def(&a.f.out, r))
+                });
                 let Some(to) = d.and_then(|d| self.place(&d)) else { return Ok(Json::Null) };
-                if !self.links {
+                if !self.links.iter().any(|m| method.ends_with(&format!("/{m}"))) {
                     return Ok(to);
                 }
                 // With the place it starts from, so that the editor does not have to
@@ -456,7 +461,8 @@ impl Server {
         let utf8 = p["capabilities"]["general"]["positionEncodings"].items().iter().any(|e| e.str() == Some("utf-8"));
         self.units = if utf8 { Units::Utf8 } else { Units::Utf16 };
         let doc = &p["capabilities"]["textDocument"];
-        self.links = ["definition", "typeDefinition"].iter().all(|m| doc[*m]["linkSupport"] == Json::Bool(true));
+        let all = ["definition", "typeDefinition", "declaration", "implementation"];
+        self.links = all.into_iter().filter(|m| doc[*m]["linkSupport"] == Json::Bool(true)).collect();
         for w in p["workspaceFolders"].items() {
             self.roots.extend(w["uri"].str().and_then(from_uri));
         }
@@ -475,6 +481,8 @@ impl Server {
                 "hoverProvider": true,
                 "definitionProvider": true,
                 "typeDefinitionProvider": true,
+                "declarationProvider": true,
+                "implementationProvider": true,
                 "referencesProvider": true,
                 "documentHighlightProvider": true,
                 "documentSymbolProvider": true,

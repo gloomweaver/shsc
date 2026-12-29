@@ -5,6 +5,7 @@
 //! c/obj/HASH.o                  one compiled file, with what it was made from
 //! c/vec-1a2b/libvec-HASH.a      the files of a library
 //! c/raylib-1a2b/out-HASH/       what a cmake project installs
+//! c/raylib-1a2b/out-HASH/bodies where its functions are written, for editors
 //! c/raylib-1a2b/current         how to use it
 //! ```
 //!
@@ -12,8 +13,10 @@
 //! only for libraries that the project itself asks for, and an editor never builds.
 use crate::clib::{always, harmless, pkg_config, units, CLib, Found, How, Origin};
 use crate::fetch::sha256;
+use crate::json::Json;
 use crate::lock::{Pin, LOCK};
 use crate::store::{io, temp, write_file, Home};
+use cimport::bodies::{self, Code, Unit};
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -214,7 +217,7 @@ impl Files<'_> {
         let include = dirs.iter().chain(&all).filter(|d| d.is_dir() && seen.insert(d.to_path_buf()));
         let cflags: Vec<String> = include.map(|d| format!("-I{}", d.display())).collect();
         let mut out = Found { cflags: cflags.clone(), dirs, ..Found::default() };
-        if files.is_empty() || !build {
+        if files.is_empty() {
             return Ok(out);
         }
         let mut flags: Vec<String> = ["-O2", "-fPIC", "-ffunction-sections", "-fdata-sections"].map(String::from).to_vec();
@@ -223,6 +226,12 @@ impl Files<'_> {
         }
         flags.extend(cflags);
         flags.extend(self.cflags.iter().cloned());
+        let args = [vec!["cc".to_string()], flags.clone()].concat();
+        let unit = |f: &PathBuf| Unit { dir: self.src.into(), args: args.clone(), file: f.clone(), unless_main: self.l.sources.is_empty() };
+        out.code.push(Code::Units(files.iter().map(unit).collect()));
+        if !build {
+            return Ok(out);
+        }
         let key = format!("{}\n{}", compiler()?, flags.join("\n"));
         let objects = crate::project::parallel(&files, |f| self.object(f, &flags, &key))?;
         let mut objects: Vec<Object> = objects.into_iter().collect::<Res<_>>()?;
@@ -329,7 +338,7 @@ impl Cmake<'_> {
     fn find(&self, id: &str, build: bool) -> Res<Found> {
         let name = &self.l.name;
         let options: Vec<String> = self.l.cmake.iter().map(|(k, v)| format!("-D{k}={v}")).collect();
-        let dir = place(self.home, name, &["cmake 3", id, &compiler()?, &options.join("\0"), &self.cflags.join("\0")])?;
+        let dir = place(self.home, name, &["cmake 4", id, &compiler()?, &options.join("\0"), &self.cflags.join("\0")])?;
         let current = dir.join("current");
         let key = || if self.own { stamp_all(self.src) } else { "1".into() };
         let read = |key: Option<&str>| -> Option<Found> {
@@ -345,6 +354,7 @@ impl Cmake<'_> {
                     ("c", w) => f.cflags.push(w.into()),
                     ("l", w) => f.libs.push(w.into()),
                     ("v", w) => f.version = Some(w.into()),
+                    ("b", w) => f.code.push(Code::List(w.into())),
                     ("d", w) if !Path::new(w).is_dir() => return None,
                     _ => {}
                 }
@@ -371,6 +381,11 @@ impl Cmake<'_> {
         f.libs.iter().for_each(|w| t += &format!("l\t{w}\n"));
         f.version.iter().for_each(|w| t += &format!("v\t{w}\n"));
         f.dirs.iter().for_each(|w| t += &format!("d\t{}\n", w.display()));
+        for c in &f.code {
+            if let Code::List(p) = c {
+                t += &format!("b\t{}\n", p.display());
+            }
+        }
         write_file(&current, t.as_bytes())?;
         Ok(Found { watch: vec![current], dirs: vec![], ..f })
     }
@@ -423,7 +438,7 @@ impl Cmake<'_> {
         let jobs = std::thread::available_parallelism().map_or(2, |n| n.get());
         let mut c = Command::new("cmake");
         c.arg("-S").arg(src).arg("-B").arg(work).arg(format!("--graphviz={}", dot.display())).arg(format!("-DCMAKE_INSTALL_PREFIX={}", prefix.display()));
-        c.args(["-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=OFF", "-DCMAKE_POSITION_INDEPENDENT_CODE=ON", "-DCMAKE_INSTALL_LIBDIR=lib"]);
+        c.args(["-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=OFF", "-DCMAKE_POSITION_INDEPENDENT_CODE=ON", "-DCMAKE_INSTALL_LIBDIR=lib", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"]);
         c.args(["-DBUILD_TESTING=OFF", "-DBUILD_EXAMPLES=OFF", "-DBUILD_TESTS=OFF", "--no-warn-unused-cli"]);
         if !self.cflags.is_empty() {
             c.arg(format!("-DCMAKE_C_FLAGS={}", crate::clib::join(self.cflags)));
@@ -523,9 +538,52 @@ impl Cmake<'_> {
             archives.insert(0, "-Wl,--start-group".into());
             archives.push("-Wl,--end-group".into());
         }
+        let list = out.join("bodies");
+        write_file(&list, self.bodies(work, src, &libs).as_bytes())?;
+        f.code = vec![Code::List(list)];
+        // Editors open the headers, and all projects share them.
+        files(&out, &mut |p| {
+            if let Ok(m) = fs::metadata(p) {
+                let mut m = m.permissions();
+                m.set_readonly(true);
+                let _ = fs::set_permissions(p, m);
+            }
+        });
         f.libs = [archives, more.concat()].concat();
         sweep(dir, &out, "out-");
         Ok(f)
+    }
+}
+
+impl Cmake<'_> {
+    /// Where the functions of the archives are written. Files that may still change
+    /// are only named, with how they are compiled. Nothing here is worth an error.
+    fn bodies(&self, work: &Path, src: &Path, libs: &[PathBuf]) -> String {
+        let ar = |p: &PathBuf| run(Command::new("ar").arg("t").arg(p)).map_or(String::new(), |r| r.1);
+        let members: String = libs.iter().filter(|p| ext(p) == "a").map(ar).collect();
+        let members: BTreeSet<&str> = members.lines().collect();
+        let json = fs::read_to_string(work.join("compile_commands.json")).ok().and_then(|t| Json::parse(&t).ok());
+        let Some(Json::List(all)) = json else { return String::new() };
+        let unit = |j: &Json| {
+            let s = |k| j.get(k).and_then(Json::str);
+            let words = crate::clib::words(s("command")?).ok()?;
+            let object = words.iter().skip_while(|w| *w != "-o").nth(1)?;
+            let built = members.contains(object.rsplit('/').next()?);
+            Some(Unit::of_command(s("directory")?, s("file")?, words.clone())).filter(|_| built)
+        };
+        let units: Vec<Unit> = all.iter().filter_map(unit).collect();
+        if src == self.src {
+            return bodies::list(&units, &[]);
+        }
+        // The copy that was built goes away, and the store keeps what it was made of.
+        let real = fs::canonicalize(src).unwrap_or_default();
+        let mut found = bodies::read_all(&units);
+        found.retain_mut(|b| {
+            let Some(p) = b.file.strip_prefix(src).or_else(|_| b.file.strip_prefix(&real)).ok().map(|p| self.src.join(p)) else { return false };
+            b.file = p;
+            b.file.is_file()
+        });
+        bodies::list(&[], &found)
     }
 }
 

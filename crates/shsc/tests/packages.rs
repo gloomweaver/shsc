@@ -343,6 +343,14 @@ fn c_projects() {
     assert_eq!(text(&second), "6.0\n");
     // Nothing was written to the source.
     assert_eq!(store::tree_hash(&store).unwrap(), tree);
+    // The editor can find the C code, in the store and not in the copy that was built.
+    let mut found = Vec::new();
+    for lib in fs::read_dir(w.dir.join("home/c")).unwrap().map(|e| e.unwrap().path()) {
+        for out in fs::read_dir(lib).unwrap().map(|e| e.unwrap().path()) {
+            found.extend(fs::read_to_string(out.join("bodies")));
+        }
+    }
+    assert_eq!(found, [format!("body\tgeo_len\t2\t{}\n", store.join("src/geo.c").display())]);
     let l = text(&w.shsc(&["link"]));
     assert_eq!(l, "geo, built from github.com/a/geo v1\n");
     // Another option is another build, and other files than the lockfile says are refused.
