@@ -113,7 +113,7 @@ def main():
                     print("%-8s %s: %s" % (r, p["name"], msg.strip().replace("\n", " | ")))
         print("%d of %d pass  %s" % (count.get("ok", 0), len(ps), count))
         return
-    hows = ["ghs", "-O0", "-O1"]
+    hows = os.environ.get("HOWS", "ghs -O0 -O1").split()
     print("%-14s" % "" + "".join("%26s" % h for h in hows))
     print("%-14s" % "program" + "%9s %8s %7s" % ("compile", "run", "MB") * 3)
     ratios = {h: [] for h in hows}
