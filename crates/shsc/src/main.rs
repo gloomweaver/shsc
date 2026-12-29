@@ -132,12 +132,16 @@ fn failed(e: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
-/// The bundled library: `SHSC_LIB`, or `lib` in the source tree.
+/// The bundled library: `SHSC_LIB`, or `lib` next to the installed program, or
+/// `lib` in the source tree.
 fn lib_dir() -> PathBuf {
-    match std::env::var_os("SHSC_LIB") {
-        Some(p) => p.into(),
-        None => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib"),
+    if let Some(p) = std::env::var_os("SHSC_LIB") {
+        return p.into();
     }
+    // The program may have been started through a link.
+    let exe = std::env::current_exe().and_then(|e| e.canonicalize());
+    let installed = exe.ok().map(|e| e.with_file_name("lib")).filter(|l| l.join("Prelude.hs").exists());
+    installed.unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib"))
 }
 
 fn dump_file(what: &str, file: &str) -> Result<(), String> {

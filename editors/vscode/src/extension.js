@@ -7,17 +7,34 @@ const { LanguageClient } = require("vscode-languageclient/node");
 
 let client;
 
+const INSTALL = "brew install gloomweaver/tap/shsc";
+
+// The program to start, or nothing when there is none.
 function program() {
   const set = vscode.workspace.getConfiguration("shsc").get("path");
   if (set) return set.replace(/^~(?=\/)/, os.homedir());
-  // The PATH of a remote window often lacks ~/.local/bin.
-  const dirs = (process.env.PATH || "").split(path.delimiter);
-  dirs.push(path.join(os.homedir(), ".local/bin"));
-  return dirs.map((d) => path.join(d, "shsc")).find((f) => fs.existsSync(f)) || "shsc";
+  // The PATH of a remote window often lacks ~/.local/bin, and that of an editor
+  // started from the Dock lacks the folders of Homebrew.
+  const dirs = (process.env.PATH || "").split(path.delimiter).filter(Boolean);
+  dirs.push(path.join(os.homedir(), ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin", "/home/linuxbrew/.linuxbrew/bin");
+  return dirs.map((d) => path.join(d, "shsc")).find((f) => fs.existsSync(f));
+}
+
+// Does not wait for an answer: the message may stay for hours.
+async function missing(set) {
+  const text = set ? `There is no shsc at ${set}, where the setting "shsc.path" looks for it.` : "shsc is not installed.";
+  const choice = await vscode.window.showErrorMessage(`${text} Install it with "${INSTALL}", then run "shsc: Restart Language Server".`, "Copy Command", "Open Settings");
+  if (choice === "Copy Command") await vscode.env.clipboard.writeText(INSTALL);
+  if (choice === "Open Settings") await vscode.commands.executeCommand("workbench.action.openSettings", "shsc.path");
 }
 
 async function start() {
+  client = undefined;
   const command = program();
+  if (!command || (path.isAbsolute(command) && !fs.existsSync(command))) {
+    missing(command);
+    return;
+  }
   const files = vscode.workspace.createFileSystemWatcher("**/*.{hs,lhs,cabal}");
   client = new LanguageClient(
     "shsc",

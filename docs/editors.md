@@ -44,8 +44,9 @@ error stays as it is; the log of the language server says why.
 "[haskell]": { "editor.formatOnSave": true }
 ```
 
-`editors/vscode/pack.sh` builds `shsc.vsix`; it needs Node and pnpm. The compiler
-itself needs neither.
+Each release on GitHub has the extension as `shsc.vsix`. `editors/vscode/pack.sh`
+builds it from a checkout; it needs Node, pnpm and Python 3.11. The compiler itself
+needs none of them. Where there is no `shsc`, the extension says how to install it.
 
 ### Neovim
 

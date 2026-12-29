@@ -2,7 +2,7 @@
   "name": "shsc",
   "displayName": "shsc Haskell",
   "description": "Types, errors, completion and navigation for Haskell from the shsc compiler",
-  "version": "0.1.0",
+  "version": "0.0.0",
   "publisher": "shsc",
   "private": true,
   "license": "UNLICENSED",
@@ -52,7 +52,7 @@
           "type": "string",
           "default": "",
           "scope": "machine-overridable",
-          "description": "The shsc program. When empty: shsc from the PATH, then ~/.local/bin/shsc."
+          "description": "The shsc program. When empty: shsc from the PATH, then from ~/.local/bin and the folders of Homebrew."
         },
         "shsc.sourceDirs": {
           "type": "array",

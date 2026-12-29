@@ -1,12 +1,14 @@
 #!/bin/bash
-# Builds shsc.vsix in this folder. Needs Node and pnpm; a .vsix is a zip file with a manifest.
+# Builds shsc.vsix in this folder, with the version of shsc. Needs Node, pnpm and
+# Python 3.11; a .vsix is a zip file with a manifest.
 set -euo pipefail
 cd "$(dirname "$0")"
 pnpm install --frozen-lockfile --silent
 pnpm run --silent build
 python3 - <<'P'
-import json, zipfile
+import json, tomllib, zipfile
 p = json.load(open("package.json"))
+p["version"] = tomllib.load(open("../../Cargo.toml", "rb"))["workspace"]["package"]["version"]
 manifest = f'''<?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">
   <Metadata>
@@ -28,7 +30,8 @@ types = '''<?xml version="1.0" encoding="utf-8"?>
 with zipfile.ZipFile("shsc.vsix", "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("extension.vsixmanifest", manifest)
     z.writestr("[Content_Types].xml", types)
-    for f in ["package.json", "language.json", "haskell.tmLanguage.json", "dist/extension.js"]:
+    z.writestr("extension/package.json", json.dumps(p, indent=2))
+    for f in ["language.json", "haskell.tmLanguage.json", "dist/extension.js"]:
         z.write(f, "extension/" + f)
 P
 echo "$PWD/shsc.vsix"
