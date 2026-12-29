@@ -943,6 +943,7 @@ impl<'a> Checker<'a> {
             self.finish_module();
             self.too_deep(Span::default());
         }
+        self.one_way_types();
     }
 
     /// Only types that C understands can cross over to it.
@@ -966,6 +967,32 @@ impl<'a> Checker<'a> {
                 let (t, span) = (self.show(t), h.var(f.var).span);
                 self.err(span, format!("C cannot take or return a value of type `{t}'"));
             }
+        }
+    }
+
+    /// The types of synonyms that are only patterns, as if they could build.
+    fn one_way_types(&mut self) {
+        for s in &self.h.syns {
+            if s.both || self.t.var_ty[s.matcher.0 as usize].0 == NO_TY {
+                continue;
+            }
+            let t = self.zonk(self.t.var_ty[s.matcher.0 as usize]);
+            let (mut vs, mut ps, body) = match self.t.tys.node(t) {
+                TyNode::Forall(vs, ps, b) => (self.t.tys.list(vs).collect::<Vec<TvId>>(), self.t.tys.vec(ps), b),
+                _ => (vec![], vec![], t),
+            };
+            let Some((scrut, r)) = self.t.tys.as_fun(body) else { continue };
+            let TyNode::Con(_, args) = self.t.tys.node(r) else { continue };
+            let args = self.t.tys.vec(args);
+            let ct = &self.t.cons[s.con.0 as usize];
+            let (sub, ex, ctx, fields) =
+                (ct.univ.iter().copied().zip(args).collect::<Vec<_>>(), ct.ex.clone(), ct.ctx.clone(), ct.fields.clone());
+            let fields: Vec<Ty> = fields.into_iter().map(|f| self.t.tys.subst(f, &sub)).collect();
+            ps.extend(ctx.into_iter().map(|p| self.t.tys.subst(p, &sub)).collect::<Vec<_>>());
+            vs.extend(ex);
+            let f = self.t.tys.funcs(&fields, scrut);
+            self.t.var_ty[s.builder.0 as usize] =
+                if vs.is_empty() && ps.is_empty() { f } else { self.t.tys.forall(&vs, &ps, f) };
         }
     }
 

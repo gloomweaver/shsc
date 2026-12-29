@@ -319,6 +319,11 @@ impl<'a> Show<'a> {
     }
 
     /// The answer to `:info` for one meaning of a name.
+    /// How the type of a pattern synonym starts.
+    fn synonym(&self, v: VarId) -> &'static str {
+        let h = self.h();
+        if h.syn_of.get(&v).is_some_and(|s| h.syns[*s as usize].builder == v) { "pattern " } else { "" }
+    }
     pub fn info_val(&mut self, v: Val) -> String {
         match v {
             Val::Con(c) => {
@@ -334,7 +339,7 @@ impl<'a> Show<'a> {
                 match self.h().var(v).kind {
                     VarKind::Method(c, _) => self.class(c, Some(v)) + &end,
                     VarKind::Selector(t) => self.tycon(t) + &end,
-                    _ => format!("{} :: {}{end}", prefix(name), self.var_type(v)),
+                    _ => format!("{}{} :: {}{end}", self.synonym(v), prefix(name), self.var_type(v)),
                 }
             }
         }
@@ -378,7 +383,7 @@ impl<'a> Show<'a> {
                 continue;
             }
             let (at, name) = ((x.module.0, x.span.lo), prefix(self.s(x.name)));
-            out.push((at, format!("{name} :: {}", self.var_type(v))));
+            out.push((at, format!("{}{name} :: {}", self.synonym(v), self.var_type(v))));
         }
         out.sort();
         out.into_iter().map(|x| x.1).collect()
