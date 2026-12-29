@@ -128,20 +128,24 @@ pub struct Remote {
 impl Remote {
     /// Some of the headers that it installs.
     fn headers(&self) -> Vec<String> {
-        let dirs = self.cflags.iter().filter_map(|f| f.strip_prefix("-I")).map(PathBuf::from).filter(|d| d.starts_with(&self.home));
+        let list = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+        let dirs: Vec<PathBuf> = self.cflags.iter().filter_map(|f| f.strip_prefix("-I")).map(PathBuf::from).filter(|d| d.starts_with(&self.home)).chain(self.source.clone()).collect();
         let mut out: Vec<String> = Vec::new();
-        for dir in dirs.chain(self.source.clone()) {
-            let list = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
-            let mut all = list(&dir);
-            let more: Vec<PathBuf> = all.iter().filter(|p| p.is_dir()).flat_map(|p| list(p)).collect();
-            all.extend(more);
-            let names = all.iter().filter(|p| p.extension().is_some_and(|e| e == "h")).filter_map(|p| p.strip_prefix(&dir).ok());
-            out.extend(names.map(|n| n.display().to_string()));
+        for deep in [false, true] {
+            for d in &dirs {
+                let mut all = list(d);
+                if deep {
+                    all = all.iter().filter(|p| p.is_dir()).flat_map(|p| list(p)).collect();
+                }
+                let names = all.iter().filter(|p| p.extension().is_some_and(|e| e == "h")).filter_map(|p| p.strip_prefix(d).ok());
+                out.extend(names.map(|n| n.display().to_string()));
+            }
             if !out.is_empty() {
                 break;
             }
         }
-        out.sort_by_key(|h| (h.matches('/').count(), h.len(), h.clone()));
+        out.sort_by_key(|h| (h.len(), h.clone()));
+        out.dedup();
         out.truncate(6);
         out
     }

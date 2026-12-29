@@ -635,7 +635,7 @@ fn fetch_c() {
     assert!(e.asked.iter().any(|m| m["params"]["message"].str() == Some("github.com/a/geo@v1/geo.h is ready")));
     // The names of the header, and where they are written.
     assert!(e.hover("geo_by 5", 1).contains("CInt -> IO CInt"));
-    assert_eq!(e.jump("definition", "Main.hs", "geo_by 5", 1).0, "geo.c:2:4-10");
+    assert_eq!(e.jump("implementation", "Main.hs", "geo_by 5", 1).0, "geo.c:2:4-10");
     assert_eq!(e.jump("declaration", "Main.hs", "geo_by 5", 1).0, "geo.h:1:4-10");
     // Only addresses of repositories are run.
     let bad = obj! { "command": c["command"].clone(), "arguments": vec!["fetch", "--update", ""] };
