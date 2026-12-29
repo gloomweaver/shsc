@@ -33,6 +33,12 @@ jobs:
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/llvm.asc > /dev/null
           echo "deb http://apt.llvm.org/jammy/ llvm-toolchain-jammy-20 main" | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update -q && sudo apt-get install -qy clang-20 pkg-config cmake
+      - name: timeout for the tests
+        if: runner.os == 'macOS'
+        run: |
+          brew install -q coreutils
+          mkdir "$RUNNER_TEMP/bin" && ln -s "$(brew --prefix coreutils)/libexec/gnubin/timeout" "$RUNNER_TEMP/bin/timeout"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: clang --version && cargo test --release --locked --no-fail-fast
       - run: tools/package.sh
