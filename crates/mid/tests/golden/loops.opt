@@ -1,16 +1,14 @@
-run :: Int# -> Int -> Int
-run = \ (lim :: Int#) (a :: Int) ->
+$wrun :: Int# -> Int# -> Int#
+$wrun = \ (lim :: Int#) (a :: Int#) ->
   a
 
-run_1 :: Int# -> Int# -> Int# -> Int
-run_1 = \ (lim_1 :: Int#) (a_1 :: Int#) (a_2 :: Int#) ->
+$wrun_1 :: Int# -> Int# -> Int# -> Int#
+$wrun_1 = \ (lim_1 :: Int#) (a_1 :: Int#) (a_2 :: Int#) ->
   case ># a_1 lim_1 of a_3
     0# -> 
       case +# a_1 1# of x
         _ -> 
           case +# a_2 a_1 of x_1
-            _ -> run_1 lim_1 x x_1
-    _ -> 
-      let (a_4 :: Int) = I# a_2
-      a_4
+            _ -> $wrun_1 lim_1 x x_1
+    _ -> a_2
 
