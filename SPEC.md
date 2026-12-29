@@ -89,6 +89,11 @@ Generated code and `crates/back/rt/rt.c` agree on these.
   of a frame are still needed after each call, and the collector skips the others
   (table `hs_frames`, found by following the frame pointers; AArch64 only. On
   x86-64 `hs_eval` clears the place of the next frames, which costs 8%).
+  The C is split into files that are compiled at the same time. Small functions
+  are also copied into the files that call them, for inlining only.
+- **Stack scan** begins at the frame of `hs_refill`, which saves all registers.
+  The frames below it are the collector's own, with addresses of blocks that look
+  like pointers to the first object there.
 - **Barriers**: `hs_write` after storing a pointer in an object, `hs_update` after
   evaluating a thunk, when these are outside the nursery.
 - **Threads** are switched when a timer empties `hs_heap.limit`, so at an
