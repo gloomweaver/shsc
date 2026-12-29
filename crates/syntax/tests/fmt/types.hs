@@ -34,7 +34,7 @@ data instance D Int a where { DI::a->D Int a }
 type role T nominal _
 type G='(Int,3):*:"x"+ 'P.Just 2
 type Q='[ 'A,'B]
-type H=forall{k}(a::k) {j::k}.Proxy @k a->a%1->(#Int,a #)
+type H=forall{k}(a::k) {j::k}.Proxy @k a->a %1->(#Int,a%b #)
 type Sum a b c = a + b * c +
   Rest a
 
