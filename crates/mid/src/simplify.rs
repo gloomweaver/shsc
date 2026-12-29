@@ -116,7 +116,7 @@ pub struct Simp<'a, 'b> {
 
 const SMALL: u32 = 12;
 /// Largest function that an INLINE pragma puts in place of its calls.
-const INLINE: u32 = 150;
+const INLINE: u32 = 70;
 /// How many more rounds there may be because of them.
 const EXTRA: u32 = 4;
 
@@ -2151,6 +2151,25 @@ impl Simp<'_, '_> {
             }
             tys.push(layer);
             k = n;
+        }
+        // Types that no dictionary depends on make no difference to the code. A function that
+        // calls itself at ever other types would have a copy for each.
+        let mut fixed = Vec::new();
+        for p in &ps[..nd] {
+            let t = self.c.vars[p.0 as usize].ty;
+            self.c.tys.free_vars(t, &mut fixed);
+        }
+        let (mut x, mut at) = (u.rhs, 1);
+        for l in &mut tys {
+            let CE::TyLam(vs, b) = self.c.at(x) else { unreachable!() };
+            for (v, t) in self.c.vec(vs).into_iter().zip(l) {
+                if !fixed.contains(&v) && self.c.rep(*t) == Rep::Lifted {
+                    *t = self.c.tys.any();
+                    key[at] = t.0;
+                }
+                at += 1;
+            }
+            x = b;
         }
         // Dictionaries evaluate to themselves whenever they are asked for.
         let mut dicts = Vec::new();
