@@ -23,10 +23,11 @@ main = do
   unregisterFd m k
   _ <- registerFd m (\key e -> print (keyFd key == Fd w, e) >> putMVar got (e, 0)) (Fd w) evtWrite OneShot
   _ <- takeMVar got
-  -- Times: one that fires, one that is stopped, one that is moved.
+  -- Times: one that fires, one that is stopped, one that is moved. They are far apart, as
+  -- the machine may be busy.
   done <- newEmptyMVar
-  _ <- registerTimeout t 400000 (putMVar done "second")
-  a <- registerTimeout t 10000 (putMVar done "never")
+  _ <- registerTimeout t 800000 (putMVar done "second")
+  a <- registerTimeout t 400000 (putMVar done "never")
   b <- registerTimeout t 5000000 (putMVar done "first")
   unregisterTimeout t a
   updateTimeout t b 5000

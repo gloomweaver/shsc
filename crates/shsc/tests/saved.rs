@@ -22,6 +22,8 @@ impl World {
         let dir = std::env::temp_dir().join(format!("shsc-saved-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         copy(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib"), &dir.join("lib"));
+        // The name of a program is part of it on macOS, so both have the same.
+        ["with", "without"].iter().for_each(|d| std::fs::create_dir_all(dir.join(d)).unwrap());
         // Files that changed a moment ago are not trusted.
         std::thread::sleep(std::time::Duration::from_millis(120));
         World { dir, exe: env!("CARGO_BIN_EXE_shsc").into() }
@@ -41,7 +43,7 @@ impl World {
     /// Builds both ways, and says whether saved results were used, and what the program
     /// prints or what is wrong with it.
     fn build(&self) -> (bool, String) {
-        let (a, b) = (self.shsc(true, "a"), self.shsc(false, "b"));
+        let (a, b) = (self.shsc(true, "with/program"), self.shsc(false, "without/program"));
         let text = |o: &Output| {
             let e = String::from_utf8_lossy(&o.stderr).into_owned();
             e.lines().filter(|l| !l.ends_with(" ms")).collect::<Vec<_>>().join("\n")
@@ -52,9 +54,9 @@ impl World {
         if !a.status.success() {
             return (used, text(&a));
         }
-        let (x, y) = (std::fs::read(self.dir.join("a")).unwrap(), std::fs::read(self.dir.join("b")).unwrap());
+        let (x, y) = (std::fs::read(self.dir.join("with/program")).unwrap(), std::fs::read(self.dir.join("without/program")).unwrap());
         assert!(x == y, "the program differs from that of a clean build");
-        (used, String::from_utf8(Command::new(self.dir.join("a")).output().unwrap().stdout).unwrap())
+        (used, String::from_utf8(Command::new(self.dir.join("with/program")).output().unwrap().stdout).unwrap())
     }
     fn files(&self) -> Vec<PathBuf> {
         std::fs::read_dir(self.dir.join("home/checked")).into_iter().flatten().flatten().map(|e| e.path()).collect()
