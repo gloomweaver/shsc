@@ -96,6 +96,8 @@ pub enum Expr {
     Lazy(ExprId),
     Bang(ExprId),
     View(ExprId, ExprId),
+    /// Missing or broken code, only from `parse_recover`.
+    Bad,
 }
 
 /// Missing optional child.
@@ -294,6 +296,9 @@ pub struct Ast {
     pub imports: Vec<Import>,
     pub decls: Vec<DeclId>,
     pub exts: Vec<Sym>,
+    /// Names in the parts that `parse_recover` left out. That they are not in
+    /// scope is no news.
+    pub lost: Vec<Sym>,
 
     pub expr: Arena<Expr>,
     pub pat: Arena<Pat>,

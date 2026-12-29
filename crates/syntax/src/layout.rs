@@ -120,6 +120,52 @@ impl<'a> Layout<'a> {
         ok
     }
 
+    /// Index of the raw token after `cur`.
+    pub fn position(&self) -> usize {
+        self.next
+    }
+    /// Number of open blocks and explicit braces.
+    pub fn depth(&self) -> usize {
+        self.ctx.len()
+    }
+
+    /// Error recovery: forgets what was opened beyond `depth` and skips to the
+    /// next item, or the end, of the implicit block that is innermost then.
+    pub fn resync(&mut self, depth: usize) {
+        self.ctx.truncate(depth);
+        (self.open, self.close) = (false, false);
+        let top = self.top();
+        loop {
+            let t = self.toks[self.next];
+            if t.kind == Tok::Eof || t.bol && t.col <= top {
+                break;
+            }
+            self.next += 1;
+        }
+        self.fresh = true;
+        self.fill();
+    }
+
+    /// Error recovery after a broken module header: continues with the block
+    /// after its `where`, or at the next line that starts in the first column.
+    pub fn restart(&mut self) {
+        self.ctx.clear();
+        self.close = false;
+        loop {
+            let t = self.toks[self.next];
+            if t.kind == Tok::Eof || t.bol && t.col == 1 {
+                break;
+            }
+            self.next += 1;
+            if t.kind == Tok::Where {
+                break;
+            }
+        }
+        self.open = true;
+        self.fresh = true;
+        self.fill();
+    }
+
     /// The real token after `cur`, ignoring layout.
     pub fn peek_raw(&self) -> Token {
         self.toks[self.next]

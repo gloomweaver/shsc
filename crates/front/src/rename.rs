@@ -125,6 +125,35 @@ enum RawBind {
     Pat(DeclId),
 }
 
+/// What a place in the source refers to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ref {
+    Val(Val),
+    Ty(Ty),
+    /// Index of a module.
+    Mod(usize),
+}
+
+/// Ranges of HIR ids that come from a module's own text, without what
+/// `deriving` generated.
+#[derive(Clone, Default, Debug)]
+pub struct Own {
+    pub exprs: std::ops::Range<u32>,
+    pub pats: std::ops::Range<u32>,
+    pub vars: std::ops::Range<u32>,
+}
+
+/// Facts about the source that only editors want.
+#[derive(Default)]
+pub struct Index {
+    /// Uses of names. A span may hold more than the name: it is then the first
+    /// token in it that spells the name.
+    pub refs: Vec<(ModId, Span, Ref)>,
+    pub own: Vec<Own>,
+    /// Local variables in scope at the place asked for.
+    pub locals: Vec<VarId>,
+}
+
 pub struct Output {
     pub hir: Hir,
     pub errors: Vec<(ModId, Diag)>,
@@ -132,6 +161,8 @@ pub struct Output {
     /// `main` of the last module.
     pub main: Option<VarId>,
     pub scopes: Vec<Scope>,
+    /// Filled in by `rename_indexed`.
+    pub index: Index,
 }
 
 struct Renamer<'a> {
@@ -155,6 +186,10 @@ struct Renamer<'a> {
     s_v: Sym,
     s_newtype: Sym,
     warn_shadowing: bool,
+    indexed: bool,
+    index: Index,
+    /// Module and offset for `Index::locals`.
+    probe: Option<(usize, u32)>,
     errors: Vec<(ModId, Diag)>,
     warnings: Vec<(ModId, Diag)>,
 }
@@ -165,6 +200,21 @@ const MAX_TUPLE: u32 = 15;
 const DEFAULT_FIXITY: (Assoc, u32) = (Assoc::Left, 9);
 
 pub fn rename(mods: &[Source], names: &mut Interner, warn_shadowing: bool) -> Output {
+    run(mods, names, warn_shadowing, false, None)
+}
+
+/// Also fills in `Output::index`, with the locals in scope at `probe`.
+pub fn rename_indexed(mods: &[Source], names: &mut Interner, probe: Option<(usize, u32)>) -> Output {
+    run(mods, names, false, true, probe)
+}
+
+fn run(
+    mods: &[Source],
+    names: &mut Interner,
+    warn_shadowing: bool,
+    indexed: bool,
+    probe: Option<(usize, u32)>,
+) -> Output {
     let hir = Hir {
         modules: Vec::new(),
         vars: Vec::new(),
@@ -215,6 +265,9 @@ pub fn rename(mods: &[Source], names: &mut Interner, warn_shadowing: bool) -> Ou
         s_v,
         s_newtype,
         warn_shadowing,
+        indexed,
+        index: Index::default(),
+        probe,
         errors: Vec::new(),
         warnings: Vec::new(),
     };
@@ -227,7 +280,7 @@ pub fn rename(mods: &[Source], names: &mut Interner, warn_shadowing: bool) -> Ou
         Some(Val::Var(v)) => Some(*v),
         _ => None,
     };
-    Output { hir: r.h, errors: r.errors, warnings: r.warnings, main, scopes: r.scopes }
+    Output { hir: r.h, errors: r.errors, warnings: r.warnings, main, scopes: r.scopes, index: r.index }
 }
 
 impl<'a> Renamer<'a> {
@@ -242,6 +295,32 @@ impl<'a> Renamer<'a> {
     }
     fn mid(&self) -> ModId {
         ModId(self.m as u32)
+    }
+    #[inline]
+    fn note(&mut self, span: Span, r: Ref) {
+        if self.indexed && !self.in_derived {
+            self.index.refs.push((self.mid(), span, r));
+        }
+    }
+    /// Remembers the locals when the place asked for is inside `span`.
+    #[inline]
+    fn look(&mut self, span: Span) {
+        if let Some((m, at)) = self.probe {
+            if m == self.m && span.lo <= at && at <= span.hi && !self.in_derived {
+                self.index.locals = self.local.values().copied().collect();
+            }
+        }
+    }
+    /// The name may come from code that did not parse or a module that is not
+    /// there, which was reported before.
+    fn excused(&self, n: Name) -> bool {
+        let src = &self.mods[self.m];
+        n.q == Sym(0) && src.ast.lost.contains(&n.n)
+            || src.deps.iter().enumerate().any(|(k, d)| {
+                let imp = src.ast.imports.get(k);
+                let fits = n.q == Sym(0) || imp.is_some_and(|i| i.alias.unwrap_or(i.module) == n.q);
+                fits && (self.mods[*d].missing || self.mods[*d].ast.lost.contains(&n.n))
+            })
     }
 
     // ----- arena helpers -----
@@ -383,7 +462,7 @@ impl<'a> Renamer<'a> {
         }
         if found.len() > 1 {
             self.err(span, format!("ambiguous occurrence `{}'", self.show_name(n)));
-        } else if found.is_empty() {
+        } else if found.is_empty() && !self.excused(n) {
             self.err(span, format!("{what} not in scope: `{}'", self.show_name(n)));
         }
         let r = found.first().copied();
@@ -401,23 +480,30 @@ impl<'a> Renamer<'a> {
     }
     fn dcon(&mut self, n: Name, span: Span) -> Option<DConId> {
         match self.global(n, span, "data constructor")? {
-            Val::Con(c) => Some(c),
+            Val::Con(c) => {
+                self.note(span, Ref::Val(Val::Con(c)));
+                Some(c)
+            }
             Val::Var(_) => None,
         }
     }
     fn tyname(&mut self, n: Name, span: Span) -> Option<Ty> {
-        if let Some(Some(r)) = self.ty_cache.get(&n) {
-            return Some(*r);
+        if let Some(Some(r)) = self.ty_cache.get(&n).copied() {
+            self.note(span, Ref::Ty(r));
+            return Some(r);
         }
         let found = self.find_ty(n);
         if found.len() > 1 {
             self.err(span, format!("ambiguous occurrence `{}'", self.show_name(n)));
-        } else if found.is_empty() {
+        } else if found.is_empty() && !self.excused(n) {
             let m = format!("type constructor or class not in scope: `{}'", self.show_name(n));
             self.err(span, m);
         }
         let r = found.first().copied();
         self.ty_cache.insert(n, r);
+        if let Some(t) = r {
+            self.note(span, Ref::Ty(t));
+        }
         r
     }
 
@@ -438,6 +524,8 @@ impl<'a> Renamer<'a> {
             repl: src.repl.is_some(),
         });
         self.scopes.push(Scope::default());
+        let count = |h: &Hir| [h.exprs.len() as u32, h.pats.len() as u32, h.vars.len() as u32];
+        let before = count(&self.h);
         if i == 0 {
             self.builtins();
         }
@@ -457,6 +545,9 @@ impl<'a> Renamer<'a> {
         let decls = &src.ast.decls;
         self.bindings(decls, true);
         self.instance_bodies();
+        let after = count(&self.h);
+        let [exprs, pats, vars] = [0, 1, 2].map(|k| before[k]..after[k]);
+        self.index.own.push(Own { exprs, pats, vars });
         if let Some(d) = &src.derived {
             self.a = d;
             self.in_derived = true;
@@ -492,6 +583,7 @@ impl<'a> Renamer<'a> {
                     result: None,
                     infix: *c == ":",
                     fixity: (*c == ":").then_some((Assoc::Right, 5)),
+                    span: sp,
                 });
                 r.scopes[0].tops.vals.insert(cs, Val::Con(cid));
                 ids.push(cid);
@@ -554,6 +646,7 @@ impl<'a> Renamer<'a> {
     fn imports(&mut self, src: &Source) {
         for (k, i) in src.ast.imports.iter().enumerate() {
             let dep = src.deps[k];
+            self.note(i.span, Ref::Mod(dep));
             let filter = match &i.items {
                 None => Filter::All,
                 Some(items) => {
@@ -569,6 +662,7 @@ impl<'a> Renamer<'a> {
                         match val {
                             Some(v @ Val::Var(_)) => {
                                 only.vals.insert(n, v);
+                                self.note(it.span, Ref::Val(v));
                                 ok = true;
                             }
                             Some(v) if i.hiding => {
@@ -580,6 +674,7 @@ impl<'a> Renamer<'a> {
                         if let Some(t) = ty {
                             ok = true;
                             only.types.insert(n, t);
+                            self.note(it.span, Ref::Ty(t));
                             let subs = self.children(t);
                             match it.subs {
                                 Subs::None => {}
@@ -597,8 +692,9 @@ impl<'a> Renamer<'a> {
                                         match subs.iter().find(|(n, v)| *n == s && ex.get(n) == Some(v)) {
                                             Some((_, v)) => {
                                                 only.vals.insert(s, *v);
+                                                self.note(it.span, Ref::Val(*v));
                                             }
-                                            None if i.hiding => {}
+                                            None if i.hiding || self.gone(dep, s) => {}
                                             None => {
                                                 let m = format!(
                                                     "`{}' does not export `{}' under `{}'",
@@ -613,7 +709,7 @@ impl<'a> Renamer<'a> {
                                 }
                             }
                         }
-                        if !ok && !i.hiding {
+                        if !ok && !i.hiding && !self.gone(dep, n) {
                             let m = format!(
                                 "module `{}' does not export `{}'",
                                 self.names.str(i.module),
@@ -640,6 +736,11 @@ impl<'a> Renamer<'a> {
             let qual = self.mods[dep].name;
             self.scopes[self.m].imports.push(Imp { dep, qual, qualified: false, filter: Filter::All });
         }
+    }
+
+    /// `s` may be missing from the module because of a reported error.
+    fn gone(&self, dep: usize, s: Sym) -> bool {
+        self.mods[dep].missing || self.mods[dep].ast.lost.contains(&s)
     }
 
     /// Constructors and fields of a type, or methods of a class.
@@ -730,7 +831,10 @@ impl<'a> Renamer<'a> {
                                 let l: List<Sym> = List::new(a, b);
                                 for s in src.ast.list(l) {
                                     match subs.iter().find(|(n, _)| *n == s) {
-                                        Some((_, v)) => add(&mut ex, s, *v, it.span),
+                                        Some((_, v)) => {
+                                            add(&mut ex, s, *v, it.span);
+                                            self.note(it.span, Ref::Val(*v));
+                                        }
                                         None => {
                                             let m = format!(
                                                 "`{}' is not a constructor, field or method of `{}'",
@@ -745,6 +849,7 @@ impl<'a> Renamer<'a> {
                         }
                     } else if let Some(v) = self.global(it.name, it.span, "exported variable") {
                         add(&mut ex, it.name.n, v, it.span);
+                        self.note(it.span, Ref::Val(v));
                     }
                 }
             }
@@ -893,6 +998,7 @@ impl<'a> Renamer<'a> {
                             result: None,
                             infix: c.infix,
                             fixity: None,
+                            span,
                         });
                         self.h.tycons[tc.0 as usize].cons.push(id);
                         self.add_val(c.name, Val::Con(id), span);
@@ -1254,6 +1360,8 @@ impl<'a> Renamer<'a> {
                 self.err(span, format!("conflicting definitions for `{}'", self.names.str(f)));
                 continue;
             }
+            let method = self.h.class(cls).methods[slot];
+            self.note(span, Ref::Val(Val::Var(method)));
             let name = self.names.intern(&format!("{prefix}{}", self.names.str(f)));
             let v = self.new_var(name, VarKind::Top, span);
             let b = self.fun_bind(v, f, &clauses);
@@ -1300,6 +1408,7 @@ impl<'a> Renamer<'a> {
                 self.err(span, m);
                 continue;
             }
+            self.note(span, Ref::Val(Val::Var(v)));
             let mark = self.undo.len();
             let ps = self.bind_pats(pats);
             let r = self.rhs(rhs);
@@ -1346,10 +1455,14 @@ impl<'a> Renamer<'a> {
                 Decl::Sig(vs, t) => {
                     for s in self.a.list(vs) {
                         let Some(i) = syms.iter().position(|x| x.0 == s) else {
+                            if self.excused(Name::unqual(s)) {
+                                continue;
+                            }
                             let m = format!("type signature for `{}' lacks a binding", self.names.str(s));
                             self.err(span, m);
                             continue;
                         };
+                        self.note(span, Ref::Val(Val::Var(vars[i])));
                         let t = self.ty(t);
                         if self.h.sigs.insert(vars[i], t).is_some() {
                             let m = format!("duplicate type signature for `{}'", self.names.str(s));
@@ -1692,7 +1805,7 @@ impl<'a> Renamer<'a> {
 
     fn op_fixity(&self, op: EId) -> (Assoc, u32) {
         match self.h.exprs[op.0 as usize] {
-            HExpr::Var(v) => self.h.var(v).fixity,
+            HExpr::Var(v) if v != VarId::NONE => self.h.var(v).fixity,
             HExpr::Con(c) => self.h.con(c).fixity,
             _ => None,
         }
@@ -1783,13 +1896,16 @@ impl<'a> Renamer<'a> {
     fn var(&mut self, n: Name, span: Span) -> HExpr {
         if n.q == Sym(0) {
             if let Some(v) = self.local.get(&n.n) {
-                self.uses.push(*v);
-                return HExpr::Var(*v);
+                let v = *v;
+                self.uses.push(v);
+                self.note(span, Ref::Val(Val::Var(v)));
+                return HExpr::Var(v);
             }
         }
         match self.global(n, span, "variable") {
             Some(Val::Var(v)) => {
                 self.uses.push(v);
+                self.note(span, Ref::Val(Val::Var(v)));
                 HExpr::Var(v)
             }
             Some(Val::Con(c)) => HExpr::Con(c),
@@ -1799,7 +1915,9 @@ impl<'a> Renamer<'a> {
 
     fn expr(&mut self, e: ExprId) -> EId {
         let span = self.a.expr_span(e);
+        self.look(span);
         let node = match self.a[e] {
+            Expr::Bad => HExpr::Var(VarId::NONE),
             Expr::Var(n) => self.var(n, span),
             Expr::Con(n) => match self.dcon(n, span) {
                 Some(c) => HExpr::Con(c),
@@ -2147,7 +2265,10 @@ impl<'a> Renamer<'a> {
 
     fn field_var(&mut self, n: Name, span: Span) -> Option<VarId> {
         match self.global(n, span, "record field")? {
-            Val::Var(v) if matches!(self.h.var(v).kind, VarKind::Selector(_)) => Some(v),
+            Val::Var(v) if matches!(self.h.var(v).kind, VarKind::Selector(_)) => {
+                self.note(span, Ref::Val(Val::Var(v)));
+                Some(v)
+            }
             _ => {
                 self.err(span, format!("`{}' is not a record field", self.show_name(n)));
                 None

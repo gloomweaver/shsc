@@ -317,6 +317,7 @@ impl Dumper<'_> {
             Expr::Lit(l) => return self.lit(l),
             Expr::NegMark => return self.p("neg"),
             Expr::Wild => return self.p("_"),
+            Expr::Bad => return self.p("<error>"),
             Expr::Paren(e) => return self.expr(e),
             Expr::App(f, args) => {
                 self.p("(");

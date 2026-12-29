@@ -55,6 +55,7 @@ pub struct DCon {
     pub result: Option<TId>,
     pub infix: bool,
     pub fixity: Option<(Assoc, u32)>,
+    pub span: Span,
 }
 
 pub struct TyCon {

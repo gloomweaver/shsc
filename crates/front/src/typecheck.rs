@@ -1386,6 +1386,8 @@ impl<'a> Checker<'a> {
     fn expr(&mut self, e: EId, want: Option<Ty>) -> Ty {
         let span = self.h.espans[e.0 as usize];
         let t = match self.h.exprs[e.0 as usize] {
+            // Not in scope, or did not parse: reported before, and fits anywhere.
+            HExpr::Var(VarId::NONE) => want.unwrap_or_else(|| self.fresh()),
             HExpr::Var(v) => {
                 let s = self.t.var_ty[v.0 as usize];
                 if s.0 == NO_TY {

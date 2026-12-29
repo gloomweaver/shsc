@@ -567,7 +567,8 @@ impl<'a> Lexer<'a> {
             }
         };
         let Some(c) = c.filter(|_| self.at(0) == b'\'') else {
-            return self.err(lo, "lexical error in character literal");
+            self.err(lo, "lexical error in character literal");
+            return self.push_lit(Tok::Char, lo, col, Lit::Char(0));
         };
         self.pos += 1;
         let mut kind = Tok::Char;
@@ -585,7 +586,11 @@ impl<'a> Lexer<'a> {
         loop {
             match self.at(0) {
                 b'"' => break,
-                b'\n' | 0 => return self.err(lo, "unterminated string literal"),
+                b'\n' | 0 => {
+                    self.err(lo, "unterminated string literal");
+                    self.bol = bol;
+                    return self.push_lit(Tok::Str, lo, col, Lit::Str(out.into()));
+                }
                 b'\\' if self.at(1) == b'&' => self.pos += 2,
                 b'\\' if self.at(1).is_ascii_whitespace() => {
                     self.pos += 1;

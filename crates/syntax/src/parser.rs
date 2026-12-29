@@ -37,10 +37,26 @@ pub struct Parser<'a> {
     prev_end: u32,
     /// Shared stack for lists under construction.
     scratch: Vec<u32>,
+    /// Go on after errors, which are collected in `errors`.
+    recover: bool,
+    errors: Vec<Diag>,
+    /// Open brackets in expressions; only kept for recovery.
+    brackets: u32,
 }
 
 /// Parses a whole module. The first syntax error ends the parse.
 pub fn parse(lexed: &mut Lexed, names: &mut Interner) -> Result<Ast, Box<Diag>> {
+    run(lexed, names, false).map(|r| r.0)
+}
+
+/// Parses as much as it can of a module with errors, for editors. Missing
+/// expressions become `Expr::Bad`; a broken declaration, statement or
+/// alternative is left out and the ones around it are kept.
+pub fn parse_recover(lexed: &mut Lexed, names: &mut Interner) -> (Ast, Vec<Diag>) {
+    run(lexed, names, true).unwrap_or_else(|e| (Ast::default(), vec![*e]))
+}
+
+fn run(lexed: &mut Lexed, names: &mut Interner, recover: bool) -> P<(Ast, Vec<Diag>)> {
     let mut i = |s: &str| names.intern(s);
     let known = Known {
         minus: i("-"),
@@ -65,12 +81,20 @@ pub fn parse(lexed: &mut Lexed, names: &mut Interner) -> Result<Ast, Box<Diag>> 
         a: Ast::default(),
         prev_end: 0,
         scratch: Vec::new(),
+        recover,
+        errors: Vec::new(),
+        brackets: 0,
     };
-    p.module()?;
-    let mut a = p.a;
+    if let Err(e) = p.module() {
+        if !recover {
+            return Err(e);
+        }
+        p.report(e);
+    }
+    let (mut a, errors) = (p.a, p.errors);
     a.lits = std::mem::take(&mut lexed.lits);
     a.exts = std::mem::take(&mut lexed.exts);
-    Ok(a)
+    Ok((a, errors))
 }
 
 macro_rules! push_node {
@@ -138,8 +162,26 @@ impl<'a> Parser<'a> {
         if self.at(k) {
             Ok(self.next())
         } else {
-            self.unexpected(what)
+            let e = self.unexpected(what);
+            // Words and closing brackets that the text around makes obvious.
+            let obvious = matches!(k, Tok::RParen | Tok::RBracket | Tok::RBrace | Tok::Then | Tok::Else | Tok::Of);
+            if let (true, true, Err(e)) = (self.recover, obvious, &e) {
+                self.report(e.clone());
+                return Ok(self.cur());
+            }
+            e
         }
+    }
+    /// Notes an error and goes on. Of several at one place the first counts.
+    fn report(&mut self, e: Box<Diag>) {
+        if self.errors.last().is_none_or(|l| l.span.lo != e.span.lo) {
+            self.errors.push(*e);
+        }
+    }
+    fn bad_expr(&mut self) -> ExprId {
+        // Covers the gap, so that a cursor in it is inside the expression.
+        let span = Span::new(self.prev_end, self.lo().max(self.prev_end));
+        self.expr(Expr::Bad, span)
     }
     fn unexpected<T>(&self, want: &str) -> P<T> {
         let t = self.cur();
@@ -149,7 +191,12 @@ impl<'a> Parser<'a> {
             Tok::VLBrace => "start of a block".into(),
             _ => format!("{:?}", t.kind),
         };
-        self.fail(t.span, format!("parse error: unexpected {got}, expected {want}"))
+        let mut span = t.span;
+        if self.recover && matches!(t.kind, Tok::Eof | Tok::VSemi | Tok::VRBrace) {
+            // Where something is missing, not where the next item starts.
+            span = Span::new(self.prev_end, self.prev_end);
+        }
+        self.fail(span, format!("parse error: unexpected {got}, expected {want}"))
     }
     fn fail<T>(&self, span: Span, msg: impl Into<String>) -> P<T> {
         Err(Box::new(Diag::new(span, msg)))
@@ -206,6 +253,8 @@ impl<'a> Parser<'a> {
             _ => return self.unexpected("a block"),
         };
         self.next();
+        let depth = self.l.depth();
+        let brackets = self.brackets;
         loop {
             while matches!(self.cur().kind, Tok::Semi | Tok::VSemi) {
                 self.next();
@@ -215,18 +264,49 @@ impl<'a> Parser<'a> {
                 self.next();
                 return Ok(());
             }
-            if !explicit && ends_block(k) && self.l.close_implicit() {
+            if !explicit && ends_block(k) && self.may_close(k, depth) && self.l.close_implicit() {
                 return Ok(());
             }
-            item(self)?;
-            match self.cur().kind {
-                Tok::Semi | Tok::VSemi => {}
-                Tok::RBrace if explicit => {}
-                Tok::VRBrace if !explicit => {}
-                // parse-error(t)
-                _ if !explicit && self.l.close_implicit() => return Ok(()),
-                _ => return self.unexpected("`;' or the end of the block"),
+            let (mark, errs, first) = (self.mark(), self.errors.len(), self.l.position());
+            let e = match item(self) {
+                Ok(()) => match self.cur().kind {
+                    Tok::Semi | Tok::VSemi => continue,
+                    Tok::RBrace if explicit => continue,
+                    Tok::VRBrace if !explicit => continue,
+                    // parse-error(t)
+                    k if !explicit && self.may_close(k, depth) && self.l.close_implicit() => return Ok(()),
+                    _ => self.unexpected("`;' or the end of the block"),
+                },
+                Err(e) => {
+                    self.scratch.truncate(mark);
+                    Err(e)
+                }
+            };
+            if !self.recover || explicit {
+                return e;
             }
+            // More errors in the same item mostly follow from the first.
+            if let (true, Err(e)) = (self.errors.len() == errs, e) {
+                self.report(e);
+            }
+            self.brackets = brackets;
+            if self.l.depth() >= depth {
+                self.l.resync(depth);
+            }
+            for t in &self.lexed.toks[first - 1..self.l.position()] {
+                if matches!(t.kind, Tok::VarId | Tok::ConId | Tok::VarSym | Tok::ConSym) {
+                    self.a.lost.push(Sym(t.val));
+                }
+            }
+        }
+    }
+    /// Whether `k` may end an implicit block. When recovering, a stray token
+    /// must not end it, or everything after would be lost.
+    fn may_close(&self, k: Tok, depth: usize) -> bool {
+        !self.recover || match k {
+            Tok::RParen | Tok::RBracket | Tok::RBrace => self.brackets > 0,
+            Tok::Eof => true,
+            _ => depth > 1,
         }
     }
 
@@ -278,7 +358,7 @@ impl<'a> Parser<'a> {
     }
     // ----- module -----
 
-    fn module(&mut self) -> P<()> {
+    fn header(&mut self) -> P<()> {
         if self.eat(Tok::Module) {
             self.a.name = self.module_name()?;
             if self.at(Tok::LParen) {
@@ -286,8 +366,18 @@ impl<'a> Parser<'a> {
             }
             self.expect(Tok::Where, "`where'")?;
         }
+        Ok(())
+    }
+    fn module(&mut self) -> P<()> {
+        match self.header() {
+            Err(e) if self.recover => {
+                self.report(e);
+                self.l.restart();
+            }
+            r => r?,
+        }
         let mark = self.mark();
-        self.block(|p| {
+        let r = self.block(|p| {
             if p.at(Tok::Import) {
                 let i = p.import()?;
                 p.a.imports.push(i);
@@ -295,21 +385,29 @@ impl<'a> Parser<'a> {
             } else {
                 p.top_decl()
             }
-        })?;
+        });
+        match r {
+            Err(e) if self.recover => self.report(e),
+            r => r?,
+        }
         self.a.decls = self.scratch.drain(mark..).map(DeclId).collect();
-        if !self.at(Tok::Eof) {
+        if !self.at(Tok::Eof) && self.errors.is_empty() {
             return self.unexpected("a declaration");
         }
         Ok(())
     }
 
     fn items(&mut self) -> P<Vec<Item>> {
-        self.expect(Tok::LParen, "`('")?;
         let mut out = Vec::new();
+        self.items_into(&mut out)?;
+        Ok(out)
+    }
+    fn items_into(&mut self, out: &mut Vec<Item>) -> P<()> {
+        self.expect(Tok::LParen, "`('")?;
         loop {
             while self.eat(Tok::Comma) {}
             if self.eat(Tok::RParen) {
-                return Ok(out);
+                return Ok(());
             }
             let lo = self.lo();
             if self.eat(Tok::Module) {
@@ -383,7 +481,15 @@ impl<'a> Parser<'a> {
         if hiding {
             self.next();
         }
-        let items = if self.at(Tok::LParen) { Some(self.items()?) } else { None };
+        let mut items = None;
+        if self.at(Tok::LParen) {
+            let mut l = Vec::new();
+            match self.items_into(&mut l) {
+                Err(e) if self.recover => self.report(e),
+                r => r?,
+            }
+            items = Some(l);
+        }
         Ok(Import { module, qualified, alias, hiding, items, span: self.since(lo) })
     }
 
@@ -523,7 +629,15 @@ impl<'a> Parser<'a> {
         let m = self.mark();
         if self.eat(Tok::Equals) {
             loop {
-                let c = self.constructor()?;
+                let at = self.mark();
+                let c = match self.constructor() {
+                    Err(e) if self.recover => {
+                        self.report(e);
+                        self.scratch.truncate(at);
+                        break;
+                    }
+                    c => c?,
+                };
                 self.save(c);
                 if !self.eat(Tok::Bar) {
                     break;
@@ -844,12 +958,12 @@ impl<'a> Parser<'a> {
         let d = match fun {
             Some(f) => {
                 let pats = self.list(m);
-                let r = self.rhs(Tok::Equals)?;
+                let r = self.any_rhs(Tok::Equals)?;
                 Decl::Clause(f, pats, r)
             }
             None => {
                 let p = self.to_pat(head)?;
-                let r = self.rhs(Tok::Equals)?;
+                let r = self.any_rhs(Tok::Equals)?;
                 Decl::PatBind(p, r)
             }
         };
@@ -913,6 +1027,21 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// `rhs`, or `Bad` in its place when recovering, which keeps the left side.
+    fn any_rhs(&mut self, sep: Tok) -> P<RhsId> {
+        let (m, lo) = (self.mark(), self.lo());
+        match self.rhs(sep) {
+            Err(e) if self.recover => {
+                self.report(e);
+                self.scratch.truncate(m);
+                let e = self.bad_expr();
+                self.a.extra.extend([0, 0, e.0]);
+                let guards = List::new(self.a.extra.len() as u32 - 3, 3);
+                Ok(self.rhs_node(Rhs { guards, wheres: List::empty() }, self.since(lo)))
+            }
+            r => r,
+        }
+    }
     /// `= e` or guards, then an optional `where`.
     fn rhs(&mut self, sep: Tok) -> P<RhsId> {
         let lo = self.lo();
@@ -1267,11 +1396,14 @@ impl<'a> Parser<'a> {
 
     fn alts(&mut self) -> P<List<AltId>> {
         let m = self.mark();
+        if self.recover && !matches!(self.cur().kind, Tok::LBrace | Tok::VLBrace) {
+            return Ok(List::empty());
+        }
         self.block(|p| {
             let lo = p.lo();
             let e = p.exp()?;
             let pat = p.to_pat(e)?;
-            let rhs = p.rhs(Tok::RArrow)?;
+            let rhs = p.any_rhs(Tok::RArrow)?;
             let a = p.alt(Alt { pat, rhs }, p.since(lo));
             p.save(a);
             Ok(())
@@ -1342,6 +1474,7 @@ impl<'a> Parser<'a> {
         let mut e = self.atom()?;
         while self.at(Tok::LBrace) {
             self.next();
+            self.brackets += 1;
             let m = self.mark();
             while !self.at(Tok::RBrace) {
                 let flo = self.lo();
@@ -1365,6 +1498,7 @@ impl<'a> Parser<'a> {
                 }
             }
             self.expect(Tok::RBrace, "`}'")?;
+            self.brackets -= 1;
             let fs = self.list(m);
             let node = match self.a[e] {
                 Expr::Con(n) => Expr::RecCon(n, fs),
@@ -1417,9 +1551,19 @@ impl<'a> Parser<'a> {
                 self.next();
                 Expr::TyArg(self.atype()?)
             }
-            Tok::LParen => return self.paren(),
-            Tok::LBracket => return self.bracket(),
-            _ => return self.unexpected("an expression"),
+            Tok::LParen | Tok::LBracket => {
+                self.brackets += 1;
+                let r = if t.kind == Tok::LParen { self.paren() } else { self.bracket() };
+                self.brackets -= 1;
+                return r;
+            }
+            _ => match self.unexpected("an expression") {
+                Err(e) if self.recover => {
+                    self.report(e);
+                    return Ok(self.bad_expr());
+                }
+                r => return r,
+            },
         };
         Ok(self.expr(node, self.since(lo)))
     }
