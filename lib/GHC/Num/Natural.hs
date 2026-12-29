@@ -1,3 +1,4 @@
+{-# LANGUAGE UnboxedSums #-}
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE UnboxedTuples #-}
@@ -79,6 +80,15 @@ module GHC.Num.Natural
     naturalPowMod,
     naturalFromBigNat#,
     naturalToBigNat#,
+    naturalFromAddr,
+    naturalFromAddr#,
+    naturalFromByteArray#,
+    naturalIsPowerOf2#,
+    naturalSub,
+    naturalToAddr,
+    naturalToAddr#,
+    naturalToMutableByteArray#,
+    naturalToWordMaybe#,
   )
 where
 
@@ -315,3 +325,31 @@ naturalFromBigNat# b = Natural (integerFromBigNat# b)
 
 naturalToBigNat# :: Natural -> ByteArray#
 naturalToBigNat# a = integerToBigNatClamp# (toInteger a)
+
+naturalFromAddr :: Word# -> Addr# -> Int# -> IO Natural
+naturalFromAddr n a b = IO (naturalFromAddr# n a b)
+
+naturalFromAddr# :: Word# -> Addr# -> Int# -> State# s -> (# State# s, Natural #)
+naturalFromAddr# n a b s = case integerFromAddr# n a b s of (# t, x #) -> (# t, Natural x #)
+
+naturalFromByteArray# :: Word# -> ByteArray# -> Word# -> Int# -> State# s -> (# State# s, Natural #)
+naturalFromByteArray# n a at b s = case integerFromByteArray# n a at b s of (# t, x #) -> (# t, Natural x #)
+
+naturalToAddr :: Natural -> Addr# -> Int# -> IO Word
+naturalToAddr (Natural x) = integerToAddr x
+
+naturalToAddr# :: Natural -> Addr# -> Int# -> State# s -> (# State# s, Word# #)
+naturalToAddr# (Natural x) = integerToAddr# x
+
+naturalToMutableByteArray# :: Natural -> MutableByteArray# s -> Word# -> Int# -> State# s -> (# State# s, Word# #)
+naturalToMutableByteArray# (Natural x) = integerToMutableByteArray# x
+
+naturalIsPowerOf2# :: Natural -> (# (# #) | Word# #)
+naturalIsPowerOf2# (Natural x) = integerIsPowerOf2# x
+
+-- | Nothing on the left when the result would be negative.
+naturalSub :: Natural -> Natural -> (# (# #) | Natural #)
+naturalSub a b = if a < b then (# (# #) | #) else (# | a - b #)
+
+naturalToWordMaybe# :: Natural -> (# (# #) | Word# #)
+naturalToWordMaybe# a = if a > 18446744073709551615 then (# (# #) | #) else (# | naturalToWord# a #)

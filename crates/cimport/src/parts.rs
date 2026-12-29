@@ -33,6 +33,7 @@ const FFI: &str = "\
 #define HSFFI_H
 #include <stdint.h>
 #include <float.h>
+#include \"MachDeps.h\"
 #ifdef __cplusplus
 extern \"C\" {
 #endif
@@ -211,6 +212,7 @@ impl Parts {
         if cfg!(target_os = "linux") && !flags.iter().any(|f| f.starts_with("-D_GNU_SOURCE")) {
             flags.push("-D_GNU_SOURCE".into());
         }
+        flags.retain(|f| !f.starts_with("-std=") || !f.contains("++"));
         let clang = clang()?;
         let key = hash(&[include_str!("parts.rs"), &file.display().to_string(), &src, &flags.join("\0"), &self.headers(), &stamp(&clang)]);
         let out = cache().join("hsc").join(key).join(file.with_extension("hs").file_name().unwrap());
@@ -250,6 +252,7 @@ impl Parts {
         self.configure()?;
         let clang = clang()?;
         let mut flags = self.all_flags()?;
+        flags.retain(|f| !f.starts_with("-std=") || !f.contains("++"));
         flags.extend(["-O2", "-w", "-fPIC", "-ffunction-sections"].map(String::from));
         if cfg!(target_os = "linux") && !flags.iter().any(|f| f.starts_with("-D_GNU_SOURCE")) {
             flags.push("-D_GNU_SOURCE".into());

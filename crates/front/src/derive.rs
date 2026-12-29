@@ -100,7 +100,7 @@ pub fn instances<'a>(a: &'a Ast, names: &Interner, other: impl Fn(Name) -> Optio
         let Type::App(cls, args) = a[head] else { unreachable!() };
         let arg = a.list(args).last().unwrap();
         let ctx = format!("({}) => ", ctx.join(", "));
-        let given = match a[arg] {
+        let given = match a[about(a, head).unwrap_or(arg)] {
             Type::App(_, l) => a.list(l).map(|t| ty(a, names, t)).collect(),
             Type::Ops(l) if l.len == 3 => a.list(l).step_by(2).map(|t| ty(a, names, t)).collect(),
             _ => vec![],
@@ -121,9 +121,25 @@ fn same_args(a: &Ast, names: &Interner, head: TypeId, d: &DataDecl) -> bool {
 }
 
 /// Data type that a standalone deriving head is about.
-fn subject(a: &Ast, head: TypeId) -> Option<Name> {
+/// What a deriving declaration is about, with the module's own synonyms like
+/// `type Blocks = Many Block` replaced.
+fn about(a: &Ast, head: TypeId) -> Option<TypeId> {
     let Type::App(_, args) = a[head] else { return None };
     let mut t = a.list(args).last()?;
+    for _ in 0..20 {
+        let Type::Con(Name { q: Sym(0), n }) = a[t] else { break };
+        let Some(to) = a.decls.iter().find_map(|d| match a[*d] {
+            Decl::TypeSyn(s, vars, to) if s == n && vars.is_empty() => Some(to),
+            _ => None,
+        }) else {
+            break;
+        };
+        t = to;
+    }
+    Some(t)
+}
+fn subject(a: &Ast, head: TypeId) -> Option<Name> {
+    let mut t = about(a, head)?;
     loop {
         match a[t] {
             Type::App(f, _) => t = f,
@@ -227,12 +243,13 @@ fn emit(
             }
         })
         .collect();
-    let tyvars: Vec<String> = b.list(d.vars).map(|v| ty(b, names, v)).collect();
+    let mut tyvars: Vec<String> = b.list(d.vars).map(|v| ty(b, names, v)).collect();
     let functor = matches!(cname, "Functor" | "Foldable" | "Traversable");
     // Without kinds, classes over type constructors are known by name.
     let higher = functor
         || matches!(cname, "Applicative" | "Alternative" | "Generic1")
         || cname.starts_with("Monad");
+    tyvars.extend((0..d.more).map(|i| format!("k'{i}")));
     let shown = if higher && !tyvars.is_empty() { &tyvars[..tyvars.len() - 1] } else { &tyvars[..] };
     let t = format!("({} {})", paren_op(names.str(d.name)), shown.join(" "));
     let (ctx, more, t, given) = head.unwrap_or_else(|| (String::new(), String::new(), t, vec![]));
@@ -276,12 +293,25 @@ fn emit(
                 Type::Kinded(v, _) => b[v],
                 v => v,
             });
-            let Some(Type::Var(v)) = v else {
-                let m = format!("cannot derive `{cname}' for a type without parameters");
-                return Err(Box::new(Diag::new(a.type_span(class), m)));
+            let v = match v {
+                Some(Type::Var(v)) if d.more == 0 => v,
+                _ if d.more > 0 => Sym(0),
+                _ => {
+                    let m = format!("cannot derive `{cname}' for a type without parameters");
+                    return Err(Box::new(Diag::new(a.type_span(class), m)));
+                }
             };
+            // Each constructor with a result type has its own name for the parameter.
+            let own = b.list(d.cons).map(|c| match b[c].result {
+                NONE => v,
+                r => match b[TypeId(r)] {
+                    Type::App(_, l) => b.list(l).last().and_then(|t| if let Type::Var(v) = b[t] { Some(v) } else { None }).unwrap_or(v),
+                    _ => v,
+                },
+            });
+            let own = own.collect();
             let fields: Vec<Vec<TypeId>> = b.list(d.cons).map(|c| b.list(b[c].args).collect()).collect();
-            let mut w = Walk { a: b, v, next: 0 };
+            let mut w = Walk { a: b, v, own, next: 0 };
             let bad = match cname {
                 "Functor" => w.functor(out, &cons, &fields),
                 "Foldable" => w.foldable(out, &cons, &fields),
@@ -339,6 +369,7 @@ fn emit(
 struct Walk<'a> {
     a: &'a Ast,
     v: Sym,
+    own: Vec<Sym>,
     next: u32,
 }
 impl Walk<'_> {
@@ -476,6 +507,7 @@ impl Walk<'_> {
             let _ = writeln!(o, "fmap _ v = B'.seq v (B'.error \"Void fmap\")");
         }
         for (k, (c, ts)) in cons.iter().zip(fields).enumerate() {
+            self.v = self.own[k];
             let mut r = c.head.clone();
             for (i, t) in ts.iter().enumerate() {
                 let _ = write!(r, " {}", self.map(*t, &format!("a{i}"), false)?);
@@ -489,6 +521,7 @@ impl Walk<'_> {
             let _ = writeln!(o, "foldr _ z _ = z");
         }
         for (k, (c, ts)) in cons.iter().zip(fields).enumerate() {
+            self.v = self.own[k];
             let mut r = "z".to_string();
             for (i, t) in ts.iter().enumerate().rev() {
                 r = self.fold(*t, &format!("a{i}"), &r)?;
@@ -502,6 +535,7 @@ impl Walk<'_> {
             let _ = writeln!(o, "traverse _ v = B'.pure (B'.seq v (B'.error \"Void traverse\"))");
         }
         for (k, (c, ts)) in cons.iter().zip(fields).enumerate() {
+            self.v = self.own[k];
             let r = self.build(&c.head, ts, &vars("a", ts.len()))?;
             let _ = writeln!(o, "{}traverse f {} = {r}", if k == 0 { "" } else { "; " }, c.pat("a"));
         }
@@ -821,7 +855,7 @@ fn field(w: &Walk, names: &Interner, t: TypeId, v: Option<Sym>, x: &str, sub: Su
 /// `v` is the last parameter for `Generic1`.
 #[allow(clippy::too_many_arguments)]
 fn generic(o: &mut String, a: &Ast, names: &Interner, d: &DataDecl, cons: &[C], module: &str, t: &str, v: Option<Sym>, sub: Subst, functors: &mut Vec<String>) -> Option<()> {
-    let w = Walk { a, v: v.unwrap_or(Sym(0)), next: 0 };
+    let w = Walk { a, v: v.unwrap_or(Sym(0)), own: vec![], next: 0 };
     let one = if v.is_some() { "1" } else { "" };
     let mut sums = Vec::new();
     let (mut from, mut to) = (String::new(), String::new());

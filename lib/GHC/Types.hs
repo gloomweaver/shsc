@@ -77,7 +77,7 @@ data RuntimeRep
   | FloatRep
   | DoubleRep
 
-data Levity = Lifted | Unlifted
+data Levity = Lifted | Unlifted deriving (Eq, Show, Enum, Bounded)
 
 data VecCount = Vec2 | Vec4 | Vec8 | Vec16 | Vec32 | Vec64 deriving (Enum, Bounded)
 

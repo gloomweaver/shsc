@@ -111,6 +111,7 @@ module GHC.Num.Integer
     integerRecipMod#,
     integerFromWordNeg#,
     integerFromWordSign#,
+    integerIsPowerOf2#,
   )
 where
 
@@ -496,3 +497,8 @@ naturalPowMod b e m
   where
     go _ 0 r = r
     go x n r = go (x * x `rem` m) (shiftR n 1) (if testBit n 0 then r * x `rem` m else r)
+
+integerIsPowerOf2# :: Integer -> (# (# #) | Word# #)
+integerIsPowerOf2# x
+  | x > 0 && x .&. (x - 1) == 0 = (# | integerLog2# x #)
+  | otherwise = (# (# #) | #)

@@ -569,6 +569,37 @@ impl Checker<'_> {
                 }
             }
         }
+        self.improve_families(mark) || any
+    }
+    /// What superclasses like `F a ~ T a` of the constraints that are left say about
+    /// the equalities that are left: with `F a ~ T Int` it follows that `a` is `Int`.
+    fn improve_families(&mut self, mark: usize) -> bool {
+        let mut any = false;
+        for j in mark..self.wanted.len() {
+            let p = self.wanted[j].pred;
+            if !matches!(self.t.tys.node(p), TyNode::Dict(c, _) if self.eq_classes[c.0 as usize]) {
+                continue;
+            }
+            let p = self.zonk(p);
+            if !self.t.tys.has_meta(p) {
+                continue;
+            }
+            let mut all = Vec::new();
+            self.add_given(p, EvId(0), &mut all);
+            for q in all.into_iter().flat_map(|(q, _)| self.super_eqs(q)).collect::<Vec<Ty>>() {
+                for i in mark..self.wanted.len() {
+                    let (q, w) = (self.zonk(q), self.zonk(self.wanted[i].pred));
+                    let (TyNode::Eq(a, b), TyNode::Eq(x, y)) = (self.t.tys.node(q), self.t.tys.node(w)) else { continue };
+                    let fam = |s: &Self, t: Ty| matches!(s.t.tys.node(t), TyNode::Fam(..));
+                    let pairs = [(a, x, b, y), (a, y, b, x), (b, x, a, y), (b, y, a, x)];
+                    let Some((_, _, s, t)) = pairs.into_iter().find(|(f, g, s, t)| f == g && s != t && fam(self, *f)) else { continue };
+                    let n = self.wanted.len();
+                    self.unify(s, t);
+                    self.wanted.truncate(n);
+                    any |= self.zonk(w) != w;
+                }
+            }
+        }
         any
     }
 

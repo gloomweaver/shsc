@@ -511,7 +511,7 @@ impl<'a> Parser<'a> {
                 let name = self.qual(t);
                 let mut subs = Subs::None;
                 if self.eat(Tok::LParen) {
-                    let all = self.eat(Tok::DotDot);
+                    let mut all = self.eat(Tok::DotDot);
                     if all && !self.at(Tok::RParen) {
                         self.expect(Tok::Comma, "`,'")?;
                     }
@@ -520,6 +520,13 @@ impl<'a> Parser<'a> {
                     } else {
                         let m = self.mark();
                         while !self.eat(Tok::RParen) {
+                            if !all && self.eat(Tok::DotDot) {
+                                all = true;
+                                if !self.at(Tok::RParen) {
+                                    self.expect(Tok::Comma, "`,'")?;
+                                }
+                                continue;
+                            }
                             self.eat(Tok::Type);
                             if self.at_word(self.known.pattern) && !matches!(self.l.peek_raw().kind, Tok::Comma | Tok::RParen) {
                                 self.next();
@@ -1154,6 +1161,11 @@ impl<'a> Parser<'a> {
         }
         // `C a b`, `a :+: b` and `ctx => ...` all start with a type.
         let mut first = self.con_btype()?;
+        if self.eat(Tok::Tilde) {
+            let r = self.btype()?;
+            let r = self.ops_after(r)?;
+            first = self.mkty(Type::Equal(first, r), self.since(lo));
+        }
         if self.eat(Tok::DArrow) {
             ctx = self.context(first)?;
             let k = self.l.peek_raw().kind;
@@ -2377,6 +2389,12 @@ impl<'a> Parser<'a> {
         self.next();
         let typ = self.eat(Tok::Tick);
         let t = self.cur();
+        if typ && self.at(Tok::LParen) && self.l.peek_raw().kind == Tok::Tilde {
+            self.next();
+            self.next();
+            self.expect(Tok::RParen, "`)'")?;
+            return Ok(Expr::NameOf(Name::unqual(self.names.intern("~")), true));
+        }
         if typ {
             let node = self.atype()?;
             let n = match self.a[node] {

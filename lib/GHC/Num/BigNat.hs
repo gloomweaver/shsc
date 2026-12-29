@@ -3,11 +3,11 @@
 {-# LANGUAGE UnboxedTuples #-}
 
 -- | Large numbers by their words, the lowest first, without zeros at the top.
-module GHC.Num.BigNat (BigNat (..), BigNat#, WordArray#, bigNatAdd, bigNatMul, bigNatQuot, bigNatRem, bigNatAnd, bigNatOr, bigNatXor, bigNatGcd, bigNatLcm, bigNatSubUnsafe, bigNatAndNot, bigNatSub, bigNatEq, bigNatEq#, bigNatNe, bigNatNe#, bigNatLt, bigNatLt#, bigNatLe, bigNatLe#, bigNatGt, bigNatGt#, bigNatGe, bigNatGe#, bigNatEqWord#, bigNatLeWord, bigNatLeWord#, bigNatGtWord, bigNatGtWord#, bigNatCompare, bigNatCompareWord, bigNatCompareWord#, bigNatAddWord, bigNatAddWord#, bigNatMulWord, bigNatMulWord#, bigNatQuotWord, bigNatQuotWord#, bigNatAndWord#, bigNatOrWord#, bigNatXorWord#, bigNatAndNotWord#, bigNatSubWordUnsafe, bigNatSubWordUnsafe#, bigNatSubWord#, bigNatRemWord, bigNatRemWord#, bigNatQuotRem#, bigNatQuotRemWord#, bigNatGcdWord#, bigNatLcmWord#, bigNatSqr, bigNatPowMod, bigNatPowModWord#, bigNatShiftL, bigNatShiftL#, bigNatShiftR, bigNatShiftR#, bigNatSetBit#, bigNatClearBit#, bigNatComplementBit#, bigNatTestBit, bigNatTestBit#, bigNatBit, bigNatBit#, bigNatPopCount, bigNatPopCount#, bigNatLog2, bigNatLog2#, bigNatLogBase, bigNatLogBase#, bigNatLogBaseWord, bigNatLogBaseWord#, bigNatSizeInBase#, bigNatSize, bigNatSize#, bigNatIndex, bigNatIndex#, bigNatCtz, bigNatCtz#, bigNatZero, bigNatOne, bigNatZero#, bigNatOne#, bigNatIsZero, bigNatIsZero#, bigNatIsOne, bigNatIsOne#, bigNatIsTwo, bigNatIsTwo#, bigNatIsPowerOf2#, bigNatFromWord, bigNatFromWord#, bigNatFromWord2#, bigNatFromAbsInt#, bigNatFromWordList, bigNatToWordList, bigNatToWord, bigNatToWord#, bigNatToInt, bigNatToInt#, bigNatToWordMaybe#, bigNatEncodeDouble#, bigNatCheck, bigNatCheck#) where
+module GHC.Num.BigNat (BigNat (..), BigNat#, WordArray#, bigNatAdd, bigNatMul, bigNatQuot, bigNatRem, bigNatAnd, bigNatOr, bigNatXor, bigNatGcd, bigNatLcm, bigNatSubUnsafe, bigNatAndNot, bigNatSub, bigNatEq, bigNatEq#, bigNatNe, bigNatNe#, bigNatLt, bigNatLt#, bigNatLe, bigNatLe#, bigNatGt, bigNatGt#, bigNatGe, bigNatGe#, bigNatEqWord#, bigNatLeWord, bigNatLeWord#, bigNatGtWord, bigNatGtWord#, bigNatCompare, bigNatCompareWord, bigNatCompareWord#, bigNatAddWord, bigNatAddWord#, bigNatMulWord, bigNatMulWord#, bigNatQuotWord, bigNatQuotWord#, bigNatAndWord#, bigNatOrWord#, bigNatXorWord#, bigNatAndNotWord#, bigNatSubWordUnsafe, bigNatSubWordUnsafe#, bigNatSubWord#, bigNatRemWord, bigNatRemWord#, bigNatQuotRem#, bigNatQuotRemWord#, bigNatGcdWord#, bigNatLcmWord#, bigNatSqr, bigNatPowMod, bigNatPowModWord#, bigNatShiftL, bigNatShiftL#, bigNatShiftR, bigNatShiftR#, bigNatSetBit#, bigNatClearBit#, bigNatComplementBit#, bigNatTestBit, bigNatTestBit#, bigNatBit, bigNatBit#, bigNatPopCount, bigNatPopCount#, bigNatLog2, bigNatLog2#, bigNatLogBase, bigNatLogBase#, bigNatLogBaseWord, bigNatLogBaseWord#, bigNatSizeInBase#, bigNatSize, bigNatSize#, bigNatIndex, bigNatIndex#, bigNatCtz, bigNatCtz#, bigNatZero, bigNatOne, bigNatZero#, bigNatOne#, bigNatIsZero, bigNatIsZero#, bigNatIsOne, bigNatIsOne#, bigNatIsTwo, bigNatIsTwo#, bigNatIsPowerOf2#, bigNatFromWord, bigNatFromWord#, bigNatFromWord2#, bigNatFromAbsInt#, bigNatFromWordList, bigNatToWordList, bigNatToWord, bigNatToWord#, bigNatToInt, bigNatToInt#, bigNatToWordMaybe#, bigNatEncodeDouble#, bigNatCheck, bigNatCheck#, bigNatAndInt#, bigNatCtzWord, bigNatCtzWord#, bigNatFromAddr#, bigNatFromAddrBE#, bigNatFromAddrLE#, bigNatFromByteArray#, bigNatFromByteArrayBE#, bigNatFromByteArrayLE#, bigNatFromWord64#, bigNatFromWordArray, bigNatFromWordArray#, bigNatFromWordList#, bigNatFromWordListUnsafe, bigNatLcmWordWord#, bigNatShiftRNeg#, bigNatSizeInBase, bigNatToAddr, bigNatToAddr#, bigNatToAddrBE#, bigNatToAddrLE#, bigNatToMutableByteArray#, bigNatToMutableByteArrayBE#, bigNatToMutableByteArrayLE#, bigNatToWord64#, gcdInt, gcdInt#, gcdWord, gcdWord#, powModWord#) where
 
 import Data.Bits
 import GHC.Exts
-import GHC.Num.Integer (Integer (IS))
+import GHC.Num.Integer
 import GHC.Num.Natural
 
 type WordArray# = ByteArray#
@@ -349,3 +349,91 @@ bigNatCheck _ = True
 
 bigNatCheck# :: BigNat# -> Int#
 bigNatCheck# _ = 1#
+
+big# :: Integer -> BigNat#
+big# = integerToBigNatClamp#
+
+bigNatFromAddr# :: Word# -> Addr# -> Int# -> State# s -> (# State# s, BigNat# #)
+bigNatFromAddr# n a b s = case integerFromAddr# n a b s of (# t, x #) -> (# t, big# x #)
+
+bigNatFromAddrBE#, bigNatFromAddrLE# :: Word# -> Addr# -> State# s -> (# State# s, BigNat# #)
+bigNatFromAddrBE# n a = bigNatFromAddr# n a 1#
+bigNatFromAddrLE# n a = bigNatFromAddr# n a 0#
+
+bigNatFromByteArray# :: Word# -> ByteArray# -> Word# -> Int# -> State# s -> (# State# s, BigNat# #)
+bigNatFromByteArray# n a at b s = case integerFromByteArray# n a at b s of (# t, x #) -> (# t, big# x #)
+
+bigNatFromByteArrayBE#, bigNatFromByteArrayLE# :: Word# -> ByteArray# -> Word# -> State# s -> (# State# s, BigNat# #)
+bigNatFromByteArrayBE# n a at = bigNatFromByteArray# n a at 1#
+bigNatFromByteArrayLE# n a at = bigNatFromByteArray# n a at 0#
+
+bigNatToAddr :: BigNat# -> Addr# -> Int# -> IO Word
+bigNatToAddr x = integerToAddr (integerFromBigNat# x)
+
+bigNatToAddr# :: BigNat# -> Addr# -> Int# -> State# s -> (# State# s, Word# #)
+bigNatToAddr# x = integerToAddr# (integerFromBigNat# x)
+
+bigNatToAddrBE#, bigNatToAddrLE# :: BigNat# -> Addr# -> State# s -> (# State# s, Word# #)
+bigNatToAddrBE# x a = bigNatToAddr# x a 1#
+bigNatToAddrLE# x a = bigNatToAddr# x a 0#
+
+bigNatToMutableByteArray# :: BigNat# -> MutableByteArray# s -> Word# -> Int# -> State# s -> (# State# s, Word# #)
+bigNatToMutableByteArray# x = integerToMutableByteArray# (integerFromBigNat# x)
+
+bigNatToMutableByteArrayBE#, bigNatToMutableByteArrayLE# :: BigNat# -> MutableByteArray# s -> Word# -> State# s -> (# State# s, Word# #)
+bigNatToMutableByteArrayBE# x a at = bigNatToMutableByteArray# x a at 1#
+bigNatToMutableByteArrayLE# x a at = bigNatToMutableByteArray# x a at 0#
+
+bigNatFromWord64# :: Word64# -> BigNat#
+bigNatFromWord64# w = bigNatFromWord# (word64ToWord# w)
+
+bigNatToWord64# :: BigNat# -> Word64#
+bigNatToWord64# a = wordToWord64# (bigNatToWord# a)
+
+-- | The first words of an array, which may end in zeros.
+bigNatFromWordArray# :: WordArray# -> Word# -> BigNat#
+bigNatFromWordArray# a n = big# (integerFromByteArray (timesWord# n 8##) a 0## 0#)
+
+bigNatFromWordArray :: WordArray# -> Word# -> BigNat
+bigNatFromWordArray a n = BN# (bigNatFromWordArray# a n)
+
+bigNatFromWordList# :: [Word] -> WordArray#
+bigNatFromWordList# = bigNatFromWordList
+
+bigNatFromWordListUnsafe :: [Word] -> BigNat#
+bigNatFromWordListUnsafe = bigNatFromWordList
+
+bigNatAndInt# :: BigNat# -> Int# -> BigNat#
+bigNatAndInt# a i = big# (integerFromBigNat# a .&. IS i)
+
+-- | How many words at the bottom are 0.
+bigNatCtzWord# :: BigNat# -> Word#
+bigNatCtzWord# a = uncheckedShiftRL# (bigNatCtz# a) 6#
+
+bigNatCtzWord :: BigNat# -> Word
+bigNatCtzWord a = W# (bigNatCtzWord# a)
+
+bigNatLcmWordWord# :: Word# -> Word# -> BigNat#
+bigNatLcmWordWord# a b = bigNatLcm (bigNatFromWord# a) (bigNatFromWord# b)
+
+-- | As for the size of a negative number: rounds up.
+bigNatShiftRNeg# :: BigNat# -> Word# -> BigNat#
+bigNatShiftRNeg# a n = big# (negate (integerShiftR# (negate (integerFromBigNat# a)) n))
+
+bigNatSizeInBase :: Word -> BigNat# -> Word
+bigNatSizeInBase (W# b) a = W# (bigNatSizeInBase# b a)
+
+gcdInt# :: Int# -> Int# -> Int#
+gcdInt# a b = case gcd (I# a) (I# b) of I# r -> r
+
+gcdInt :: Int -> Int -> Int
+gcdInt = gcd
+
+gcdWord# :: Word# -> Word# -> Word#
+gcdWord# a b = case gcd (W# a) (W# b) of W# r -> r
+
+gcdWord :: Word -> Word -> Word
+gcdWord = gcd
+
+powModWord# :: Word# -> Word# -> Word# -> Word#
+powModWord# b e m = naturalToWord# (naturalPowMod (word b) (word e) (word m))

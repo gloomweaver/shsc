@@ -279,7 +279,7 @@ pub struct Renamer<'a> {
 
 /// How text made for the prompt refers to `Shsc.Interactive`.
 pub const PROMPT_QUAL: &str = "P'";
-const MAX_TUPLE: u32 = 15;
+const MAX_TUPLE: u32 = 64;
 /// Alternatives of an unboxed sum.
 const MAX_SUM: u8 = 8;
 pub const DEFAULT_FIXITY: (Assoc, u32) = (Assoc::Left, 9);
@@ -555,6 +555,11 @@ impl<'a> Renamer<'a> {
         if found.is_empty() && n.q == Sym(0) {
             // Built-in syntax is in scope everywhere.
             found.extend(self.builtin_con(n.n).map(Val::Con));
+        }
+        // Derived code means the type's own constructors.
+        if found.len() > 1 && self.in_derived {
+            let own = self.scopes[self.m].tops.vals.get(&n.n).copied();
+            found = own.filter(|v| found.contains(v)).map_or(found, |v| vec![v]);
         }
         if found.len() > 1 {
             self.err(span, format!("ambiguous occurrence `{}'", self.show_name(n)));

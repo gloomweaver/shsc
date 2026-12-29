@@ -109,6 +109,8 @@ pub struct Typed {
     /// Evidence of overloaded literals: (Num, Fractional or IsString; Eq).
     pub lit_ev: FxMap<EId, EvId>,
     pub pat_ev: FxMap<PId, (EvId, EvId)>,
+    /// Patterns that take a polymorphic value apart: how it is used, and its type then.
+    pub pat_insts: FxMap<PId, (Vec<Step>, Ty)>,
     pub evs: Vec<Ev>,
     pub dict_ty: Vec<Ty>,
     pub cons: Vec<ConTy>,
@@ -287,6 +289,7 @@ fn start(h: &Hir) -> Checked {
         con_pats: FxMap::default(),
         lit_ev: FxMap::default(),
         pat_ev: FxMap::default(),
+        pat_insts: FxMap::default(),
         evs: Vec::new(),
         dict_ty: Vec::new(),
         cons: Vec::new(),
@@ -1771,9 +1774,17 @@ impl<'a> Checker<'a> {
 
     // ----- patterns -----
 
-    fn pat(&mut self, p: PId, t: Ty) {
+    fn pat(&mut self, p: PId, mut t: Ty) {
         self.t.pat_ty[p.0 as usize] = t;
         let span = self.h.pspans[p.0 as usize];
+        if matches!(self.h.pats[p.0 as usize], HPat::Con(..) | HPat::Lit(..)) {
+            let h = self.head(t);
+            if let TyNode::Forall(..) = self.t.tys.node(h) {
+                let mut steps = Vec::new();
+                t = self.steps(h, span, &mut steps);
+                self.t.pat_insts.insert(p, (steps, t));
+            }
+        }
         match self.h.pats[p.0 as usize] {
             HPat::Wild => {}
             HPat::Var(v) => self.bind_var(v, t, span),
@@ -1906,7 +1917,15 @@ impl<'a> Checker<'a> {
     }
 
     /// Replaces outer quantifiers by fresh metavariables and records it on `e`.
-    fn instantiate(&mut self, e: EId, mut t: Ty, span: Span) -> Ty {
+    fn instantiate(&mut self, e: EId, t: Ty, span: Span) -> Ty {
+        let mut steps = Vec::new();
+        let t = self.steps(t, span, &mut steps);
+        if !steps.is_empty() {
+            self.t.insts.entry(e).or_default().extend(steps);
+        }
+        t
+    }
+    fn steps(&mut self, mut t: Ty, span: Span, out: &mut Vec<Step>) -> Ty {
         while let TyNode::Forall(vs, ps, b) = {
             t = self.head(t);
             self.t.tys.node(t)
@@ -1924,7 +1943,7 @@ impl<'a> Checker<'a> {
                 }
             }
             let tys = s.iter().map(|x| x.1).collect();
-            self.t.insts.entry(e).or_default().push(Step { tys, evs });
+            out.push(Step { tys, evs });
             t = self.t.tys.subst(b, &s);
         }
         t
@@ -2213,7 +2232,7 @@ syntax::save_struct! {
     ConTy { univ, ex, ctx, fields, result, sigma }
     ClassTy { tvs, supers, eqs, defaults, methods }
     Typed {
-        tys, var_ty, expr_ty, pat_ty, insts, gens, abs, con_pats, lit_ev, pat_ev, evs, dict_ty, cons, classes, inst_tys, metas,
+        tys, var_ty, expr_ty, pat_ty, insts, gens, abs, con_pats, lit_ev, pat_ev, pat_insts, evs, dict_ty, cons, classes, inst_tys, metas,
     }
     Checked { t, errors, modules, tv_level, by_class }
 }

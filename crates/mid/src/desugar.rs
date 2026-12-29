@@ -40,6 +40,7 @@ pub fn desugar_part<'a>(h: &'a Hir, t: Typed, names: &'a mut Interner, main: Var
         bind_of: FxMap::default(),
         queue: Vec::new(),
         insts: vec![V::NONE; h.insts.len()],
+        opened: vec![],
         dicts: FxMap::default(),
         given: FxMap::default(),
         module: ModId(0),
@@ -82,6 +83,7 @@ struct Ds<'a> {
     bind_of: FxMap<VarId, BindId>,
     queue: Vec<Item>,
     insts: Vec<V>,
+    opened: Vec<PId>,
     dicts: FxMap<Ty, V>,
     given: FxMap<EvId, bool>,
     module: ModId,
@@ -129,6 +131,8 @@ enum Head {
     Con(PId, ConId, List<PId>),
     Lit(PId, u32, bool),
     View(EId, PId),
+    /// A polymorphic value that is taken apart at some type.
+    Inst(PId),
     Bang,
 }
 
@@ -1672,6 +1676,9 @@ impl Ds<'_> {
     fn tidy(&mut self, row: &mut Row, v: V) -> Head {
         let mut p = row.pats[0];
         loop {
+            if self.t.pat_insts.contains_key(&p) && !self.opened.contains(&p) {
+                return Head::Inst(p);
+            }
             match self.h.pats[p.0 as usize] {
                 HPat::Wild => return Head::Wild,
                 HPat::Var(x) => {
@@ -1738,7 +1745,7 @@ impl Ds<'_> {
             return self.c.eval(ve, w, res, b);
         }
         let mut heads = vec![first];
-        while heads.len() < rows.len() && !matches!(heads[0], Head::View(..)) {
+        while heads.len() < rows.len() && !matches!(heads[0], Head::View(..) | Head::Inst(_)) {
             let i = heads.len();
             // Peek first: tidying has effects that must happen in order.
             if !self.same_kind(&heads[0], rows[i].pats[0]) {
@@ -1770,6 +1777,25 @@ impl Ds<'_> {
                 let b = s.matching(&vs, vec![row], res);
                 s.c.let_(w, x, res, b)
             }
+            Head::Inst(p) => {
+                let (steps, t) = s.t.pat_insts[&p].clone();
+                let mut x = s.c.var(v);
+                for st in steps {
+                    let tys: Vec<Ty> = st.tys.into_iter().map(|t| s.ty(t)).collect();
+                    x = s.c.ty_app(x, &tys);
+                    let evs: Vec<E> = st.evs.into_iter().map(|e| s.ev(e)).collect();
+                    x = s.c.app(x, &evs);
+                }
+                let t = s.ty(t);
+                let w = s.c.fresh("v", t);
+                let mut vs = vec![w];
+                vs.extend(rest);
+                rows[0].pats[0] = p;
+                s.opened.push(p);
+                let b = s.matching(&vs, rows, res);
+                s.opened.pop();
+                s.c.let_(w, x, res, b)
+            }
             Head::Bang => unreachable!(),
         };
         if later.is_empty() {
@@ -1778,6 +1804,9 @@ impl Ds<'_> {
         self.or_else(res, run, |s| s.matching(vars, later, res))
     }
     fn same_kind(&self, h: &Head, p: PId) -> bool {
+        if self.t.pat_insts.contains_key(&p) && !self.opened.contains(&p) {
+            return false;
+        }
         match self.h.pats[p.0 as usize] {
             HPat::Wild | HPat::Var(_) | HPat::Lazy(_) => matches!(h, Head::Wild),
             HPat::As(_, r) | HPat::Sig(r, _) => self.same_kind(h, r),
