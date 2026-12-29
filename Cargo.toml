@@ -13,4 +13,3 @@ debug = "line-tables-only"
 [profile.release]
 opt-level = 3
 debug = "line-tables-only"
-panic = "abort"

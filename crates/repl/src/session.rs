@@ -249,12 +249,16 @@ impl Session {
 
     /// Renames and checks all modules. Without a result, renaming failed.
     fn check(&mut self) -> (Option<Front>, Errors) {
-        let mut out = rename::rename(&self.mods, &mut self.names, false);
-        if !out.errors.is_empty() {
-            return (None, std::mem::take(&mut out.errors));
-        }
-        let (typed, errors) = typecheck::check(&out.hir, &mut self.names, None);
-        (Some(Front { out, typed, at: self.mods.len() - 1 }), errors)
+        let (mods, names) = (&self.mods, &mut self.names);
+        let r = guarded(|| {
+            let mut out = rename::rename(mods, names, false);
+            if !out.errors.is_empty() {
+                return (None, std::mem::take(&mut out.errors));
+            }
+            let (typed, errors) = typecheck::check(&out.hir, names, None);
+            (Some(Front { out, typed, at: mods.len() - 1 }), errors)
+        });
+        r.unwrap_or_else(|e| (None, vec![(ModId(self.mods.len() as u32 - 1), Diag::new(Default::default(), e))]))
     }
 
     /// The input stands in lines `first` to `last`; what is outside of them
@@ -509,13 +513,12 @@ impl Session {
                 keep.made.insert(*v, *a);
             }
         }
-        let (mut c, keep) = mid::desugar::desugar_part(&f.out.hir, f.typed, &mut self.names, main, keep);
-        let errors = mid::optimise(&mut c, cfg!(debug_assertions));
-        if !errors.is_empty() {
-            return Err(errors.join("\n"));
-        }
-        let p = back::stg::lower(&mut c);
-        drop(c);
+        let names = &mut self.names;
+        let (p, keep) = guarded(|| {
+            let (mut c, keep) = mid::desugar::desugar_part(&f.out.hir, f.typed, names, main, keep);
+            let errors = mid::optimise(&mut c, cfg!(debug_assertions));
+            if errors.is_empty() { Ok((back::stg::lower(&mut c), keep)) } else { Err(errors.join("\n")) }
+        })??;
         if self.ev.is_none() {
             let mut ev = Evaluator::start()?;
             let mut args = vec![self.prog.clone()];
@@ -728,6 +731,12 @@ impl Session {
             None => Ok(()),
         }
     }
+}
+
+/// Bugs in the compiler end the input, not the session.
+fn guarded<T>(f: impl FnOnce() -> T) -> Res<T> {
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    r.map_err(|_| "ghs itself failed on this input, which is a bug in ghs".into())
 }
 
 fn no_location(e: String) -> String {
