@@ -470,7 +470,7 @@ fn cabal_project(dir: &Path) -> Res<Whole> {
             let mut any = false;
             for f in found {
                 let d = if f.ends_with(".cabal") { f.rsplit_once('/').map_or(".", |x| x.0).to_string() } else { f };
-                if !cabal_files(&dir.join(&d)).is_empty() {
+                if !cabal_files(&dir.join(&d)).is_empty() || dir.join(&d).join(hpack::FILE).is_file() {
                     any = true;
                     add(&mut w.dirs, &[d]);
                 }

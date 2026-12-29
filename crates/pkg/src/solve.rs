@@ -89,6 +89,8 @@ pub struct Solver<'a> {
     choices: RefCell<HashMap<(String, usize), Rc<Vec<Rc<Choice>>>>>,
     steps: u32,
     most: u32,
+    /// How often a package was part of a conflict.
+    trouble: HashMap<String, u32>,
     /// The deepest failure so far, for the message.
     worst: (usize, String),
 }
@@ -102,7 +104,7 @@ pub fn solve(
     flags: HashMap<String, Flags>,
     tries: Option<u32>,
 ) -> Result<BTreeMap<String, Pick>, String> {
-    let mut s = Solver { source, prefer, flags, choices: RefCell::default(), steps: 0, most: tries.unwrap_or(MAX_STEPS), worst: (0, String::new()) };
+    let mut s = Solver { source, prefer, flags, choices: RefCell::default(), steps: 0, most: tries.unwrap_or(MAX_STEPS), trouble: HashMap::new(), worst: (0, String::new()) };
     let mut st = State::default();
     for w in wants {
         st.wants.entry(w.name.clone()).or_default().push((ROOT.into(), w.range.clone()));
@@ -172,8 +174,9 @@ impl Solver<'_> {
     }
 
     fn go(&mut self, st: &State) -> Result<Result<State, Conflict>, String> {
-        // The package with the fewest versions left comes next.
-        let mut best: Option<(usize, &String, Rc<Vec<Offer>>)> = None;
+        // Next is a package without a choice, then what was in most conflicts so far,
+        // then the one with the fewest versions left.
+        let mut best: Option<((bool, std::cmp::Reverse<u32>, usize), &String, Rc<Vec<Offer>>)> = None;
         for (name, wants) in &st.wants {
             if st.picks.contains_key(name) {
                 continue;
@@ -184,8 +187,9 @@ impl Solver<'_> {
                 return Ok(Err([wants[0].0.clone()].into()));
             };
             let n = offers.iter().filter(|o| wants.iter().all(|w| w.1.has(&o.version))).count();
-            if best.as_ref().is_none_or(|b| n < b.0) {
-                best = Some((n, name, offers));
+            let key = (n > 1, std::cmp::Reverse(self.trouble.get(name).copied().unwrap_or(0)), n);
+            if best.as_ref().is_none_or(|b| key < b.0) {
+                best = Some((key, name, offers));
             }
         }
         let Some((_, name, offers)) = best else { return Ok(Ok(st.clone())) };
@@ -223,6 +227,9 @@ impl Solver<'_> {
                     Err((set, e)) => {
                         if why.lines().count() < 4 {
                             why.push_str(&format!("    {name}-{}: {e}\n", c.version));
+                        }
+                        for p in &set {
+                            *self.trouble.entry(p.clone()).or_default() += 1;
                         }
                         blame.extend(set);
                     }

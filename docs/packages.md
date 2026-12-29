@@ -9,6 +9,7 @@ shsc install split                     add the newest version from Hackage
 shsc install split@0.2.3    or  "split@>=0.2 && <1"   a version, or a range
 shsc install https://hackage.haskell.org/package/split-0.2.5
 shsc install github.com/user/repo[/dir][@ref]         a tag, branch or commit
+shsc install ../core                    a package in a folder
 shsc install split@none                remove it
 shsc link LIB[@RANGE]                  use a C library, see c.md
 shsc unlink LIB                        no longer
@@ -33,10 +34,32 @@ package cannot have.
 
 Files that exist are never changed. If there is Haskell code already, `shsc.yaml` lists the
 programs and module folders that shsc finds in the folder itself, `src`, `app`, `exe` and
-`lib`, and no `Main.hs` is added. A `.cabal` file is not read, so its dependencies have to
-be installed by hand.
+`lib`, and no `Main.hs` is added. If there is a project of Cabal or Stack, see below.
 
 `shsc install PACKAGE` in a directory without a project writes only `shsc.yaml`.
+
+## From Cabal or Stack
+
+In a folder with `cabal.project`, `stack.yaml`, `package.yaml` or a `.cabal` file,
+`shsc init` writes `shsc.yaml` from them. It only reads those files, so Cabal and Stack
+work as before.
+
+- **Taken over**: name, version, module folders, programs with their own folders and
+  extensions, default extensions, dependencies with their ranges, `cpp-options`,
+  `include-dirs`, flags, C sources, `extra-libraries` and `pkgconfig-depends`, and
+  `source-repository-package`, `extra-deps` and `allow-newer` of the whole project.
+- **Several packages**: each gets its own `shsc.yaml` and `shsc.lock`, and those that need
+  each other do so by `path`. Start `shsc init` in the folder with the project file.
+- **Versions**: those in `cabal.project.freeze`, `stack.yaml` and its Stackage snapshot
+  are tried first. It says which it could not keep. `base` is always the one of shsc; if
+  no versions fit it, `allow-newer` is added for it, with a note.
+- **Settled once**: `shsc.yaml` has no conditions. Those on the system, the compiler and
+  flags are decided for this machine and listed.
+- **Not taken over**: test suites, benchmarks, code made by `Setup.hs`, `configure`, alex,
+  happy, hsc2hs or c2hs, and options for GHC. What there is of this is listed.
+
+At the end shsc checks all modules and lists the packages that it cannot compile yet, with
+the first reason for each. An existing `shsc.yaml` is kept.
 
 ## shsc.yaml
 
@@ -48,17 +71,24 @@ name: hello
 version: 0.1.0
 source: src                      # folder with modules, or a list; if not src and the top one
 extensions: [LambdaCase, CPP]    # on in every module
+cpp-options: [-DDEBUG=1]         # only -D
+include-dirs: [include]          # for #include with CPP
 
 bins:                            # if not Main.hs, app/Main.hs or src/Main.hs
   - name: server
     main: app/Server.hs
   - name: cli
     main: app/Cli.hs
+    source: cli                  # more module folders, only for this program
+    extensions: [GADTs]          # instead of those above, in its own modules
 
 dependencies:
   split: ^>=0.2.5                # a version range as in .cabal files
   random: ">=1.2 && <1.4"        # YAML needs quotes around what begins with > or *
   github.com/user/repo: v1.2     # a tag, branch or commit
+  core: {path: ../core}          # a folder with a shsc.yaml, package.yaml or .cabal file
+
+allow-newer: ["text", "aeson:base"]  # no upper bounds for text, and for base in aeson
 
 flags:                           # cabal flags of packages, direct or not
   split: {fast: true}
@@ -118,6 +148,7 @@ packages:
     cabal-checksum: 3b6d…
 ```
 
+Those in folders have `source: path` and no checksum: what is there now counts.
 Packages from GitHub have `source`, `ref`, `commit` and a checksum of all files. Entries
 also have `flags` and `dependencies` where there are any. Keep both files in version
 control.

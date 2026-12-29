@@ -542,7 +542,10 @@ impl Project {
         if !dir.is_dir() {
             return Ok(None);
         }
-        let Some(m) = Manifest::find(dir)? else { return Ok(None) };
+        Manifest::find(dir)?.map(|m| Project::of(m, locked)).transpose()
+    }
+
+    pub fn of(m: Manifest, locked: bool) -> Res<Project> {
         let home = Home::find()?;
         let Settled { lock, units, .. } = settle(&home, &m, locked)?;
         let links = links(&m, &lock);
@@ -552,7 +555,7 @@ impl Project {
         // What is in a folder is not known by its files, since there may be new ones.
         let folders = links.iter().filter(|l| l.1.sources.is_empty()).filter_map(|(dir, l)| if let Origin::Path(p) = &l.origin { Some(cbuild::stamp_all(&dir.join(p))) } else { None });
         let plan = format!("{units:?} {:?} {:?} {:?}", links, lock.c_libs, folders.collect::<Vec<_>>());
-        Ok(Some(Project { m, home, units, plan, unlinked, warnings, lock, c_libs: Default::default() }))
+        Ok(Project { m, home, units, plan, unlinked, warnings, lock, c_libs: Default::default() })
     }
 
     /// Finds the C libraries of the project.

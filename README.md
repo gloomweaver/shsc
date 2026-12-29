@@ -134,6 +134,9 @@ dependencies:
   split: ^>=0.2.5
 ```
 
+In a project of Cabal or Stack, `shsc init` makes `shsc.yaml` from what is there, and says
+what shsc cannot compile yet.
+
 More in [docs/packages.md](docs/packages.md).
 
 ## C libraries

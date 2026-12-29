@@ -72,11 +72,15 @@ pub fn finish(root: &Path, shown: &Path, mut p: Project) -> Res<()> {
         show(&failed);
     }
 
-    let mut wrong = Trouble::default();
+    let (mut wrong, mut c_libs) = (Trouble::default(), Vec::new());
     for k in p.packages.iter().filter(|k| !failed.iter().any(|f| f.starts_with(&format!("{}: ", k.m.name)))) {
-        if let Err(e) = attempt(&folder(root, k), &mut wrong) {
+        if let Err(e) = attempt(&folder(root, k), &mut wrong, &mut c_libs) {
             wrong.add(&k.m.name, &e);
         }
+    }
+    if !c_libs.is_empty() {
+        eprintln!("These C libraries have to be installed:");
+        show(&c_libs);
     }
     let own: Vec<&str> = p.packages.iter().map(|k| k.m.name.as_str()).collect();
     let l = wrong.lines(&own, &std::fs::canonicalize(root).unwrap_or(root.into()), &home.dir.join("store"));
@@ -85,7 +89,7 @@ pub fn finish(root: &Path, shown: &Path, mut p: Project) -> Res<()> {
         show(&l);
         return Ok(());
     }
-    if !failed.is_empty() {
+    if !failed.is_empty() || !c_libs.is_empty() {
         return Ok(());
     }
     let run = p.packages.iter().find(|k| !k.m.bins.is_empty());
@@ -186,7 +190,17 @@ impl Trouble {
         self.0.entry(package.into()).or_insert_with(|| (what.into(), Vec::new()));
     }
     /// The project's own packages first.
-    fn lines(&self, own: &[&str], root: &Path, store: &Path) -> Vec<String> {
+    fn lines(self, own: &[&str], root: &Path, store: &Path) -> Vec<String> {
+        // A package of this project is `name-version' to the others.
+        let mut all = Trouble::default();
+        for (p, (first, files)) in self.0 {
+            let p = match own.iter().find(|o| p.strip_prefix(**o).is_some_and(|v| v.starts_with('-') && Version::parse(&v[1..]).is_some())) {
+                Some(o) => o.to_string(),
+                None => p,
+            };
+            let e = all.0.entry(p).or_insert_with(|| (first, Vec::new()));
+            files.into_iter().for_each(|f| push(&mut e.1, f));
+        }
         let cut = |s: &str| {
             let s = s.lines().next().unwrap_or("").replace(&format!("{}/", root.display()), "");
             // The folder in the store has the package's name again.
@@ -196,22 +210,35 @@ impl Trouble {
             }
         };
         let more = |n: usize| if n > 1 { format!(" ({n} files have errors)") } else { String::new() };
-        let mut l: Vec<_> = self.0.iter().collect();
+        let mut l: Vec<_> = all.0.iter().collect();
         l.sort_by_key(|x| !own.contains(&x.0.as_str()));
         l.into_iter().map(|(p, (first, files))| format!("{p}: {}{}", cut(first), more(files.len()))).collect()
     }
 }
 
 /// Runs the front end over all modules of a project and its programs.
-fn attempt(dir: &Path, out: &mut Trouble) -> Res<()> {
-    let Some(p) = packages::Project::around(dir, false)? else { return Ok(()) };
+fn attempt(dir: &Path, out: &mut Trouble, c_libs: &mut Vec<String>) -> Res<()> {
+    let mut m = project::Manifest::read(dir)?;
+    let links = std::mem::take(&mut m.links);
+    let mut p = packages::Project::of(m.clone(), false)?;
+    // All that are missing, not only the first.
+    let lost: Vec<String> = links.iter().filter_map(|l| pkg::cbuild::find(&Home::find().ok()?, dir, l, None, true).err()).collect();
+    if !links.is_empty() && lost.is_empty() {
+        m.links = links;
+        match packages::Project::of(m, false) {
+            Ok(all) => p = all,
+            Err(e) => push(c_libs, e),
+        }
+    }
+    lost.into_iter().for_each(|e| push(c_libs, e));
     for (name, w) in &p.warnings {
         out.add(name, w);
     }
     if let Err(e) = p.c_libs() {
-        out.add(&p.m.name, &e);
+        push(c_libs, e);
     }
-    let own = p.m.modules()?;
+    let mut own = p.m.modules()?;
+    own.retain(|m| m != "Setup");
     let plain = p.units(&p.m.dir.join("x"), &[]);
     if !own.is_empty() {
         look(plain, &own, None, &p.m.name, out)?;
@@ -248,8 +275,13 @@ fn look(units: Vec<Unit>, modules: &[String], main: Option<PathBuf>, project: &s
     let shown = |file: &str| mods.iter().find(|m| m.file == file).map_or("", |m| m.src.as_str());
     for (file, d) in &errors {
         let of = units.iter().skip(1).find(|u| u.dirs.iter().any(|d| Path::new(file).starts_with(d))).map_or(project, |u| u.name.as_str());
-        let e = out.0.entry(of.into()).or_insert_with(|| (d.show(file, shown(file)), Vec::new()));
-        push(&mut e.1, file.clone());
+        // A `Setup.hs' among the modules, or a program that is not one of ours.
+        if d.msg == "file defines module `Main'" {
+            continue;
+        }
+        let path = project::join("", file);
+        let e = out.0.entry(of.into()).or_insert_with(|| (d.show(&path, shown(file)), Vec::new()));
+        push(&mut e.1, path);
     }
     Ok(())
 }

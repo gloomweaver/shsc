@@ -177,7 +177,7 @@ pub(crate) fn cabal_files(d: &Path) -> Vec<PathBuf> {
 }
 
 /// Joins paths and takes out `.` and `..`, without asking the disk.
-pub(crate) fn join(a: &str, b: &str) -> String {
+pub fn join(a: &str, b: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
     let root = b.starts_with('/') || a.starts_with('/');
     for p in if b.starts_with('/') { "" } else { a }.split('/').chain(b.split('/')).filter(|p| !p.is_empty() && *p != ".") {

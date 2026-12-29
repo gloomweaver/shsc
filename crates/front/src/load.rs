@@ -289,11 +289,19 @@ impl<'a> Loader<'a> {
     fn missing(&self, name: Sym, from: &str) -> String {
         let text = self.names.str(name);
         let mut e = format!("{from}: error: could not find module `{text}'");
-        if let Some(u) = self.units.iter().skip(1).find(|u| u.exposed.as_ref().is_some_and(|e| e.iter().any(|m| m == text))) {
-            e.push_str(&format!("; it is in the package `{}', which is not among the dependencies here", u.name));
+        let here = self.units.get(self.unit as usize);
+        let mut dirs: Vec<&PathBuf> = here.into_iter().flat_map(|u| &u.dirs).collect();
+        let has = |u: &&Unit| u.exposed.as_ref().is_some_and(|e| e.iter().any(|m| m == text));
+        if let Some((i, u)) = self.units.iter().enumerate().skip(1).find(|(_, u)| has(u)) {
+            if here.is_some_and(|h| h.deps.contains(&(i as u32))) {
+                e.push_str(&format!(" of the package `{}'", u.name));
+                dirs = u.dirs.iter().collect();
+            } else {
+                e.push_str(&format!("; it is in the package `{}', which is not among the dependencies here", u.name));
+            }
         }
         let rel = text.replace('.', "/");
-        for d in self.units.get(self.unit as usize).into_iter().flat_map(|u| &u.dirs) {
+        for d in dirs {
             for (ext, tool) in [("hsc", "hsc2hs"), ("x", "alex"), ("y", "happy"), ("ly", "happy"), ("chs", "c2hs")] {
                 if d.join(format!("{rel}.{ext}")).is_file() {
                     e.push_str(&format!("; there is a {rel}.{ext}, but shsc does not run {tool}"));

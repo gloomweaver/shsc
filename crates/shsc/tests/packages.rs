@@ -39,8 +39,11 @@ impl World {
         self.write("p/shsc.lock", &self.lock);
     }
     fn shsc(&self, args: &[&str]) -> Output {
+        self.shsc_in("p", args)
+    }
+    fn shsc_in(&self, dir: &str, args: &[&str]) -> Output {
         let mut c = Command::new(env!("CARGO_BIN_EXE_shsc"));
-        c.args(args).current_dir(self.dir.join("p")).env("SHSC_HOME", self.dir.join("home")).env("SHSC_OFFLINE", "1");
+        c.args(args).current_dir(self.dir.join(dir)).env("SHSC_HOME", self.dir.join("home")).env("SHSC_OFFLINE", "1");
         c.output().unwrap()
     }
     fn run(&self) -> String {
@@ -404,12 +407,11 @@ fn projects_with_code() {
     w.write("p/app/Util.hs", "module Util where\nutil :: Int\nutil = 1\n");
     w.write("p/src/Data/Thing.hs", "module Data.Thing where\nthing :: Int\nthing = 2\n");
     w.write("p/Setup.hs", "import Distribution.Simple\nmain = defaultMain\n");
-    w.write("p/p.cabal", "name: p\n");
     w.write("p/.gitignore", "mine\n");
     // A program cannot be written where a folder is.
     w.write("p/tool/x", "");
     let o = text(&w.shsc(&["init"]));
-    assert_eq!(o, "Made shsc.yaml\nnote: p.cabal is not read; add the packages that it lists with `shsc install PACKAGE'\nNext: shsc run --bin p\n");
+    assert_eq!(o, "Made shsc.yaml\nNext: shsc run --bin p\n");
     let read = |f: &str| fs::read_to_string(w.dir.join(f)).unwrap();
     assert_eq!((read("p/.gitignore").as_str(), read("p/app/Main.hs").as_str(), w.dir.join("p/src/Main.hs").exists()), ("mine\n", main, false));
     assert_eq!(text(&w.shsc(&["run", "--bin", "p"])), "3\n");
@@ -421,6 +423,45 @@ fn projects_with_code() {
     w.write("p/lib/src/A.hs", "module A where\n");
     assert!(text(&w.shsc(&["init", "lib"])).contains("There is no program"));
     assert!(!w.dir.join("p/lib/src/Main.hs").exists() && !w.dir.join("p/lib/.gitignore").exists());
+}
+
+/// `shsc init` where there is a project of Cabal, hpack or Stack.
+#[test]
+fn imports() {
+    let w = World::new();
+    let read = |f: &str| fs::read_to_string(w.dir.join(f)).unwrap();
+    let cabal = "cabal-version: 2.4\nname: p\nversion: 1.2.3\nflag loud\n  default: True\n  manual: True\ncommon all\n  build-depends: base >=4 && <9\n  default-extensions: LambdaCase\nlibrary\n  import: all\n  hs-source-dirs: lib\n  exposed-modules: Lib\n  if flag(loud)\n    cpp-options: -DLOUD\nexecutable p\n  import: all\n  main-is: Main.hs\n  hs-source-dirs: app\n  build-depends: p\ntest-suite spec\n  type: exitcode-stdio-1.0\n  main-is: Spec.hs\n";
+    w.write("p/p.cabal", cabal);
+    w.write("p/lib/Lib.hs", "{-# LANGUAGE CPP #-}\nmodule Lib where\nlib :: Int -> Int\n#ifdef LOUD\nlib = \\case { 1 -> 10; n -> n }\n#else\nlib = id\n#endif\n");
+    w.write("p/app/Main.hs", "import Lib\nimport Paths_p (version)\nimport Data.Version\nmain = print (lib 1) >> putStrLn (showVersion version)\n");
+    let o = text(&w.shsc(&["init"]));
+    assert_eq!(o, "From p.cabal:\nMade shsc.yaml (1 program, 0 dependencies)\nNot taken over:\n  test suite spec\nSettled for this system and written down that way:\n  flag loud (taken as on)\nNext: shsc run\n");
+    assert_eq!((read("p/p.cabal").as_str(), w.run().as_str()), (cabal, "10\n1.2.3\n"), "{}", read("p/shsc.yaml"));
+    assert!(text(&w.shsc(&["init"])).contains("shsc.yaml"));
+
+    // Several packages, one of them with hpack, which need each other.
+    w.write("p/many/cabal.project", "packages: */*.cabal\n  three/\n");
+    w.write("p/many/one/one.cabal", "name: one\nversion: 1\nlibrary\n  exposed-modules: One\n  build-depends: base\n");
+    w.write("p/many/one/One.hs", "module One where\none :: Int\none = 1\n");
+    w.write("p/many/three/package.yaml", "name: three\nversion: 0.3\ndependencies: [base, one]\nexecutables:\n  run-three:\n    main: Main.hs\n    source-dirs: src\n");
+    w.write("p/many/three/src/Main.hs", "import One\nmain = print (one + 2)\n");
+    let o = text(&w.shsc(&["init", "many"]));
+    assert!(o.contains("Made many/one/shsc.yaml (0 programs, 0 dependencies)\nMade many/three/shsc.yaml (1 program, 1 dependency)\n") && o.ends_with("Next: cd many/three && shsc run\n"), "{o}");
+    assert!(read("p/many/three/shsc.yaml").contains("  one: {path: ../one}\n"));
+    assert_eq!(text(&w.shsc_in("p/many/three", &["run"])), "3\n");
+
+    // What does not work is said, by package, and the project is there all the same.
+    w.write("p/bad/bad.cabal", "name: bad\nversion: 1\nexecutable bad\n  main-is: Main.hs\n  build-depends: base\n  pkgconfig-depends: no-such-library >= 2, nor-this\n");
+    w.write("p/bad/Main.hs", "import Not.There\nmain = pure ()\n");
+    let o = text(&w.shsc(&["init", "bad"]));
+    assert!(o.contains("These C libraries have to be installed:\n") && o.contains("'nor-this'") && o.contains("bad: bad/Main.hs:1:1: error: could not find module `Not.There'") && !o.contains("Next"), "{o}");
+    assert!(read("p/bad/shsc.yaml").contains("no-such-library: \">= 2\"\n  nor-this: \"*\""));
+
+    // Not in the middle of a larger project, and not without any package.
+    let o = w.shsc(&["init", "many/one/"]);
+    assert!(!o.status.success());
+    w.write("p/none/cabal.project", "packages: x/\n");
+    assert!(text(&w.shsc(&["init", "none"])).contains("names no package that is here"));
 }
 
 /// Packages in folders of the same repository, one described by a `.cabal` file.
