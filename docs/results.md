@@ -561,6 +561,26 @@ not run hsc2hs. Of the 51 others in the sample that do not compile, 14 stop at t
 family `Item` in `containers`. The rest are single gaps of many kinds, such as names that
 clash with newer ones in base, missing instances and syntax for types that is not read yet.
 
+## Builds after a change
+
+29 December 2026, best of 7 runs in the VM, milliseconds. "Before" is the compiler
+without saved results; the programs are byte for byte the same.
+
+| Program that uses | Build before | Now | Language server, one edit, before | Now |
+| --- | --- | --- | --- | --- |
+| only `base` | 22 | 15 | 5 | 1 |
+| `text` | 282 | 67 | 115 | 13 |
+| `vector` | 184 | 41 | 75 | 9 |
+| `megaparsec` | 315 | 77 | 143 | 15 |
+| `QuickCheck` | 315 | 92 | | |
+
+The first build with a set of modules writes up to 50 MB, which takes it about 10 ms. An input at the prompt takes 7 ms instead of 20, and with
+`text` about 17 instead of 150. `shsc lint` on the 54 programs of `tests/run` takes 83 ms
+instead of 280.
+
+`tests/run` and 25 packages from Hackage were each built without saved results, while
+saving them, and with them. Nothing differed.
+
 ## Formatter
 
 `shsc fmt` on 29 December 2026. Every file is checked as `docs/fmt.md` says.
