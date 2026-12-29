@@ -577,7 +577,7 @@ impl Simp<'_, '_> {
         if !action {
             return e;
         }
-        if under && self.runs_effects(e, 30) {
+        if under && self.runs_effects(e) {
             return e;
         }
         let mut wraps = Vec::new();
@@ -599,21 +599,20 @@ impl Simp<'_, '_> {
     }
     /// Has effects of its own when evaluated, as `unsafePerformIO` does. They
     /// must not be repeated each time the resulting action runs.
-    fn runs_effects(&self, e: E, fuel: u32) -> bool {
-        if fuel == 0 {
-            return true;
-        }
-        match self.c.at(e) {
-            CE::Prim(p, _, l) => {
-                self.c.prims[p.0 as usize].op == Op::World || self.c.list(l).any(|a| self.runs_effects(a, fuel - 1))
-            }
-            CE::Lam(..) => false,
-            _ => {
-                let mut r = false;
-                self.c.children(e, &mut |x| r = r || self.runs_effects(x, fuel - 1));
-                r
+    fn runs_effects(&self, e: E) -> bool {
+        // Code that is too large counts as having some.
+        let mut left = 4000;
+        let mut todo = vec![e];
+        while let Some(e) = todo.pop() {
+            left -= 1;
+            match self.c.at(e) {
+                _ if left == 0 => return true,
+                CE::Prim(p, _, _) if self.c.prims[p.0 as usize].op == Op::World => return true,
+                CE::Lam(..) => {}
+                _ => self.c.children(e, &mut |x| todo.push(x)),
             }
         }
+        false
     }
     fn arity(&self, v: V) -> u32 {
         match self.def[v.0 as usize] {
