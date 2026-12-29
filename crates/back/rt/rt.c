@@ -971,31 +971,57 @@ W hs_big_mul(Big *a, Big *b) {
   }
   return done(r, (a->len < 0) ^ (b->len < 0));
 }
+// Division of two digits by one, with multiplications: Moeller and Granlund,
+// "Improved division by invariant integers". `d` has its top bit set and `v` is
+// (2^128 - 1) / d - 2^64.
+static U inverse(U d) {
+  U v0 = 0x7fd00 / (d >> 55), d40 = (d >> 24) + 1;
+  U v1 = (v0 << 11) - (v0 * v0 * d40 >> 40) - 1;
+  U v2 = (v1 << 13) + (v1 * ((1ul << 60) - v1 * d40) >> 47);
+  U e = (v2 >> 1 & -(d & 1)) - v2 * ((d >> 1) + (d & 1));
+  U v3 = (v2 << 31) + ((U)((UU)v2 * e >> 64) >> 1);
+  return v3 - (U)((UU)v3 * d + d >> 64) - d;
+}
+static inline U div_two(U hi, U lo, U d, U v, U *rest) {
+  UU q = (UU)hi * v + ((UU)(hi + 1) << 64 | lo);
+  U n = q >> 64, r = lo - n * d;
+  if (r > (U)q) n--, r += d;
+  if (__builtin_expect(r >= d, 0)) n++, r -= d;
+  *rest = r;
+  return n;
+}
+// q may be 0 or a.
 static U div_word(U *q, const U *a, W n, U d) {
-  UU r = 0;
+  if (!n) return 0;
+  int z = __builtin_clzl(d);
+  d <<= z;
+  U v = inverse(d), r = z ? a[n - 1] >> (64 - z) : 0;
   while (n--) {
-    UU x = r << 64 | a[n];
-    q[n] = x / d, r = x % d;
+    U x = a[n] << z | (z && n ? a[n - 1] >> (64 - z) : 0), k = div_two(r, x, d, v, &r);
+    if (q) q[n] = k;
   }
-  return r;
+  return r >> z;
 }
 // Knuth's algorithm D. r gets the remainder in m words, q has n - m + 1.
 static void divide(U *q, U *r, const U *a, W n, const U *b, W m) {
   int z = __builtin_clzl(b[m - 1]);
-  U *u = malloc((n + m + 1) * 8), *v = u + n + 1;
+  U few[64], *u = n + m + 1 <= 64 ? few : malloc((n + m + 1) * 8), *v = u + n + 1;
   u[n] = z ? a[n - 1] >> (64 - z) : 0;
   for (W i = n - 1; i >= 0; i--) u[i] = a[i] << z | (z && i ? a[i - 1] >> (64 - z) : 0);
   for (W i = m - 1; i >= 0; i--) v[i] = b[i] << z | (z && i ? b[i - 1] >> (64 - z) : 0);
+  U top_v = v[m - 1], next_v = v[m - 2], inv = inverse(top_v);
   for (W j = n - m; j >= 0; j--) {
-    UU x = (UU)u[j + m] << 64 | u[j + m - 1], qh, rh;
-    if (u[j + m] >= v[m - 1])
-      qh = ~0ul, rh = x - qh * v[m - 1];
-    else
-      qh = x / v[m - 1], rh = x % v[m - 1];
-    while (!(rh >> 64) && qh * v[m - 2] > (rh << 64 | u[j + m - 2])) qh--, rh += v[m - 1];
+    U qh, rh;
+    int over = 0;  // rh has a 65th bit
+    if (u[j + m] >= top_v) {
+      qh = ~0ul, rh = u[j + m - 1] + top_v;
+      over = rh < top_v || u[j + m] > top_v;
+    } else
+      qh = div_two(u[j + m], u[j + m - 1], top_v, inv, &rh);
+    while (!over && (UU)qh * next_v > ((UU)rh << 64 | u[j + m - 2])) qh--, rh += top_v, over = rh < top_v;
     U c = 0, k = 0;
     for (W i = 0; i < m; i++) {
-      UU p = qh * v[i] + k;
+      UU p = (UU)qh * v[i] + k;
       k = p >> 64;
       UU s = (UU)u[i + j] - (U)p - c;
       u[i + j] = s, c = (s >> 64) & 1;
@@ -1010,7 +1036,7 @@ static void divide(U *q, U *r, const U *a, W n, const U *b, W m) {
   }
   if (r)
     for (W i = 0; i < m; i++) r[i] = u[i] >> z | (z ? u[i + 1] << (64 - z) : 0);
-  free(u);
+  if (u != few) free(u);
 }
 W hs_big_quot(Big *a, Big *b) {
   W n = size(a), m = size(b);
@@ -1026,11 +1052,9 @@ W hs_big_rem(Big *a, Big *b) {
   W n = size(a), m = size(b);
   if (cmp_abs(a, b) < 0) return (W)a;
   Big *r = big_new(m);
-  if (m == 1) {
-    U *q = malloc(n * 8);
-    r->d[0] = div_word(q, a->d, n, b->d[0]);
-    free(q);
-  } else
+  if (m == 1)
+    r->d[0] = div_word(0, a->d, n, b->d[0]);
+  else
     divide(0, r->d, a->d, n, b->d, m);
   return done(r, a->len < 0);
 }

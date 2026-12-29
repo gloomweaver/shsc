@@ -448,7 +448,7 @@ static void sweep_threads(void);
 static void stable_moved(void);
 static int gc_stats, gc_stress;
 static size_t gc_minor, gc_major;
-static U gc_time;
+static U gc_time, allocated;
 static U now(void);
 
 // Pinned objects of a block survive; the rest is free.
@@ -582,6 +582,7 @@ static int next_piece(void) {
   hs_heap.at = from, real_limit = to, hs_heap.limit = to;
   size_t n = to - from;
   budget -= n < budget ? n : budget;
+  allocated += n;
   return from != 0;
 }
 static void run_dead_finals(void);
@@ -669,8 +670,8 @@ static void *table(size_t bytes) {
   return p;
 }
 static void gc_report(void) {
-  fprintf(stderr, "%zu small and %zu full collections, %.3f s; old generation %zu MB, large objects %zu MB, nursery %zu MB\n",
-          gc_minor, gc_major, gc_time / 1e9, old_used * BLOCK >> 20, large_bytes >> 20, young_blocks * BLOCK >> 20);
+  fprintf(stderr, "%zu small and %zu full collections, %.3f s; old generation %zu MB, large objects %zu MB, nursery %zu MB; allocated %zu MB\n",
+          gc_minor, gc_major, gc_time / 1e9, old_used * BLOCK >> 20, large_bytes >> 20, young_blocks * BLOCK >> 20, (size_t)allocated >> 20);
 }
 static void gc_init(void) {
   if (getenv("SHSC_GC_STRESS")) gc_stress = atoi(getenv("SHSC_GC_STRESS"));
