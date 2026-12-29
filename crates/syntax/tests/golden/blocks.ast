@@ -1,0 +1,35 @@
+module Main (main)
+import Data.List
+(data T
+  (con A x::Int y::Int))
+(sig main :: (IO ()))
+(clause main = (do
+  (let
+    (clause f x = (case x
+      (alt A = 1)
+      (alt B = 2)))
+    (clause g = 3))
+  (print (tuple (case x
+    (alt (Just y) = y)
+    (alt _ = 0)) 1))
+  (print (list (do
+    a
+    b) (let
+    (clause z = 1)
+  in z)))
+  (if a (do
+    b) (do
+    c))
+  (ops (when ok) $ (do))
+  (print 1))
+  where
+    (clause a
+      | p q = 1
+      | otherwise = (let
+        (clause u = 1)
+        (clause v = 2)
+      in u))
+    (clause k = (\case
+      (alt 1 = 2))))
+(class Empty a)
+(instance (Empty T))

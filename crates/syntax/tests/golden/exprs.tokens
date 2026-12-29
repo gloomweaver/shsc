@@ -1,0 +1,369 @@
+>1:1 Module
+ 1:8 ConId Exprs
+ 1:14 LParen
+ 1:15 Module
+ 1:22 ConId Exprs
+ 1:27 Comma
+ 1:29 ConId T
+ 1:30 LParen
+ 1:31 DotDot
+ 1:33 RParen
+ 1:34 Comma
+ 1:36 ConId C
+ 1:37 LParen
+ 1:38 VarId m
+ 1:39 Comma
+ 1:41 VarId n
+ 1:42 RParen
+ 1:43 Comma
+ 1:45 LParen
+ 1:46 VarSym +++
+ 1:49 RParen
+ 1:50 RParen
+ 1:52 Where
+>2:1 Import
+ 2:8 VarId qualified
+ 2:18 QConId Data.Map
+ 2:27 VarId as
+ 2:30 ConId M
+ 2:32 LParen
+ 2:33 ConId Map
+ 2:36 Comma
+ 2:38 VarId lookup
+ 2:44 RParen
+>3:1 Import
+ 3:8 QConId Data.List
+ 3:18 VarId hiding
+ 3:25 LParen
+ 3:26 VarId insert
+ 3:32 Comma
+ 3:34 LParen
+ 3:35 VarSym \\
+ 3:37 RParen
+ 3:38 RParen
+>4:1 Infixr
+ 4:8 Int 5
+ 4:10 VarSym +++
+ 4:13 Comma
+ 4:15 Backquote
+ 4:16 VarId op
+ 4:18 Backquote
+>5:1 LParen
+ 5:2 VarSym +++
+ 5:5 RParen
+ 5:6 Comma
+ 5:8 VarId op
+ 5:11 DColon
+ 5:14 LBracket
+ 5:15 VarId a
+ 5:16 RBracket
+ 5:18 RArrow
+ 5:21 LBracket
+ 5:22 VarId a
+ 5:23 RBracket
+ 5:25 RArrow
+ 5:28 LBracket
+ 5:29 VarId a
+ 5:30 RBracket
+>6:1 VarId xs
+ 6:4 VarSym +++
+ 6:8 VarId ys
+ 6:11 Equals
+ 6:13 VarId foldr
+ 6:19 LParen
+ 6:20 ConSym :
+ 6:21 RParen
+ 6:23 VarId ys
+ 6:26 VarId xs
+>7:1 LParen
+ 7:2 VarId f
+ 7:4 Backquote
+ 7:5 VarId op
+ 7:7 Backquote
+ 7:9 VarId g
+ 7:10 RParen
+ 7:12 VarId x
+ 7:14 Equals
+ 7:16 VarId f
+ 7:18 LParen
+ 7:19 VarId g
+ 7:21 VarId x
+ 7:22 RParen
+>8:1 VarId a
+ 8:3 Equals
+ 8:5 VarSym -
+ 8:7 VarId x
+ 8:9 VarSym ^
+ 8:11 Int 2
+ 8:13 VarSym +
+ 8:15 LParen
+ 8:16 VarSym -
+ 8:17 Int 1
+ 8:18 RParen
+ 8:20 VarSym -
+ 8:22 VarId negate
+ 8:29 LParen
+ 8:30 VarSym -
+ 8:32 VarId y
+ 8:33 RParen
+>9:1 VarId b
+ 9:3 Equals
+ 9:5 LParen
+ 9:6 VarId subtract
+ 9:15 Int 1
+ 9:16 Comma
+ 9:18 LParen
+ 9:19 VarSym +
+ 9:21 Int 1
+ 9:22 RParen
+ 9:23 Comma
+ 9:25 LParen
+ 9:26 Int 1
+ 9:28 VarSym +
+ 9:29 RParen
+ 9:30 Comma
+ 9:32 LParen
+ 9:33 Backquote
+ 9:34 VarId op
+ 9:36 Backquote
+ 9:38 Int 2
+ 9:39 RParen
+ 9:40 Comma
+ 9:42 LParen
+ 9:43 VarId x
+ 9:45 Backquote
+ 9:46 VarId op
+ 9:48 Backquote
+ 9:49 RParen
+ 9:50 Comma
+ 9:52 LParen
+ 9:53 Comma
+ 9:54 RParen
+ 9:56 Int 1
+ 9:57 Comma
+ 9:59 LParen
+ 9:60 Comma
+ 9:61 Comma
+ 9:62 RParen
+ 9:63 Comma
+ 9:65 LParen
+ 9:66 VarSym -
+ 9:68 Int 1
+ 9:69 RParen
+ 9:70 Comma
+ 9:72 LParen
+ 9:73 VarId a
+ 9:75 VarSym !
+ 9:76 RParen
+ 9:77 Comma
+ 9:79 LParen
+ 9:80 RParen
+ 9:81 RParen
+>10:1 VarId c
+ 10:3 Equals
+ 10:5 LBracket
+ 10:6 Int 1
+ 10:7 Comma
+ 10:9 Int 3
+ 10:11 DotDot
+ 10:14 Int 9
+ 10:15 RBracket
+ 10:17 VarSym ++
+ 10:20 LBracket
+ 10:21 Int 1
+ 10:23 DotDot
+ 10:25 RBracket
+ 10:27 VarSym ++
+ 10:30 LBracket
+ 10:31 Char 'a'
+ 10:35 DotDot
+ 10:38 Char 'z'
+ 10:41 RBracket
+ 10:43 VarSym ++
+ 10:46 LBracket
+ 10:47 VarId x
+ 10:49 Bar
+ 10:51 ConId Just
+ 10:56 VarId x
+ 10:58 LArrow
+ 10:61 VarId ys
+ 10:63 Comma
+ 10:65 Let
+ 10:69 VarId z
+ 10:71 Equals
+ 10:73 VarId x
+ 10:74 Comma
+ 10:76 VarId z
+ 10:78 VarSym >
+ 10:80 Int 1
+ 10:81 RBracket
+>11:1 VarId d
+ 11:3 VarId r
+ 11:5 Equals
+ 11:7 VarId r
+ 11:9 LBrace
+ 11:11 QVarId M.f
+ 11:15 Equals
+ 11:17 Int 1
+ 11:18 Comma
+ 11:20 VarId g
+ 11:22 Equals
+ 11:24 Int 2
+ 11:26 RBrace
+ 11:28 VarSym +
+ 11:30 VarId f
+ 11:32 ConId T
+ 11:34 LBrace
+ 11:36 VarId h
+ 11:38 Equals
+ 11:40 Int 3
+ 11:42 RBrace
+ 11:44 ConId T
+ 11:46 LBrace
+ 11:47 RBrace
+>12:1 VarId e
+ 12:3 Equals
+ 12:5 Backslash
+ 12:7 Tilde
+ 12:8 LParen
+ 12:9 VarId a
+ 12:10 Comma
+ 12:12 VarId b
+ 12:13 RParen
+ 12:15 VarId xs
+ 12:17 At
+ 12:18 LParen
+ 12:19 VarId x
+ 12:21 ConSym :
+ 12:23 Underscore
+ 12:24 RParen
+ 12:26 VarSym !
+ 12:27 VarId z
+ 12:29 LBracket
+ 12:30 VarId p
+ 12:31 Comma
+ 12:33 Char 'c'
+ 12:36 Comma
+ 12:38 Str "s"
+ 12:41 RBracket
+ 12:43 RArrow
+ 12:46 If
+ 12:49 VarId a
+ 12:51 Then
+ 12:56 VarId b
+ 12:58 Else
+ 12:63 Case
+ 12:68 VarId x
+ 12:70 Of
+ 12:73 LBrace
+ 12:75 VarSym -
+ 12:76 Int 1
+ 12:78 RArrow
+ 12:81 VarId x
+ 12:82 Semi
+ 12:84 Frac 2.5
+ 12:88 Bar
+ 12:90 VarId a
+ 12:91 Comma
+ 12:93 ConId Just
+ 12:98 VarId q
+ 12:100 LArrow
+ 12:103 VarId z
+ 12:105 RArrow
+ 12:108 Int 1
+ 12:110 Bar
+ 12:112 VarId otherwise
+ 12:122 RArrow
+ 12:125 Int 2
+ 12:127 Where
+ 12:133 LBrace
+ 12:135 VarId w
+ 12:137 Equals
+ 12:139 Int 1
+ 12:141 RBrace
+ 12:143 RBrace
+>13:1 LParen
+ 13:2 VarId p
+ 13:3 Comma
+ 13:5 VarId q
+ 13:6 RParen
+ 13:8 Bar
+ 13:10 ConId True
+ 13:15 Equals
+ 13:17 LParen
+ 13:18 Int 1
+ 13:19 Comma
+ 13:21 Int 2
+ 13:22 RParen
+>14:1 ConId Just
+ 14:6 VarId v
+ 14:8 Equals
+ 14:10 ConId Nothing
+>15:1 VarId x
+ 15:3 VarSym !
+ 15:5 VarId y
+ 15:7 Equals
+ 15:9 VarId x
+ 15:11 DColon
+ 15:14 ConId Int
+>16:1 VarId f
+ 16:3 Int 0
+ 16:5 LParen
+ 16:6 VarId x
+ 16:8 ConSym :|
+ 16:11 VarId y
+ 16:13 ConSym :
+ 16:15 VarId zs
+ 16:17 RParen
+ 16:19 ConId T
+ 16:21 LBrace
+ 16:23 VarId h
+ 16:25 Equals
+ 16:27 VarId k
+ 16:28 Comma
+ 16:30 VarId g
+ 16:32 RBrace
+ 16:34 Equals
+ 16:36 Do
+>17:3 Let
+ 17:7 VarId a
+ 17:9 Equals
+ 17:11 Int 1
+>18:7 VarId b
+ 18:9 Equals
+ 18:11 Int 2
+>19:3 VarId z
+ 19:5 LArrow
+ 19:8 VarId a
+>20:3 If
+ 20:6 VarId z
+>21:5 Then
+ 21:10 VarId b
+>22:5 Else
+ 22:10 VarId c
+>23:3 VarId return
+ 23:10 VarSym $
+ 23:12 Backslash
+ 23:13 Case
+>24:5 LBracket
+ 24:6 RBracket
+ 24:8 RArrow
+ 24:11 Int 1
+>25:1 VarId g
+ 25:3 Equals
+ 25:5 Let
+ 25:9 VarId y
+ 25:11 Equals
+ 25:13 Int 1
+ 25:14 Semi
+ 25:16 VarId z
+ 25:18 Equals
+ 25:20 Int 2
+ 25:22 In
+ 25:25 VarId y
+ 25:27 VarSym +
+ 25:29 VarId z
+ 25:31 Where
+ 25:37 LBrace
+ 25:39 RBrace
+>26:0 Eof

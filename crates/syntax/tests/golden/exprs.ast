@@ -1,0 +1,35 @@
+module Exprs (module Exprs, T(..), C( m n ), +++)
+import qualified Data.Map as M (Map, lookup)
+import Data.List hiding (insert, \\)
+(fixity Right 5 +++ op)
+(sig +++ op :: (-> [a] (-> [a] [a])))
+(clause +++ xs ys = (foldr : ys xs))
+(clause op f g x = (f (g x)))
+(clause a = (ops neg x ^ 2 + (ops neg 1) - (negate (ops neg y))))
+(clause b = (tuple (subtract 1) (sectr + 1) (sectl 1 +) (sectr op 2) (sectl x op) ((,) 1) (,,) (ops neg 1) (sectl a !) ()))
+(clause c = (ops (seq 1 3 9) ++ (seq 1 - -) ++ (seq 'a' - 'z') ++ (comp x (<- (Just x) ys) (let
+  (clause z = x)) (ops z > 1))))
+(clause d r = (ops (upd r M.f=1 g=2) + (f (rec T h=3) (rec T))))
+(clause e = (\ (~ (tuple a b)) (as xs (ops x : _)) (! z) (list p 'c' "s") -> (if a b (case x
+  (alt -1 = x)
+  (alt 2.5
+    | a (<- (Just q) z) = 1
+    | otherwise = 2
+    where
+      (clause w = 1))))))
+(patbind (tuple p q)
+  | True = (tuple 1 2))
+(patbind (Just v) = Nothing)
+(clause ! x y = (:: x Int))
+(clause f 0 (ops x :| y : zs) (rec T h=k g) = (do
+  (let
+    (clause a = 1)
+    (clause b = 2))
+  (<- z a)
+  (if z b c)
+  (ops return $ (\case
+    (alt (list) = 1)))))
+(clause g = (let
+  (clause y = 1)
+  (clause z = 2)
+in (ops y + z)))

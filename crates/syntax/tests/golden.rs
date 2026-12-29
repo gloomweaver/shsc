@@ -1,7 +1,7 @@
 //! Golden snapshots: `NAME.hs` next to `NAME.<stage>` for each stage.
 use std::path::Path;
 use syntax::intern::Interner;
-use syntax::{layout, lexer};
+use syntax::{dump, layout, lexer, parser};
 
 fn check(path: &Path, stage: &str, got: &str) -> Result<(), String> {
     let file = path.with_extension(stage);
@@ -38,7 +38,7 @@ fn snapshots() {
         let src = std::fs::read_to_string(&f).unwrap();
         let mut names = Interner::new();
         let reserved = lexer::Reserved::new(&mut names);
-        let lexed = lexer::lex(&src, &mut names, &reserved);
+        let mut lexed = lexer::lex(&src, &mut names, &reserved);
         let mut tokens = lexed.dump(&src, &names);
         for e in &lexed.errors {
             tokens += &(e.render("error", &src) + "\n");
@@ -46,6 +46,11 @@ fn snapshots() {
         bad.extend(check(&f, "tokens", &tokens).err());
         let l = layout::dump(&layout::standalone(&lexed), &lexed, &src, &names);
         bad.extend(check(&f, "layout", &l).err());
+        let ast = match parser::parse(&mut lexed, &mut names) {
+            Ok(a) => dump::dump(&a, &names),
+            Err(e) => e.render("error", &src) + "\n",
+        };
+        bad.extend(check(&f, "ast", &ast).err());
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

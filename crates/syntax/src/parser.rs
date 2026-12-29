@@ -169,7 +169,8 @@ impl<'a> Parser<'a> {
     }
     /// ` !x`: space before and none after.
     fn prefix_occurrence(&self) -> bool {
-        self.tight_after() && (!self.tight_before() || self.after_open_bracket())
+        let closed = matches!(self.l.peek_raw().kind, Tok::RParen | Tok::Comma | Tok::RBracket);
+        !closed && self.tight_after() && (!self.tight_before() || self.after_open_bracket())
     }
     fn after_open_bracket(&self) -> bool {
         let n = self.l.cur.span.lo;
@@ -1308,6 +1309,8 @@ impl<'a> Parser<'a> {
             | Tok::LBracket | Tok::Int | Tok::Frac | Tok::Char | Tok::Str | Tok::IntHash
             | Tok::WordHash | Tok::DoubleHash | Tok::FloatHash | Tok::CharHash | Tok::StrHash
             | Tok::Tilde => true,
+            // BlockArguments
+            Tok::Do | Tok::Backslash | Tok::Case | Tok::Let | Tok::If => true,
             Tok::VarSym => t.val == self.known.bang.0 && self.prefix_occurrence(),
             Tok::At => self.prefix_occurrence(),
             _ => false,
@@ -1322,7 +1325,11 @@ impl<'a> Parser<'a> {
         }
         let m = self.mark();
         while self.starts_aexp() {
-            let e = self.aexp()?;
+            let block = matches!(
+                self.cur().kind,
+                Tok::Do | Tok::Backslash | Tok::Case | Tok::Let | Tok::If
+            );
+            let e = if block { self.operand()? } else { self.aexp()? };
             self.save(e);
         }
         let args = self.list(m);
