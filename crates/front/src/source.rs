@@ -194,7 +194,7 @@ impl Cpp {
                         }
                     }
                     // Headers of GHC only define what is built in here.
-                    if !matches!(name, "MachDeps.h" | "ghcautoconf.h" | "ghcplatform.h") {
+                    if !matches!(name, "MachDeps.h" | "ghcautoconf.h" | "ghcplatform.h" | "ghcconfig.h") {
                         self.depth += 1;
                         if self.depth > 50 {
                             return Err(err("#include nested too deeply".into()));
@@ -227,8 +227,7 @@ impl Cpp {
                 let rest = &l[i + name.len()..];
                 !l[..i].ends_with(ident) && !l[..i].contains("--") && rest.starts_with('(') && {
                     let cs: Vec<char> = rest.chars().collect();
-                    let (_, end) = arguments(&cs, 1);
-                    end == cs.len() && !(cs.ends_with(&[')']) && cs.iter().filter(|c| **c == '(').count() == cs.iter().filter(|c| **c == ')').count())
+                    !arguments(&cs, 1).2
                 }
             })
         })
@@ -264,7 +263,7 @@ impl Cpp {
                 match self.macros.get(&w) {
                     Some((None, b)) if *b != w => out.push_str(&self.expand(b, depth + 1)),
                     Some((Some(ps), b)) if cs.get(i) == Some(&'(') => {
-                        let (args, end) = arguments(&cs, i + 1);
+                        let (args, end, _) = arguments(&cs, i + 1);
                         i = end;
                         out.push_str(&self.expand(&subst(b, ps, &args), depth + 1));
                     }
@@ -376,11 +375,29 @@ fn strip_comments(s: &str) -> String {
     out + rest
 }
 
-fn arguments(cs: &[char], mut i: usize) -> (Vec<String>, usize) {
+/// The end of the string literal at `i`, if that is one that ends in this line.
+fn string_end(cs: &[char], i: usize) -> Option<usize> {
+    if cs[i] != '"' || i > 0 && cs[i - 1] == '\'' && cs.get(i + 1) == Some(&'\'') {
+        return None;
+    }
+    let mut j = i + 1;
+    while *cs.get(j)? != '"' {
+        j += if cs[j] == '\\' { 2 } else { 1 };
+    }
+    Some(j + 1)
+}
+
+/// The arguments of a macro, where they end, and whether the last parenthesis is there.
+fn arguments(cs: &[char], mut i: usize) -> (Vec<String>, usize, bool) {
     let (mut args, mut depth) = (vec![String::new()], 0);
     while i < cs.len() {
+        if let Some(end) = string_end(cs, i) {
+            args.last_mut().unwrap().extend(&cs[i..end]);
+            i = end;
+            continue;
+        }
         match cs[i] {
-            ')' if depth == 0 => return (args, i + 1),
+            ')' if depth == 0 => return (args, i + 1, true),
             ',' if depth == 0 => args.push(String::new()),
             c => {
                 depth += (c == '(') as i32 - (c == ')') as i32;
@@ -389,7 +406,7 @@ fn arguments(cs: &[char], mut i: usize) -> (Vec<String>, usize) {
         }
         i += 1;
     }
-    (args, i)
+    (args, i, false)
 }
 
 fn subst(body: &str, ps: &[String], args: &[String]) -> String {

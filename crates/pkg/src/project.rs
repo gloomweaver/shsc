@@ -844,6 +844,9 @@ impl Builder<'_> {
             // Without one it comes from the compiler's own library, which all see.
             if let Some(d) = deps.iter().find(has) {
                 passed.push((to.clone(), *d, from.clone()));
+            } else if k.exposed.contains(from) && to != from {
+                // Its own module under another name.
+                passed.push((to.clone(), i, from.clone()));
             }
         }
         // `HsUnixConfig.h' and the like: headers of what this depends on.

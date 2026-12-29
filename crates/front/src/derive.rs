@@ -30,6 +30,8 @@ struct C {
 fn is_op(s: &str) -> bool {
     !s.starts_with(|c: char| c.is_alphabetic() || c == '_')
 }
+/// How to show a field of a primitive type: the constructor of the boxed one, and what
+/// stands behind the number. The type can have another name from the same module.
 fn unboxed(a: &Ast, names: &Interner, t: TypeId) -> Option<(&'static str, &'static str)> {
     match a[t] {
         Type::Bang(t) => unboxed(a, names, t),
@@ -40,7 +42,10 @@ fn unboxed(a: &Ast, names: &Interner, t: TypeId) -> Option<(&'static str, &'stat
             "Double#" => Some(("B'.D#", "##")),
             "Float#" => Some(("B'.F#", "#")),
             "Addr#" => Some(("B'.addrWord#", "")),
-            _ => None,
+            _ => a.decls.iter().find_map(|d| match a[*d] {
+                Decl::TypeSyn(s, vs, t) if s == n.n && vs.len == 0 && !matches!(a[t], Type::Con(m) if m.n == s) => Some(t),
+                _ => None,
+            }).and_then(|t| unboxed(a, names, t)),
         },
         _ => None,
     }
@@ -61,6 +66,8 @@ impl C {
     }
     fn shown(&self, prec: u32, i: usize) -> String {
         let end = self.boxes[i].map_or(String::new(), |b| format!(" B'.. B'.showString {:?}", b.1));
+        // `F -3#` has no parentheses.
+        let prec = if self.boxes[i].is_some() { 0 } else { prec };
         format!("B'.showsPrec {prec} {}{end}", self.field("a", i))
     }
 }

@@ -245,7 +245,7 @@ fn write(p: &Path, text: &[u8]) -> Res<()> {
 pub fn own_headers() -> Res<PathBuf> {
     let dir = cache().join("include").join(hash(&[include_str!("parts.rs")]));
     if !dir.join("done").is_file() {
-        for (n, t) in [("HsFFI.h", FFI), ("Rts.h", RTS), ("rts/Signals.h", SIGNALS), ("rts/Types.h", ""), ("MachDeps.h", MACH), ("ghcautoconf.h", MACH), ("ghcplatform.h", ""), ("ghcversion.h", ""), ("HsBaseConfig.h", BASE), ("done", "")] {
+        for (n, t) in [("HsFFI.h", FFI), ("Rts.h", RTS), ("rts/Signals.h", SIGNALS), ("rts/Types.h", ""), ("MachDeps.h", MACH), ("ghcautoconf.h", MACH), ("ghcplatform.h", ""), ("ghcconfig.h", MACH), ("ghcversion.h", ""), ("HsBaseConfig.h", BASE), ("done", "")] {
             write(&dir.join(n), t.as_bytes())?;
         }
     }
