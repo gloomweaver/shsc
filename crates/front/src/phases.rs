@@ -150,8 +150,8 @@ impl Job<'_> {
 }
 
 /// The fixed modules that the program needs, unless they are just the first `n`.
-fn wrong(l: &Loader, n: usize) -> Option<Set> {
-    let own = |i: usize| i >= n && (l.mods[i].c.is_some() || !l.is_fixed(l.mods[i].unit));
+pub fn wrong(l: &Loader, n: usize) -> Option<Set> {
+    let own = |i: usize| i >= n && (l.mods[i].c.is_some() || l.mods[i].missing || !l.is_fixed(l.mods[i].unit));
     let mut need = vec![false; l.mods.len()];
     need[0] = true;
     let mut todo: Vec<usize> = (0..l.mods.len()).filter(|i| own(*i)).collect();

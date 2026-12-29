@@ -22,18 +22,20 @@ pub enum Ty {
 }
 
 /// The names a module defines, exports or takes from an import.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Names {
     pub vals: FxMap<Sym, Val>,
     pub types: FxMap<Sym, Ty>,
 }
 
+#[derive(Clone)]
 pub enum Filter {
     All,
     Only(Names),
     Hiding(FxSet<Sym>, FxSet<Sym>),
 }
 
+#[derive(Clone)]
 pub struct Imp {
     pub dep: usize,
     pub qual: Sym,
@@ -41,7 +43,7 @@ pub struct Imp {
     pub filter: Filter,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Scope {
     pub tops: Names,
     pub exports: Names,
@@ -149,7 +151,7 @@ pub struct Own {
 }
 
 /// Facts about the source that only editors want.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Index {
     /// Uses of names. A span may hold more than the name: it is then the first
     /// token in it that spells the name.
@@ -162,7 +164,7 @@ pub struct Index {
 }
 
 /// What renaming a module needs to know about earlier ones besides `Hir` and scopes.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct More {
     pub hidden: FxSet<VarId>,
     pub promoted: FxMap<DConId, TyConId>,
@@ -172,7 +174,7 @@ pub struct More {
     pub fam_reps: Vec<(TyConId, TyConId)>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Output {
     pub hir: Hir,
     pub errors: Vec<(ModId, Diag)>,

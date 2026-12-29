@@ -3,7 +3,7 @@
 //!
 //! What modules export is looked up once for the library, once for the packages of a
 //! project, and again for the project's own modules when one of them changes.
-use crate::analysis::{module_name, Analysis, Def, Engine};
+use crate::analysis::{OFFERS, module_name, Analysis, Def, Engine};
 use crate::features::{haskell_files, kind_of, val_type};
 use crate::text::*;
 use front::hir::Hir;
@@ -242,7 +242,7 @@ fn library(e: &mut Engine) -> Index {
         _ if apart(m) => APART,
         _ => OTHER,
     };
-    collect(e, &("/shsc-offers/Offers.hs".into(), String::new()), modules, tier)
+    collect(e, &(Path::new(OFFERS).join("Offers.hs"), String::new()), modules, tier)
 }
 
 fn collect(e: &mut Engine, (file, head): &(PathBuf, String), modules: Vec<String>, tier: impl Fn(&str) -> u32) -> Index {

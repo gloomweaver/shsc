@@ -8,6 +8,7 @@ use crate::hir::TyConId;
 use crate::types::*;
 use syntax::intern::{FxMap, FxSet};
 
+#[derive(Clone)]
 pub struct Equation {
     pub tvs: Vec<TvId>,
     /// Without families.
@@ -17,7 +18,7 @@ pub struct Equation {
     pub after: Vec<u32>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Family {
     pub data: bool,
     /// Data families take any number of arguments.
@@ -47,7 +48,7 @@ pub enum Builtin {
     Chr,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Families {
     pub map: FxMap<TyConId, Family>,
     /// Data types of data family instances: the family and its equation.

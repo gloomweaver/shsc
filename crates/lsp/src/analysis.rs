@@ -1,7 +1,8 @@
 //! Runs the front end over a file and everything it imports, errors or not.
 //!
-//! The whole program is renamed and checked again each time, which takes a few
-//! milliseconds. Only the parsed library is kept between runs.
+//! As in a build, the library and packages come first and then everything else. What
+//! came of the first part is kept, and the rest is done again each time, which takes a
+//! few milliseconds.
 use crate::text::{narrow, words, Disk, Word};
 use cimport::bodies::Code;
 use cimport::{CModule, Item};
@@ -16,12 +17,17 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use syntax::docs::Docs;
-use syntax::intern::{FxMap, Interner, Sym};
+use syntax::intern::{Interner, Sym};
 use syntax::lexer::{self, Reserved};
 use front::named::Named;
+use front::phases::Set;
+use std::time::{Duration, Instant};
 use syntax::span::{Diag, Span};
 
 pub type FindUnits = fn(&Path, &[Named]) -> Result<Vec<Unit>, String>;
+
+/// Names in this folder belong to no file: they stand for everything there is to import.
+pub const OFFERS: &str = "/shsc-offers";
 
 pub struct Engine {
     pub names: Interner,
@@ -37,11 +43,13 @@ pub struct Engine {
     pub notes: Vec<String>,
     /// Text of the open files.
     pub open: HashMap<PathBuf, String>,
-    /// Library modules parsed so far; their `deps` are indices into this.
-    pool: Vec<Source>,
-    pooled: FxMap<Sym, usize>,
-    /// Library modules that each file needed the last time.
-    needs: HashMap<PathBuf, Vec<Sym>>,
+    /// Keeps nothing, for tests that compare the two.
+    pub forgets: bool,
+    /// The last one was used last.
+    firsts: Vec<First>,
+    /// Modules of the library and packages that each file needed the last time, and the
+    /// packages that there were.
+    needs: HashMap<PathBuf, (String, Set)>,
     /// Comments of the files that somebody asked about, with the text they are from.
     docs: HashMap<String, (String, Rc<Docs>)>,
     /// C libraries that the imports of each file name, from the last time.
@@ -49,6 +57,31 @@ pub struct Engine {
     /// Those that are not there yet: the file and the address.
     pub waiting: Vec<(PathBuf, String)>,
 }
+
+/// Modules of the library and packages with what was found out about them.
+#[derive(Default)]
+struct First {
+    set: Set,
+    /// The packages, as they were set up.
+    units: String,
+    mods: Vec<Source>,
+    done: Known,
+    /// It has errors, so everything has to be done together. This is when that was.
+    bad: Option<Instant>,
+}
+/// Where the rest goes on from.
+#[derive(Default)]
+struct Known {
+    out: rename::Output,
+    checked: Option<typecheck::Checked>,
+}
+impl Known {
+    fn rename(&self, mods: &[Source], names: &mut Interner, at: Option<(usize, u32)>) -> rename::Output {
+        rename::resume(self.out.clone(), mods, names, mods.len(), true, at)
+    }
+}
+/// How many of them to keep.
+const FIRSTS: usize = 3;
 
 /// A project with a `shsc.yaml`, and when that and the lockfile were changed.
 struct Project {
@@ -69,7 +102,7 @@ pub struct Analysis {
     pub f: Front,
     /// The file's module.
     pub m: usize,
-    /// The modules that are not from the pool, and where they start.
+    /// The modules that were read for this, and where they start.
     pub tail: Vec<Source>,
     pub first: usize,
     pub words: Vec<Word>,
@@ -100,8 +133,8 @@ impl Engine {
             projects: HashMap::new(),
             notes: Vec::new(),
             open: HashMap::new(),
-            pool: Vec::new(),
-            pooled: FxMap::default(),
+            forgets: false,
+            firsts: Vec::new(),
             needs: HashMap::new(),
             docs: HashMap::new(),
             remotes: HashMap::new(),
@@ -109,10 +142,9 @@ impl Engine {
         }
     }
 
-    /// Drops the parsed library, which may have been lost in a crash.
+    /// Drops what is known of the library, which may have been lost in a crash.
     pub fn reset(&mut self) {
-        self.pool.clear();
-        self.pooled.clear();
+        self.firsts.clear();
         self.needs.clear();
     }
 
@@ -249,70 +281,58 @@ impl Engine {
         out
     }
 
-    /// Takes the library modules of `want`, with what they import, out of the
-    /// pool. The second result says where each came from.
-    fn borrow(&mut self, want: &[Sym]) -> (Vec<Source>, Vec<usize>) {
-        let mut on = vec![false; self.pool.len()];
-        for w in want {
-            if let Some(i) = self.pooled.get(w) {
-                on[*i] = true;
-            }
-        }
-        // `Shsc.Base` comes first, also when nothing here imports it.
-        if let Some(base) = on.first_mut() {
-            *base = true;
-        }
-        for i in (0..on.len()).rev() {
-            if on[i] {
-                self.pool[i].deps.iter().for_each(|d| on[*d] = true);
-            }
-        }
-        let from: Vec<usize> = (0..on.len()).filter(|i| on[*i]).collect();
-        let mut at = vec![0; on.len()];
-        from.iter().enumerate().for_each(|(k, i)| at[*i] = k);
-        let mods = from
-            .iter()
-            .map(|i| {
-                let mut s = std::mem::replace(&mut self.pool[*i], hollow());
-                s.deps.iter_mut().for_each(|d| *d = at[*d]);
-                s
-            })
-            .collect();
-        (mods, from)
-    }
-    /// Puts library modules back and adds new ones; returns the others.
-    fn give_back(&mut self, mods: Vec<Source>, from: Vec<usize>) -> (usize, Vec<Source>) {
-        let mut at = Vec::new();
-        let mut tail = Vec::new();
-        let mut first = 0;
-        for (k, mut s) in mods.into_iter().enumerate() {
-            let known = from.get(k).copied();
-            if tail.is_empty() && (known.is_some() || !s.missing && Path::new(&s.file).starts_with(&self.lib)) {
-                s.deps.iter_mut().for_each(|d| *d = at[*d]);
-                let name = s.name;
-                // It may have been read again for a file seen the first time.
-                let known = known.or_else(|| self.pooled.get(&name).copied());
-                let i = known.unwrap_or(self.pool.len());
-                if known.is_some() {
-                    self.pool[i] = s;
-                } else {
-                    self.pool.push(s);
-                    self.pooled.insert(name, i);
+    /// Takes out what is known of these modules, or finds it out.
+    fn first(&mut self, set: &Set, units: &[Unit], packages: &str, typed: bool) -> First {
+        let at = self.firsts.iter().position(|f| f.set == *set && f.units == packages);
+        let mut f = match at.map(|i| self.firsts.remove(i)) {
+            Some(f) if f.bad.is_none_or(|t| t.elapsed() < Duration::from_secs(10)) => f,
+            _ => {
+                let mut l = Loader::with_units(&mut self.names, units.to_vec(), self.lib.clone());
+                l.make = false;
+                let r = l.all(set);
+                let mods = std::mem::take(&mut l.mods);
+                let mut f = First { set: set.clone(), units: packages.into(), ..First::default() };
+                if r.is_ok() {
+                    let mut out = rename::rename_indexed(&mods, &mut self.names, None);
+                    out.main = None;
+                    out.index.refs.clear();
+                    out.index.shadows.clear();
+                    out.index.own.iter_mut().for_each(|o| *o = Default::default());
+                    (f.mods, f.done.out) = (mods, out);
                 }
-                at.push(i);
-                first = k + 1;
-            } else {
-                tail.push(s);
+                if r.is_err() || !f.done.out.errors.is_empty() {
+                    f.bad = Some(Instant::now());
+                }
+                f
             }
+        };
+        if typed && f.bad.is_none() && f.done.checked.is_none() {
+            let c = typecheck::resume(None, &f.done.out.hir, &mut self.names, None, f.mods.len());
+            if !c.errors.is_empty() {
+                f.bad = Some(Instant::now());
+            }
+            f.done.checked = Some(c);
         }
-        (first, tail)
+        if f.bad.is_some() {
+            (f.mods, f.done) = Default::default();
+        }
+        f
+    }
+    fn keep(&mut self, f: First) {
+        self.firsts.push(f);
+        if self.firsts.len() > FIRSTS {
+            self.firsts.remove(0);
+        }
     }
 
     /// Loads `file` with its imports, then hands over to `then`.
+    /// Types are wanted later if `typed`. Without an answer nothing is kept: that is for
+    /// files that import everything.
     fn with<T>(
         &mut self,
         file: &Path,
-        then: impl FnOnce(&[Source], usize, Vec<(String, Diag)>, &mut Interner) -> T,
+        typed: Option<bool>,
+        then: impl FnOnce(&[Source], usize, Vec<(String, Diag)>, &mut Interner, &Known) -> T,
     ) -> Result<(T, usize, Vec<Source>), String> {
         let (mut units, unit) = self.project(file);
         if unit == 0 {
@@ -322,39 +342,74 @@ impl Engine {
             dirs.retain(|d| seen.insert(d.clone()));
             units[0].dirs = dirs;
         }
-        // The pool holds the library as it is on disk.
+        // What is known of the library is what was on disk.
         let own_lib = self.open.keys().any(|p| p.starts_with(&self.lib)) || file.starts_with(&self.lib);
         if own_lib {
             self.reset();
         }
+        let fixed = |p: &Path| units.iter().any(|u| u.fixed && u.dirs.iter().any(|d| p.starts_with(d)));
+        // Somebody may only look at a file of a package.
+        let changed = |(p, t): (&PathBuf, &String)| fixed(p) && std::fs::read(p).ok().as_deref() != Some(t.as_bytes());
+        let mut together = self.forgets || own_lib || fixed(file) || typed.is_none() || self.open.iter().any(changed);
         let key = file.to_path_buf();
-        let mut want = self.needs.get(&key).cloned().unwrap_or_default();
+        let packages = format!("{:?}", units.iter().enumerate().filter(|u| u.1.fixed).collect::<Vec<_>>());
+        let mut tries = 0;
         loop {
-            let (mods, from) = self.borrow(&want);
-            let mut l = Loader::with_units(&mut self.names, units.clone(), self.lib.clone()).with_modules(mods);
+            let mut f = First::default();
+            if !together {
+                let set = match self.needs.get(&key) {
+                    Some((p, s)) if *p == packages => s.clone(),
+                    _ => {
+                        let mut l = Loader::with_units(&mut self.names, units.clone(), self.lib.clone());
+                        l.overlay = std::mem::take(&mut self.open);
+                        let s = l.guess(file);
+                        self.open = std::mem::take(&mut l.overlay);
+                        s
+                    }
+                };
+                f = self.first(&set, &units, &packages, typed == Some(true));
+                self.needs.insert(key.clone(), (packages.clone(), set));
+                if f.bad.is_some() {
+                    self.keep(std::mem::take(&mut f));
+                    together = true;
+                }
+            }
+            let first = f.mods.len();
+            let mut l = Loader::with_units(&mut self.names, units.clone(), self.lib.clone()).with_modules(std::mem::take(&mut f.mods));
             l.recover = true;
             l.make = false;
             l.overlay = std::mem::take(&mut self.open);
             let base = l.names.intern(front::load::BASE);
-            let mut r = l.library(base);
-            // Modules needed last time go first, so that they stay in the pool.
-            for w in &want {
-                r = r.and_then(|_| l.library(*w));
-            }
             let name = file.display().to_string();
-            let r = r.and_then(|_| match l.mods.iter().position(|m| m.file == name) {
+            let r = l.library(base).and_then(|_| match l.mods.iter().position(|m| m.file == name) {
                 Some(i) => Ok(i),
                 None => l.file_of(unit, file),
             });
-            let (mods, errors) = (std::mem::take(&mut l.mods), std::mem::take(&mut l.errors));
+            let exact = if together || r.is_err() { None } else { front::phases::wrong(&l, first) };
+            let (mut mods, errors) = (std::mem::take(&mut l.mods), std::mem::take(&mut l.errors));
             self.open = std::mem::take(&mut l.overlay);
             let m = match r {
                 Ok(m) => m,
                 Err(e) => {
-                    self.give_back(mods, from);
+                    if !together {
+                        mods.truncate(first);
+                        f.mods = mods;
+                        self.keep(f);
+                    }
                     return Err(e);
                 }
             };
+            // Imports have gone away or are new: do it again, so that exactly
+            // the right instances are there.
+            if let Some(set) = exact {
+                mods.truncate(first);
+                f.mods = mods;
+                self.keep(f);
+                self.needs.insert(key.clone(), (packages.clone(), set));
+                tries += 1;
+                together = tries > 1;
+                continue;
+            }
             self.remotes.insert(key.clone(), front::load::remotes(&mods));
             self.waiting.retain(|w| w.0 != key);
             for (i, _) in mods[m].ast.imports.iter().zip(&mods[m].deps).filter(|(i, d)| i.c && mods[**d].missing) {
@@ -363,26 +418,12 @@ impl Engine {
                     self.waiting.push((key.clone(), a.to_string()));
                 }
             }
-            let is_lib = |s: &Source| !s.missing && Path::new(&s.file).starts_with(&self.lib);
-            let mut now: Vec<Sym> = Vec::new();
-            for s in mods.iter().filter(|s| !is_lib(s)) {
-                for d in s.deps.iter().map(|d| &mods[*d]).filter(|d| is_lib(d)) {
-                    if !now.contains(&d.name) {
-                        now.push(d.name);
-                    }
-                }
+            let out = then(&mods, m, errors, &mut self.names, &f.done);
+            let tail = mods.split_off(first);
+            if !together {
+                f.mods = mods;
+                self.keep(f);
             }
-            now.sort();
-            // Imports have gone away or are new: do it again, so that exactly
-            // the right instances are there.
-            if now != want && !own_lib {
-                self.give_back(mods, from);
-                self.needs.insert(key.clone(), now.clone());
-                want = now;
-                continue;
-            }
-            let out = then(&mods, m, errors, &mut self.names);
-            let (first, tail) = if own_lib { (0, mods) } else { self.give_back(mods, from) };
             return Ok((out, first, tail));
         }
     }
@@ -391,8 +432,8 @@ impl Engine {
     pub fn lint(&mut self, file: &Path) -> Result<(String, Vec<Finding>), Vec<String>> {
         let lines = self.text(file).map_or(0, |t| t.lines().count());
         let name = file.display().to_string();
-        let r = self.with(file, |mods, m, errors, names| {
-            let out = rename::rename_indexed(mods, names, None);
+        let r = self.with(file, Some(false), |mods, m, errors, names, known| {
+            let out = known.rename(mods, names, None);
             let of = |f: &str| mods.iter().find(|x| x.file == f).map_or("", |x| &x.src);
             let mut bad: Vec<String> = errors.iter().map(|(f, d)| d.show(f, of(f))).collect();
             bad.extend(out.errors.iter().map(|(m, d)| d.show(&mods[m.0 as usize].file, &mods[m.0 as usize].src)));
@@ -412,7 +453,7 @@ impl Engine {
     /// The names that `file` can see, without their types. The modules that are not
     /// from the library come with it, and the index of the first.
     pub fn names_of(&mut self, file: &Path) -> Option<(rename::Output, usize, usize, Vec<Source>)> {
-        let r = self.with(file, |mods, m, _, names| (rename::rename_indexed(mods, names, None), m));
+        let r = self.with(file, None, |mods, m, _, names, known| (known.rename(mods, names, None), m));
         let ((out, m), first, tail) = r.ok()?;
         Some((out, m, first, tail))
     }
@@ -422,9 +463,10 @@ impl Engine {
         let lines = self.text(file).map_or(0, |t| t.lines().count());
         let (units, unit) = self.project(file);
         let ((libs, built, bad), own) = (units.first().map(|u| (u.libs.clone(), u.c_dirs.clone(), !u.c_errors.is_empty())).unwrap_or_default(), unit != front::load::LIB);
-        let (r, first, tail) = self.with(file, |mods, m, mut errors, names| {
-            let out = rename::rename_indexed(mods, names, at.map(|o| (m, o)));
-            let (typed, wrong) = typecheck::check(&out.hir, names, out.main);
+        let (r, first, tail) = self.with(file, if file.starts_with(OFFERS) { None } else { Some(true) }, |mods, m, mut errors, names, known| {
+            let out = known.rename(mods, names, at.map(|o| (m, o)));
+            let c = typecheck::resume(known.checked.clone(), &out.hir, names, out.main, mods.len());
+            let (typed, wrong) = (c.t, c.errors);
             let later = out.errors.iter().chain(&wrong).map(|(m, d)| (mods[m.0 as usize].file.clone(), d.clone()));
             let texts: HashMap<&str, &str> = mods.iter().map(|m| (m.file.as_str(), m.src.as_str())).collect();
             let later: Vec<_> = later
@@ -462,7 +504,7 @@ impl Engine {
 
     /// The text of a file as the compiler sees it.
     pub fn seen(&mut self, file: &Path) -> Option<String> {
-        let r = self.with(file, |mods, m, _, _| mods[m].src.clone());
+        let r = self.with(file, Some(false), |mods, m, _, _, _| mods[m].src.clone());
         Some(r.ok()?.0)
     }
 
@@ -476,7 +518,7 @@ impl Engine {
     /// Every name in the file, and where it is defined on disk.
     #[cfg(test)]
     pub fn places(&mut self, file: &Path) -> Vec<(String, Def)> {
-        let ((out, m), ..) = self.with(file, |mods, m, _, names| (rename::rename_indexed(mods, names, None), m)).unwrap();
+        let ((out, m), ..) = self.with(file, Some(false), |mods, m, _, names, known| (known.rename(mods, names, None), m)).unwrap();
         let src = out.hir.modules[m].src.clone();
         let words = self.words(&src);
         let mut seen: HashMap<String, (String, Def)> = HashMap::new();
@@ -491,7 +533,7 @@ impl Engine {
 
     /// All uses in the file of what is defined at `def`, and the text they are in.
     pub fn uses(&mut self, file: &Path, def: &Def) -> (String, Vec<(Span, Ref)>) {
-        let r = self.with(file, |mods, m, _, names| (rename::rename_indexed(mods, names, None), m));
+        let r = self.with(file, Some(false), |mods, m, _, names, known| (known.rename(mods, names, None), m));
         let Ok(((out, m), ..)) = r else { return Default::default() };
         let src = out.hir.modules[m].src.clone();
         let words = self.words(&src);
@@ -682,26 +724,6 @@ impl std::hash::Hash for Ref2 {
         if let Ref::Val(Val::Var(v)) = self.0 {
             v.0.hash(h);
         }
-    }
-}
-
-fn hollow() -> Source {
-    Source {
-        boot: false,
-        of_boot: None,
-        name: Sym(0),
-        file: String::new(),
-        src: String::new(),
-        ast: Default::default(),
-        derived: None,
-        deps: Vec::new(),
-        also: Vec::new(),
-        implicit_prelude: false,
-        repl: None,
-        unit: 0,
-        missing: true,
-        c: None,
-        remote: None,
     }
 }
 

@@ -51,6 +51,23 @@ fn damage(src: &str, r: &mut Rng) -> String {
     s
 }
 
+/// What an engine that keeps the library says has to be what one says that does not.
+fn compare(e: &mut Engine, f: &Path, src: &str) {
+    let mut all = Engine::new(e.lib.clone(), Vec::new());
+    all.forgets = true;
+    all.open.insert(f.into(), src.into());
+    e.open.insert(f.into(), src.into());
+    // Unknown types have numbers, which do not matter.
+    let plain = |m: &str| m.split('?').map(|p| p.trim_start_matches(|c: char| c.is_ascii_digit())).collect::<Vec<_>>().join("?");
+    let say = |e: &mut Engine| {
+        let a = e.analyse(f, None).unwrap();
+        let errors: Vec<_> = a.errors.iter().map(|(f, d)| format!("{f} {:?} {}", d.span, plain(&d.msg))).collect();
+        let lint: Vec<_> = a.lint.iter().map(|l| format!("{:?} {}", l.diag.span, l.diag.msg)).collect();
+        (errors, lint)
+    };
+    assert_eq!(say(e), say(&mut all), "{}\n{src}", f.display());
+}
+
 fn ask(e: &mut Engine, f: &Path, src: &str, r: &mut Rng) {
     e.open.insert(f.into(), src.into());
     let mut a = e.analyse(f, None).unwrap();
@@ -122,7 +139,10 @@ fn damaged_programs_get_answers() {
                                 let out = std::env::temp_dir().join(format!("shsc-fuzz-now-{t}.hs"));
                                 std::fs::write(out, &s).unwrap();
                             }
-                            let run = std::panic::AssertUnwindSafe(|| ask(&mut e, f, &s, &mut r));
+                            let run = std::panic::AssertUnwindSafe(|| {
+                                compare(&mut e, f, &s);
+                                ask(&mut e, f, &s, &mut r)
+                            });
                             if std::panic::catch_unwind(run).is_err() {
                                 let out = std::env::temp_dir().join(format!("shsc-fuzz-{n}-{i}.hs"));
                                 std::fs::write(&out, &s).unwrap();

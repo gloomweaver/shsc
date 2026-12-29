@@ -64,7 +64,7 @@ const VAR: u8 = 2;
 const FORALL: u8 = 4;
 const FAM: u8 = 8;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Types {
     nodes: Vec<TyNode>,
     flags: Vec<u8>,

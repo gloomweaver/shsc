@@ -40,6 +40,7 @@ pub enum VarKind {
     Foreign(u32),
 }
 
+#[derive(Clone)]
 pub struct DCon {
     pub name: Sym,
     pub module: ModId,
@@ -58,6 +59,7 @@ pub struct DCon {
     pub span: Span,
 }
 
+#[derive(Clone)]
 pub struct TyCon {
     pub name: Sym,
     pub module: ModId,
@@ -83,6 +85,7 @@ pub struct FamInfo {
 }
 
 /// `F a b = t`, or an instance of a data family.
+#[derive(Clone)]
 pub struct TyEqn {
     pub fam: TyConId,
     pub lhs: Vec<TId>,
@@ -102,6 +105,7 @@ pub enum EqnRhs {
     Data(TyConId),
 }
 
+#[derive(Clone)]
 pub struct Class {
     pub name: Sym,
     pub module: ModId,
@@ -118,6 +122,7 @@ pub struct Class {
     pub span: Span,
 }
 
+#[derive(Clone)]
 pub struct Inst {
     pub class: ClassId,
     pub module: ModId,
@@ -134,6 +139,7 @@ pub struct Inst {
     pub span: Span,
 }
 
+#[derive(Clone)]
 pub struct Foreign {
     pub var: VarId,
     pub entity: String,
@@ -231,6 +237,7 @@ pub struct Group {
     pub rec: bool,
 }
 
+#[derive(Clone)]
 pub struct Module {
     pub name: Sym,
     pub file: String,
@@ -243,6 +250,7 @@ pub struct Module {
 
 /// A pattern synonym `P`. The pattern `P x y` is `(matcher -> con x y)`, where
 /// `con` belongs to a type of its own whose other constructor means no match.
+#[derive(Clone)]
 pub struct PatSyn {
     /// `P` as a function; it also stands for the synonym in scopes.
     pub builder: VarId,
@@ -270,7 +278,7 @@ pub struct Mark {
     pub pats: u32,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Hir {
     /// One for each module.
     pub marks: Vec<Mark>,

@@ -63,6 +63,7 @@ pub struct Step {
     pub evs: Vec<EvId>,
 }
 
+#[derive(Clone)]
 pub struct ConTy {
     /// Parameters of the data type.
     pub univ: Vec<TvId>,
@@ -74,6 +75,7 @@ pub struct ConTy {
     pub sigma: Ty,
 }
 
+#[derive(Clone)]
 pub struct ClassTy {
     pub tvs: Vec<TvId>,
     pub supers: Vec<Ty>,
@@ -85,6 +87,7 @@ pub struct ClassTy {
     pub methods: Vec<Ty>,
 }
 
+#[derive(Clone)]
 pub struct Typed {
     pub tys: Types,
     /// Type scheme of each variable.
@@ -174,6 +177,7 @@ pub struct Tcs {
 }
 
 /// The result for the first `modules` modules, from which `resume` can go on.
+#[derive(Clone)]
 pub struct Checked {
     pub t: Typed,
     pub errors: Vec<(ModId, Diag)>,

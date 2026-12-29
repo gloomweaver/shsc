@@ -32,6 +32,7 @@ pub struct Wanted {
     pub depth: u32,
 }
 
+#[derive(Clone)]
 pub struct InstTy {
     pub tvs: Vec<TvId>,
     pub ctx: Vec<Ty>,
