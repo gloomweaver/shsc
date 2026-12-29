@@ -589,7 +589,6 @@ fn auto_import_c() {
     assert!(e.after(&a[0]["edit"], "Main.hs").starts_with("import C \"vec.h\" as V\n\nmain"));
 }
 
-<<<<<<< HEAD
 /// A program's own settings count for its files and not for the others.
 #[test]
 fn programs_apart() {
@@ -603,7 +602,8 @@ fn programs_apart() {
     e.open("src/Lib.hs");
     let p = e.problems("src/Lib.hs");
     assert!(p.len() == 1 && p[0].contains("`length'"), "{p:?}");
-=======
+}
+
 /// A library that an import names, which the editor gets when it is told to.
 #[test]
 fn fetch_c() {
@@ -640,7 +640,6 @@ fn fetch_c() {
     // Only addresses of repositories are run.
     let bad = obj! { "command": c["command"].clone(), "arguments": vec!["fetch", "--update", ""] };
     assert!(!e.reply("workspace/executeCommand", bad)["error"].is_null());
->>>>>>> 7309688 (import C can name the repository of its library: github.com/USER/REPO@REF/HEADER)
 }
 
 /// The editor may have less open than the project, and need not say what changes on disk.

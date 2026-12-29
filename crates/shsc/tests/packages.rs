@@ -574,7 +574,6 @@ fn projects_with_code() {
     assert!(!w.dir.join("p/lib/src/Main.hs").exists() && !w.dir.join("p/lib/.gitignore").exists());
 }
 
-<<<<<<< HEAD
 /// `shsc init` where there is a project of Cabal, hpack or Stack.
 #[test]
 fn imports() {
@@ -661,7 +660,8 @@ fn programs_apart() {
     // `shsc lint' and editors see the same.
     let o = text(&w.shsc(&["lint", "app", "more", "src"]));
     assert!(!o.contains("error"), "{o}");
-=======
+}
+
 /// `import C "github.com/a/geo@v1/geo.h"`: a file of its own, with what a tag meant
 /// remembered from an earlier time.
 #[test]
@@ -724,7 +724,6 @@ fn c_addresses() {
     assert_eq!(go("n.hs", &(one("", "geo.h") + "G.geo_by 5 >>= print\n")), "10\n");
     let e = go("b.hs", &(one("@v2", "geo.h") + "G.geo_by 5 >>= print\n"));
     assert!(e.contains("shsc.yaml links github.com/a/geo at v1, but this import asks for v2"), "{e}");
->>>>>>> 7309688 (import C can name the repository of its library: github.com/USER/REPO@REF/HEADER)
 }
 
 /// A package cannot have something fetched and built by importing its address.
