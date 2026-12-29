@@ -42,6 +42,9 @@ struct Sink<'a, 'h> {
     gone: Vec<E>,
 }
 const NONE: u32 = u32::MAX;
+/// What is used deeper than this stays where it is. In a long chain of bindings, each used by the next,
+/// all would end up in one function, which takes clang very long.
+const DEEPEST: u32 = 40;
 
 pub fn sink(c: &mut Core) {
     let n = c.vars.len();
@@ -242,6 +245,9 @@ impl Sink<'_, '_> {
     }
     /// The best place for something at `n` that is used at `at`.
     fn target(&self, at: u32, n: u32) -> u32 {
+        if self.nodes[at as usize].depth > DEEPEST {
+            return n;
+        }
         let (mut x, mut best) = (at, at);
         while x != n {
             let node = &self.nodes[x as usize];
