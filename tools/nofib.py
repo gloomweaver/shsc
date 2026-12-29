@@ -3,11 +3,11 @@
 
   nofib.py check [NAME...]   build with shsc, run on the FAST input, compare
                              stdout and exit code with the program GHC builds
-  nofib.py bench [NAME...]   one at a time: compile time, run time and peak
-                             memory on the FAST or $MODE input against
-                             ghc -O0 and ghc -O1
+  nofib.py bench [NAME...]   $JOBS at a time: compile time, run time and peak
+                             memory on the FAST or $MODE input, and the size of
+                             the stripped program, for each of $HOWS
 """
-import concurrent.futures as cf, json, os, re, shutil, subprocess, sys, tempfile, threading, time
+import concurrent.futures as cf, json, math, os, re, shutil, subprocess, sys, tempfile, threading, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NOFIB = os.environ.get("NOFIB", os.path.expanduser("~/ref/nofib"))
@@ -119,10 +119,11 @@ def main():
                     print("%-8s %s: %s" % (r, p["name"], msg.strip().replace("\n", " | ")))
         print("%d of %d pass  %s" % (count.get("ok", 0), len(ps), count))
         return
-    hows = os.environ.get("HOWS", "shsc -O0 -O1").split()
-    print("%-14s" % "" + "".join("%26s" % h for h in hows))
-    print("%-14s" % "program" + "%9s %8s %7s" % ("compile", "run", "MB") * 3)
-    ratios = {h: [] for h in hows}
+    hows = os.environ.get("HOWS", "-O0 -O1 shsc shsc-O").split()
+    print("%-14s" % "" + "".join("%33s" % h for h in hows))
+    print("%-14s" % "program" + "%9s %8s %7s %6s" % ("compile", "run", "memory", "size") * len(hows))
+    show = lambda row: "".join("%8.3fs %7.3fs %7.1f %6.2f" % r for r in row)
+    rows = []
 
     def measure(p):
         row = []
@@ -134,7 +135,9 @@ def main():
             rs = [execute(p, exe, d) for _ in range(3)]
             if any(r[0] == "timeout" for r in rs):
                 return None
-            row.append((min(b[2][3] for b in bs), min(r[3] for r in rs), max(r[4] for r in rs)))
+            subprocess.run(["strip", exe], check=True)
+            size = os.path.getsize(exe) / 1e6
+            row.append((min(b[2][3] for b in bs), min(r[3] for r in rs), max(r[4] for r in rs), size))
         return row
 
     # Two programs at a time leave most cores idle.
@@ -143,15 +146,14 @@ def main():
             if row is None:
                 print("%-14s not measured" % p["name"], flush=True)
                 continue
-            print("%-14s" % p["name"] + "".join("%8.3fs %7.3fs %7.1f" % r for r in row), flush=True)
-            for h, r in zip(hows, row):
-                ratios[h].append(tuple(a / b for a, b in zip(row[0], r)))
-    for h in hows[1:]:
-        g = [1.0, 1.0, 1.0]
-        for r in ratios[h]:
-            for i in range(3):
-                g[i] *= r[i] ** (1 / len(ratios[h]))
-        print("shsc relative to ghc %s over %d programs (geometric mean): compile %.3f, run %.2f, memory %.2f" % (h, len(ratios[h]), *g))
+            print("%-14s" % p["name"] + show(row), flush=True)
+            rows.append(row)
+    # The mean of the ratios is the ratio of these means.
+    mean = [tuple(math.exp(sum(math.log(row[i][k]) for row in rows) / len(rows)) for k in range(4)) for i in range(len(hows))]
+    print("%-14s" % "geometric mean" + show(mean) + "  (%d programs)" % len(rows))
+    base = mean[hows.index("-O1")] if "-O1" in hows else mean[0]
+    for h, m in zip(hows, mean):
+        print("%-7s relative to %s: compile %.3f, run %.3f, memory %.3f, size %.3f" % (h, "ghc -O1" if "-O1" in hows else hows[0], *(x / y for x, y in zip(m, base))))
 
 
 main()
