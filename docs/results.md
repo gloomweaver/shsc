@@ -561,7 +561,7 @@ something else. Of the 33 others in the sample that do not compile, nearly each 
 its own, such as names that clash with newer ones in base, missing instances and syntax for
 types that is not read yet.
 
-Two programs that use 20 of these packages print the same as with GHC 9.10.3, also with
+Two programs that use 19 packages print the same as with GHC 9.10.3, also with
 `-O`: `tools/packages-check/run.sh`.
 
 ## Formatter

@@ -1,0 +1,22 @@
+GRÖSSE ✓ bbnbnb
+1000001000000
+a b c
+Just 1
+Right 15
+in:1:6:
+  |
+1 | 2*(3+
+  |      ^
+unexpected end of input
+expecting '(' or integer
++++ OK, passed 100 tests.
+2027-01-28
+True
+zone
+3
+1
+PIPED
+True
+False
+True
+olleh
