@@ -44,7 +44,7 @@ Or unpack an archive from the
 in it. A C compiler and linker (`cc`) must be there when shsc runs: on a Mac they are in
 the Command Line Tools (`xcode-select --install`). Optimized builds need clang 20 or
 later, and `import C` needs clang. On Linux Homebrew installs that along; on a Mac the one
-of the Command Line Tools does.
+of the Command Line Tools does; optimized builds need the tools of Xcode 26 or later.
 
 ## Speed
 

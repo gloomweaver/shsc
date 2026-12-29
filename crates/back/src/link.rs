@@ -136,7 +136,7 @@ fn assemble_one(clang: &Path, i: usize, text: &str, out: &Path) -> Result<Vec<u8
     let (src, obj) = (file("c"), file("c.o"));
     std::fs::write(&src, text).map_err(|e| format!("{}: {e}", src.display()))?;
     let flags = ["-O2", "-w", "-std=gnu11", "-fwrapv", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-math-errno"];
-    let more = ["-fbracket-depth=1000000", "-fno-omit-frame-pointer", "-mno-omit-leaf-frame-pointer", "-fno-stack-protector", "-fno-asynchronous-unwind-tables"];
+    let more = ["-fbracket-depth=1000000", "-fno-omit-frame-pointer", "-mno-omit-leaf-frame-pointer", "-fno-stack-protector", "-fno-asynchronous-unwind-tables", "-fno-crash-diagnostics"];
     // Arguments without a value are fine (`ANY`). Fields of an object are often
     // read soon after they were written, by separate stores; reading two at once
     // then has to wait, on Apple's processors for longer than it ever saves.
@@ -164,7 +164,9 @@ fn assemble_one(clang: &Path, i: usize, text: &str, out: &Path) -> Result<Vec<u8
     if std::env::var_os("SHSC_KEEP_C").is_none() {
         let _ = std::fs::remove_file(&src);
     }
-    made.map_err(|e| if e.contains("needs a newer clang") { NEED.into() } else { e })?;
+    // Apple's clang of Xcode 16 knows `preserve_none`, but breaks off at its tail calls.
+    let old = |e: &str| e.contains("needs a newer clang") || e.contains("failed to perform tail call elimination");
+    made.map_err(|e| if old(&e) { NEED.into() } else { e })?;
     let code = std::fs::read(&obj).map_err(|e| format!("{}: {e}", obj.display()));
     let _ = std::fs::remove_file(&obj);
     code
