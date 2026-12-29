@@ -981,7 +981,13 @@ impl Checker<'_> {
                         // Overlap: the more specific head wins.
                         Some((b, _)) => {
                             let head = self.t.inst_tys[id.0 as usize].args.clone();
-                            self.covers(*b, &head)
+                            let b = *b;
+                            self.covers(b, &head) && !(self.twins && {
+                                let other = self.t.inst_tys[b.0 as usize].args.clone();
+                                let same = self.covers(id, &other);
+                                let here = |i: InstId| self.sees(self.module, self.h.insts[i.0 as usize].module);
+                                same && here(b) && !here(id)
+                            })
                         }
                     };
                     if better {
@@ -1190,6 +1196,12 @@ impl Checker<'_> {
                 self.by_class[c.0 as usize].retain(|k| *k != j);
                 continue;
             }
+            let (m, n) = (self.h.insts[i.0 as usize].module, self.h.insts[j.0 as usize].module);
+            if same && !self.sees(m, n) {
+                // Neither module knows of the other one.
+                self.twins = true;
+                continue;
+            }
             if same {
                 let p = self.t.tys.dict(c, &args);
                 let m = format!("duplicate instance declaration for `{}'", self.show(p));
@@ -1199,6 +1211,21 @@ impl Checker<'_> {
         }
         self.consistent(i, c);
         self.by_class[c.0 as usize].push(i);
+    }
+
+    /// Whether a module needs another one, or is that one.
+    fn sees(&self, m: ModId, n: ModId) -> bool {
+        let mut todo = vec![m.0];
+        let mut seen = vec![false; self.h.modules.len()];
+        while let Some(m) = todo.pop() {
+            if m == n.0 {
+                return true;
+            }
+            if !std::mem::replace(&mut seen[m as usize], true) {
+                todo.extend(&self.h.modules[m as usize].deps);
+            }
+        }
+        false
     }
 
     /// Two instances must agree on what a functional dependency determines.
@@ -1426,10 +1453,12 @@ impl Checker<'_> {
                 .collect(),
         };
         for (m, cs) in seen {
-            if !cs.iter().any(|c| self.is_numeric(*c) || shown(self, *c)) {
+            let text = cs.contains(&self.h.known.c_is_string);
+            if !text && !cs.iter().any(|c| self.is_numeric(*c) || shown(self, *c)) {
                 continue;
             }
-            for t in &candidates {
+            let string = text.then_some(self.k.string);
+            for t in candidates.iter().chain(&string) {
                 let fits = cs.iter().all(|c| {
                     self.h.class(*c).vars.len() > 1
                         || self.by_class[c.0 as usize]

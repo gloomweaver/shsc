@@ -476,7 +476,7 @@ impl<'a> Lexer<'a> {
                 self.scc = Some((self.col(), self.bol));
             }
         }
-        let bol = self.bol;
+        let (bol, col) = (self.bol, self.col());
         let mut depth = 0;
         while self.pos < self.b.len() {
             match (self.at(0), self.at(1)) {
@@ -491,6 +491,10 @@ impl<'a> Lexer<'a> {
                         // A token after a comment on the same line is still the
                         // first token of that line.
                         self.bol |= bol;
+                        // `{-# NOINLINE x #-}; x = ..` begins a declaration with the pragma.
+                        if bol && self.b[lo..].starts_with(b"{-#") && self.src[self.pos..].trim_start_matches(' ').starts_with(';') {
+                            self.scc = Some((col, true));
+                        }
                         return;
                     }
                 }

@@ -1371,6 +1371,25 @@ impl Ds<'_> {
         self.abstracted(&[abs], |s| s.expr1(e))
     }
     fn expr1(&mut self, e: EId) -> E {
+        let mut x = self.expr2(e);
+        let Some(args) = self.t.etas.get(&e).cloned() else { return x };
+        let mut vs = Vec::new();
+        for (t, steps) in args {
+            let t = self.ty(t);
+            let v = self.c.fresh("a", t);
+            let mut a = self.c.var(v);
+            for s in steps {
+                let tys: Vec<Ty> = s.tys.into_iter().map(|t| self.ty(t)).collect();
+                a = self.c.ty_app(a, &tys);
+                let evs: Vec<E> = s.evs.into_iter().map(|e| self.ev(e)).collect();
+                a = self.c.app(a, &evs);
+            }
+            x = self.c.app(x, &[a]);
+            vs.push(v);
+        }
+        self.c.lam(&vs, x)
+    }
+    fn expr2(&mut self, e: EId) -> E {
         let x = self.expr0(e);
         // Results that are themselves polymorphic.
         match self.h.exprs[e.0 as usize] {

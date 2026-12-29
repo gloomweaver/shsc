@@ -876,7 +876,7 @@ impl<'a> Loader<'a> {
     }
 
     /// A data type by name in these modules or in what they import.
-    fn data_type(&self, ast: &Ast, deps: &[usize], Name { q, n }: Name) -> Option<(&Ast, syntax::ast::DataDecl)> {
+    fn data_type(&self, ast: &Ast, deps: &[usize], Name { q, n }: Name, head: syntax::ast::TypeId) -> Option<(&Ast, syntax::ast::DataDecl)> {
         // Imports that bring the name into scope, then the implicit Prelude.
         let has = |i: &syntax::ast::Import| {
             (if q == Sym(0) { !i.qualified } else { i.alias.unwrap_or(i.module) == q })
@@ -891,11 +891,12 @@ impl<'a> Loader<'a> {
             }
             let m = &self.mods[m];
             for d in &m.ast.decls {
-                if let syntax::ast::Decl::Data(i) = m.ast[*d] {
-                    if m.ast.data[i as usize].name == n {
-                        return Some((&m.ast, m.ast.data[i as usize]));
-                    }
-                }
+                let i = match m.ast[*d] {
+                    syntax::ast::Decl::Data(i) if m.ast.data[i as usize].name == n => i,
+                    syntax::ast::Decl::DataInst(i) if m.ast.data[i as usize].name == n && derive::same_args(ast, self.names, head, &m.ast, &m.ast.data[i as usize]) => i,
+                    _ => continue,
+                };
+                return Some((&m.ast, m.ast.data[i as usize]));
             }
             todo.extend(&m.deps);
         }
@@ -904,7 +905,7 @@ impl<'a> Loader<'a> {
 
     /// The instances that `deriving` asks for, as a module's second part.
     pub fn derived(&mut self, file: &str, src: &str, ast: &Ast, deps: &[usize], also: &mut Vec<usize>) -> Result<Option<Ast>, String> {
-        Ok(match derive::instances(ast, self.names, |n| self.data_type(ast, deps, n)) {
+        Ok(match derive::instances(ast, self.names, |n, t| self.data_type(ast, deps, n, t)) {
             Err(e) if self.recover => {
                 self.errors.push((file.to_string(), *e));
                 None

@@ -559,14 +559,15 @@ fn templates(dir: &Path) -> Vec<(PathBuf, PathBuf)> {
 
 /// The extensions of all modules in a package. The default is GHC2021, and what older
 /// languages lack does no harm, but Haskell98, which is meant when nothing is said, has
-/// a layout rule of its own.
+/// a layout rule of its own, and both older ones let polymorphic arguments fit in more places.
 fn language(k: &Component) -> Vec<String> {
-    let more = match k.language.as_str() {
-        "GHC2024" => Some("GHC2024"),
-        "" | "Haskell98" => Some("NondecreasingIndentation"),
-        _ => None,
+    let more: &[&str] = match k.language.as_str() {
+        "GHC2024" => &["GHC2024"],
+        "" | "Haskell98" => &["NondecreasingIndentation", "DeepSubsumption"],
+        "Haskell2010" => &["DeepSubsumption"],
+        _ => &[],
     };
-    more.into_iter().map(String::from).chain(k.extensions.iter().cloned()).collect()
+    more.iter().map(|e| e.to_string()).chain(k.extensions.iter().cloned()).collect()
 }
 
 /// The modules that Cabal would write.

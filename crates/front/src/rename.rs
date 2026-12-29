@@ -41,8 +41,14 @@ impl Names {
         if old == v {
             return true;
         }
-        if !field(old) || !field(v) {
-            self.vals.insert(s, v);
+        let fields = (field(old), field(v));
+        if fields != (true, true) {
+            let (first, other) = if fields.1 { (old, v) } else { (v, old) };
+            self.vals.insert(s, first);
+            // With NoFieldSelectors a function can have the name of a field.
+            if fields != (false, false) {
+                self.more.entry(s).or_default().push(other);
+            }
             return false;
         }
         let l = self.more.entry(s).or_default();
@@ -620,6 +626,9 @@ impl<'a> Renamer<'a> {
             }
         }
         let mut found = self.find_val(n);
+        if what != "record field" && found.iter().any(|v| self.is_field(*v)) {
+            found.retain(|v| !self.apart(*v));
+        }
         if found.is_empty() && n.q == Sym(0) {
             // Built-in syntax is in scope everywhere.
             found.extend(self.builtin_con(n.n).map(Val::Con));
@@ -726,6 +735,8 @@ impl<'a> Renamer<'a> {
             src: src.src.clone(),
             repl: src.repl.is_some(),
             general: src.ast.exts.iter().any(|e| self.names.str(*e) == "NoMonomorphismRestriction"),
+            deep: src.ast.exts.iter().any(|e| matches!(self.names.str(*e), "DeepSubsumption" | "Haskell2010" | "Haskell98")),
+            deps: src.deps.iter().chain(&src.also).map(|d| *d as u32).collect(),
             c: src.c.clone(),
         });
         self.scopes.push(Scope::default());
@@ -1182,10 +1193,12 @@ impl<'a> Renamer<'a> {
         }
     }
     fn add_val(&mut self, name: Sym, v: Val, span: Span) {
-        let twins = self.mods[self.m].ast.exts.iter().any(|e| self.names.str(*e) == "DuplicateRecordFields");
+        let has = |x: &str| self.mods[self.m].ast.exts.iter().any(|e| self.names.str(*e) == x);
+        let (twins, apart) = (has("DuplicateRecordFields"), has("NoFieldSelectors"));
         let vars = &self.h.vars;
-        let field = |v| twins && matches!(v, Val::Var(v) if matches!(vars[v.0 as usize].kind, VarKind::Selector(_)));
-        if !self.scopes[self.m].tops.put(name, v, field) {
+        let field = |v| (twins || apart) && matches!(v, Val::Var(v) if matches!(vars[v.0 as usize].kind, VarKind::Selector(_)));
+        let mixed = apart && self.scopes[self.m].tops.vals.get(&name).is_some_and(|o| field(*o) != field(v));
+        if !self.scopes[self.m].tops.put(name, v, field) && !mixed {
             self.err(span, format!("multiple declarations of `{}'", self.names.str(name)));
         }
     }
@@ -3852,6 +3865,11 @@ impl<'a> Renamer<'a> {
     fn is_field(&self, v: Val) -> bool {
         matches!(v, Val::Var(v) if matches!(self.h.var(v).kind, VarKind::Selector(_)))
     }
+    /// A field that is no function: its module has NoFieldSelectors.
+    fn apart(&self, v: Val) -> bool {
+        let Val::Var(w) = v else { return false };
+        self.is_field(v) && self.mods[self.h.var(w).module.0 as usize].ast.exts.iter().any(|e| self.names.str(*e) == "NoFieldSelectors")
+    }
     /// The fields of a name, when there are several.
     fn fields_of(&self, n: Name) -> Vec<VarId> {
         let l = self.find_val(n);
@@ -3859,6 +3877,14 @@ impl<'a> Renamer<'a> {
         if l.len() > 1 { l } else { vec![] }
     }
     fn field_var(&mut self, n: Name, span: Span) -> Option<VarId> {
+        let l = self.find_val(n);
+        let mut fields = l.iter().filter_map(|v| if let Val::Var(w) = v { self.is_field(*v).then_some(*w) } else { None });
+        if let (Some(v), None) = (fields.next(), fields.next()) {
+            if l.len() == 1 || self.apart(Val::Var(v)) {
+                self.note(span, Ref::Val(Val::Var(v)));
+                return Some(v);
+            }
+        }
         match self.global(n, span, "record field")? {
             Val::Var(v) if matches!(self.h.var(v).kind, VarKind::Selector(_)) || self.is_syn(Val::Var(v)) => {
                 self.note(span, Ref::Val(Val::Var(v)));

@@ -99,6 +99,9 @@ pub struct Typed {
     pub pat_ty: Vec<Ty>,
     /// Instantiation of an expression's polymorphic type.
     pub insts: FxMap<EId, Vec<Step>>,
+    /// Arguments of a function that get polymorphic values but want plain ones: their
+    /// types, and how each is instantiated.
+    pub etas: FxMap<EId, Vec<(Ty, Vec<Step>)>>,
     /// Abstraction around an expression checked against a polymorphic type.
     pub gens: FxMap<EId, Abs>,
     /// Abstractions of a binding, outermost first.
@@ -155,6 +158,8 @@ pub struct Checker<'a> {
     /// Comparing the heads of two instances.
     pub heads: bool,
     pub closed: FxMap<Ty, EvId>,
+    /// Modules that do not know of each other have the same instance.
+    pub twins: bool,
     pub by_class: Vec<Vec<InstId>>,
     pub eq_classes: Vec<bool>,
     /// Type variables in scope by name, innermost last.
@@ -198,6 +203,7 @@ pub struct Checked {
     pub modules: usize,
     pub tv_level: Vec<u32>,
     pub by_class: Vec<Vec<InstId>>,
+    pub twins: bool,
 }
 
 pub fn check(h: &Hir, names: &mut Interner, main: Option<VarId>) -> (Typed, Vec<(ModId, Diag)>) {
@@ -261,6 +267,7 @@ pub fn resume(done: Option<Checked>, h: &Hir, names: &mut Interner, main: Option
         up: 0,
         too_deep: false,
         closed: FxMap::default(),
+        twins: done.twins,
         by_class,
         eq_classes: Vec::new(),
         tvs: Vec::new(),
@@ -276,7 +283,7 @@ pub fn resume(done: Option<Checked>, h: &Hir, names: &mut Interner, main: Option
     if from < to {
         c.program(main, from, to);
     }
-    Checked { t: c.t, errors: c.errors, modules: to, tv_level: c.tv_level, by_class: c.by_class }
+    Checked { t: c.t, errors: c.errors, modules: to, tv_level: c.tv_level, by_class: c.by_class, twins: c.twins }
 }
 
 /// Nothing checked yet.
@@ -300,6 +307,7 @@ fn start(h: &Hir) -> Checked {
         expr_ty: Vec::new(),
         pat_ty: Vec::new(),
         insts: FxMap::default(),
+        etas: FxMap::default(),
         gens: FxMap::default(),
         abs: FxMap::default(),
         con_pats: FxMap::default(),
@@ -313,7 +321,7 @@ fn start(h: &Hir) -> Checked {
         inst_tys: Vec::new(),
         metas: Vec::new(),
     };
-    Checked { t, errors: Vec::new(), modules: 0, tv_level: Vec::new(), by_class: Vec::new() }
+    Checked { t, errors: Vec::new(), modules: 0, tv_level: Vec::new(), by_class: Vec::new(), twins: false }
 }
 
 pub const NO_TY: u32 = u32::MAX;
@@ -1196,6 +1204,9 @@ impl<'a> Checker<'a> {
         }
         for m in from..to {
             self.module = ModId(m as u32);
+            if self.twins {
+                self.closed.clear();
+            }
             for g in &by_mod[m] {
                 self.group(*g);
             }
@@ -2219,10 +2230,10 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
-                let r = self.instantiate(e, ft, span);
+                let mut r = self.instantiate(e, ft, span);
                 // The result first: it often fixes the types of the arguments.
                 if let Some(w) = want {
-                    self.expect(r, w, span);
+                    r = self.fit(e, r, w, span);
                 }
                 // Arguments with a type of their own last: what their contexts
                 // are about may come from the others.
@@ -2300,9 +2311,41 @@ impl<'a> Checker<'a> {
         };
         self.t.expr_ty[e.0 as usize] = t;
         if let Some(w) = want {
-            self.expect(t, w, span);
+            let t = self.fit(e, t, w, span);
+            self.t.expr_ty[e.0 as usize] = t;
         }
         t
+    }
+
+    /// Like `expect`. With DeepSubsumption, `f :: Maybe a -> b` is also a function of
+    /// `forall m. Monad m => m a`.
+    fn fit(&mut self, e: EId, got: Ty, want: Ty, span: Span) -> Ty {
+        let kind = self.h.exprs[e.0 as usize];
+        if self.h.modules[self.module.0 as usize].deep && matches!(kind, HExpr::Var(_) | HExpr::App(..) | HExpr::Sig(..) | HExpr::TyApp(..)) {
+            let (mut g, mut w) = (self.head(got), self.head(want));
+            let (mut args, mut plain, mut used) = (Vec::new(), Vec::new(), 0);
+            while let (Some((a, r)), Some((b, s))) = (self.t.tys.as_fun(g), self.t.tys.as_fun(w)) {
+                let (a, b) = (self.head(a), self.head(b));
+                let mut steps = Vec::new();
+                let mut p = b;
+                if matches!(self.t.tys.node(b), TyNode::Forall(..)) && !matches!(self.t.tys.node(a), TyNode::Forall(..)) {
+                    p = self.steps(b, span, &mut steps);
+                    used = args.len() + 1;
+                }
+                args.push((b, steps));
+                plain.push(p);
+                (g, w) = (self.head(r), self.head(s));
+            }
+            if used > 0 {
+                let t = plain.into_iter().rev().fold(w, |r, a| self.t.tys.func(a, r));
+                self.expect(got, t, span);
+                args.truncate(used);
+                self.t.etas.insert(e, args);
+                return want;
+            }
+        }
+        self.expect(got, want, span);
+        got
     }
 
     /// A function whose first pattern brings equalities or contexts, for a
@@ -2396,7 +2439,7 @@ syntax::save_struct! {
     ConTy { univ, ex, ctx, fields, result, sigma }
     ClassTy { tvs, supers, eqs, defaults, methods }
     Typed {
-        tys, var_ty, expr_ty, pat_ty, insts, gens, abs, con_pats, lit_ev, pat_ev, pat_insts, evs, dict_ty, cons, classes, inst_tys, metas,
+        tys, var_ty, expr_ty, pat_ty, insts, etas, gens, abs, con_pats, lit_ev, pat_ev, pat_insts, evs, dict_ty, cons, classes, inst_tys, metas,
     }
-    Checked { t, errors, modules, tv_level, by_class }
+    Checked { t, errors, modules, tv_level, by_class, twins }
 }

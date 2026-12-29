@@ -70,7 +70,7 @@ impl C {
 /// recognises by the marker method `newtype'deriving`.
 /// Also says where each instance starts in the text and where it was asked for.
 /// `other` finds a data type of another module.
-pub fn instances<'a>(a: &'a Ast, names: &Interner, other: impl Fn(Name) -> Option<(&'a Ast, DataDecl)>) -> Result<(String, Vec<(u32, Span)>), Box<Diag>> {
+pub fn instances<'a>(a: &'a Ast, names: &Interner, other: impl Fn(Name, TypeId) -> Option<(&'a Ast, DataDecl)>) -> Result<(String, Vec<(u32, Span)>), Box<Diag>> {
     let mut out = String::new();
     let mut from = Vec::new();
     let mut standalone: Vec<((Strategy, u32), TypeId, (Sym, &Ast, DataDecl))> = Vec::new();
@@ -99,12 +99,12 @@ pub fn instances<'a>(a: &'a Ast, names: &Interner, other: impl Fn(Name) -> Optio
                 let data = subject(a, head).and_then(|Name { q, n }| {
                     let own = all.iter().find_map(|d| match a[*d] {
                         Decl::Data(i) if a.data[i as usize].name == n => Some(a.data[i as usize]),
-                        Decl::DataInst(i) if a.data[i as usize].name == n && same_args(a, names, head, &a.data[i as usize]) => {
+                        Decl::DataInst(i) if a.data[i as usize].name == n && same_args(a, names, head, a, &a.data[i as usize]) => {
                             Some(a.data[i as usize])
                         }
                         _ => None,
                     });
-                    own.map(|d| (q, a, d)).or_else(|| other(Name { q, n }).map(|(b, d)| (q, b, d)))
+                    own.map(|d| (q, a, d)).or_else(|| other(Name { q, n }, head).map(|(b, d)| (q, b, d)))
                 });
                 match data {
                     Some(d) => standalone.push(((s, v), t, d)),
@@ -139,10 +139,11 @@ pub fn instances<'a>(a: &'a Ast, names: &Interner, other: impl Fn(Name) -> Optio
 }
 
 /// Whether a standalone deriving head is about this instance of a family.
-fn same_args(a: &Ast, names: &Interner, head: TypeId, d: &DataDecl) -> bool {
+/// Whether a deriving declaration in `a` is about this instance of a data family in `b`.
+pub fn same_args(a: &Ast, names: &Interner, head: TypeId, b: &Ast, d: &DataDecl) -> bool {
     let Type::App(_, args) = a[head] else { return false };
     let Type::App(_, args) = a[a.list(args).last().unwrap()] else { return true };
-    a.list(args).zip(a.list(d.vars)).all(|(x, y)| matches!(a[x], Type::Var(_)) || ty(a, names, x) == ty(a, names, y))
+    a.list(args).zip(b.list(d.vars)).all(|(x, y)| matches!(a[x], Type::Var(_)) || ty(a, names, x) == ty(b, names, y))
 }
 
 /// Data type that a standalone deriving head is about.

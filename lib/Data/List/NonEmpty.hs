@@ -198,7 +198,7 @@ break p = span (not . p)
 partition p = L.partition p . toList
 
 -- | Puts neighbours together that agree in something computed from them.
-groupWith :: (Eq b) => (a -> b) -> [a] -> [NonEmpty a]
+groupWith :: (Foldable f, Eq b) => (a -> b) -> f a -> [NonEmpty a]
 groupWith f = groupBy (\x y -> f x == f y)
 
 -- | Like 'groupWith', but sorts first, so that all that agree come together.
