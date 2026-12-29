@@ -13,6 +13,9 @@ pub struct Scope {
     pub eqs: Vec<(TvId, Ty)>,
     /// The same for families that cannot be reduced.
     pub fams: Vec<(Ty, Ty)>,
+    /// Unknown types of an outer level than this must not be found out here: with the
+    /// equalities, what they seem to be is one of several ways to write it.
+    pub closed_to: u32,
     /// This scope or an outer one has equalities.
     pub any_eq: bool,
     /// There are givens that are variables or families, or quantified.
@@ -107,7 +110,10 @@ impl Checker<'_> {
         self.any_late |= !late.is_empty();
         let any_eq = !eqs.is_empty() || !late.is_empty() || !fams.is_empty() || self.scopes[self.scope.0 as usize].any_eq;
         let local = any_eq || self.scopes[self.scope.0 as usize].local || givens.iter().any(|(p, _)| !self.t.tys.has_var(*p));
-        self.scopes.push(Scope { parent: self.scope, givens, eqs, fams, any_eq, open, quantified, local, late });
+        // An equality for a type variable of the same pattern says nothing about others.
+        let outer = !fams.is_empty() || !late.is_empty() || eqs.iter().any(|(v, _)| self.tv_level[v.0 as usize] < self.level);
+        let closed_to = if outer { self.level } else { self.scopes[self.scope.0 as usize].closed_to };
+        self.scopes.push(Scope { parent: self.scope, givens, eqs, fams, closed_to, any_eq, open, quantified, local, late });
         self.scope = ScopeId(self.scopes.len() as u32 - 1);
     }
     /// A constraint that may turn out to be any other.
@@ -493,6 +499,29 @@ impl Checker<'_> {
         }
         self.wanted.extend(left);
         self.improve_pairs(mark) || progress
+    }
+
+    /// Takes one unknown type to be what an equality from under a pattern says, although
+    /// the equalities of that pattern may have changed how it is written.
+    pub fn guess(&mut self, mark: usize) -> bool {
+        for i in mark..self.wanted.len() {
+            if self.scopes[self.wanted[i].scope.0 as usize].closed_to == 0 || !matches!(self.t.tys.node(self.wanted[i].pred), TyNode::Eq(..)) {
+                continue;
+            }
+            let w = self.wanted.remove(i);
+            self.guessing = true;
+            let r = self.solve_one(&w, false);
+            self.guessing = false;
+            if matches!(r, Outcome::Done) {
+                return true;
+            }
+            self.wanted.insert(i, w);
+        }
+        false
+    }
+    /// Whether unknown type `m` is not to be found out here.
+    pub fn closed_to(&self, m: u32) -> bool {
+        !self.guessing && self.t.metas[m as usize].level < self.scopes[self.scope.0 as usize].closed_to
     }
 
     /// Functional dependencies between a constraint and what could prove it.
@@ -1014,7 +1043,7 @@ impl Checker<'_> {
                         Some((b, _)) => {
                             let head = self.t.inst_tys[id.0 as usize].args.clone();
                             let b = *b;
-                            self.covers(b, &head) && !(self.twins && {
+                            self.wider(b, id, &head) && !(self.twins && {
                                 let other = self.t.inst_tys[b.0 as usize].args.clone();
                                 let same = self.covers(id, &other);
                                 let here = |i: InstId| self.sees(self.module, self.h.insts[i.0 as usize].module);
@@ -1288,6 +1317,15 @@ impl Checker<'_> {
         }
     }
 
+    /// Whether instance `i` is for more than `j`, whose head this is. Simple kinds only
+    /// matter where the heads say the same, as they are not known everywhere.
+    fn wider(&mut self, i: InstId, j: InstId, head: &[Ty]) -> bool {
+        if !matches!(self.match_inst(i, head), Match::Yes(_)) {
+            return false;
+        }
+        let other = self.t.inst_tys[i.0 as usize].args.clone();
+        !matches!(self.match_inst(j, &other), Match::Yes(_)) || self.covers(i, head)
+    }
     /// Whether an instance is for everything that another one with this head is for.
     fn covers(&mut self, i: InstId, head: &[Ty]) -> bool {
         self.heads = true;
@@ -1381,6 +1419,9 @@ impl Checker<'_> {
         self.too_deep = false;
         loop {
             while self.solve_pass(0, false) {}
+            if self.guess(0) {
+                continue;
+            }
             if !self.default_one() {
                 break;
             }

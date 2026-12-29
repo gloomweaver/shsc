@@ -150,6 +150,7 @@ pub struct Checker<'a> {
     /// Constraints without unknowns that instances solved, where, and what needed them.
     pub chain: Vec<(Ty, EvId, ScopeId, u32)>,
     pub up: u32,
+    pub guessing: bool,
     /// Some constraint led to too many others.
     pub too_deep: bool,
     /// See `Scope::late`: new ones, and whether there ever were any.
@@ -257,7 +258,7 @@ pub fn resume(done: Option<Checked>, h: &Hir, names: &mut Interner, main: Option
         span: Span::default(),
         wild: false,
         scope: ScopeId(0),
-        scopes: vec![Scope { parent: ScopeId(0), givens: Vec::new(), eqs: Vec::new(), fams: Vec::new(), any_eq: false, open: false, quantified: false, local: false, late: Vec::new() }],
+        scopes: vec![Scope { parent: ScopeId(0), givens: Vec::new(), eqs: Vec::new(), fams: Vec::new(), closed_to: 0, any_eq: false, open: false, quantified: false, local: false, late: Vec::new() }],
         late: Vec::new(),
         any_late: false,
         heads: false,
@@ -265,6 +266,7 @@ pub fn resume(done: Option<Checked>, h: &Hir, names: &mut Interner, main: Option
         depth: 0,
         chain: Vec::new(),
         up: 0,
+        guessing: false,
         too_deep: false,
         closed: FxMap::default(),
         twins: done.twins,
@@ -454,7 +456,15 @@ impl<'a> Checker<'a> {
             // The unreduced side: a given equality ends with its scope.
             (TyNode::Meta(m), TyNode::Meta(_)) => self.solve_meta(m, b),
             (TyNode::Meta(m), _) | (_, TyNode::Meta(m)) => {
-                let (t, t0) = if matches!(na, TyNode::Meta(_)) { (b, b0) } else { (a, a0) };
+                let mut m = m;
+                let mut right = matches!(na, TyNode::Meta(_));
+                if self.closed_to(m) {
+                    match nb {
+                        TyNode::Meta(n) if right && !self.closed_to(n) => (m, right) = (n, false),
+                        _ => return self.defer(a0, b0),
+                    }
+                }
+                let (t, t0) = if right { (b, b0) } else { (a, a0) };
                 // A family may lose what is in the way when it is reduced.
                 self.solve_meta(m, if self.given_eqs() { t0 } else { t }) || self.t.tys.has_fam(t) && self.solve_around(m, t, a, b)
             }
@@ -1718,6 +1728,19 @@ impl<'a> Checker<'a> {
         }
         self.level -= 1;
         self.solve_from(mark);
+        if self.level == 0 {
+            while self.guess(mark) {
+                self.solve_from(mark);
+            }
+        } else {
+            // What uses it may tell more about the types that patterns inside left open.
+            for i in mark..self.wanted.len() {
+                let w = &self.wanted[i];
+                if self.scopes[w.scope.0 as usize].closed_to > self.level && matches!(self.t.tys.node(w.pred), TyNode::Eq(..)) {
+                    self.demote(w.pred);
+                }
+            }
+        }
         if has_pat {
             // Pattern bindings stay monomorphic.
             for b in part {
