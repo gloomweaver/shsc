@@ -6,7 +6,8 @@ Homebrew tap, `gloomweaver/homebrew-tap`, is updated by hand for now.
 
 1. **Version.** It stands in one place, `version` in `Cargo.toml`. Change it and run
    `cargo check`, which updates `Cargo.lock`. Write what is new to
-   `docs/releases/vVERSION.md`. Commit, push `main` and wait until its checks are green.
+   `docs/releases/vVERSION.md`. Run `tools/packages-check/run.sh`, on Linux and
+   on a Mac, which compares programs with many packages with GHC. Commit, push `main` and wait until its checks are green.
 
 2. **Tag** that commit, here for version 0.3.0:
 

@@ -447,7 +447,7 @@ known! {
         list "[]", t_unit "()", fun "->", bool "Bool", char "Char", int "Int", integer "Integer",
         double "Double", float "Float", word "Word", io "IO",
         int_h "Int#", word_h "Word#", char_h "Char#", double_h "Double#", float_h "Float#",
-        addr_h "Addr#", world "World#", ret "Ret#", pair_h "(#,#)", ev_h "Ev#",
+        addr_h "Addr#", bytes_h "ByteArray#", mut_bytes_h "MutByteArray#", world "World#", ret "Ret#", pair_h "(#,#)", ev_h "Ev#",
         f_add "+", f_sub "-", f_mul "*", f_pow "^", f_div "Div", f_mod "Mod", f_log2 "Log2", f_cmp "CmpLit#",
         f_append "AppendSymbol", f_cons "ConsSymbol", f_head "HeadChar#", f_tail "TailSymbol#",
         f_ord "CharToNat", f_chr "NatToChar",

@@ -21,6 +21,8 @@ pub struct Parts {
     pub dir: PathBuf,
     /// Templates of headers, such as `HsUnixConfig.h.in`, and the headers.
     pub templates: Vec<(PathBuf, PathBuf)>,
+    /// Of macOS, to link with.
+    pub frameworks: Vec<String>,
 }
 
 /// Where the headers of a package's templates go.

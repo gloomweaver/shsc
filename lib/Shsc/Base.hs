@@ -400,6 +400,9 @@ foreign import prim "c:hs_errno" errno# :: World# -> Ret# Int#
 
 foreign import prim "c:hs_strerror" strerror# :: Int# -> Addr#
 
+-- | The number that Linux has for an error of this system.
+foreign import prim "c:hs_linux_errno" linuxErrno# :: Int# -> Int#
+
 foreign import prim "c:hs_exit" exit# :: Int# -> World# -> Ret# ()
 
 foreign import prim "c:hs_handle_get" handleGet# :: Addr# -> Int# -> World# -> Ret# Int#
@@ -4594,7 +4597,7 @@ errnoError loc file =
     )
 
 errnoKind :: Int -> IOErrorType
-errnoKind n = case n of
+errnoKind (I# e) = case I# (linuxErrno# e) of
   -1 -> ResourceBusy
   -2 -> InappropriateType
   1 -> PermissionDenied

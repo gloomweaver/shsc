@@ -741,6 +741,7 @@ impl Builder<'_> {
             sources: within(&k.c_sources)?,
             dir: dir.clone(),
             templates,
+            frameworks: k.frameworks.clone(),
         };
         let u = Unit {
             parts,

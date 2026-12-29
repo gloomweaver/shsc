@@ -24,10 +24,11 @@ Early, and not a replacement for GHC. For recreational coding.
 
 - It handles Haskell 2010 and a growing part of `GHC2024`, with type families,
   `Generic` and Template Haskell quotes. Template Haskell splices (`$(...)`) are missing.
-- **Packages:** all of 30 well-known Hackage packages resolve and download, but only 5 of
-  them compile completely: `mtl`, `transformers`, `primitive`, `split` and `void`. Most of
-  the others wait for `bytestring`, which needs more of GHC's internal modules. Of 150
-  random packages with few dependencies, 95 compile. Measured on 2026-12-29.
+- **Packages:** 23 of 30 well-known Hackage packages compile completely, such as `text`,
+  `vector`, `containers`, `megaparsec`, `conduit` and `QuickCheck`. Not yet: `aeson`, `lens`,
+  `servant`, `hspec`, `http-client`, `warp` and `pandoc`. Of 150 random packages with few
+  dependencies, 113 compile. Measured on 2026-12-29 by
+  importing all modules, not by running the packages' own tests.
 - **Platforms:** macOS 15 and later on Apple silicon, and Linux on ARM64 and x86-64 with
   glibc 2.35 or later (Ubuntu 22.04 and newer). Developed on Linux on ARM64. Tested
   on both kinds of Linux and on macOS 15, 26 and 27. Not for Macs with Intel processors.
