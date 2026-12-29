@@ -1235,8 +1235,10 @@ impl<'a> Renamer<'a> {
     fn add_val(&mut self, name: Sym, v: Val, span: Span) {
         let has = |x: &str| self.mods[self.m].ast.exts.iter().any(|e| self.names.str(*e) == x);
         let (twins, apart) = (has("DuplicateRecordFields"), has("NoFieldSelectors"));
-        let vars = &self.h.vars;
-        let field = |v| (twins || apart) && matches!(v, Val::Var(v) if matches!(vars[v.0 as usize].kind, VarKind::Selector(_)));
+        let (vars, syns, names) = (&self.h.vars, &self.h.syn_of, &self.names);
+        // Also those of pattern synonyms.
+        let of_syn = |v: &VarId| syns.contains_key(v) && names.str(vars[v.0 as usize].name).starts_with(|c: char| c == '_' || c.is_lowercase());
+        let field = |v| (twins || apart) && matches!(v, Val::Var(v) if matches!(vars[v.0 as usize].kind, VarKind::Selector(_)) || of_syn(&v));
         let mixed = apart && self.scopes[self.m].tops.vals.get(&name).is_some_and(|o| field(*o) != field(v));
         if !self.scopes[self.m].tops.put(name, v, field) && !mixed {
             self.err(span, format!("multiple declarations of `{}'", self.names.str(name)));
@@ -1586,8 +1588,8 @@ impl<'a> Renamer<'a> {
             if s.record {
                 for f in &args {
                     let v = self.new_var(*f, VarKind::Top, span);
-                    self.add_val(*f, Val::Var(v), span);
                     self.h.syn_of.insert(v, id);
+                    self.add_val(*f, Val::Var(v), span);
                     fields.push(v);
                 }
             }
@@ -3694,7 +3696,7 @@ impl<'a> Renamer<'a> {
                 if let Some([from_list_n, ..]) = self.lists {
                     self.h.lits.push(Lit::Int(l.len as u64));
                     let n = self.e(HExpr::Lit(self.h.lits.len() as u32 - 1), span);
-                    return self.call(from_list_n, &[n, e], span);
+                    return self.meant(from_list_n, &[n, e], span);
                 }
                 return e;
             }
@@ -3710,7 +3712,7 @@ impl<'a> Renamer<'a> {
                     [a, b, c].into_iter().filter(|e| e.0 != NONE).map(|e| self.expr(e)).collect();
                 let e = self.meant(f, &args, span);
                 return match self.lists {
-                    Some([_, from_list, _]) => self.call(from_list, &[e], span),
+                    Some([_, from_list, _]) => self.meant(from_list, &[e], span),
                     None => e,
                 };
             }
@@ -3933,7 +3935,8 @@ impl<'a> Renamer<'a> {
     // ----- records -----
 
     fn is_field(&self, v: Val) -> bool {
-        matches!(v, Val::Var(v) if matches!(self.h.var(v).kind, VarKind::Selector(_)))
+        let of_syn = |v: &VarId| self.h.syn_of.contains_key(v) && self.names.str(self.h.var(*v).name).starts_with(|c: char| c == '_' || c.is_lowercase());
+        matches!(v, Val::Var(v) if matches!(self.h.var(v).kind, VarKind::Selector(_)) || of_syn(&v))
     }
     /// A field that is no function: its module has NoFieldSelectors.
     fn apart(&self, v: Val) -> bool {
@@ -4047,7 +4050,10 @@ impl<'a> Renamer<'a> {
         // With fields of the same name, all of them together say which type is meant.
         let names: Vec<Vec<VarId>> = v.iter().map(|f| self.fields_of(self.a[*f].name)).collect();
         let several = names.iter().find(|l| !l.is_empty()).and_then(|l| {
-            let of = |v: &VarId| if let VarKind::Selector(tc) = self.h.var(*v).kind { Some(self.h.tycon(tc).cons.clone()) } else { None };
+            let of = |v: &VarId| match self.h.var(*v).kind {
+                VarKind::Selector(tc) => Some(self.h.tycon(tc).cons.clone()),
+                _ => self.h.syn_of.get(v).map(|s| vec![self.h.syns[*s as usize].con]),
+            };
             let has = |c: &DConId| v.iter().all(|f| self.h.con(*c).fields.iter().any(|g| self.h.var(*g).name == self.a[*f].name.n));
             let mut fit = l.iter().filter_map(of).filter(|cons| cons.iter().any(has));
             fit.next().filter(|_| fit.next().is_none())

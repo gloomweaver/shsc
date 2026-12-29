@@ -559,7 +559,7 @@ impl<'a> Tree<'a> {
             let l = self.node(K::Group, l0, l);
             let via = if self.word("via") {
                 self.next();
-                self.ty()?
+                self.kinded()?
             } else {
                 self.none()
             };
@@ -808,8 +808,8 @@ impl<'a> Tree<'a> {
     }
     fn at_type_operator(&self) -> bool {
         match self.k() {
-            Some(Tok::VarSym) if self.text() == "%" => !self.prefix_occurrence(),
-            Some(Tok::VarSym) => !["!", "."].contains(&self.text()),
+            Some(Tok::VarSym) if ["%", "!"].contains(&self.text()) => !self.prefix_occurrence(),
+            Some(Tok::VarSym) => self.text() != ".",
             Some(Tok::Tick) => matches!(self.peek(1), Some(Tok::ConSym | Tok::QConSym | Tok::Backquote)),
             k => matches!(k, Some(Tok::ConSym | Tok::QVarSym | Tok::QConSym | Tok::Backquote | Tok::Tilde)),
         }
@@ -817,7 +817,7 @@ impl<'a> Tree<'a> {
     fn starts_atype(&self, strict: bool) -> bool {
         match self.k() {
             Some(Tok::VarId) => !self.word_forall(),
-            Some(Tok::VarSym) => self.text() == "*" && !self.exts.no_star || strict && self.text() == "!",
+            Some(Tok::VarSym) => self.text() == "*" && !self.exts.no_star || strict && self.text() == "!" && self.prefix_occurrence(),
             Some(Tok::Tilde) => strict && self.prefix_occurrence(),
             Some(Tok::At) => self.prefix_occurrence(),
             Some(Tok::Tick) => !self.at_type_operator(),
@@ -848,6 +848,15 @@ impl<'a> Tree<'a> {
         }
         Some(if c.len() == 1 { c.pop()? } else { self.node(K::App, t0, c) })
     }
+    /// `(#,#)`, after its first part.
+    fn unboxed_name(&mut self, t0: usize) -> P<N> {
+        let n = (0..).take_while(|n| self.peek(*n) == Some(Tok::Comma)).count();
+        if n == 0 || self.peek(n) != Some(Tok::RUnboxed) {
+            return None;
+        }
+        (0..=n).for_each(|_| self.next());
+        Some(self.node(K::Atom, t0, vec![]))
+    }
     fn atype(&mut self) -> P<N> {
         let t0 = self.i;
         match self.k()? {
@@ -859,6 +868,9 @@ impl<'a> Tree<'a> {
             }
             Tok::LUnboxed => {
                 self.next();
+                if let Some(n) = self.unboxed_name(t0) {
+                    return Some(n);
+                }
                 if self.eat(Tok::RUnboxed) {
                     return Some(self.node(K::Unboxed, t0, Vec::new()));
                 }
@@ -1148,6 +1160,9 @@ impl<'a> Tree<'a> {
             LBracket => self.bracket(),
             LUnboxed => {
                 self.next();
+                if let Some(n) = self.unboxed_name(t0) {
+                    return Some(n);
+                }
                 let mut l = Vec::new();
                 while self.eat(Bar) {
                     l.push(self.hole());

@@ -1008,7 +1008,12 @@ impl<'a> Loader<'a> {
             ast.inst.clear();
         }
         self.open += 1;
-        let no_prelude = ast.exts.iter().any(|e| matches!(self.names.str(*e), "NoImplicitPrelude" | "RebindableSyntax"));
+        // The last word counts.
+        let no_prelude = ast.exts.iter().fold(false, |no, e| match self.names.str(*e) {
+            "NoImplicitPrelude" | "RebindableSyntax" => true,
+            "ImplicitPrelude" => false,
+            _ => no,
+        });
         let implicit_prelude = !no_prelude && !ast.imports.iter().any(|i| i.module == self.prelude);
         let mut also = Vec::new();
         let mut deps = Vec::with_capacity(ast.imports.len() + 1);

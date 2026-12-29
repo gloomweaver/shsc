@@ -83,6 +83,8 @@ pub struct Types {
     pub tv_kinds: FxMap<TvId, Kind>,
     /// Variables of the kind `ZeroBitType`, as far as something says so.
     pub tokens: syntax::intern::FxSet<TvId>,
+    /// How many arguments a quantifier stood behind before it moved to the front.
+    pub behind: syntax::intern::FxMap<TvId, u32>,
     /// By type constructor: how many arguments it takes and what it is then.
     pub con_kinds: Vec<(u32, Kind)>,
     /// Of literals.
@@ -720,5 +722,5 @@ fn hash(key: &[u32]) -> usize {
 syntax::save_plain!(Ty, TvId, TyNode);
 syntax::save_enum! { TyLit { 0 Num(a), 1 Str(a), 2 Char(a) } }
 syntax::save_struct! {
-    Types { nodes, flags, args, table, reduced, key, tv_names, loose, tv_kinds, tokens, con_kinds, lit_kinds, any, fun, world, ret, pair, ev, tuples, cunit, cpair, fams, lits, lit_ids }
+    Types { nodes, flags, args, table, reduced, key, tv_names, loose, tv_kinds, tokens, behind, con_kinds, lit_kinds, any, fun, world, ret, pair, ev, tuples, cunit, cpair, fams, lits, lit_ids }
 }

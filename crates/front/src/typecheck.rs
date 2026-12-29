@@ -371,6 +371,9 @@ impl<'a> Checker<'a> {
         if self.t.tys.tokens.contains(&v) {
             self.t.tys.tokens.insert(w);
         }
+        if let Some(n) = self.t.tys.behind.get(&v).copied() {
+            self.t.tys.behind.insert(w, n);
+        }
         w
     }
     /// Follows solved metavariables and given equalities at the root.
@@ -1045,6 +1048,7 @@ impl<'a> Checker<'a> {
             let b = self.freshen(b);
             let TyNode::Forall(vs, ps, r) = self.t.tys.node(b) else { unreachable!() };
             let (vs, ps) = (self.t.tys.vec(vs), self.t.tys.vec(ps));
+            vs.iter().for_each(|v| *self.t.tys.behind.entry(*v).or_default() += 1);
             let r = self.t.tys.func(a, r);
             return self.t.tys.forall(&vs, &ps, r);
         }
@@ -1720,12 +1724,11 @@ impl<'a> Checker<'a> {
         let at = h.tycon(tc).cons.iter().find_map(|c| Some((*c, h.con(*c).fields.iter().position(|f| *f == v)?)));
         let Some((c, i)) = at else { return };
         let ct = &self.t.cons[c.0 as usize];
-        let (mut tvs, result, field) = (ct.univ.clone(), ct.result, ct.fields[i]);
-        let TyNode::Forall(vs, ps, t) = self.t.tys.node(field) else { return };
-        tvs.extend(self.t.tys.vec::<TvId>(vs));
-        let ps = self.t.tys.vec(ps);
-        let t = self.t.tys.funcs(&[result], t);
-        self.t.var_ty[v.0 as usize] = self.t.tys.forall(&tvs, &ps, t);
+        let (tvs, result, field) = (ct.univ.clone(), ct.result, ct.fields[i]);
+        if let TyNode::Forall(..) = self.t.tys.node(field) {
+            let t = self.func_to(result, field);
+            self.t.var_ty[v.0 as usize] = self.quantify(tvs, vec![], t);
+        }
     }
 
     fn infer_part(&mut self, part: &[BindId]) {
@@ -2453,9 +2456,28 @@ impl<'a> Checker<'a> {
         let t = self.expr(f, None);
         let mut head = f;
         let mut depth = 0;
-        while let HExpr::TyApp(g, _) = self.h.exprs[head.0 as usize] {
-            head = g;
-            depth += 1;
+        // `f x @t` means a variable whose quantifier stood behind the first argument.
+        let mut args = 0;
+        loop {
+            head = match self.h.exprs[head.0 as usize] {
+                HExpr::TyApp(g, _) => {
+                    depth += (args == 0) as usize;
+                    g
+                }
+                HExpr::App(g, l) if !self.t.insts.contains_key(&head) => {
+                    args += l.len;
+                    g
+                }
+                _ => break,
+            }
+        }
+        if args > 0 {
+            if let HExpr::Var(v) = self.h.exprs[head.0 as usize] {
+                if let TyNode::Forall(vs, ..) = self.t.tys.node(self.t.var_ty[v.0 as usize]) {
+                    let behind = |v: TvId| self.t.tys.behind.get(&v).copied().unwrap_or(0);
+                    depth += self.t.tys.list(vs).take_while(|v| behind(*v) < args).count();
+                }
+            }
         }
         let steps = self.t.insts.get(&head).map(|v| v.iter().flat_map(|s| s.tys.clone()).collect::<Vec<_>>());
         match steps.and_then(|v| v.get(depth).copied()) {

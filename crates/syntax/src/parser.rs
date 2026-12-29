@@ -1179,6 +1179,9 @@ impl<'a> Parser<'a> {
             if self.at_word(self.known.via) {
                 self.next();
                 let t = self.ty()?;
+                if self.eat(Tok::DColon) {
+                    self.ty()?;
+                }
                 for i in (first..self.mark()).step_by(3) {
                     self.scratch[i] = Strategy::Via as u32;
                     self.scratch[i + 2] = t.0;
@@ -1256,6 +1259,10 @@ impl<'a> Parser<'a> {
         }
         // `C a b`, `a :+: b` and `ctx => ...` all start with a type.
         let mut first = self.con_btype()?;
+        // The operator of a context, not of a constructor.
+        if self.at(Tok::VarSym) {
+            first = self.ops_after(first)?;
+        }
         if self.eat(Tok::Tilde) {
             let r = self.btype()?;
             let r = self.ops_after(r)?;
@@ -1371,9 +1378,12 @@ impl<'a> Parser<'a> {
         let head = self.field_atype()?;
         let m = self.mark();
         while self.starts_atype()
-            || self.at_sym(Tok::VarSym, self.known.bang)
-            || self.at(Tok::Tilde) && self.prefix_occurrence()
+            || (self.at_sym(Tok::VarSym, self.known.bang) || self.at(Tok::Tilde)) && self.prefix_occurrence()
         {
+            if self.eat(Tok::At) {
+                self.atype()?;
+                continue;
+            }
             let t = self.field_atype()?;
             self.save(t);
         }
@@ -1382,6 +1392,24 @@ impl<'a> Parser<'a> {
         }
         let args = self.list(m);
         Ok(self.mkty(Type::App(head, args), self.since(lo)))
+    }
+
+    /// `(#,#)`, after its first part.
+    fn unboxed_name(&mut self) -> Option<Name> {
+        if !self.at(Tok::Comma) {
+            return None;
+        }
+        let mut n = 0;
+        while self.l.peek_at(n).kind == Tok::Comma {
+            n += 1;
+        }
+        if self.l.peek_at(n).kind != Tok::RUnboxed {
+            return None;
+        }
+        (0..n + 2).for_each(|_| {
+            self.next();
+        });
+        Some(Name { q: self.names.intern("B'"), n: self.names.intern(&format!("(#{}#)", ",".repeat(n + 1))) })
     }
 
     /// `C1, C2 :: forall a. ctx => t1 -> t2 -> T r`, or a record form.
@@ -1893,7 +1921,7 @@ impl<'a> Parser<'a> {
         let t = self.cur();
         let name = match t.kind {
             Tok::VarSym if self.at_multiplicity() => return Ok(None),
-            Tok::VarSym if [self.known.heq, self.known.bang].contains(&Sym(t.val)) => return Ok(None),
+            Tok::VarSym if Sym(t.val) == self.known.heq || Sym(t.val) == self.known.bang && self.prefix_occurrence() => return Ok(None),
             Tok::VarSym | Tok::ConSym | Tok::QVarSym | Tok::QConSym => {
                 self.next();
                 self.qual(t)
@@ -1978,6 +2006,9 @@ impl<'a> Parser<'a> {
             }
             Tok::LUnboxed => {
                 self.next();
+                if let Some(name) = self.unboxed_name() {
+                    return Ok(self.mkty(Type::Con(name), self.since(lo)));
+                }
                 let m = self.mark();
                 let mut sum = false;
                 if !self.at(Tok::RUnboxed) {
@@ -2087,7 +2118,11 @@ impl<'a> Parser<'a> {
                             let m = self.mark();
                             self.save(first);
                             while self.eat(Tok::Comma) {
-                                let t = self.ty()?;
+                                let mut t = self.ty()?;
+                                if self.eat(Tok::DColon) {
+                                    let k = self.ty()?;
+                                    t = self.mkty(Type::Kinded(t, k), self.a.type_span(t));
+                                }
                                 self.save(t);
                             }
                             self.expect(Tok::RParen, "`)'")?;
@@ -2693,7 +2728,9 @@ impl<'a> Parser<'a> {
     }
     /// A function of the library, and the type argument with the name in a token.
     fn at_name(&mut self, f: &str, t: Token) -> (ExprId, ExprId) {
-        let name = Name { q: self.names.intern("B'"), n: self.names.intern(f) };
+        let own = t.kind == Tok::Label && self.lexed.exts.iter().any(|e| self.names.str(*e) == "RebindableSyntax");
+        let q = if own { Sym(0) } else { self.names.intern("B'") };
+        let name = Name { q, n: self.names.intern(f) };
         let f = self.expr(Expr::Var(name), t.span);
         let ty = self.mkty(Type::Lit(LitId(t.val)), t.span);
         (f, self.expr(Expr::TyArg(ty), t.span))
@@ -2756,6 +2793,9 @@ impl<'a> Parser<'a> {
             }
             Tok::LUnboxed => {
                 self.next();
+                if let Some(name) = self.unboxed_name() {
+                    return Ok(self.expr(Expr::Con(name), self.since(lo)));
+                }
                 self.brackets += 1;
                 let m = self.mark();
                 let before = self.bars();

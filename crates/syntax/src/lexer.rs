@@ -352,7 +352,7 @@ impl<'a> Lexer<'a> {
                     self.out.toks.last_mut().unwrap().span.hi += 1;
                 }
                 b'.' if self.record_dot && self.named(Tok::Proj) => {}
-                b'#' if self.labels && !self.glued() && self.named(Tok::Label) => {}
+                b'#' if self.labels && (!self.glued() || self.out.toks.last().is_some_and(|t| t.kind == Tok::Label && t.span.hi as usize == lo)) && self.named(Tok::Label) => {}
                 b'?' if self.implicit && self.named(Tok::IParam) => {}
                 b'(' => self.special(Tok::LParen),
                 b')' => self.special(Tok::RParen),
@@ -401,15 +401,21 @@ impl<'a> Lexer<'a> {
         }
         if label && first == Some('"') {
             self.pos += 1;
+            let hash = std::mem::take(&mut self.magic_hash);
             self.string();
+            self.magic_hash = hash;
             let s = self.out.toks.last_mut().unwrap();
             (s.kind, s.span.lo, s.col) = (Tok::Label, lo as u32, col);
             return true;
         }
-        if !first.is_some_and(|c| is_ident_start(c) && (label || !c.is_uppercase())) {
+        let starts = |c: char| is_ident_start(c) && (label || !c.is_uppercase()) || label && (c.is_ascii_digit() || c == '\'');
+        if !first.is_some_and(starts) {
             return false;
         }
+        let hash = self.magic_hash;
+        self.magic_hash &= !label;
         let end = self.ident_end(lo + 1);
+        self.magic_hash = hash;
         self.seek(end);
         let lit = Lit::Str(self.src[lo + 1..end].chars().map(|c| c as u32).collect());
         let val = self.out.lits.len() as u32;

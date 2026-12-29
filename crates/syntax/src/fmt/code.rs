@@ -51,7 +51,7 @@ impl Printer<'_> {
             return self.gaps(&s);
         }
         // `(#` is a bracket of its own with some extensions.
-        let s = if self.unboxed && s.starts_with("(#") { format!("( {} )", &s[1..s.len() - 1]) } else { s };
+        let s = if self.unboxed && s.starts_with("(#") && !s.starts_with("(#,") { format!("( {} )", &s[1..s.len() - 1]) } else { s };
         // `'T'` would be a character.
         if self.toks[n.t0 as usize].k == Some(Tok::Tick) && s.chars().nth(2) == Some('\'') {
             return self.atom(&format!("' {}", &s[1..]));
