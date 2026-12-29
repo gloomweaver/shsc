@@ -850,6 +850,7 @@ impl<'a> Renamer<'a> {
                     tycon: id,
                     tag: tag as u32,
                     strict: vec![false; args.len()],
+                    unpack: vec![],
                     args: args.clone(),
                     fields: vec![],
                     ex_vars: vec![],
@@ -1520,6 +1521,7 @@ impl<'a> Renamer<'a> {
                     .list(c.args)
                     .map(|t| matches!(self.a[t], Type::Bang(_)))
                     .collect(),
+                unpack: self.a.list(c.args).map(|t| self.a.unpack.binary_search(&self.a.type_span(t).lo).is_ok()).collect(),
                 fields,
                 ex_vars,
                 ctx: vec![],
@@ -1584,6 +1586,7 @@ impl<'a> Renamer<'a> {
                     tag: tag as u32,
                     args: vec![],
                     strict: vec![false; n],
+                    unpack: vec![],
                     fields: std::mem::take(&mut fields),
                     ex_vars: vec![],
                     ctx: vec![],

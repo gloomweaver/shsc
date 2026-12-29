@@ -276,10 +276,12 @@ impl Ds<'_> {
                     _ => fs.push(self.pred(p)),
                 }
             }
-            let mut strict = vec![false; fs.len()];
+            let (mut strict, mut unpack) = (vec![false; fs.len()], vec![false; fs.len()]);
             strict.extend(&c.strict);
+            unpack.extend(&c.unpack);
             fs.extend(fields.into_iter().map(|t| self.ty(t)));
             strict.resize(fs.len(), false);
+            unpack.resize(fs.len(), false);
             self.c.cons.push(Con {
                 name: c.name,
                 tag: c.tag,
@@ -288,6 +290,7 @@ impl Ds<'_> {
                 ex,
                 fields: fs,
                 strict,
+                unpack,
                 result,
                 newtype: tc.newtype,
                 dict: false,
@@ -316,6 +319,7 @@ impl Ds<'_> {
                 ex: vec![],
                 fields,
                 strict,
+                unpack: vec![],
                 result,
                 newtype: false,
                 dict: true,

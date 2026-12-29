@@ -186,6 +186,7 @@ fn run(lexed: &mut Lexed, names: &mut Interner, recover: bool, trace: bool) -> P
     a.lits = std::mem::take(&mut lexed.lits);
     a.exts = std::mem::take(&mut lexed.exts);
     a.inline = std::mem::take(&mut lexed.inline);
+    a.unpack = std::mem::take(&mut lexed.unpack);
     Ok((a, errors, trace))
 }
 

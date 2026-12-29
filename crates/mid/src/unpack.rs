@@ -1,12 +1,16 @@
 //! Strict fields of a type with a single constructor hold what is in that constructor
 //! instead of a pointer to it: `data P = P !Int` has a machine integer in it. This is so
-//! where it takes no more room, which is that of one field.
+//! where it takes no more room, which is that of one field, and where an UNPACK pragma
+//! asks for it.
 //!
 //! What builds such a value takes the field apart first, and what matches on it puts the
 //! field together again, which goes away wherever the field is only looked at.
 use crate::core::*;
 use front::types::*;
 use syntax::ast::List;
+
+/// Most fields that take the place of one.
+const MOST: usize = 6;
 
 pub fn unpack(c: &mut Core) {
     let n = c.cons.len();
@@ -18,6 +22,7 @@ pub fn unpack(c: &mut Core) {
         return;
     }
     // Every expression is looked at where it is; what is made here has its final form.
+    let alts = u.c.alts.len();
     for i in 0..u.c.exprs.len() {
         if let CE::Con(k, tys, l) = u.c.exprs[i] {
             if u.works(k) {
@@ -26,7 +31,7 @@ pub fn unpack(c: &mut Core) {
             }
         }
     }
-    for i in 0..u.c.alts.len() {
+    for i in 0..alts {
         let a = u.c.alts[i];
         if let AltCon::Con(k) = a.con {
             if u.works(k) {
@@ -66,7 +71,8 @@ impl Unpack<'_, '_> {
             for (j, p) in plan.iter_mut().enumerate() {
                 if self.c.cons[i].strict[j] {
                     let t = self.c.cons[i].fields[j];
-                    *p = self.single(t);
+                    let asked = self.c.cons[i].unpack.get(j) == Some(&true);
+                    *p = self.single(t, asked);
                 }
             }
         }
@@ -74,8 +80,8 @@ impl Unpack<'_, '_> {
         self.busy[i] = false;
     }
     /// The constructor of a type that has only one, with one field that is not a pointer
-    /// to something lazy.
-    fn single(&mut self, t: Ty) -> Option<ConId> {
+    /// to something lazy, or with a few of any kind if that was asked for.
+    fn single(&mut self, t: Ty, asked: bool) -> Option<ConId> {
         let t = self.c.expose(t);
         let TyNode::Con(tc, l) = self.c.tys.node(t) else { return None };
         let tc = self.c.h.tycon(tc);
@@ -90,7 +96,8 @@ impl Unpack<'_, '_> {
             return None;
         }
         let f = self.fields(k);
-        (f.len() == 1 && matches!(self.c.rep(f[0].0), Rep::Int | Rep::Double | Rep::Ptr)).then_some(k)
+        let small = matches!(f.len(), 1..=MOST);
+        (asked && small || f.len() == 1 && matches!(self.c.rep(f[0].0), Rep::Int | Rep::Double | Rep::Ptr)).then_some(k)
     }
     /// The fields that a constructor will have, and which are strict.
     fn fields(&mut self, k: ConId) -> Vec<(Ty, bool)> {

@@ -80,6 +80,8 @@ pub struct Lexed {
     pub exts: Vec<Sym>,
     /// Names from INLINE pragmas, and where each pragma is.
     pub inline: Vec<(Sym, u32)>,
+    /// What follows each UNPACK pragma starts here.
+    pub unpack: Vec<u32>,
     pub errors: Vec<Diag>,
 }
 
@@ -536,12 +538,15 @@ impl<'a> Lexer<'a> {
     fn pragma(&mut self) {
         let body = &self.src[self.pos + 3..];
         let Some(end) = body.find("#-}") else { return };
+        let after = &body[end + 3..];
         let body = body[..end].trim();
         let split = body.find(char::is_whitespace).unwrap_or(body.len());
         if body[..split].eq_ignore_ascii_case("language") {
             for e in body[split..].split(',').map(str::trim).filter(|e| !e.is_empty()) {
                 self.extension(e);
             }
+        } else if body.eq_ignore_ascii_case("unpack") {
+            self.out.unpack.push((self.src.len() - after.trim_start().len()) as u32);
         } else if body[..split].eq_ignore_ascii_case("inline") {
             // `INLINE CONLIKE [~1] f`
             let mut rest = body[split..].trim_start();

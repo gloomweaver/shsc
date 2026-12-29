@@ -106,6 +106,8 @@ pub struct Con {
     /// Dictionaries of the context come first.
     pub fields: Vec<Ty>,
     pub strict: Vec<bool>,
+    /// Those with an UNPACK pragma.
+    pub unpack: Vec<bool>,
     pub result: Ty,
     pub newtype: bool,
     pub dict: bool,
