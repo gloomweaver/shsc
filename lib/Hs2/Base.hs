@@ -35,6 +35,8 @@ data Addr#
 data World#
 data BigInt#
 data MutVar# a
+data MVar# a
+data Thread#
 data Array# a
 data MutArray# a
 data ByteArray#
@@ -165,6 +167,10 @@ foreign import prim "catch" catch# :: (World# -> Ret# a) -> (SomeException -> Wo
 foreign import prim "world" world# :: World#
 foreign import prim "unsafe_coerce" unsafeCoerce# :: a -> b
 
+foreign import prim "c:hs_get_mask" getMask# :: World# -> Ret# Int#
+foreign import prim "c:hs_set_mask" setMask# :: Int# -> World# -> Ret# Int#
+foreign import prim "c:hs_hold" hold# :: Int# -> World# -> Ret# Int#
+foreign import prim "c:hs_set_exception" setException# :: Int# -> SomeException -> World# -> Ret# Int#
 foreign import prim "new_mutvar" newMutVar# :: a -> World# -> Ret# (MutVar# a)
 foreign import prim "read_mutvar" readMutVar# :: MutVar# a -> World# -> Ret# a
 foreign import prim "write_mutvar" writeMutVar# :: MutVar# a -> a -> World# -> Ret# ()
@@ -2215,8 +2221,11 @@ modifyIORef, modifyIORef' :: IORef a -> (a -> a) -> IO ()
 modifyIORef r f = readIORef r >>= \x -> writeIORef r (f x)
 modifyIORef' r f = readIORef r >>= \x -> let x' = f x in x' `seq` writeIORef r x'
 atomicModifyIORef, atomicModifyIORef' :: IORef a -> (a -> (a, b)) -> IO b
-atomicModifyIORef r f = readIORef r >>= \x -> let p = f x in writeIORef r (fst p) >> return (snd p)
-atomicModifyIORef' r f = readIORef r >>= \x -> case f x of (a, b) -> a `seq` b `seq` (writeIORef r a >> return b)
+atomicModifyIORef (IORef r) f = IO (\w -> case hold# 1# w of
+  Ret# _ -> case readMutVar# r w of
+    Ret# x -> let p = f x in case writeMutVar# r (fst p) w of
+      Ret# _ -> case hold# 0# w of Ret# _ -> Ret# (snd p))
+atomicModifyIORef' r f = atomicModifyIORef r (\x -> case f x of v@(a, _) -> a `seq` v) >>= \b -> b `seq` return b
 atomicWriteIORef :: IORef a -> a -> IO ()
 atomicWriteIORef = writeIORef
 
@@ -2348,7 +2357,20 @@ instance Show AsyncException where
     HeapOverflow -> "heap overflow"
     ThreadKilled -> "thread killed"
     UserInterrupt -> "user interrupt")
-instance Exception AsyncException
+instance Exception AsyncException where
+  toException = asyncExceptionToException
+  fromException = asyncExceptionFromException
+
+-- | Above all exceptions that other threads throw.
+data SomeAsyncException = forall e. Exception e => SomeAsyncException e
+instance Show SomeAsyncException where showsPrec p (SomeAsyncException e) = showsPrec p e
+instance Exception SomeAsyncException where displayException (SomeAsyncException e) = displayException e
+asyncExceptionToException :: Exception e => e -> SomeException
+asyncExceptionToException e = SomeException (SomeAsyncException e)
+asyncExceptionFromException :: Exception e => SomeException -> Maybe e
+asyncExceptionFromException x = case fromException x of
+  Just (SomeAsyncException a) -> cast a
+  Nothing -> Nothing
 
 data ExitCode = ExitSuccess | ExitFailure Int
   deriving (Eq, Ord, Show, Read)
@@ -2386,13 +2408,50 @@ evaluate :: a -> IO a
 evaluate a = IO (\_ -> case a of !v -> Ret# v)
 onException :: IO a -> IO b -> IO a
 onException io what = catchAny io (\e -> what >> IO (\_ -> raise# e))
+
+data MaskingState = Unmasked | MaskedInterruptible | MaskedUninterruptible
+  deriving (Eq, Show)
+getMaskingState :: IO MaskingState
+getMaskingState = IO (\w -> case getMask# w of
+  Ret# 0# -> Ret# Unmasked
+  Ret# 1# -> Ret# MaskedInterruptible
+  _ -> Ret# MaskedUninterruptible)
+-- | Runs with a masking state, then puts the old one back. `catch` does so
+-- when there is an exception.
+withMask :: Int -> IO a -> IO a
+withMask (I# m) (IO io) = IO (\w -> case setMask# m w of
+  Ret# old -> case io w of
+    Ret# r -> case setMask# old w of Ret# _ -> Ret# r)
+mask, uninterruptibleMask :: ((forall a. IO a -> IO a) -> IO b) -> IO b
+mask io = getMaskingState >>= \b -> case b of
+  Unmasked -> withMask 1 (io (withMask 0))
+  MaskedInterruptible -> io (withMask 1)
+  MaskedUninterruptible -> io (withMask 2)
+uninterruptibleMask io = getMaskingState >>= \b -> case b of
+  Unmasked -> withMask 2 (io (withMask 0))
+  MaskedInterruptible -> withMask 2 (io (withMask 1))
+  MaskedUninterruptible -> io (withMask 2)
+mask_, uninterruptibleMask_ :: IO a -> IO a
+mask_ io = mask (\_ -> io)
+uninterruptibleMask_ io = uninterruptibleMask (\_ -> io)
+
 bracket :: IO a -> (a -> IO b) -> (a -> IO c) -> IO c
-bracket before after thing =
-  before >>= \a -> (thing a `onException` after a) >>= \r -> after a >> return r
+bracket before after thing = mask (\restore ->
+  before >>= \a -> (restore (thing a) `onException` after a) >>= \r -> after a >> return r)
 bracket_ :: IO a -> IO b -> IO c -> IO c
 bracket_ before after thing = bracket before (const after) (const thing)
 finally :: IO a -> IO b -> IO a
-finally a sequel = (a `onException` sequel) >>= \r -> sequel >> return r
+finally a sequel = mask (\restore -> (restore a `onException` sequel) >>= \r -> sequel >> return r)
+
+data NonTermination = NonTermination
+instance Show NonTermination where showsPrec _ _ = showString "<<loop>>"
+instance Exception NonTermination
+data BlockedIndefinitelyOnMVar = BlockedIndefinitelyOnMVar
+instance Show BlockedIndefinitelyOnMVar where showsPrec _ _ = showString "thread blocked indefinitely in an MVar operation"
+instance Exception BlockedIndefinitelyOnMVar
+data BlockedIndefinitelyOnSTM = BlockedIndefinitelyOnSTM
+instance Show BlockedIndefinitelyOnSTM where showsPrec _ _ = showString "thread blocked indefinitely in an STM transaction"
+instance Exception BlockedIndefinitelyOnSTM
 
 -- IO errors
 
@@ -2624,8 +2683,10 @@ getProgName = fmap (reverse . takeWhile (/= '/') . reverse) (getArg 0)
 
 -- | Wrapped around `main` by the compiler.
 runMainIO :: IO a -> IO ()
-runMainIO m = catchAny (m >> flushStd) top
+runMainIO m = set 0 (toException NonTermination) >> set 1 (toException BlockedIndefinitelyOnMVar)
+    >> set 2 (toException BlockedIndefinitelyOnSTM) >> catchAny (m >> flushStd) top
   where
+    set (I# i) e = IO (\w -> case setException# i e w of Ret# _ -> Ret# ())
     flushStd = quiet (hFlush stdout) >> quiet (hFlush stderr)
     quiet a = catchAny a (\_ -> return ())
     exit (I# n) = IO (\w -> exit# n w)

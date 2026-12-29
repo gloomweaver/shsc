@@ -515,8 +515,8 @@ impl Gen<'_> {
         self.branch(c, value, hole);
         self.b.ins().return_(&[p]);
         self.b.switch_to_block(hole);
-        self.rt(LOOP, &[p]);
-        self.unreachable();
+        let v = self.rt(LOOP, &[p]);
+        self.b.ins().return_(&[v]);
     }
 
     /// `f x1 .. xn` for a function of any arity.

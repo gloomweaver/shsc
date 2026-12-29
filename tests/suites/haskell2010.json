@@ -1959,7 +1959,7 @@
 "name": "T9576",
 "dir": "deriving/should_run",
 "code": 1,
-"plain": true
+"plain": false
 },
 {
 "name": "T10104",
@@ -3999,7 +3999,7 @@
 "name": "SafeLang04",
 "dir": "safeHaskell/safeLanguage",
 "code": 0,
-"plain": true
+"plain": false
 },
 {
 "name": "SafeLang05",
@@ -4695,7 +4695,7 @@
 "name": "T7023",
 "dir": "typecheck/should_run",
 "code": 0,
-"plain": true
+"plain": false
 },
 {
 "name": "T7126",
@@ -4767,7 +4767,7 @@
 "name": "T10284",
 "dir": "typecheck/should_run",
 "code": 1,
-"plain": true
+"plain": false
 },
 {
 "name": "T11049",

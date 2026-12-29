@@ -2,12 +2,15 @@
 module Control.Exception
   ( SomeException(..), Exception(..), IOException, ArithException(..), ArrayException(..), AssertionFailed(..)
   , AsyncException(..), NonTermination(..), ErrorCall(..), PatternMatchFail(..), RecSelError(..), RecConError(..)
-  , NoMethodError(..), TypeError(..), BlockedIndefinitelyOnMVar(..), Deadlock(..)
+  , NoMethodError(..), TypeError(..), BlockedIndefinitelyOnMVar(..), BlockedIndefinitelyOnSTM(..), Deadlock(..)
+  , NestedAtomically(..), AllocationLimitExceeded(..), SomeAsyncException(..), asyncExceptionToException, asyncExceptionFromException
+  , MaskingState(..), getMaskingState, interruptible, allowInterrupt, throwTo
   , throw, throwIO, ioError, catch, catches, Handler(..), catchJust, handle, handleJust, try, tryJust
   , evaluate, mapException, mask, mask_, uninterruptibleMask, uninterruptibleMask_, assert
   , bracket, bracket_, bracketOnError, finally, onException
   ) where
 import Hs2.Base
+import Hs2.Conc (throwTo)
 
 data ArrayException = IndexOutOfBounds String | UndefinedElement String deriving (Eq, Ord)
 instance Show ArrayException where
@@ -19,12 +22,6 @@ instance Exception ArrayException
 newtype AssertionFailed = AssertionFailed String
 instance Show AssertionFailed where showsPrec _ (AssertionFailed e) = showString e
 instance Exception AssertionFailed
-data NonTermination = NonTermination
-instance Show NonTermination where showsPrec _ _ = showString "<<loop>>"
-instance Exception NonTermination
-data BlockedIndefinitelyOnMVar = BlockedIndefinitelyOnMVar
-instance Show BlockedIndefinitelyOnMVar where showsPrec _ _ = showString "thread blocked indefinitely in an MVar operation"
-instance Exception BlockedIndefinitelyOnMVar
 data Deadlock = Deadlock
 instance Show Deadlock where showsPrec _ _ = showString "<<deadlock>>"
 instance Exception Deadlock
@@ -55,13 +52,21 @@ tryJust p a = try a >>= \r -> case r of
 mapException :: (Exception e1, Exception e2) => (e1 -> e2) -> a -> a
 mapException f v = unsafePerformIO (catch (evaluate v) (\x -> throwIO (f x)))
 bracketOnError :: IO a -> (a -> IO b) -> (a -> IO c) -> IO c
-bracketOnError before after thing = before >>= \a -> thing a `onException` after a
-mask, uninterruptibleMask :: ((forall a. IO a -> IO a) -> IO b) -> IO b
-mask f = f id
-uninterruptibleMask f = f id
-mask_, uninterruptibleMask_ :: IO a -> IO a
-mask_ a = a
-uninterruptibleMask_ a = a
+bracketOnError before after thing = mask (\restore -> before >>= \a -> restore (thing a) `onException` after a)
 assert :: Bool -> a -> a
 assert True x = x
 assert False _ = throw (AssertionFailed "Assertion failed")
+
+data NestedAtomically = NestedAtomically
+instance Show NestedAtomically where showsPrec _ _ = showString "Control.Concurrent.STM.atomically was nested"
+instance Exception NestedAtomically
+data AllocationLimitExceeded = AllocationLimitExceeded
+instance Show AllocationLimitExceeded where showsPrec _ _ = showString "allocation limit exceeded"
+instance Exception AllocationLimitExceeded
+interruptible :: IO a -> IO a
+interruptible act = getMaskingState >>= \st -> case st of
+  Unmasked -> act
+  MaskedInterruptible -> withMask 0 act
+  MaskedUninterruptible -> act
+allowInterrupt :: IO ()
+allowInterrupt = interruptible (return ())

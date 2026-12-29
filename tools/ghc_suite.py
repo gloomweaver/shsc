@@ -75,24 +75,31 @@ def source(t):
             return p
 
 
+# hs2's programs reserve large stacks, so the collector limits them instead.
+ENV = dict(os.environ, GC_MAXIMUM_HEAP_SIZE="1500000000")
+
+
 def limits(mb):
-    # Some tests use up all memory on purpose. Writable data counts here;
-    # address space that is only reserved does not (except hs2's stack).
+    # Some tests use up all memory on purpose.
     def f():
-        resource.setrlimit(resource.RLIMIT_DATA, (mb << 20, mb << 20))
+        if mb:
+            resource.setrlimit(resource.RLIMIT_DATA, (mb << 20, mb << 20))
         resource.setrlimit(resource.RLIMIT_FSIZE, (64 << 20, 64 << 20))
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     return f
 
 
 def plain(t):
-    """No language extensions and no modules of GHC's own."""
+    """No language extensions, no flags that change what the program means
+    and no modules of GHC's own."""
     s = open(source(t), errors="replace").read()
     exts = set()
     for m in re.findall(r"\{-#\s*LANGUAGE\s+(.*?)#-\}", s, re.S | re.I):
         exts |= {x.strip() for x in m.split(",")}
     for m in re.findall(r"\{-#\s*OPTIONS(?:_GHC)?\s+(.*?)#-\}", s, re.S | re.I):
         exts |= set(re.findall(r"-X(\w+)|(-fglasgow-exts)|(-cpp)", m))
+    if re.search(r"-fdefer-type-errors|-fenable-rewrite-rules|-main-is", s):
+        return False
     ghc = re.search(r"^>?\s*import\s+(safe\s+|qualified\s+|\{-#.*?#-\}\s*)*\"?GHC\.", s, re.M)
     return not exts - {"Haskell98", "Haskell2010", ""} and not ghc
 
@@ -101,8 +108,8 @@ def execute(t, exe, cwd):
     stdin = os.path.join(TESTS, t["dir"], t["name"] + ".stdin")
     with open(stdin if os.path.exists(stdin) else os.devnull, "rb") as i:
         try:
-            r = subprocess.run([exe], stdin=i, cwd=cwd, capture_output=True, timeout=10,
-                               preexec_fn=limits(1500 if exe.endswith("ghc.exe") else 8192 + 1500))
+            r = subprocess.run([exe], stdin=i, cwd=cwd, capture_output=True, timeout=10, env=ENV,
+                               preexec_fn=limits(1500 if exe.endswith("ghc.exe") else None))
         except subprocess.TimeoutExpired:
             return None, b"timeout"
     return (r.returncode, r.stdout), r.stderr

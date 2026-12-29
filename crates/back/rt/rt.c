@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <gc/gc.h>
 #include <gc/gc_inline.h>
+#include <gc/gc_mark.h>
 #include <locale.h>
 #include <math.h>
 #include <setjmp.h>
@@ -15,6 +16,8 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/time.h>
+#include <time.h>
 #include <ucontext.h>
 #include <unistd.h>
 #include <wctype.h>
@@ -32,6 +35,7 @@ enum { CON, FUN, THUNK = 3, IND, HOLE, ARRAY, BYTES };
 extern P hs_main;
 extern W hs_enter_eval(W), hs_enter_apply1(W, W), hs_enter_apply2(W, W, W);
 extern char hs_reraise[];
+W hs_raise(W exc, W self);
 
 static int argc_;
 static char **argv_;
@@ -53,8 +57,12 @@ static void gc_start(void) {
   memset(hs_free, 0, sizeof hs_free);
   memset(hs_free_atomic, 0, sizeof hs_free_atomic);
 }
+static volatile sig_atomic_t tick;
+static void preempt(void);
+static int held;
 W hs_refill(W words, W atomic) {
   P p;
+  if (tick && !held) preempt();
   if (atomic) {
     void *r;
     GC_generic_malloc_many(words * 8, GC_I_PTRFREE, &r);
@@ -91,13 +99,395 @@ W hs_bytes_addr(W p) { return p + 16; }
 typedef struct Frame {
   jmp_buf buf;
   struct Frame *prev;
-  W exc;
+  W exc, mask;
 } Frame;
-static Frame *top;
 
-W hs_loop(W p) {
-  die("<<loop>>", 1);
+// ----- threads: coroutines on their own stacks, switched by a timer -----
+
+typedef struct Msg {
+  W exc;
+  struct Thread *from;
+  struct Msg *next;
+} Msg;
+enum { RUNNING, ON_MVAR, ON_DELAY, ON_THROW, ON_HOLE, ON_CHANGE, FINISHED };
+typedef struct Thread {
+  W head;  // looks like a constructor
+  W id;
+  struct Thread *next, *all_next, *all_prev;
+  void *sp;
+  char *stack;
+  size_t size;
+  Frame *top;
+  Msg *pending;
+  W mask, state;
+  W died;    // by an exception
+  W doomed;  // deadlocked: gets its exception even when masked
+  P mvar;    // what it waits for
+  W val;     // what it gives or got
+  W op;      // take, read or put
+  U wake;
+  W io, label;
+} Thread;
+static Thread first, *cur = &first, *all = &first, *run_head, *run_tail;
+static W threads = 1, ids = 1;
+static W exceptions[4];  // NonTermination, BlockedIndefinitelyOnMVar, ..OnSTM, StackOverflow
+#define top (cur->top)
+
+void hs_switch(void **save, void *sp);
+#if defined __aarch64__
+__asm__(".text\n.globl hs_switch\nhs_switch:\n"
+        "sub sp, sp, #160\nstp x19, x20, [sp]\nstp x21, x22, [sp, #16]\nstp x23, x24, [sp, #32]\n"
+        "stp x25, x26, [sp, #48]\nstp x27, x28, [sp, #64]\nstp x29, x30, [sp, #80]\n"
+        "stp d8, d9, [sp, #96]\nstp d10, d11, [sp, #112]\nstp d12, d13, [sp, #128]\nstp d14, d15, [sp, #144]\n"
+        "mov x9, sp\nstr x9, [x0]\nmov sp, x1\n"
+        "ldp x19, x20, [sp]\nldp x21, x22, [sp, #16]\nldp x23, x24, [sp, #32]\n"
+        "ldp x25, x26, [sp, #48]\nldp x27, x28, [sp, #64]\nldp x29, x30, [sp, #80]\n"
+        "ldp d8, d9, [sp, #96]\nldp d10, d11, [sp, #112]\nldp d12, d13, [sp, #128]\nldp d14, d15, [sp, #144]\n"
+        "add sp, sp, #160\nret\n");
+enum { SAVED = 20, RETURN = 11 };
+#else
+__asm__(".text\n.globl hs_switch\nhs_switch:\n"
+        "pushq %rbp\npushq %rbx\npushq %r12\npushq %r13\npushq %r14\npushq %r15\n"
+        "movq %rsp, (%rdi)\nmovq %rsi, %rsp\n"
+        "popq %r15\npopq %r14\npopq %r13\npopq %r12\npopq %rbx\npopq %rbp\nret\n");
+enum { SAVED = 8, RETURN = 6 };
+#endif
+
+static U now(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000000000ul + t.tv_nsec;
+}
+static void ready(Thread *t) {
+  t->next = 0;
+  if (run_head) run_tail->next = t;
+  else run_head = t;
+  run_tail = t;
+}
+static void leave(P m, Thread *t);
+static void wake(Thread *t) {
+  if (t->state == ON_MVAR) leave(t->mvar, t);
+  t->state = RUNNING;
+  t->mvar = 0;
+  ready(t);
+}
+
+static GC_push_other_roots_proc push_before;
+static void push_stacks(void) {
+  if (push_before) push_before();
+  for (Thread *t = all; t; t = t->all_next)
+    if (t != cur && t->sp) GC_push_all_eager(t->sp, t->stack + t->size);
+}
+
+// Stacks of finished threads are used again.
+static char *spare[256];
+static int spares;
+static const size_t small_stack = 256ul << 20;
+static char *new_stack(size_t size) {
+  char *s = mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+  if (s == MAP_FAILED) die("cannot reserve a stack", 1);
+  mprotect(s, 65536, PROT_NONE);
+  return s;
+}
+static char *dead_stack;
+static void drop_dead(void) {
+  if (!dead_stack) return;
+  if (spares < 256) {
+    madvise(dead_stack + 65536, small_stack - 65536 - 65536, MADV_DONTNEED);
+    spare[spares++] = dead_stack;
+  } else
+    munmap(dead_stack, small_stack);
+  dead_stack = 0;
+}
+
+static void switch_to(Thread *t) {
+  if (t == cur) return;
+  Thread *old = cur;
+  struct GC_stack_base sb = {.mem_base = t->stack + t->size}, was;
+  GC_set_stackbottom(GC_get_my_stackbottom(&was), &sb);
+  cur = t;
+  hs_switch(&old->sp, t->sp);
+  drop_dead();
+}
+
+// Nobody can run again: tell the blocked threads.
+static void deadlock(void) {
+  int any = 0;
+  for (Thread *t = all; t; t = t->all_next) {
+    W e = t->state == ON_MVAR ? exceptions[1] : t->state == ON_CHANGE ? exceptions[2] : 0;
+    if (!e || t->pending) continue;
+    Msg *m = GC_MALLOC(sizeof *m);
+    m->exc = e;
+    t->pending = m;
+    t->doomed = 1;
+    wake(t);
+    any = 1;
+  }
+  if (!any) die("<<deadlock>>", 1);
+}
+// Picks the next thread. The current one is queued somewhere already.
+static void reschedule(void) {
+  for (;;) {
+    U t = 0, first_wake = ~0ul;
+    int busy = 0;
+    for (Thread *r = run_head; r && !busy; r = r->next) busy = r->state != ON_HOLE;
+    for (Thread *s = all; s; s = s->all_next)
+      if (s->state == ON_DELAY) {
+        if (!t) t = now();
+        if (s->wake <= t) wake(s), busy = 1;
+        else if (s->wake < first_wake) first_wake = s->wake;
+      }
+    if (!busy && first_wake != ~0ul) {
+      struct timespec d = {(first_wake - t) / 1000000000, (first_wake - t) % 1000000000};
+      nanosleep(&d, 0);
+      continue;
+    }
+    if (!run_head) {
+      deadlock();
+      continue;
+    }
+    Thread *n = run_head;
+    run_head = n->next;
+    if (!run_head) run_tail = 0;
+    n->next = 0;
+    switch_to(n);
+    return;
+  }
+}
+static void deliver(void) {
+  Msg *m = cur->pending;
+  if (!m) return;
+  cur->pending = m->next;
+  if (m->from && m->from->state == ON_THROW) wake(m->from);
+  hs_raise(m->exc, 0);
+}
+static void preempt(void) {
+  tick = 0;
+  if (threads < 2) return;
+  ready(cur);
+  reschedule();
+  if (cur->pending && !cur->mask) deliver();
+}
+W hs_yield(void) {
+  preempt();
   return 0;
+}
+// Waits in some state; an exception may end the wait.
+static void block(W state) {
+  if (cur->pending && cur->mask < 2) deliver();
+  cur->state = state;
+  reschedule();
+  if (cur->pending && (cur->mask < 2 || cur->doomed)) {
+    cur->doomed = 0;
+    deliver();
+  }
+}
+static void on_tick(int sig) {
+  // Empty lists bring the program to `hs_refill`.
+  tick = 1;
+  gc_start();
+}
+
+static void unlink_thread(Thread *t) {
+  if (t->all_prev) t->all_prev->all_next = t->all_next;
+  else all = t->all_next;
+  if (t->all_next) t->all_next->all_prev = t->all_prev;
+}
+static void finish(void) {
+  cur->state = FINISHED;
+  cur->sp = 0;
+  while (cur->pending) {
+    if (cur->pending->from && cur->pending->from->state == ON_THROW) wake(cur->pending->from);
+    cur->pending = cur->pending->next;
+  }
+  unlink_thread(cur);
+  if (!--threads || threads == 1) {
+    struct itimerval off = {0};
+    setitimer(ITIMER_REAL, &off, 0);
+  }
+  Thread *me = cur;
+  dead_stack = me->stack;
+  reschedule();
+}
+static void thread_main(void) {
+  drop_dead();
+  if (cur->pending && !cur->mask) deliver();
+  hs_enter_apply1(cur->io, 0);
+  finish();
+}
+W hs_fork(W io) {
+  Thread *t = GC_MALLOC(sizeof *t);
+  t->id = ++ids;
+  t->io = io;
+  t->mask = cur->mask;
+  t->size = small_stack;
+  t->stack = spares ? spare[--spares] : new_stack(small_stack);
+  void **sp = (void **)(t->stack + t->size) - SAVED - 2;
+  memset(sp, 0, (SAVED + 2) * 8);
+  sp[RETURN] = (void *)thread_main;
+  t->sp = sp;
+  t->all_next = all, all->all_prev = t, all = t;
+  if (++threads == 2) {
+    struct sigaction sa = {.sa_handler = on_tick, .sa_flags = SA_RESTART | SA_ONSTACK};
+    sigaction(SIGALRM, &sa, 0);
+    struct itimerval every = {{0, 10000}, {0, 10000}};
+    setitimer(ITIMER_REAL, &every, 0);
+  }
+  ready(t);
+  return (W)t;
+}
+W hs_my_thread(void) { return (W)cur; }
+W hs_thread_id(Thread *t) { return t->id; }
+// 0 running, 1 finished, 2 died, 3 on an MVar, 4 on a black hole, 5 throwing, 6 STM
+W hs_thread_status(Thread *t) {
+  static const char codes[] = {0, 3, 3, 5, 4, 6, 1};
+  return t->state == FINISHED && t->died ? 2 : codes[t->state];
+}
+W hs_thread_died(void) { return cur->died = 1; }
+W hs_delay(W us) {
+  if (us < 0) us = 0;
+  cur->wake = now() + (U)us * 1000;
+  block(ON_DELAY);
+  return 0;
+}
+W hs_get_mask(void) { return cur->mask; }
+W hs_set_mask(W m) {
+  W old = cur->mask;
+  cur->mask = m;
+  if (!m && cur->pending) deliver();
+  return old;
+}
+W hs_throw_to(Thread *t, W exc) {
+  if (t == cur) hs_raise(exc, 0);
+  if (t->state == FINISHED) return 0;
+  Msg *m = GC_MALLOC(sizeof *m), **p = &t->pending;
+  m->exc = exc;
+  while (*p) p = &(*p)->next;
+  *p = m;
+  int waits = t->state != RUNNING && t->state != ON_HOLE;
+  if (waits && t->mask < 2) {
+    wake(t);
+  } else if (t->mask) {
+    m->from = cur;
+    block(ON_THROW);
+  }
+  return 0;
+}
+
+// An MVar: header, value or 0, first and last waiting thread (linked by `next`).
+enum { TAKE, READ, PUT };
+W hs_new_mvar(void) {
+  P m = (P)hs_alloc(4, 0);
+  m[0] = CON, m[1] = 0, m[2] = 0, m[3] = 0;
+  return (W)m;
+}
+static void enqueue(P m, W op, W val) {
+  cur->mvar = m, cur->op = op, cur->val = val, cur->next = 0;
+  if (op == READ) {
+    cur->next = (Thread *)m[2];
+    if (!m[2]) m[3] = (W)cur;
+    m[2] = (W)cur;
+  } else {
+    if (m[2]) ((Thread *)m[3])->next = cur;
+    else m[2] = (W)cur;
+    m[3] = (W)cur;
+  }
+}
+static void leave(P m, Thread *t) {
+  Thread *p = 0, *x = (Thread *)m[2];
+  while (x && x != t) p = x, x = x->next;
+  if (!x) return;
+  if (p) p->next = x->next;
+  else m[2] = (W)x->next;
+  if (m[3] == (W)x) m[3] = (W)p;
+  x->next = 0;
+}
+static Thread *dequeue(P m) {
+  Thread *t = (Thread *)m[2];
+  if (t) leave(m, t);
+  return t;
+}
+static W wait_on(P m, W op, W val) {
+  if (cur->pending && cur->mask < 2) deliver();
+  enqueue(m, op, val);
+  cur->state = ON_MVAR;
+  reschedule();
+  if (cur->pending && (cur->mask < 2 || cur->doomed)) {
+    cur->doomed = 0;
+    deliver();
+  }
+  return cur->val;
+}
+W hs_take_mvar(P m) {
+  W v = m[1];
+  if (!v) return wait_on(m, TAKE, 0);
+  Thread *t = dequeue(m);
+  m[1] = t ? t->val : 0;
+  if (t) wake(t);
+  return v;
+}
+W hs_read_mvar(P m) { return m[1] ? m[1] : wait_on(m, READ, 0); }
+static void fill(P m, W v) {
+  Thread *t;
+  while ((t = dequeue(m))) {
+    t->val = v;
+    W op = t->op;
+    wake(t);
+    if (op == TAKE) return;
+  }
+  m[1] = v;
+}
+W hs_put_mvar(P m, W v) {
+  if (m[1]) wait_on(m, PUT, v);
+  else fill(m, v);
+  return 0;
+}
+W hs_try_put_mvar(P m, W v) {
+  if (m[1]) return 0;
+  fill(m, v);
+  return 1;
+}
+W hs_mvar_full(P m) { return m[1] != 0; }
+// While held, no other thread runs unless this one waits.
+W hs_hold(W on) {
+  held = on;
+  return 0;
+}
+// STM: one transaction at a time. One that has to wait sleeps until another
+// one that wrote something commits.
+static Thread *stm;
+W hs_stm_lock(void) {
+  while (stm) hs_yield();
+  stm = cur;
+  return 0;
+}
+W hs_stm_unlock(W changed, W wait) {
+  stm = 0;
+  if (changed)
+    for (Thread *t = all; t; t = t->all_next)
+      if (t->state == ON_CHANGE) wake(t);
+  if (wait) block(ON_CHANGE);
+  return 0;
+}
+W hs_set_exception(W i, W e) {
+  exceptions[i] = e;
+  return 0;
+}
+
+// A thunk that is being evaluated already, by this thread or another one.
+W hs_loop(W p) {
+  while (*(P)p == BLACKHOLE) {
+    int others = 0;
+    for (Thread *t = all; t; t = t->all_next)
+      others |= t != cur && ((t->state == RUNNING) || t->state == ON_DELAY);
+    if (!others) hs_raise(exceptions[0], 0);
+    cur->state = ON_HOLE;
+    ready(cur);
+    reschedule();
+    cur->state = RUNNING;
+    if (cur->pending && !cur->mask) deliver();
+  }
+  return hs_enter_eval(p);
 }
 // A thunk whose evaluation was abandoned raises the same exception again.
 static void poison(P p, W exc) {
@@ -108,7 +498,10 @@ static void poison(P p, W exc) {
 W hs_raise(W exc, W self) {
   extern char __data_start[], _end[];
   Frame *f = top;
-  if (!f) die("uncaught exception", 1);
+  if (!f) {
+    if (cur == &first) die("uncaught exception", 1);
+    finish();
+  }
   if (self) poison((P)self, exc);
   jmp_buf regs;
   _setjmp(regs);
@@ -126,7 +519,15 @@ W hs_raise(W exc, W self) {
 W hs_catch(W io, W handler) {
   Frame f;
   f.prev = top;
-  if (_setjmp(f.buf)) return hs_enter_apply2(handler, f.exc, 0);
+  f.mask = cur->mask;
+  if (_setjmp(f.buf)) {
+    // Handlers run with asynchronous exceptions masked.
+    if (!f.mask) cur->mask = 1;
+    else cur->mask = f.mask;
+    W r = hs_enter_apply2(handler, f.exc, 0);
+    if (!f.mask) hs_set_mask(0);
+    return r;
+  }
   top = &f;
   W r = hs_enter_apply1(io, 0);
   top = f.prev;
@@ -634,6 +1035,10 @@ W hs_handle_set(File *f, W k, W v) {
   if (k == 2) f->echo = v;
   return 0;
 }
+W hs_gc(void) {
+  GC_gcollect();
+  return 0;
+}
 W hs_exit(W n) {
   exit(n);
   return 0;
@@ -669,12 +1074,11 @@ W hs_towlower(W c) { return towlower(c); }
 
 // ----- start -----
 
-static char *stack;
 static const size_t stack_size = 8ul << 30;
 
 static void segv(int sig, siginfo_t *i, void *u) {
   char *a = i->si_addr;
-  if (a >= stack && a < stack + 65536) {
+  if (a >= cur->stack && a < cur->stack + 65536) {
     static const char m[] = "stack overflow\n";
     if (write(2, m, sizeof m - 1)) {}
     _exit(2);
@@ -695,9 +1099,10 @@ int main(int argc, char **argv) {
   GC_set_warn_proc(GC_ignore_warn_proc);
 
   // Deep recursion is normal in Haskell, so run on a large stack.
-  stack = mmap(0, stack_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-  if (stack == MAP_FAILED) die("cannot reserve a stack", 1);
-  mprotect(stack, 65536, PROT_NONE);
+  char *stack = new_stack(stack_size);
+  first.stack = stack, first.size = stack_size, first.id = 1;
+  push_before = GC_get_push_other_roots();
+  GC_set_push_other_roots(push_stacks);
   static char alt[65536];
   stack_t ss = {.ss_sp = alt, .ss_size = sizeof alt};
   sigaltstack(&ss, 0);
