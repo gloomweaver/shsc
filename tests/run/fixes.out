@@ -1,0 +1,13 @@
+array (0,2) [(0,'z'),(1,'x'),(2,'z')]
+55
+(True,False)
+(-1,Just (-2.5))
+[(Just (-1),"")]
+threw arithmetic overflow
+threw arithmetic overflow
+0
+0.0
+"section"
+First {getFirst = 1}
+Just 'a'
+caught

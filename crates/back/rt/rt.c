@@ -57,7 +57,8 @@ static void gc_start(void) {
   memset(hs_free, 0, sizeof hs_free);
   memset(hs_free_atomic, 0, sizeof hs_free_atomic);
 }
-static volatile sig_atomic_t tick;
+volatile sig_atomic_t hs_tick;  // read by loops as well
+#define tick hs_tick
 static void preempt(void);
 static int held;
 W hs_refill(W words, W atomic) {
@@ -72,6 +73,11 @@ W hs_refill(W words, W atomic) {
   if (!p) die("heap exhausted", 251);
   (atomic ? hs_free_atomic : hs_free)[words] = GC_NEXT(p);
   return (W)p;
+}
+// Loops that allocate nothing come here when the timer has fired.
+W hs_loop_tick(void) {
+  if (tick && !held) preempt();
+  return 0;
 }
 W hs_alloc(W words, W atomic) {
   P p = atomic ? GC_malloc_atomic(words * 8) : GC_malloc(words * 8);
@@ -126,7 +132,7 @@ typedef struct Thread {
   W val;     // what it gives or got
   W op;      // take, read or put
   U wake;
-  W io, label;
+  W io;
 } Thread;
 static Thread first, *cur = &first, *all = &first, *run_head, *run_tail;
 static W threads = 1, ids = 1;
@@ -215,9 +221,10 @@ static void deadlock(void) {
   int any = 0;
   for (Thread *t = all; t; t = t->all_next) {
     W e = t->state == ON_MVAR ? exceptions[1] : t->state == ON_CHANGE ? exceptions[2] : 0;
-    if (!e || t->pending) continue;
+    if (!e || t->doomed) continue;
     Msg *m = GC_MALLOC(sizeof *m);
     m->exc = e;
+    m->next = t->pending;
     t->pending = m;
     t->doomed = 1;
     wake(t);
@@ -245,6 +252,12 @@ static void reschedule(void) {
     if (!run_head) {
       deadlock();
       continue;
+    }
+    // Look again when the first sleeper wants to wake up.
+    if (first_wake != ~0ul && first_wake - t < 10000000) {
+      W us = (first_wake - t) / 1000 + 1;
+      struct itimerval v = {{0, 10000}, {0, us}};
+      setitimer(ITIMER_REAL, &v, 0);
     }
     Thread *n = run_head;
     run_head = n->next;
@@ -942,6 +955,53 @@ W hs_putc(File *f, W c) {
     b[f->out++] = 0x80 | (c & 63);
   if (f->mode == 0 || (f->mode == 1 && c == '\n')) return put_out(f);
   return 0;
+}
+// Text on its way to a file, while the program still computes it.
+typedef struct Out {
+  File *f;
+  struct Out *next;
+  W n, bad;
+  unsigned char b[4000];
+} Out;
+static Out *outs;
+W hs_out_begin(File *f) {
+  Out *o = outs;
+  if (o) outs = o->next;
+  else o = malloc(sizeof *o);
+  o->f = f, o->next = 0, o->n = 0;
+  o->bad = f->state ? f->state : f->can_write ? 0 : WRONG;
+  return (W)o;
+}
+static void commit(Out *o, int flush) {
+  File *f = o->f;
+  if (f->state) o->bad = f->state;
+  if (!o->bad) {
+    if (f->out + o->n > sizeof f->buf) o->bad = put_out(f);
+    memcpy(f->buf + f->out, o->b, o->n);
+    f->out += o->n;
+    if (flush && !o->bad) o->bad = put_out(f);
+  }
+  o->n = 0;
+}
+W hs_out_char(Out *o, W c) {
+  unsigned char *b = o->b;
+  if (c < 0x80)
+    b[o->n++] = c;
+  else if (c < 0x800)
+    b[o->n++] = 0xc0 | c >> 6, b[o->n++] = 0x80 | (c & 63);
+  else if (c < 0x10000)
+    b[o->n++] = 0xe0 | c >> 12, b[o->n++] = 0x80 | (c >> 6 & 63), b[o->n++] = 0x80 | (c & 63);
+  else
+    b[o->n++] = 0xf0 | c >> 18, b[o->n++] = 0x80 | (c >> 12 & 63), b[o->n++] = 0x80 | (c >> 6 & 63),
+    b[o->n++] = 0x80 | (c & 63);
+  if (o->n > sizeof o->b - 8 || o->f->mode == 0 || (c == '\n' && o->f->mode == 1)) commit(o, o->f->mode < 2);
+  return 0;
+}
+W hs_out_end(Out *o) {
+  commit(o, o->f->mode == 0);
+  W r = o->bad;
+  o->next = outs, outs = o;
+  return r;
 }
 static int byte(File *f) {
   if (f->pos == f->len) {

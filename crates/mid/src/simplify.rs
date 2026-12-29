@@ -186,11 +186,11 @@ impl Simp<'_, '_> {
         self.ren.resize(n, (0, V::NONE));
     }
 
-    /// Splits off type and value parameters.
+    /// Splits off type and value parameters; the number is that of type lambdas.
     fn peel(&self, mut e: E) -> (u32, List<V>, E) {
         let mut tys = 0;
-        if let CE::TyLam(vs, b) = self.c.at(e) {
-            tys = vs.len;
+        while let CE::TyLam(_, b) = self.c.at(e) {
+            tys += 1;
             e = b;
         }
         match self.c.at(e) {
@@ -209,7 +209,7 @@ impl Simp<'_, '_> {
 
     fn top(&mut self, v: V, e: E, breaker: bool) {
         self.ks.truncate(1);
-        let mut e = self.rhs(e, true);
+        let mut e = self.rhs(e, false);
         // Bindings at the front of a constant become constants themselves.
         loop {
             match self.c.at(e) {
@@ -255,13 +255,13 @@ impl Simp<'_, '_> {
         }
         self.c.tops.push((v, e));
         let size = self.size(e, 200);
-        let (_, vs, b) = self.peel(e);
+        let (tys, vs, b) = self.peel(e);
         let mut unf = Unf {
             rhs: e,
             size,
             arity: vs.len,
             breaker,
-            dict_fun: vs.len > 0 && self.is_dict(b),
+            dict_fun: (vs.len > 0 || tys > 0) && self.is_dict(b),
             keen: 0,
             bottom: 0,
         };
@@ -551,6 +551,9 @@ impl Simp<'_, '_> {
         if !action {
             return e;
         }
+        if under && self.runs_effects(e, 30) {
+            return e;
+        }
         let mut wraps = Vec::new();
         let e = if under { e } else {
             let x = self.share(e, &mut wraps);
@@ -567,6 +570,24 @@ impl Simp<'_, '_> {
         let b = self.simp(e, k);
         let e = self.c.lam(&[w], b);
         self.wrap(wraps, e)
+    }
+    /// Has effects of its own when evaluated, as `unsafePerformIO` does. They
+    /// must not be repeated each time the resulting action runs.
+    fn runs_effects(&self, e: E, fuel: u32) -> bool {
+        if fuel == 0 {
+            return true;
+        }
+        match self.c.at(e) {
+            CE::Prim(p, _, l) => {
+                self.c.prims[p.0 as usize].op == Op::World || self.c.list(l).any(|a| self.runs_effects(a, fuel - 1))
+            }
+            CE::Lam(..) => false,
+            _ => {
+                let mut r = false;
+                self.c.children(e, &mut |x| r = r || self.runs_effects(x, fuel - 1));
+                r
+            }
+        }
     }
     fn arity(&self, v: V) -> u32 {
         match self.def[v.0 as usize] {
@@ -1715,21 +1736,24 @@ impl Simp<'_, '_> {
         let (tvs, ps, _) = self.peel(u.rhs);
         let ps = self.c.vec(ps);
         let nd = ps.iter().take_while(|p| self.c.var_rep(**p) == Rep::Dict).count();
-        if nd == 0 {
+        if nd == 0 && !(u.dict_fun && ps.is_empty()) {
             return None;
         }
         let mut key = vec![v.0];
         let mut tys = Vec::new();
         let mut k = k;
-        if tvs > 0 {
+        for _ in 0..tvs {
             let K::Ty(l, n) = self.ks[k.0 as usize] else { return None };
+            let mut layer = Vec::new();
             for t in self.c.vec(l) {
-                if self.c.tys.has_var(t) || self.ty_depth(t) > 6 {
+                let t = self.close(t);
+                if self.ty_depth(t) > 6 {
                     return None;
                 }
                 key.push(t.0);
-                tys.push(t);
+                layer.push(t);
             }
+            tys.push(layer);
             k = n;
         }
         // Dictionaries evaluate to themselves whenever they are asked for.
@@ -1741,7 +1765,8 @@ impl Simp<'_, '_> {
         }
         let mut args = Vec::new();
         for (a, done) in &dicts {
-            let a = if *done { *a } else { self.closed_dict(*a)? };
+            let plain = *done && matches!(self.c.at(*a), CE::Var(_));
+            let a = if plain { *a } else { self.closed_dict(*a)? };
             let CE::Var(d) = self.c.at(a) else { return None };
             if !self.c.vars[d.0 as usize].global {
                 return None;
@@ -1752,9 +1777,11 @@ impl Simp<'_, '_> {
         if let Some(w) = self.specs.get(&key[..]) {
             return Some((*w, k));
         }
-        let ve = self.c.var(v);
-        let e = self.c.ty_app(ve, &tys);
-        let e = self.c.app(e, &args);
+        let mut e = self.c.var(v);
+        for l in &tys {
+            e = self.c.ty_app(e, l);
+        }
+        let e = if nd > 0 { self.c.app(e, &args) } else { e };
         let t = self.c.type_of(e);
         let w = self.nv(self.c.vars[v.0 as usize].name, t);
         self.c.vars[w.0 as usize].global = true;
@@ -1762,8 +1789,9 @@ impl Simp<'_, '_> {
         self.specs.insert(key.into_boxed_slice(), w);
         // The body: parameters replaced, not yet simplified.
         let mut body = self.copy(u.rhs, vec![]);
-        if let CE::TyLam(vs, b) = self.c.at(body) {
-            for (v, t) in self.c.vec(vs).into_iter().zip(&tys) {
+        for l in &tys {
+            let CE::TyLam(vs, b) = self.c.at(body) else { unreachable!() };
+            for (v, t) in self.c.vec(vs).into_iter().zip(l) {
                 self.tvs.insert(v, *t);
             }
             body = b;
@@ -1783,6 +1811,18 @@ impl Simp<'_, '_> {
         self.pending.push((w, body));
         Some((w, k))
     }
+    /// The type with its variables replaced by one that stands for any type.
+    /// Code never depends on them, so copies can be shared.
+    fn close(&mut self, t: Ty) -> Ty {
+        if !self.c.tys.has_var(t) {
+            return t;
+        }
+        let mut free = Vec::new();
+        self.c.tys.free_vars(t, &mut free);
+        let any = self.c.tys.any();
+        let s: Vec<(TvId, Ty)> = free.iter().map(|v| (*v, any)).collect();
+        self.c.tys.subst(t, &s)
+    }
     /// A dictionary argument that needs nothing from its surroundings, as a
     /// global variable. Builders applied to such dictionaries are specialised.
     fn closed_dict(&mut self, a: E) -> Option<E> {
@@ -1798,7 +1838,8 @@ impl Simp<'_, '_> {
                 Sub::None if self.c.vars[v.0 as usize].global => Some(a),
                 _ => None,
             },
-            CE::App(f, l) => {
+            CE::App(..) | CE::TyApp(..) => {
+                let (f, l) = if let CE::App(f, l) = self.c.at(a) { (f, l) } else { (a, List::new(0, 0)) };
                 let (g, tys) = match self.c.at(f) {
                     CE::TyApp(g, t) => (g, t),
                     _ => (f, List::new(0, 0)),

@@ -1,5 +1,5 @@
 module Data.Monoid (Monoid(..), (<>), Dual(..), Endo(..), All(..), Any(..), Sum(..), Product(..), First(..), Last(..), Alt(..), Ap(..)) where
-import Hs2.Base (Endo(..), Alternative(..))
+import Hs2.Base (Endo(..), Alternative(..), NonEmpty(..))
 
 newtype Dual a = Dual { getDual :: a } deriving (Eq, Ord, Read, Show, Bounded)
 instance Semigroup a => Semigroup (Dual a) where Dual a <> Dual b = Dual (b <> a)
@@ -22,6 +22,7 @@ newtype First a = First { getFirst :: Maybe a } deriving (Eq, Ord, Read, Show)
 instance Semigroup (First a) where
   First Nothing <> b = b
   a <> _ = a
+  sconcat (a :| as) = a <> mconcat as
 instance Monoid (First a) where mempty = First Nothing
 newtype Last a = Last { getLast :: Maybe a } deriving (Eq, Ord, Read, Show)
 instance Semigroup (Last a) where

@@ -161,7 +161,8 @@ pub fn rename(mods: &[Source], names: &mut Interner, warn_shadowing: bool) -> Ou
         r.module(i);
     }
     let s_main = r.names.intern("main");
-    let main = match r.scopes.last().and_then(|s| s.tops.vals.get(&s_main)) {
+    // Usually defined in the last module, but it may only pass it on.
+    let main = match r.scopes.last().and_then(|s| s.exports.vals.get(&s_main).or(s.tops.vals.get(&s_main))) {
         Some(Val::Var(v)) => Some(*v),
         _ => None,
     };
@@ -1908,7 +1909,17 @@ impl<'a> Renamer<'a> {
             Expr::SectionL(a, op) => {
                 let a = self.expr(a);
                 let op = self.expr(op);
-                return self.app(op, &[a], span);
+                if matches!(self.h.exprs[op.0 as usize], HExpr::Con(_)) {
+                    return self.app(op, &[a], span);
+                }
+                // `\x -> a op x`, a function even when `a op` fails.
+                let (v, w) = (self.fresh(self.s_v, span), self.fresh(self.s_v, span));
+                let (x, y) = (self.evar(v, span), self.evar(w, span));
+                let (p, q) = (self.p(HPat::Var(v), span), self.p(HPat::Var(w), span));
+                let body = self.app(op, &[y, x], span);
+                let ps = self.mk([q, p]);
+                let f = self.e(HExpr::Lam(ps, body), span);
+                return self.app(f, &[a], span);
             }
             Expr::SectionR(op, b) => {
                 let op = self.expr(op);

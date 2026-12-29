@@ -198,6 +198,9 @@ foreign import prim "bytes_read_u8" readByte# :: MutByteArray# -> Int# -> World#
 foreign import prim "bytes_write_u8" writeByte# :: MutByteArray# -> Int# -> Int# -> World# -> Ret# ()
 
 foreign import prim "c:hs_putc" hPutc# :: Addr# -> Char# -> World# -> Ret# Int#
+foreign import prim "c:hs_out_begin" outBegin# :: Addr# -> World# -> Ret# Addr#
+foreign import prim "c:hs_out_char" outChar# :: Addr# -> Char# -> World# -> Ret# Int#
+foreign import prim "c:hs_out_end" outEnd# :: Addr# -> World# -> Ret# Int#
 foreign import prim "c:hs_getc" hGetc# :: Addr# -> World# -> Ret# Int#
 foreign import prim "c:hs_peekc" hPeekc# :: Addr# -> World# -> Ret# Int#
 foreign import prim "c:hs_flush" hFlush# :: Addr# -> World# -> Ret# Int#
@@ -906,7 +909,7 @@ instance Floating Double where
   atanh (D# x) = D# (atanhDouble# x)
 instance RealFrac Double where
   properFraction x
-    | abs x < 9.0e18 = case double2Int x of n -> (fromIntegral n, x - int2Double n)
+    | abs x < 9.0e18 = case double2Int x of n -> (fromIntegral n, (x - int2Double n) + 0.0)
     | otherwise = (fromInteger (doubleToInteger x), 0)
   truncate x
     | abs x < 9.0e18 = fromIntegral (double2Int x)
@@ -2118,20 +2121,21 @@ unesc s = head s
 readBase :: Num a => a -> String -> a
 readBase b = foldl' (\n d -> n * b + fromInteger (toInteger (digitToInt d))) 0
 
+-- | Like GHC, takes a negative number without parentheses at any precedence.
 readIntegral :: Num a => Int -> ReadS a
-readIntegral d = readParen False rd
+readIntegral _ r0 = readParen False pos r0 ++ readParen False neg r0
   where
-    rd r = [(fromInteger (number s), t) | (s@(c : _), t) <- lex r, isDigit c, all isIntChar s]
-        ++ (if d > 6 then [] else [(fromInteger (negate (number s)), t) | ("-", u) <- lex r, (s@(c : _), t) <- lex u, isDigit c, all isIntChar s])
+    pos r = [(fromInteger (number s), t) | (s@(c : _), t) <- lex r, isDigit c, all isIntChar s]
+    neg r = [(fromInteger (negate (number s)), t) | ("-", u) <- lex r, (s@(c : _), t) <- lex u, isDigit c, all isIntChar s]
     isIntChar c = isHexDigit c || c `elem` "xXoO"
     number ('0' : x : ds) | x `elem` "xX" = readBase 16 ds
                           | x `elem` "oO" = readBase 8 ds
     number ds = readBase 10 ds
 
 readFloating :: RealFloat a => (String -> a) -> Int -> ReadS a
-readFloating conv d = readParen False rd
+readFloating conv _ r0 = readParen False pos r0 ++ readParen False neg r0
   where
-    rd r = pos r ++ (if d > 6 then [] else [(negate x, t) | ("-", u) <- lex r, (x, t) <- pos u])
+    neg r = [(negate x, t) | ("-", u) <- lex r, (x, t) <- pos u]
     pos r = [(conv s, t) | (s@(c : _), t) <- lex r, isDigit c]
          ++ [(0 / 0, t) | ("NaN", t) <- lex r] ++ [(1 / 0, t) | ("Infinity", t) <- lex r]
 
@@ -2553,15 +2557,23 @@ hPutChar h@(Handle _ a) (C# c) = IO (\w -> case hPutc# a c w of
     0# -> Ret# ()
     _ -> unIO (void (checked "hPutChar" h (I# n))) w)
 hPutStr :: Handle -> String -> IO ()
-hPutStr h@(Handle _ a) s0 = IO (\w -> go s0 w)
-  where
-    go [] _ = Ret# ()
-    go (C# c : cs) w = case hPutc# a c w of
-      Ret# n -> case n <# 0# of
-        0# -> go cs w
-        _ -> unIO (void (checked "hPutStr" h (I# n))) w
+hPutStr h s = hPutStr' h s False
+-- | The text is evaluated into a buffer of its own first, so that nothing
+-- appears when that fails.
+hPutStr' :: Handle -> String -> Bool -> IO ()
+hPutStr' h@(Handle _ a) s0 nl = IO (\w -> case outBegin# a w of
+  Ret# o ->
+    let finish w1 = case outEnd# o w1 of
+          Ret# n -> case n <# 0# of
+            0# -> Ret# ()
+            _ -> unIO (void (checked "hPutStr" h (I# n))) w1
+        go [] w1 = case nl of
+          False -> finish w1
+          True -> case outChar# o '\n'# w1 of Ret# _ -> finish w1
+        go (C# c : cs) w1 = case outChar# o c w1 of Ret# _ -> go cs w1
+    in go s0 w)
 hPutStrLn :: Handle -> String -> IO ()
-hPutStrLn h s = hPutStr h s >> hPutChar h '\n'
+hPutStrLn h s = hPutStr' h s True
 hPrint :: Show a => Handle -> a -> IO ()
 hPrint h x = hPutStrLn h (show x)
 hFlush :: Handle -> IO ()

@@ -1,5 +1,5 @@
 module Data.Semigroup (Semigroup(..), Min(..), Max(..), First(..), Last(..), Dual(..), Endo(..), All(..), Any(..), Sum(..), Product(..), mtimesDefault) where
-import Hs2.Base (Semigroup(..))
+import Hs2.Base (Semigroup(..), NonEmpty(..))
 import Data.Monoid (Dual(..), Endo(..), All(..), Any(..), Sum(..), Product(..))
 
 newtype Min a = Min { getMin :: a } deriving (Eq, Ord, Read, Show, Bounded)
@@ -9,7 +9,9 @@ newtype Max a = Max { getMax :: a } deriving (Eq, Ord, Read, Show, Bounded)
 instance Ord a => Semigroup (Max a) where Max a <> Max b = Max (max a b)
 instance (Ord a, Bounded a) => Monoid (Max a) where mempty = minBound
 newtype First a = First { getFirst :: a } deriving (Eq, Ord, Read, Show, Bounded)
-instance Semigroup (First a) where a <> _ = a
+instance Semigroup (First a) where
+  a <> _ = a
+  sconcat (a :| _) = a
 newtype Last a = Last { getLast :: a } deriving (Eq, Ord, Read, Show, Bounded)
 instance Semigroup (Last a) where _ <> b = b
 mtimesDefault :: (Integral b, Monoid a) => b -> a -> a

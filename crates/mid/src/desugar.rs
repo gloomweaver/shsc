@@ -872,11 +872,12 @@ impl Ds<'_> {
             if head == kn.word {
                 return self.boxed(kn.w_hash, wrap());
             }
-            let n = self.integer(neg, &hex);
             if head == kn.integer {
-                return n;
+                return self.integer(neg, &hex);
             }
-            return self.method_call(kn.from_integer, ev.unwrap(), t, n);
+            let (ev, n) = (ev.unwrap(), self.integer(false, &hex));
+            let x = self.method_call(kn.from_integer, ev, t, n);
+            return if neg { self.method_call(kn.negate, ev, t, x) } else { x };
         }
         let L::Frac(s) = lit else { unreachable!() };
         let (n, d) = rational(self.c.names.str(*s));

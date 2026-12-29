@@ -319,12 +319,12 @@ impl Lower<'_, '_> {
 
     /// An argument as an atom, with the bindings it needs.
     fn arg(&mut self, e: E, bs: &mut Vec<Bind>) -> Atom {
+        let t = self.c.type_of(e);
         let e = self.strip(e);
         match self.c.at(e) {
             CE::Var(v) => {
                 let a = self.atom(v);
-                if self.c.var_rep(v) == Rep::Dict && !self.is_evald(a) {
-                    let t = self.c.vars[v.0 as usize].ty;
+                if self.c.rep(t) == Rep::Dict && !self.is_evald(a) {
                     let w = self.new_var("d", t);
                     self.evald[w.0 as usize] = true;
                     bs.push(Bind::Eval(w, Stg::Eval(a)));

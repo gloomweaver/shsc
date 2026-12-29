@@ -39,7 +39,7 @@ instance Enum Int8 where
   enumFromThen a b = enumFromThenTo a b (if b >= a then maxBound else minBound)
   enumFromThenTo a b c = map fromInteger (enumFromThenTo (toInteger a) (toInteger b) (toInteger c))
 instance Integral Int8 where
-  quot x@(I8# a) (I8# b) = case b of { 0# -> divZeroError; -1# -> negate x; _ -> I8# (quotInt# a b) }
+  quot x@(I8# a) (I8# b) = case b of { 0# -> divZeroError; -1# -> if x == minBound then overflowError else negate x; _ -> I8# (quotInt# a b) }
   rem (I8# a) (I8# b) = case b of { 0# -> divZeroError; -1# -> 0; _ -> I8# (remInt# a b) }
   quotRem x y = (quot x y, rem x y)
   div x y = let { q = quot x y; r = rem x y } in if r /= 0 && (r < 0) /= (y < 0) then q - 1 else q
@@ -110,7 +110,7 @@ instance Enum Int16 where
   enumFromThen a b = enumFromThenTo a b (if b >= a then maxBound else minBound)
   enumFromThenTo a b c = map fromInteger (enumFromThenTo (toInteger a) (toInteger b) (toInteger c))
 instance Integral Int16 where
-  quot x@(I16# a) (I16# b) = case b of { 0# -> divZeroError; -1# -> negate x; _ -> I16# (quotInt# a b) }
+  quot x@(I16# a) (I16# b) = case b of { 0# -> divZeroError; -1# -> if x == minBound then overflowError else negate x; _ -> I16# (quotInt# a b) }
   rem (I16# a) (I16# b) = case b of { 0# -> divZeroError; -1# -> 0; _ -> I16# (remInt# a b) }
   quotRem x y = (quot x y, rem x y)
   div x y = let { q = quot x y; r = rem x y } in if r /= 0 && (r < 0) /= (y < 0) then q - 1 else q
@@ -181,7 +181,7 @@ instance Enum Int32 where
   enumFromThen a b = enumFromThenTo a b (if b >= a then maxBound else minBound)
   enumFromThenTo a b c = map fromInteger (enumFromThenTo (toInteger a) (toInteger b) (toInteger c))
 instance Integral Int32 where
-  quot x@(I32# a) (I32# b) = case b of { 0# -> divZeroError; -1# -> negate x; _ -> I32# (quotInt# a b) }
+  quot x@(I32# a) (I32# b) = case b of { 0# -> divZeroError; -1# -> if x == minBound then overflowError else negate x; _ -> I32# (quotInt# a b) }
   rem (I32# a) (I32# b) = case b of { 0# -> divZeroError; -1# -> 0; _ -> I32# (remInt# a b) }
   quotRem x y = (quot x y, rem x y)
   div x y = let { q = quot x y; r = rem x y } in if r /= 0 && (r < 0) /= (y < 0) then q - 1 else q
@@ -252,7 +252,7 @@ instance Enum Int64 where
   enumFromThen a b = enumFromThenTo a b (if b >= a then maxBound else minBound)
   enumFromThenTo a b c = map fromInteger (enumFromThenTo (toInteger a) (toInteger b) (toInteger c))
 instance Integral Int64 where
-  quot x@(I64# a) (I64# b) = case b of { 0# -> divZeroError; -1# -> negate x; _ -> I64# (quotInt# a b) }
+  quot x@(I64# a) (I64# b) = case b of { 0# -> divZeroError; -1# -> if x == minBound then overflowError else negate x; _ -> I64# (quotInt# a b) }
   rem (I64# a) (I64# b) = case b of { 0# -> divZeroError; -1# -> 0; _ -> I64# (remInt# a b) }
   quotRem x y = (quot x y, rem x y)
   div x y = let { q = quot x y; r = rem x y } in if r /= 0 && (r < 0) /= (y < 0) then q - 1 else q

@@ -22,7 +22,7 @@ use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module, ModuleR
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use mid::core::{AltCon, ConId, Lit, V};
 use mid::prim::Op;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub const CON: i64 = 0;
 pub const FUN: i64 = 1;
@@ -42,13 +42,14 @@ fn header(kind: i64, hi: u32) -> i64 {
 }
 
 /// Runtime functions, with their numbers of arguments.
-const RT: [(&str, usize); 6] = [
+const RT: [(&str, usize); 7] = [
     ("hs_refill", 2),
     ("hs_loop", 1),
     ("hs_raise", 2),
     ("hs_catch", 2),
     ("hs_new_array", 2),
     ("hs_alloc", 2),
+    ("hs_loop_tick", 0),
 ];
 const REFILL: usize = 0;
 const LOOP: usize = 1;
@@ -56,6 +57,7 @@ const RAISE: usize = 2;
 const CATCH: usize = 3;
 const NEW_ARRAY: usize = 4;
 const ALLOC: usize = 5;
+const TICK: usize = 6;
 
 struct Ids {
     codes: Vec<FuncId>,
@@ -70,6 +72,8 @@ struct Ids {
     strs: Vec<DataId>,
     /// Free lists: ordinary objects, then ones without pointers.
     free: [DataId; 2],
+    /// Set by the timer that switches threads.
+    tick: DataId,
 }
 
 pub fn compile(p: &Program) -> Vec<u8> {
@@ -165,7 +169,8 @@ pub fn compile(p: &Program) -> Vec<u8> {
         .map(|(i, k)| (k.fields == 0).then(|| data(&mut m, &format!("{}.k{i}", k.name), false)))
         .collect();
     let free = ["hs_free", "hs_free_atomic"].map(|n| m.declare_data(n, Linkage::Import, true, false).unwrap());
-    let ids = Ids { codes, rt, cfuns, eval, apply, paps, statics, nullary, strs, free };
+    let tick = m.declare_data("hs_tick", Linkage::Import, true, false).unwrap();
+    let ids = Ids { codes, rt, cfuns, eval, apply, paps, statics, nullary, strs, free, tick };
 
     // Code, on several threads.
     let mut jobs: Vec<(FuncId, Job)> = Vec::new();
@@ -342,6 +347,7 @@ fn make(
         b: FunctionBuilder::new(&mut ctx.func, fctx),
         env: HashMap::new(),
         joins: HashMap::new(),
+        loops: HashSet::new(),
         funcs: HashMap::new(),
         datas: HashMap::new(),
         code: None,
@@ -398,6 +404,7 @@ struct Gen<'a> {
     b: FunctionBuilder<'a>,
     env: HashMap<V, Value>,
     joins: HashMap<V, Block>,
+    loops: HashSet<V>,
     funcs: HashMap<FuncId, FuncRef>,
     datas: HashMap<DataId, GlobalValue>,
     code: Option<usize>,
@@ -720,6 +727,7 @@ impl Gen<'_> {
                 self.joins.insert(*j, blk);
                 // The body comes first in the usual order of execution.
                 if *rec {
+                    self.loops.insert(*j);
                     self.expr(b, to);
                     self.join(vs, blk, r, to);
                 } else {
@@ -730,6 +738,9 @@ impl Gen<'_> {
             Stg::Jump(j, l) => {
                 let l = self.atoms(l);
                 let b = self.joins[j];
+                if self.loops.contains(j) {
+                    self.let_others_run();
+                }
                 self.jump(b, &l);
             }
             Stg::Prim(Op::Raise, l) => {
@@ -757,6 +768,17 @@ impl Gen<'_> {
         self.expr(r, to);
     }
 
+    /// On the way back to the start of a loop, which may allocate nothing.
+    fn let_others_run(&mut self) {
+        let p = self.data(self.ids.tick, false);
+        let t = self.b.ins().load(cranelift_codegen::ir::types::I32, MEM, p, 0);
+        let (yes, no) = (self.cold(0), self.block(0));
+        self.b.ins().brif(t, yes, &[], no, &[]);
+        self.b.switch_to_block(yes);
+        self.rt(TICK, &[]);
+        self.jump(no, &[]);
+        self.b.switch_to_block(no);
+    }
     /// Calls in tail position.
     fn tail(&mut self, s: &Stg) -> bool {
         match s {
@@ -776,6 +798,7 @@ impl Gen<'_> {
                 let me = self.p.codes[*c as usize].me;
                 if self.code == Some(*c as usize) && own.is_none_or(|a| a == Atom::Var(me)) {
                     let b = self.again.unwrap();
+                    self.let_others_run();
                     self.jump(b, &l2);
                     return true;
                 }

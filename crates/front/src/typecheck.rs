@@ -618,6 +618,14 @@ impl<'a> Checker<'a> {
                     let io = self.t.tys.con(self.h.known.io, &[a]);
                     let ty = self.t.var_ty[v.0 as usize];
                     let span = self.h.var(v).span;
+                    let ty = match self.t.tys.node(ty) {
+                        TyNode::Forall(vs, ps, b) if ps.len == 0 => {
+                            let s: Vec<(TvId, Ty)> =
+                                self.t.tys.list(vs).collect::<Vec<_>>().into_iter().map(|v| (v, self.fresh())).collect();
+                            self.t.tys.subst(b, &s)
+                        }
+                        _ => ty,
+                    };
                     if !matches!(self.t.tys.node(ty), TyNode::Forall(..)) {
                         self.expect(ty, io, span);
                     }

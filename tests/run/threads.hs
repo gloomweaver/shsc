@@ -1,3 +1,4 @@
+{-# OPTIONS_GHC -fno-omit-yields #-}
 -- Threads, MVars, channels, asynchronous exceptions and transactions.
 import Control.Concurrent
 import Control.Exception
@@ -5,6 +6,10 @@ import Control.Monad
 import GHC.Conc (atomically, newTVarIO, readTVar, writeTVar, retry, orElse, threadStatus, newTVar)
 import System.IO.Unsafe
 import System.Timeout
+-- | Never ends and allocates nothing.
+spin :: Int -> Int
+spin n = if n == 0 then n else spin (if n > 100 then 1 else n + 1)
+
 main :: IO ()
 main = do
   -- ping pong
@@ -17,7 +22,7 @@ main = do
   forM_ [1 .. 200 :: Int] (\i -> forkIO (evaluate (sum [1 .. i * 1000]) >>= putMVar done))
   fmap sum (replicateM 200 (takeMVar done)) >>= print
   -- a busy loop does not stop others
-  t <- forkIO (evaluate (length (cycle [1 :: Int])) >>= print)
+  t <- forkIO (evaluate (spin 1) >>= print)
   threadDelay 20000
   putStrLn "still here"
   killThread t

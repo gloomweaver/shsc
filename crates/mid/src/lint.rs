@@ -88,8 +88,7 @@ impl Lint<'_, '_> {
                     self.eq(x, y, depth + 1)
                 }
             }
-            (TyNode::Var(v), _) | (_, TyNode::Var(v)) => self.c.tys.loose[v.0 as usize],
-            _ => false,
+            (x, y) => [x, y].iter().any(|t| matches!(t, TyNode::Var(v) if self.c.tys.loose[v.0 as usize])),
         }
     }
     fn bind(&mut self, v: V, kind: u8) {

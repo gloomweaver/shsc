@@ -271,6 +271,8 @@ fn subst(body: &str, ps: &[String], args: &[String]) -> String {
         word.clear();
         out.push(c);
     }
+    // Without the space that ended the last word.
+    out.pop();
     out.replace("##", "")
 }
 

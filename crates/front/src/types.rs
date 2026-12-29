@@ -52,6 +52,7 @@ pub struct Types {
     /// Variables that some context equates with another type; Core leaves such
     /// equalities implicit.
     pub loose: Vec<bool>,
+    any: Option<Ty>,
     /// `->`, set once at the start.
     pub fun: u32,
 }
@@ -84,6 +85,15 @@ impl Types {
         self.nodes.len()
     }
 
+    /// A type that is equal to every other one.
+    pub fn any(&mut self) -> Ty {
+        if self.any.is_none() {
+            let v = self.new_tv(Sym(0));
+            self.loose[v.0 as usize] = true;
+            self.any = Some(self.var(v));
+        }
+        self.any.unwrap()
+    }
     pub fn new_tv(&mut self, name: Sym) -> TvId {
         self.tv_names.push(name);
         self.loose.push(false);
