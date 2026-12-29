@@ -4,6 +4,7 @@ pub mod core;
 pub mod desugar;
 pub mod dump;
 pub mod fusion;
+pub mod lambdas;
 pub mod lint;
 pub mod occur;
 pub mod patterns;
@@ -29,6 +30,11 @@ pub fn optimise(c: &mut Core, release: bool, check: bool) -> Vec<String> {
     ];
     if release {
         no_assertions(c);
+        passes.push(("lambda sets", |c| {
+            if lambdas::lambdas(c) {
+                simplify::simplify(c, 2)
+            }
+        }));
         passes.push(("call patterns", |c| {
             if patterns::patterns(c) {
                 simplify::simplify(c, 2)
