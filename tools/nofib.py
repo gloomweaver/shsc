@@ -64,8 +64,8 @@ def build(p, how):
         for f in ("Fast2haskell.hs", "Fast2haskell2.hs"):
             shutil.copy(os.path.join(p["dir"], "..", f), os.path.join(builds(), how))
     exe = os.path.join(d, "prog.exe")
-    if how == "shsc":
-        cmd = [SHSC, "build", *FLAGS, "-i" + NOFIB + "/nofib-common", p["main"], "-o", exe]
+    if how in ("shsc", "shsc-O"):
+        cmd = [SHSC, "build", *(["-O"] if how == "shsc-O" else FLAGS), "-i" + NOFIB + "/nofib-common", p["main"], "-o", exe]
     else:
         cmd = [GHC, "-v0", "-w", how, "-i.:" + NOFIB + "/nofib-common", "-outputdir", ".", "-package", "containers", "-package", "array", "-o", exe, p["main"]]
     r = run(cmd, d, timeout=120)
@@ -75,7 +75,7 @@ def build(p, how):
 def execute(p, exe, d, timeout=60):
     stdin = [os.path.join(p["dir"], p["name"] + "." + s) for s in (EXTRA + "stdin", "stdin")]
     stdin = next((s for s in stdin if os.path.exists(s)), None)
-    return run([exe] + p["args"], d, stdin, timeout, 3000 + (8192 if "/shsc/" in exe else 0))
+    return run([exe] + p["args"], d, stdin, timeout, 3000 + (8192 if "/shsc" in exe else 0))
 
 
 def reference(p):
