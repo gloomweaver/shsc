@@ -27,8 +27,22 @@ Early, and not a replacement for GHC. For recreational coding.
 - **Packages:** all of 30 well-known Hackage packages resolve and download, but only 2 of
   them (`split` and `void`) compile completely. Of 150 random packages with few
   dependencies, 60 do. Measured on 2026-12-29.
-- **Platforms:** developed and tested on Linux on ARM64 only. Linux on x86-64 is
-  untested. macOS does not work yet: shsc still makes Linux programs only.
+- **Platforms:** Linux on ARM64 and x86-64, with glibc 2.35 or later (Ubuntu 22.04 and
+  newer). Developed on ARM64; the tests run on both. macOS does not work yet, and is
+  next.
+
+## Install
+
+With [Homebrew](https://brew.sh) on Linux:
+
+```bash
+brew tap gloomweaver/tap && brew trust gloomweaver/tap && brew install shsc
+```
+
+Or unpack an archive from the
+[releases](https://github.com/gloomweaver/shsc/releases/latest) anywhere and run `shsc`
+in it. A C compiler and linker (`cc`) must be there when shsc runs. Optimized builds need
+clang 20 or later, and `import C` needs clang; Homebrew installs that along.
 
 ## Speed
 
@@ -48,10 +62,9 @@ So normal builds take about a sixth of the time of `ghc -O0`, and programs optim
 of 2 full builds with linking and of 3 runs, with nofib's small FAST inputs. Details and
 all programs are in [docs/results.md](docs/results.md).
 
-## Build
+## Build from source
 
-You need stable Rust, and a C compiler and linker (`cc`) also when shsc runs. Optimized
-builds need clang 20 or later; `import C` needs clang too.
+You need stable Rust and what is listed above.
 
 ```bash
 git clone https://github.com/gloomweaver/shsc && cd shsc
@@ -107,7 +120,7 @@ More in [docs/c.md](docs/c.md).
 ## Editors
 
 `shsc lsp` gives types, errors while you type, completion, navigation, renaming and quick
-fixes. There is an extension for VS Code in `editors/vscode` and a setup for Neovim in
+fixes. The extension for VS Code is `shsc.vsix` in each release, and there is a setup for Neovim in
 `editors/nvim`; see [docs/editors.md](docs/editors.md).
 
 ## Development
