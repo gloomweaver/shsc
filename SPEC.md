@@ -1,0 +1,66 @@
+# hs2: a fast Haskell compiler and toolchain
+
+Goal: beat GHC's compile times while growing from Haskell 2010 to `GHC2024`.
+
+## Decisions
+
+| Topic | Decision | Status |
+| --- | --- | --- |
+| Implementation language | Rust, stable toolchain | chosen as default, can still change |
+| Building hs2 itself | debug builds may use rustc's Cranelift backend (`./dev`); it must never be needed | chosen |
+| Measuring compile speed | always with an optimized (`--release`) build of hs2 | chosen |
+| Haskell codegen backend | open. Recommended: the Cranelift library with one optimizing pipeline and no separate dev mode | open until STG lands |
+| Compilation unit | whole program: parse and check every module, drop unreachable code, then generate code | chosen for Stage 1 |
+| Dependencies | none in the compiler apart from a codegen library | rule |
+
+## Pipeline
+
+Every pass is a function from one flat, index-based structure to the next. Every
+structure has a human-readable dump: `hs2 dump <stage> FILE.hs`.
+
+| # | Pass | Crate / module | Input to output | Dump |
+| --- | --- | --- | --- | --- |
+| 1 | Lexer | `syntax::lexer` | text to `Token[]` | `tokens` |
+| 1 | Layout | `syntax::layout` | `Token[]` to tokens with virtual braces | `layout` |
+| 2 | Parser | `syntax::parser` | tokens to flat AST | `ast` |
+| 3 | Renamer, module resolver | `front::rename` | AST to resolved HIR, binding groups in dependency order | `hir` |
+| 4 | Typechecker | `front::typecheck` | HIR to HIR plus type and evidence tables | `types` |
+| 5 | Desugarer | `front::desugar` | HIR plus tables to typed Core | `core` |
+| 6 | Optimizer | `core::opt` | Core to Core | `core-opt` |
+| 7 | STG lowering, codegen, runtime | `back`, `rts/` | Core to STG to object code | `stg` |
+
+### Layout and `parse-error(t)`
+
+`Layout` is pulled by the parser one token at a time. It inserts virtual tokens
+from indentation. When the parser cannot continue an implicit block with the
+current token, it calls `close_implicit`. This implements the report's
+`parse-error(t)` rule without backtracking. `layout::standalone` replaces the
+parser with bracket and keyword matching, so the pass can be tested alone.
+
+### Data layout rules
+
+- Nodes live in `Vec`s and refer to each other by `u32` ids. No `Box` trees.
+- Names are interned (`Sym`). Types are hash-consed.
+- Spans live beside nodes, not in them.
+
+## Stages
+
+1. **Haskell 2010 core.** Exit: 100% of the filtered `compile_and_run` Haskell
+   2010 tests, and the basic `nofib` spectral programs compile and run.
+2. **`GHC2024` subset.** Exit: that subset of `compile_and_run`, and compile time
+   at least 2x faster than `ghc -O0` on medium modules.
+3. **Toolchain manager.** `build`, `run`, `test`, `fmt`, `pkg`, with
+   content-addressed caching, lockfiles and Hackage fetching.
+4. **Boss fight.** `TypeFamilies`, `DataKinds`, `CPP`, `TemplateHaskell`,
+   `ghc-prim` compatibility, real Hackage libraries.
+
+A stage is done only when its named suites were run and passed. Results, failures
+included, go in `docs/results.md`.
+
+## Working rules
+
+- One pass per commit series. Never change the parser, typechecker and codegen in
+  one step.
+- Each pass has unit tests and golden snapshots under `tests/golden`. Refresh
+  them with `UPDATE_GOLDEN=1 cargo test`, and read the diff.
+- An incremental debug build stays under 2 seconds.

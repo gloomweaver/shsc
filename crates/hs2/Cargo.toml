@@ -1,0 +1,7 @@
+[package]
+name = "hs2"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+syntax = { path = "../syntax" }

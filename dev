@@ -1,0 +1,6 @@
+#!/bin/sh
+# Debug cargo command using rustc's Cranelift backend (nightly), e.g. `./dev test`.
+# Falls back to nothing: plain `cargo` on stable always works too.
+export CARGO_PROFILE_DEV_CODEGEN_BACKEND=cranelift
+export CARGO_TARGET_DIR=target/clif
+exec cargo +nightly -Zcodegen-backend "$@"

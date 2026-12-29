@@ -1,0 +1,129 @@
+>1:1 Module
+ 1:8 ConId Main
+ 1:13 LParen
+ 1:14 VarId main
+ 1:18 RParen
+ 1:20 Where
+>3:1 Import
+ 3:8 QConId Data.List
+>5:1 Data
+ 5:6 ConId T
+ 5:8 Equals
+ 5:10 ConId A
+ 5:12 LBrace
+ 5:14 VarId x
+ 5:16 DColon
+ 5:19 ConId Int
+>6:3 Comma
+ 6:5 VarId y
+ 6:7 DColon
+ 6:10 ConId Int
+ 6:14 RBrace
+>8:1 VarId main
+ 8:6 DColon
+ 8:9 ConId IO
+ 8:12 LParen
+ 8:13 RParen
+>9:1 VarId main
+ 9:6 Equals
+ 9:8 Do
+>10:3 Let
+ 10:7 VarId f
+ 10:9 VarId x
+ 10:11 Equals
+ 10:13 Case
+ 10:18 VarId x
+ 10:20 Of
+ 10:23 ConId A
+ 10:25 RArrow
+ 10:28 Int 1
+ 10:29 Semi
+ 10:31 ConId B
+ 10:33 RArrow
+ 10:36 Int 2
+>11:7 VarId g
+ 11:9 Equals
+ 11:11 Int 3
+>12:3 VarId print
+ 12:9 LParen
+ 12:10 Case
+ 12:15 VarId x
+ 12:17 Of
+ 12:20 ConId Just
+ 12:25 VarId y
+ 12:27 RArrow
+ 12:30 VarId y
+ 12:31 Semi
+ 12:33 Underscore
+ 12:35 RArrow
+ 12:38 Int 0
+ 12:39 Comma
+ 12:41 Int 1
+ 12:42 RParen
+>13:3 VarId print
+ 13:9 LBracket
+ 13:10 Do
+ 13:13 VarId a
+ 13:14 Semi
+ 13:16 VarId b
+ 13:17 Comma
+ 13:19 Let
+ 13:23 VarId z
+ 13:25 Equals
+ 13:27 Int 1
+ 13:29 In
+ 13:32 VarId z
+ 13:33 RBracket
+>14:3 If
+ 14:6 VarId a
+ 14:8 Then
+ 14:13 Do
+>15:5 VarId b
+>16:3 Else
+ 16:8 Do
+>17:5 VarId c
+>18:3 VarId when
+ 18:8 VarId ok
+ 18:11 VarSym $
+ 18:13 Do
+>19:3 VarId print
+ 19:9 Int 1
+>20:3 Where
+>21:5 VarId a
+ 21:7 Bar
+ 21:9 VarId p
+ 21:10 Comma
+ 21:12 VarId q
+ 21:14 Equals
+ 21:16 Int 1
+>22:7 Bar
+ 22:9 VarId otherwise
+ 22:19 Equals
+ 22:21 Let
+ 22:25 LBrace
+ 22:27 VarId u
+ 22:29 Equals
+ 22:31 Int 1
+ 22:32 Semi
+ 22:34 VarId v
+ 22:36 Equals
+ 22:38 Int 2
+ 22:40 RBrace
+ 22:42 In
+ 22:45 VarId u
+>23:5 VarId k
+ 23:7 Equals
+ 23:9 Backslash
+ 23:10 Case
+>24:7 Int 1
+ 24:9 RArrow
+ 24:12 Int 2
+>25:1 Class
+ 25:7 ConId Empty
+ 25:13 VarId a
+ 25:15 Where
+>26:1 Instance
+ 26:10 ConId Empty
+ 26:16 ConId T
+ 26:18 Where
+>27:0 Eof

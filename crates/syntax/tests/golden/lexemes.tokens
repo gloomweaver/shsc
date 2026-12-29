@@ -1,0 +1,91 @@
+>3:1 VarId a
+ 3:3 Equals
+ 3:5 VarId f
+ 3:6 VarSym .
+ 3:7 VarId g
+ 3:9 VarSym -->
+ 3:13 VarId notComment
+>4:1 VarId b
+ 4:3 Equals
+ 4:5 QVarId Data.Map.lookup
+ 4:21 QVarSym M..
+ 4:25 VarId h
+>5:1 VarId c
+ 5:3 Equals
+ 5:5 LBracket
+ 5:6 ConId False
+ 5:12 DotDot
+ 5:14 RBracket
+ 5:16 VarSym ++
+ 5:19 VarId x'
+ 5:22 VarSym ++
+ 5:25 VarId _y
+ 5:55 VarSym ++
+ 5:58 VarId z
+>6:1 VarId d
+ 6:3 Equals
+ 6:5 LParen
+ 6:6 Int 31
+ 6:10 Comma
+ 6:12 Int 15
+ 6:16 Comma
+ 6:18 Int 5
+ 6:23 Comma
+ 6:25 Int 1000
+ 6:30 Comma
+ 6:32 Int 0x18ee90ff6c373e0ee4e3f0ad2
+ 6:62 RParen
+>7:1 VarId e
+ 7:3 Equals
+ 7:5 LParen
+ 7:6 Frac 1.5
+ 7:9 Comma
+ 7:11 Frac 2e10
+ 7:15 Comma
+ 7:17 Frac 3.25e-2
+ 7:24 Comma
+ 7:26 Frac 1e3
+ 7:29 RParen
+>8:1 VarId f
+ 8:3 Equals
+ 8:5 LParen
+ 8:6 Char 'a'
+ 8:9 Comma
+ 8:11 Char '\''
+ 8:15 Comma
+ 8:17 Char '\n'
+ 8:21 Comma
+ 8:23 Char '\u{7f}'
+ 8:29 Comma
+ 8:31 Char 'A'
+ 8:37 Comma
+ 8:39 Char '\u{1}'
+ 8:44 Comma
+ 8:46 Char '"'
+ 8:49 RParen
+>9:1 VarId g
+ 9:3 Equals
+ 9:5 Str "a\u{e}H\u{1}Ӓ\"gap"
+ 10:11 VarSym ++
+ 10:14 Str "λ→"
+>11:1 VarId h
+ 11:3 Equals
+ 11:5 LParen
+ 11:6 IntHash 1
+ 11:8 Comma
+ 11:10 WordHash 2
+ 11:13 Comma
+ 11:15 DoubleHash 3.0
+ 11:20 Comma
+ 11:22 CharHash 'c'
+ 11:26 Comma
+ 11:28 StrHash "s"
+ 11:32 Comma
+ 11:34 VarId x#
+ 11:36 RParen
+>12:9 VarId i
+ 12:11 Equals
+ 12:13 VarId tab
+ 12:17 VarSym ∷
+ 12:19 VarId λx
+>13:0 Eof
