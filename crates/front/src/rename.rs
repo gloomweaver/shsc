@@ -122,7 +122,10 @@ enum Tail {
 
 enum RawBind {
     Fun(Sym, Vec<DeclId>),
-    Pat(DeclId),
+    /// A pattern binding without the variables that have their own.
+    Pat(DeclId, Vec<Sym>),
+    /// One variable of a pattern binding.
+    Apart(DeclId, Sym, Span),
     /// A pattern synonym's matcher (0), builder (1) and fields.
     Syn(u32, u32),
 }
@@ -212,6 +215,8 @@ pub struct Renamer<'a> {
     data_insts: FxMap<DeclId, TyConId>,
     /// Where this module's part of `Hir::syns` starts.
     syn_base: u32,
+    /// Variables that the pattern being renamed leaves to other bindings.
+    apart: Vec<Sym>,
 }
 
 /// How text made for the prompt refers to `Shsc.Interactive`.
@@ -306,6 +311,7 @@ fn run(
         fam_reps: Vec::new(),
         data_insts: FxMap::default(),
         syn_base: 0,
+        apart: Vec::new(),
     };
     for i in 0..mods.len() {
         r.module(i);
@@ -995,7 +1001,9 @@ impl<'a> Renamer<'a> {
                                         ex.types.insert(s, t.1);
                                         continue;
                                     }
-                                    match subs.iter().find(|(n, _)| *n == s) {
+                                    // A synonym that is in scope hides a part of the same name that is not.
+                                    let syn = matches!(self.find_val(Name::unqual(s))[..], [v] if self.is_syn(v));
+                                    match subs.iter().find(|(n, _)| *n == s && !syn) {
                                         Some((_, v)) => {
                                             add(&mut ex, s, *v, it.span);
                                             self.note(it.span, Ref::Val(*v));
@@ -2320,7 +2328,7 @@ impl<'a> Renamer<'a> {
         for raw in self.raw_binds(decls) {
             let (f, clauses) = match raw {
                 RawBind::Fun(f, c) => (f, c),
-                RawBind::Pat(d) => {
+                RawBind::Pat(d, _) | RawBind::Apart(d, ..) => {
                     self.err(self.a.decl_span(d), "pattern binding in a class or instance body");
                     continue;
                 }
@@ -2395,7 +2403,11 @@ impl<'a> Renamer<'a> {
                     open = !pats.is_empty();
                     continue;
                 }
-                Decl::PatBind(..) => out.push(RawBind::Pat(*d)),
+                Decl::PatBind(p, _) => {
+                    let poly = self.polymorphic(p, decls);
+                    out.extend(poly.iter().map(|(s, sp)| RawBind::Apart(*d, *s, *sp)));
+                    out.push(RawBind::Pat(*d, poly.into_iter().map(|x| x.0).collect()));
+                }
                 Decl::PatSyn(i) => {
                     let s = self.a.patsyn[i as usize];
                     out.push(RawBind::Syn(i, 0));
@@ -2411,6 +2423,26 @@ impl<'a> Renamer<'a> {
             open = false;
         }
         out
+    }
+
+    /// Variables of a pattern binding whose signatures have type variables.
+    /// Each gets a binding of its own: `v = let p = e in v`.
+    fn polymorphic(&self, p: PatId, decls: &[DeclId]) -> Vec<(Sym, Span)> {
+        let mut vars = Vec::new();
+        if decls.iter().any(|d| matches!(self.a[*d], Decl::Sig(..))) {
+            self.pat_vars(p, &mut vars);
+        }
+        vars.retain(|v| {
+            decls.iter().any(|d| match self.a[*d] {
+                Decl::Sig(vs, t) if self.a.list(vs).any(|s| s == v.0) => {
+                    let mut free = Vec::new();
+                    self.type_vars(t, &mut free);
+                    matches!(self.a[t], Type::Forall(..)) || !free.is_empty()
+                }
+                _ => false,
+            })
+        });
+        vars
     }
 
     fn fun_bind(&mut self, v: VarId, name: Sym, clauses: &[DeclId]) -> BindId {
@@ -2447,9 +2479,16 @@ impl<'a> Renamer<'a> {
             starts.push(syms.len());
             match b {
                 RawBind::Fun(f, c) => syms.push((*f, self.a.decl_span(c[0]))),
-                RawBind::Pat(d) => {
+                RawBind::Apart(_, s, span) => syms.push((*s, *span)),
+                RawBind::Pat(d, apart) => {
                     let Decl::PatBind(p, _) = self.a[*d] else { unreachable!() };
+                    let n = syms.len();
                     self.pat_vars(p, &mut syms);
+                    let mut k = 0;
+                    syms.retain(|x| {
+                        k += 1;
+                        k <= n || !apart.contains(&x.0)
+                    });
                 }
                 RawBind::Syn(i, k) => {
                     let s = &self.h.syns[(self.syn_base + i) as usize];
@@ -2530,9 +2569,32 @@ impl<'a> Renamer<'a> {
             let mark = self.uses.len();
             ids.push(match b {
                 RawBind::Fun(f, c) => self.fun_bind(vars[starts[i]], *f, c),
-                RawBind::Pat(d) => {
+                RawBind::Apart(d, s, span) => {
                     let Decl::PatBind(p, r) = self.a[*d] else { unreachable!() };
+                    let r = self.rhs(r);
+                    let mark = self.undo.len();
+                    let mut own = Vec::new();
+                    self.pat_vars(p, &mut own);
+                    for (s, span) in own {
+                        self.declare(s, span);
+                    }
                     let p = self.pat(p);
+                    let b = self.new_bind(BindKind::Pat(p, r));
+                    let g = self.single_group(b, false);
+                    let g = self.mk(vec![g]);
+                    let e = self.var(Name::unqual(*s), *span);
+                    let e = self.e(e, *span);
+                    self.restore(mark);
+                    let e = self.e(HExpr::Let(g, e), *span);
+                    let arm = self.arm(&[], e, *span);
+                    let arms = self.mk([arm]);
+                    self.new_bind(BindKind::Fun(vars[starts[i]], arms))
+                }
+                RawBind::Pat(d, apart) => {
+                    let Decl::PatBind(p, r) = self.a[*d] else { unreachable!() };
+                    let old = std::mem::replace(&mut self.apart, apart.clone());
+                    let p = self.pat(p);
+                    self.apart = old;
                     let r = self.rhs(r);
                     self.new_bind(BindKind::Pat(p, r))
                 }
@@ -2768,6 +2830,7 @@ impl<'a> Renamer<'a> {
         let span = self.a.pat_span(p);
         let node = match self.a[p] {
             Pat::Wild => HPat::Wild,
+            Pat::Var(s) if self.apart.contains(&s) => HPat::Wild,
             Pat::Var(s) => HPat::Var(self.binder(s)),
             Pat::Lit(l) => HPat::Lit(self.lit_base + l.0, false),
             Pat::NegLit(l) => HPat::Lit(self.lit_base + l.0, true),
@@ -2892,6 +2955,7 @@ impl<'a> Renamer<'a> {
                 }
                 return p;
             }
+            Pat::As(s, p) if self.apart.contains(&s) => return self.pat(p),
             Pat::As(s, p) => {
                 let v = self.binder(s);
                 HPat::As(v, self.pat(p))

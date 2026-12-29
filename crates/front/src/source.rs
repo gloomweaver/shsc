@@ -276,8 +276,7 @@ impl Cpp {
         out
     }
 
-    fn cond(&self, s: &str) -> Result<bool, String> {
-        // `defined X` goes first, before X is replaced.
+    fn defined(&self, s: &str) -> String {
         let mut t = String::new();
         let mut rest = s;
         while let Some(i) = rest.find("defined") {
@@ -293,7 +292,12 @@ impl Cpp {
             }
         }
         t.push_str(rest);
-        let mut p = Cond { s: self.expand(&t, 0).chars().filter(|c| !c.is_whitespace()).collect(), i: 0 };
+        t
+    }
+    fn cond(&self, s: &str) -> Result<bool, String> {
+        // `defined X` goes first, before X is replaced; macros may have more.
+        let t = self.defined(&self.expand(&self.defined(s), 0));
+        let mut p = Cond { s: t.chars().filter(|c| !c.is_whitespace()).collect(), i: 0 };
         let v = p.binary(0)?;
         if p.i < p.s.len() { Err(format!("cannot understand the condition `{s}'")) } else { Ok(v != 0) }
     }

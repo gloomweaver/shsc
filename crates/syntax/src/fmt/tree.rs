@@ -689,6 +689,12 @@ impl<'a> Tree<'a> {
         }
         self.need(Tok::DColon)?;
         c.push(self.ty()?);
+        if c.len() == 2 && self.at(Tok::Equals) {
+            // `p :: t = e`
+            let p = self.node(K::Sig, t0, c);
+            let r = self.rhs(Tok::Equals)?;
+            return Some(self.node(K::PatBind, t0, vec![p, r]));
+        }
         Some(self.node(K::TypeSig, t0, c))
     }
     /// The function and its arguments.

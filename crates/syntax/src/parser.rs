@@ -1400,12 +1400,23 @@ impl<'a> Parser<'a> {
     }
     fn value_decl_from(&mut self, lo: u32, head: ExprId) -> P<()> {
         if self.at(Tok::Comma) || self.at(Tok::DColon) {
-            let mut vars = vec![self.sig_var(head)?];
+            let first = self.sig_var(head);
+            let mut vars = Vec::new();
             while self.eat(Tok::Comma) {
                 vars.push(self.var()?);
             }
             self.expect(Tok::DColon, "`::'")?;
             let t = self.ty_sig()?;
+            if vars.is_empty() && self.at(Tok::Equals) {
+                // `p :: t = e` binds a pattern.
+                let p = self.to_pat(head)?;
+                let p = self.pat(Pat::Sig(p, t), self.since(lo));
+                let r = self.any_rhs(Tok::Equals)?;
+                let d = self.decl(Decl::PatBind(p, r), self.since(lo));
+                self.save(d);
+                return Ok(());
+            }
+            vars.insert(0, first?);
             let m = self.mark();
             self.scratch.extend(vars.iter().map(|v| v.0));
             let vars = self.list(m);
