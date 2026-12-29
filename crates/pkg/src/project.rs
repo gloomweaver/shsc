@@ -378,7 +378,7 @@ impl Lock {
     }
 
     pub fn text(&self) -> String {
-        let mut s = format!("-- Written by shsc. Keep it with the project, but change {FILE} instead.\nshc-lock 1\nfor {}\n", self.key);
+        let mut s = format!("-- Written by shsc. Keep it with the project, but change {FILE} instead.\nshsc-lock 1\nfor {}\n", self.key);
         for p in &self.packages {
             let from = match &p.from {
                 From::Hackage { archive, cabal, revision } => format!("archive={archive} cabal={cabal} revision={revision}"),
