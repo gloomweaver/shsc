@@ -309,7 +309,7 @@ pub fn emit<M: Module>(
         .enumerate()
         .map(|(i, (v, _))| (*v, data(m, &format!("{}.d{i}", p.names[v.0 as usize]), true)))
         .collect();
-    let strs = (0..p.strs.len()).map(|i| data(m, &format!("str.{i}"), false)).collect();
+    let strs = (0..p.strs.len()).map(|i| data(m, &format!("shsc.str.{i}"), false)).collect();
     let nullary: Vec<Option<DataId>> = p
         .cons
         .iter()
