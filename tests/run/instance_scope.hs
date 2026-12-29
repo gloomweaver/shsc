@@ -57,7 +57,7 @@ data X a
 
 instance Means (X a) a
 
-given :: forall a r. a -> (forall s. (Means s a) => Proxy s -> r) -> r
+given :: forall a r. a -> (forall (s :: *). (Means s a) => Proxy s -> r) -> r
 given _ k = k (Proxy :: Proxy (X a))
 
 asked :: (Means s (Maybe b)) => Proxy s -> b -> Int
