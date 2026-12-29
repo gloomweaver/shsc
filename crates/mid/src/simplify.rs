@@ -2140,8 +2140,12 @@ impl Simp<'_, '_> {
                 let s = self.closed_dict(s)?;
                 let CE::Var(d) = self.c.at(s) else { return None };
                 let Def::Value(x) = self.def[d.0 as usize] else { return None };
-                let CE::Con(_, _, fields) = self.c.at(x) else { return None };
+                let CE::Con(k, _, fields) = self.c.at(x) else { return None };
                 let a = self.c.alts(alts)[0];
+                // In code that cannot run a constraint may have become another one.
+                if a.con != AltCon::Con(k) {
+                    return None;
+                }
                 let CE::Var(w) = self.c.at(a.body) else { return None };
                 let i = self.c.list(a.vars).position(|x| x == w)?;
                 let f = self.c.nth(fields, i);
