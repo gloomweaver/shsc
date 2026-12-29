@@ -80,6 +80,9 @@ impl Lint<'_, '_> {
                 xs.into_iter().zip(ys).all(|(x, y)| s.eq(x, y, depth + 1))
             }
         };
+        if self.loose(a) || self.loose(b) {
+            return true;
+        }
         match (self.c.tys.node(a), self.c.tys.node(b)) {
             (TyNode::Con(c, xs), TyNode::Con(d, ys)) => c == d && list(self, xs, ys),
             (TyNode::Dict(c, xs), TyNode::Dict(d, ys)) => c == d && list(self, xs, ys),
@@ -101,14 +104,14 @@ impl Lint<'_, '_> {
                 self.eq(a, p, depth + 1)
             }
             // Stuck families may be equal by a context.
-            (x, y) => self.loose(a) || self.loose(b) || matches!(x, TyNode::Fam(..)) || matches!(y, TyNode::Fam(..)),
+            (x, y) => matches!(x, TyNode::Fam(..)) || matches!(y, TyNode::Fam(..)),
         }
     }
     /// Can it be any type, or anything applied to something?
     fn loose(&self, t: Ty) -> bool {
         match self.c.tys.node(t) {
             TyNode::Var(v) => self.c.tys.is_loose(v),
-            TyNode::App(f, _) => self.loose(f),
+            TyNode::App(f, _) => self.loose(f) || matches!(self.c.tys.node(f), TyNode::Fam(..)),
             _ => false,
         }
     }
@@ -144,7 +147,7 @@ impl Lint<'_, '_> {
                 let t = self.c.expose(t);
                 match self.c.tys.node(t) {
                     TyNode::Forall(vs, ..) if vs.len == l.len => {}
-                    _ if self.trust > 0 => {}
+                    _ if self.trust > 0 || self.loose(t) => return t,
                     _ => {
                         let m = format!("type application to {} types of {}", l.len, self.show(t));
                         self.err(m);
@@ -325,7 +328,7 @@ impl Lint<'_, '_> {
                     self.same(a, xt, || format!("{what} {i}"));
                     t = r;
                 }
-                None if self.trust > 0 => return t,
+                None if self.trust > 0 || self.loose(t) => return t,
                 None => {
                     let m = format!("{what} {i} given to a value of type {}", self.show(t));
                     self.err(m);
