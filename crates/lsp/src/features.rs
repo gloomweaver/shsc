@@ -218,7 +218,9 @@ pub fn hover(a: &mut Analysis, e: &mut Engine, at: u32) -> Option<(String, Span)
     if let Some((c, Some(i))) = header(&a.f.out, r, &e.names) {
         s += &format!("\n\n```c\n{}\n```", i.decl);
         let text = e.text(Path::new(&i.file)).unwrap_or_default();
-        s += &c_docs(&text, i.line as usize, &i.decl).map(|d| format!("\n\n{d}")).unwrap_or_default();
+        // The declaration may bring its comment along.
+        let doc = c_docs(&text, i.line as usize, &i.decl).filter(|d| !i.decl.contains(&d[..]));
+        s += &doc.map(|d| format!("\n\n{d}")).unwrap_or_default();
         s += &format!("\n\n*Declared in `{}`, line {}*", if i.file == *c.files[0] { c.header.as_str() } else { &i.file }, i.line);
     } else if let Some(d) = e.def(&a.f.out, r) {
         let h = &a.f.out.hir;
