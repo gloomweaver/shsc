@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use syntax::intern::Interner;
 use syntax::{layout, lexer, parser};
 
-const USAGE: &str = "usage: hs2 dump <tokens|layout|ast|hir|types> FILE.hs";
+const USAGE: &str = "usage: hs2 dump <tokens|layout|ast|hir|types|core> FILE.hs";
 
 fn main() -> ExitCode {
     // Passes recurse over source nesting, so give them room.
@@ -19,7 +19,7 @@ fn run() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let r = match args[..] {
         ["dump", what @ ("tokens" | "layout" | "ast"), file] => dump_file(what, file),
-        ["dump", what @ ("hir" | "types"), file] => dump_program(what, file),
+        ["dump", what @ ("hir" | "types" | "core"), file] => dump_program(what, file),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -90,8 +90,18 @@ fn dump_program(what: &str, file: &str) -> Result<(), String> {
     let (mut t, errors) = typecheck::check(&r.hir, &mut names, r.main);
     report(&r.hir, &errors)?;
     time.lap("typecheck");
-    print!("{}", typecheck::dump(&r.hir, &mut t, &names, last));
-    Ok(())
+    if what == "types" {
+        print!("{}", typecheck::dump(&r.hir, &mut t, &names, last));
+        return Ok(());
+    }
+    let main = r.main.ok_or("the program has no `main'")?;
+    let mut c = mid::desugar::desugar(&r.hir, t, &mut names, main);
+    time.lap("desugar");
+    let errors = mid::lint::lint(&mut c);
+    time.lap("lint");
+    let all = std::env::var_os("HS2_ALL").is_some();
+    print!("{}", mid::dump::dump(&c, |v| all || c.vars[v.0 as usize].own));
+    if errors.is_empty() { Ok(()) } else { Err(errors.join("\n")) }
 }
 
 /// Pass timings on stderr when `HS2_TIME` is set.

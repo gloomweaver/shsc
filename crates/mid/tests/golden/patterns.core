@@ -1,0 +1,178 @@
+main :: IO ()
+main = let (p :: ([Integer], [Integer])) = span @Integer (even @Integer $fIntegralInteger) (: @Integer (IS 2#) (: @Integer (IS 4#) (: @Integer (IS 5#) ([] @Integer))))
+  let (x :: [Integer]) = 
+    case p of w
+      (,) (x_1 :: [Integer]) (ys :: [Integer]) -> x_1
+  let (ys_1 :: [Integer]) = 
+    case p of w_1
+      (,) (x_2 :: [Integer]) (ys_2 :: [Integer]) -> ys_2
+  case + @Int $fNumInt p_1 (I# 1#) of z
+    _ -> 
+      case z of b
+        _ -> >> @IO $fMonadIO @() @() (print @([Integer], [Integer], Int) $d ((,,) @[Integer] @[Integer] @Int x ys_1 z)) (>> @IO $fMonadIO @() @() (print @[(Char, Char)] $d_1 (zipW @Char @Char @(Char, Char) (\ (x_3 :: Char) (x_4 :: Char) ->
+          (,) @Char @Char x_3 x_4) (unpackCString# "ab"#) (: @Char q ([] @Char)))) (>> @IO $fMonadIO @() @() (mapM_ @[] @IO @Double @() $fFoldable[] $fMonadIO (print @Double $fShowDouble) (: @Double (area (case D# 1.0## of s
+            _ -> Circle s)) (: @Double (area (move (Rect (D# 2.0##) (D# 3.0##)))) (: @Double (big @Double $fFractionalDouble (IS 3#)) ([] @Double))))) (>> @IO $fMonadIO @() @() (putStrLn (mixed (name (unpackCString# "red"#)) (lazyPat @() @() @Int $fNumInt (undefined @((), ()))))) (print @(Bool, Char) $d_2 ((,) @Bool @Char (view (unpackCString# "ab"#)) (bang @Integer @Char (IS 1#) (wrapped @Char (Just @Char (C# 99#)))))))))
+
+bang :: forall a b. a -> b -> b
+bang = /\ a b -> \ (x_5 :: a) (y :: b) ->
+  case x_5 of b_1
+    _ -> y
+
+wrapped :: forall a. Wrap (Maybe a) -> a
+wrapped = /\ a -> \ (a :: Wrap (Maybe a)) ->
+  case a of w_2
+    Just (x_6 :: a) -> x_6
+    _ -> patError @a (unpackCString# "patterns.hs:25:1|function"#)
+
+view :: String -> Bool
+view = \ (a_1 :: String) ->
+  join next =
+    case . @(Wrap Char) @Char @String (unWrap @Char) (. @Char @(Wrap Char) @String (\ (x_7 :: Char) ->
+    x_7) (head @Char)) a_1 of v
+      _ -> 
+        case v of w_3
+          C# (x_8 :: Char#) -> 
+            case x_8 of l
+              97# -> False
+              _ -> patError @Bool (unpackCString# "patterns.hs:23:1|function"#)
+  case length @[] $fFoldable[] @Char a_1 of v_1
+    _ -> 
+      case v_1 of w_4
+        I# (x_9 :: Int#) -> 
+          case x_9 of l_1
+            2# -> True
+            _ -> jump next
+
+unWrap :: forall a. Wrap a -> a
+unWrap = /\ a1 -> \ (x_10 :: Wrap a1) ->
+  x_10
+
+mixed :: Color -> Int -> String
+mixed = \ (a_2 :: Color) (a_3 :: Int) ->
+  join next_1 =
+    join next_2 =
+      join next_3 =
+        case a_3 of w_5
+          I# (x_11 :: Int#) -> 
+            case x_11 of l_2
+              -3# -> unpackCString# "d"#
+              _ -> patError @String (unpackCString# "patterns.hs:12:1|function"#)
+      case a_2 of w_6
+        Blue -> 
+          join next_4 =
+            case half a_3 of g
+              _ -> 
+                case g of w_7
+                  Just (m :: Int) -> show @Int $fShowInt m
+                  _ -> jump next_3
+          case > @Int $fOrdInt a_3 (I# 5#) of c
+            False -> jump next_4
+            True -> 
+              case even @Int $fIntegralInt a_3 of c_1
+                False -> jump next_4
+                True -> unpackCString# "c"#
+        _ -> jump next_3
+    case a_3 of w_8
+      I# (x_12 :: Int#) -> 
+        case x_12 of l_3
+          1# -> unpackCString# "b"#
+          _ -> jump next_2
+  case a_2 of w_9
+    Red -> 
+      case a_3 of w_10
+        I# (x_13 :: Int#) -> 
+          case x_13 of l_4
+            0# -> unpackCString# "a"#
+            _ -> jump next_1
+    _ -> jump next_1
+
+half :: Int -> Maybe Int
+half = \ (n :: Int) ->
+  case even @Int $fIntegralInt n of c_2
+    False -> Nothing @Int
+    True -> Just @Int (div @Int $fIntegralInt n (I# 2#))
+
+lazyPat :: forall a b c. Num c -> (a, b) -> c
+lazyPat = /\ a b c -> \ ($dNum :: Num c) (a_4 :: (a, b)) ->
+  let (a_5 :: a) = 
+    case a_4 of w_11
+      (,) (a_6 :: a) (b_2 :: b) -> a_6
+  let (b_3 :: b) = 
+    case a_4 of w_12
+      (,) (a_7 :: a) (b_4 :: b) -> b_4
+  fromInteger @c $dNum (IS 1#)
+
+name :: String -> Color
+name = \ (a_8 :: String) ->
+  join next_5 =
+    case a_8 of w_13
+      : (f :: Char) (f_1 :: String) -> 
+        join next_6 =
+          case f_1 of w_14
+            : (f_2 :: Char) (t :: String) -> 
+              case == @String $d_3 t a_8 of c_3
+                False -> Red
+                True -> Blue
+            _ -> patError @Color (unpackCString# "patterns.hs:26:1|function"#)
+        case f of w_15
+          C# (x_14 :: Char#) -> 
+            case x_14 of l_5
+              103# -> Green
+              _ -> jump next_6
+      _ -> patError @Color (unpackCString# "patterns.hs:26:1|function"#)
+  case eqString a_8 (unpackCString# "red"#) of c_4
+    False -> jump next_5
+    True -> Red
+
+big :: forall a. Fractional a -> Integer -> a
+big = /\ a -> \ ($dFractional :: Fractional a) (a_9 :: Integer) ->
+  join next_7 =
+    fromInteger @a (case $dFractional of d
+      D:Fractional (m_1 :: Num a) (m_2 :: a -> a -> a) (m_3 :: a -> a) (m_4 :: Ratio Integer -> a) -> m_1) a_9
+  case == @Integer $fEqInteger a_9 (integerFromWords# "56bc75e2d63100000"#) of c_5
+    False -> jump next_7
+    True -> fromRational @a $dFractional (mkRationalLit (IS 15#) (IS 10#))
+
+move :: Shape -> Shape
+move = \ (s_1 :: Shape) ->
+  case s_1 of w_16
+    Rect (f_3 :: Double) (v_2 :: Double) -> Rect (D# 1.0##) v_2
+    _ -> patError @Shape (unpackCString# "patterns.hs:35:10|case"#)
+
+area :: Shape -> Double
+area = \ (s_2 :: Shape) ->
+  case s_2 of w_17
+    Circle (r :: Double) -> * @Double $fNumDouble (* @Double $fNumDouble (D# 3.14##) r) r
+    Rect (f_4 :: Double) (f_5 :: Double) -> * @Double $fNumDouble (w_18 s_2) (h s_2)
+
+h :: Shape -> Double
+h = \ (r_1 :: Shape) ->
+  case r_1 of r_2
+    Rect (x_15 :: Double) (x_16 :: Double) -> x_16
+    _ -> recSelError @Double (unpackCString# "h"#)
+
+w_18 :: Shape -> Double
+w_18 = \ (r_3 :: Shape) ->
+  case r_3 of r_4
+    Rect (x_17 :: Double) (x_18 :: Double) -> x_17
+    _ -> recSelError @Double (unpackCString# "w"#)
+
+zipW :: forall a b c. (a -> b -> c) -> [a] -> [b] -> [c]
+zipW = /\ a b c -> \ (f_6 :: a -> b -> c) (a_10 :: [a]) (a_11 :: [b]) ->
+  join next_8 =
+    [] @c
+  case a_10 of w_19
+    : (a_12 :: a) (as :: [a]) -> 
+      case a_11 of w_20
+        : (b_5 :: b) (bs :: [b]) -> : @c (f_6 a_12 b_5) (zipW @a @b @c f_6 as bs)
+        _ -> jump next_8
+    _ -> jump next_8
+
+p_1 :: Int
+p_1 = case p_2 of w_21
+    (,) (p_3 :: Int) (q_1 :: Char) -> p_3
+
+q :: Char
+q = case p_2 of w_22
+    (,) (p_4 :: Int) (q_2 :: Char) -> q_2
+

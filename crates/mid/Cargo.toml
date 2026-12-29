@@ -1,0 +1,8 @@
+[package]
+name = "mid"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+syntax = { path = "../syntax" }
+front = { path = "../front" }

@@ -1,0 +1,33 @@
+main :: IO ()
+main = >> @IO $fMonadIO @() @() (print @String $d (pretty @(Int, Int) $d_1 ((,) @Int @Int (I# 3#) (I# 4#)))) (print @Double $fShowDouble (/ @Double $fFractionalDouble (^ @Double @Integer $fNumDouble $fIntegralInteger (D# 2.0##) (IS 10#)) (D# 4.0##)))
+
+$fPrettyInt :: Pretty Int
+$fPrettyInt = D:Pretty @Int $fShowInt ($dmpretty @Int $fPrettyInt) ($dmprettyL @Int $fPrettyInt)
+
+$dmprettyL :: forall a. Pretty a -> forall b. Show b -> b -> [a] -> String
+$dmprettyL = /\ a -> \ ($dPretty :: Pretty a) ->
+  /\ b -> \ ($dShow :: Show b) (b :: b) (xs :: [a]) ->
+  ++ @Char (show @b $dShow b) (concatMap @[] @a @Char $fFoldable[] (pretty @a $dPretty) xs)
+
+$dmpretty :: forall a. Pretty a -> a -> String
+$dmpretty = /\ a -> \ ($dPretty_1 :: Pretty a) (x :: a) ->
+  ++ @Char (unpackCString# "<"#) (++ @Char (show @a (case $dPretty_1 of d
+    D:Pretty (m :: Show a) (m_1 :: a -> String) (m_2 :: forall b. Show b -> b -> [a] -> String) -> m) x) (unpackCString# ">"#))
+
+$fPretty(,) :: forall a b. Pretty a -> Pretty b -> Pretty (a, b)
+$fPretty(,) = /\ a b -> \ ($dPretty_2 :: Pretty a) ($dPretty_3 :: Pretty b) ->
+  letrec (self :: Pretty (a, b)) = D:Pretty @(a, b) ($fShow(,) @a @b (case $dPretty_2 of d_1
+      D:Pretty (m_3 :: Show a) (m_4 :: a -> String) (m_5 :: forall b1. Show b1 -> b1 -> [a] -> String) -> m_3) (case $dPretty_3 of d_2
+      D:Pretty (m_6 :: Show b) (m_7 :: b -> String) (m_8 :: forall b1. Show b1 -> b1 -> [b] -> String) -> m_6)) ($cpretty @a @b $dPretty_2 $dPretty_3) ($dmprettyL @(a, b) self)
+  self
+
+$cpretty :: forall a b. Pretty a -> Pretty b -> (a, b) -> String
+$cpretty = /\ a b -> \ ($dPretty_4 :: Pretty a) ($dPretty_5 :: Pretty b) (a :: (a, b)) ->
+  case a of w
+    (,) (a_1 :: a) (b_1 :: b) -> ++ @Char (pretty @a $dPretty_4 a_1) (pretty @b $dPretty_5 b_1)
+
+pretty :: forall a. Pretty a -> a -> String
+pretty = /\ a -> \ (r :: Pretty a) ->
+  case r of r_1
+    D:Pretty (x_1 :: Show a) (x_2 :: a -> String) (x_3 :: forall b. Show b -> b -> [a] -> String) -> x_2
+

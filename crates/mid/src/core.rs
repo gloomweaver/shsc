@@ -1,0 +1,470 @@
+//! Core: a small, explicitly typed functional language (System F with data
+//! types, letrec and join points), held in flat arenas.
+//!
+//! Newtypes have no runtime form and no node here: their constructors and
+//! patterns vanish, and `lint` compares types up to newtype unfolding. The same
+//! goes for equalities brought in by GADT constructors.
+//!
+//! Evaluation: `Case` always evaluates its scrutinee. A `Let` of an unlifted or
+//! dictionary type does not exist; it is written as a `Case` with a default.
+//! Arguments of unlifted type may be expressions and are evaluated first.
+use crate::prim::Op;
+use front::hir::{ClassId, DConId, Hir, TyConId};
+use front::types::*;
+use syntax::ast::{List, NONE};
+use syntax::intern::{FxMap, Interner, Sym};
+
+macro_rules! ids {
+    ($($(#[$m:meta])* $n:ident),*) => {$(
+        $(#[$m])*
+        #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+        pub struct $n(pub u32);
+        impl From<u32> for $n { fn from(i: u32) -> $n { $n(i) } }
+        impl From<$n> for u32 { fn from(i: $n) -> u32 { i.0 } }
+    )*};
+}
+ids!(
+    /// Variable.
+    V,
+    /// Expression.
+    E,
+    /// Data constructor, or the constructor of a class's dictionaries.
+    ConId,
+    PrimId
+);
+impl V {
+    pub const NONE: V = V(NONE);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Lit {
+    /// Also words (as bits) and characters.
+    Int(i64),
+    /// Bits of a double. Floats are kept as rounded doubles.
+    Double(u64),
+    /// Index into `Core::strs`.
+    Str(u32),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum CE {
+    Var(V),
+    Lit(Lit, Ty),
+    App(E, List<E>),
+    TyApp(E, List<Ty>),
+    Lam(List<V>, E),
+    TyLam(List<TvId>, E),
+    /// Saturated constructor. Strict fields are already evaluated.
+    Con(ConId, List<Ty>, List<E>),
+    /// Saturated primitive.
+    Prim(PrimId, List<Ty>, List<E>),
+    Let(V, E, E),
+    /// Variables, then right-hand sides at the same positions.
+    Rec(List<V>, List<E>, E),
+    /// Scrutinee, its name once evaluated, result type.
+    Case(E, V, Ty, List<Alt>),
+    /// Join point: a local function that is only ever jumped to, from tail
+    /// position. The flag allows jumps from its own right-hand side.
+    Join(V, List<V>, E, E, bool),
+    /// The type is that of the whole expression.
+    Jump(V, List<E>, Ty),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AltCon {
+    Default,
+    Con(ConId),
+    Lit(Lit),
+}
+/// The default alternative, if any, is last.
+#[derive(Clone, Copy, Debug)]
+pub struct Alt {
+    pub con: AltCon,
+    pub tvs: List<TvId>,
+    pub vars: List<V>,
+    pub body: E,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Var {
+    pub name: Sym,
+    pub ty: Ty,
+    pub global: bool,
+    /// Defined in the module being compiled, not in a library.
+    pub own: bool,
+}
+
+pub struct Con {
+    pub name: Sym,
+    pub tag: u32,
+    /// Number of constructors of the type.
+    pub family: u32,
+    pub univ: Vec<TvId>,
+    pub ex: Vec<TvId>,
+    /// Dictionaries of the context come first.
+    pub fields: Vec<Ty>,
+    pub strict: Vec<bool>,
+    pub result: Ty,
+    pub newtype: bool,
+    pub dict: bool,
+    /// Has type equalities in its context.
+    pub gadt: bool,
+}
+
+pub struct Prim {
+    pub op: Op,
+    pub name: Sym,
+    pub ty: Ty,
+}
+
+/// How a value is held in a register.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Rep {
+    /// Pointer that may lead to an unevaluated thunk.
+    Lifted,
+    /// Pointer to a dictionary, always evaluated when bound to a variable.
+    Dict,
+    /// Unlifted heap object.
+    Ptr,
+    /// `Ret# a`: the bare pointer to the possibly unevaluated `a`.
+    Ret,
+    Int,
+    Double,
+}
+
+pub struct Core<'a> {
+    pub h: &'a Hir,
+    pub names: &'a mut Interner,
+    pub tys: Types,
+    pub vars: Vec<Var>,
+    pub exprs: Vec<CE>,
+    pub alts: Vec<Alt>,
+    pub extra: Vec<u32>,
+    pub cons: Vec<Con>,
+    pub prims: Vec<Prim>,
+    pub cfuns: Vec<String>,
+    pub strs: Vec<Vec<u8>>,
+    pub tops: Vec<(V, E)>,
+    pub main: V,
+    /// Representation of types headed by each type constructor.
+    tc_rep: Vec<Rep>,
+    pub ret_con: ConId,
+    str_map: FxMap<Vec<u8>, u32>,
+}
+
+impl<'a> Core<'a> {
+    pub fn new(h: &'a Hir, names: &'a mut Interner, tys: Types) -> Core<'a> {
+        let mut tc_rep = Vec::new();
+        let mut ret_con = ConId(0);
+        for t in &h.tycons {
+            let n = names.str(t.name);
+            tc_rep.push(match n {
+                _ if t.module.0 != 0 || !n.ends_with('#') => Rep::Lifted,
+                "Int#" | "Word#" | "Char#" | "Addr#" | "World#" => Rep::Int,
+                "Double#" | "Float#" => Rep::Double,
+                "Ret#" => {
+                    ret_con = ConId(t.cons[0].0);
+                    Rep::Ret
+                }
+                _ => Rep::Ptr,
+            });
+        }
+        Core {
+            h,
+            names,
+            tys,
+            vars: Vec::new(),
+            exprs: Vec::new(),
+            alts: Vec::new(),
+            extra: Vec::new(),
+            cons: Vec::new(),
+            prims: Vec::new(),
+            cfuns: Vec::new(),
+            strs: Vec::new(),
+            tops: Vec::new(),
+            main: V::NONE,
+            tc_rep,
+            ret_con,
+            str_map: FxMap::default(),
+        }
+    }
+
+    pub fn dcon(c: DConId) -> ConId {
+        ConId(c.0)
+    }
+    pub fn dict_con(&self, c: ClassId) -> ConId {
+        ConId(self.h.cons.len() as u32 + c.0)
+    }
+    pub fn con_of(&self, c: ConId) -> &Con {
+        &self.cons[c.0 as usize]
+    }
+
+    // ----- lists -----
+
+    pub fn mk<T: Copy + Into<u32>>(&mut self, xs: &[T]) -> List<T> {
+        let start = self.extra.len() as u32;
+        self.extra.extend(xs.iter().map(|x| -> u32 { (*x).into() }));
+        List::new(start, xs.len() as u32)
+    }
+    pub fn mk_tys(&mut self, xs: &[Ty]) -> List<Ty> {
+        let start = self.extra.len() as u32;
+        self.extra.extend(xs.iter().map(|x| x.0));
+        List::new(start, xs.len() as u32)
+    }
+    pub fn mk_tvs(&mut self, xs: &[TvId]) -> List<TvId> {
+        let start = self.extra.len() as u32;
+        self.extra.extend(xs.iter().map(|x| x.0));
+        List::new(start, xs.len() as u32)
+    }
+    #[inline]
+    pub fn list<T: From<u32>>(&self, l: List<T>) -> impl DoubleEndedIterator<Item = T> + ExactSizeIterator + '_ {
+        self.extra[l.start as usize..(l.start + l.len) as usize].iter().map(|i| T::from(*i))
+    }
+    pub fn vec<T: From<u32>>(&self, l: List<T>) -> Vec<T> {
+        self.list(l).collect()
+    }
+    #[inline]
+    pub fn nth<T: From<u32>>(&self, l: List<T>, i: usize) -> T {
+        debug_assert!(i < l.len as usize);
+        T::from(self.extra[l.start as usize + i])
+    }
+    pub fn alts(&self, l: List<Alt>) -> &[Alt] {
+        &self.alts[l.start as usize..(l.start + l.len) as usize]
+    }
+    pub fn mk_alts(&mut self, xs: &[Alt]) -> List<Alt> {
+        let start = self.alts.len() as u32;
+        self.alts.extend_from_slice(xs);
+        List::new(start, xs.len() as u32)
+    }
+
+    // ----- building -----
+
+    #[inline]
+    pub fn at(&self, e: E) -> CE {
+        self.exprs[e.0 as usize]
+    }
+    #[inline]
+    pub fn e(&mut self, e: CE) -> E {
+        self.exprs.push(e);
+        E(self.exprs.len() as u32 - 1)
+    }
+    pub fn new_var(&mut self, name: Sym, ty: Ty) -> V {
+        self.vars.push(Var { name, ty, global: false, own: false });
+        V(self.vars.len() as u32 - 1)
+    }
+    pub fn fresh(&mut self, name: &str, ty: Ty) -> V {
+        let s = self.names.intern(name);
+        self.new_var(s, ty)
+    }
+    pub fn var(&mut self, v: V) -> E {
+        self.e(CE::Var(v))
+    }
+    pub fn int(&mut self, n: i64, ty: Ty) -> E {
+        self.e(CE::Lit(Lit::Int(n), ty))
+    }
+    pub fn str_lit(&mut self, s: &[u8]) -> u32 {
+        if let Some(i) = self.str_map.get(s) {
+            return *i;
+        }
+        self.strs.push(s.to_vec());
+        self.str_map.insert(s.to_vec(), self.strs.len() as u32 - 1);
+        self.strs.len() as u32 - 1
+    }
+    pub fn app(&mut self, f: E, args: &[E]) -> E {
+        if args.is_empty() {
+            return f;
+        }
+        if let CE::App(g, l) = self.at(f) {
+            let mut v = self.vec(l);
+            v.extend_from_slice(args);
+            let l = self.mk(&v);
+            return self.e(CE::App(g, l));
+        }
+        let l = self.mk(args);
+        self.e(CE::App(f, l))
+    }
+    pub fn ty_app(&mut self, f: E, tys: &[Ty]) -> E {
+        if tys.is_empty() {
+            return f;
+        }
+        let l = self.mk_tys(tys);
+        self.e(CE::TyApp(f, l))
+    }
+    pub fn lam(&mut self, vs: &[V], b: E) -> E {
+        if vs.is_empty() {
+            return b;
+        }
+        if let CE::Lam(ws, c) = self.at(b) {
+            let mut v = vs.to_vec();
+            v.extend(self.list(ws));
+            let l = self.mk(&v);
+            return self.e(CE::Lam(l, c));
+        }
+        let l = self.mk(vs);
+        self.e(CE::Lam(l, b))
+    }
+    pub fn ty_lam(&mut self, vs: &[TvId], b: E) -> E {
+        if vs.is_empty() {
+            return b;
+        }
+        let l = self.mk_tvs(vs);
+        self.e(CE::TyLam(l, b))
+    }
+    pub fn case(&mut self, s: E, b: V, ty: Ty, alts: &[Alt]) -> E {
+        let l = self.mk_alts(alts);
+        self.e(CE::Case(s, b, ty, l))
+    }
+    /// Evaluates `s` as `v`, then `body`.
+    pub fn eval(&mut self, s: E, v: V, ty: Ty, body: E) -> E {
+        self.case(s, v, ty, &[Alt { con: AltCon::Default, tvs: List::new(0, 0), vars: List::new(0, 0), body }])
+    }
+    /// `let v = rhs in body`, strict when the type of `v` calls for it.
+    pub fn let_(&mut self, v: V, rhs: E, ty: Ty, body: E) -> E {
+        if self.strict_ty(self.vars[v.0 as usize].ty) {
+            return self.eval(rhs, v, ty, body);
+        }
+        // Evaluated right away: no thunk needed.
+        if let CE::Case(s, ..) = self.at(body) {
+            if matches!(self.at(s), CE::Var(w) if w == v) {
+                return self.eval(rhs, v, ty, body);
+            }
+        }
+        self.e(CE::Let(v, rhs, body))
+    }
+
+    // ----- types -----
+
+    /// Unfolds newtypes at the head of a type.
+    pub fn expose(&mut self, mut t: Ty) -> Ty {
+        for _ in 0..50 {
+            let TyNode::Con(c, l) = self.tys.node(t) else { return t };
+            let tc = self.h.tycon(c);
+            if !tc.newtype {
+                return t;
+            }
+            let con = &self.cons[tc.cons[0].0 as usize];
+            let args = self.tys.vec(l);
+            if args.len() < con.univ.len() {
+                return t;
+            }
+            let s: Vec<(TvId, Ty)> = con.univ.iter().copied().zip(args.iter().copied()).collect();
+            let f = con.fields[0];
+            let n = con.univ.len();
+            let f = self.tys.subst(f, &s);
+            t = self.tys.apps(f, &args[n..]);
+        }
+        t
+    }
+    pub fn rep(&self, t: Ty) -> Rep {
+        match self.tys.node(t) {
+            TyNode::Con(TyConId(c), _) => self.tc_rep[c as usize],
+            TyNode::Dict(..) => Rep::Dict,
+            _ => Rep::Lifted,
+        }
+    }
+    pub fn var_rep(&self, v: V) -> Rep {
+        self.rep(self.vars[v.0 as usize].ty)
+    }
+    /// Variables of this type are always evaluated.
+    pub fn strict_ty(&self, t: Ty) -> bool {
+        self.rep(t) != Rep::Lifted
+    }
+    pub fn as_fun(&mut self, t: Ty) -> Option<(Ty, Ty)> {
+        if let Some(r) = self.tys.as_fun(t) {
+            return Some(r);
+        }
+        let t = self.expose(t);
+        self.tys.as_fun(t)
+    }
+    /// Instantiates a quantified type.
+    pub fn inst_ty(&mut self, t: Ty, args: &[Ty]) -> Ty {
+        let t = self.expose(t);
+        let TyNode::Forall(vs, _, b) = self.tys.node(t) else { return t };
+        let s: Vec<(TvId, Ty)> = self.tys.list(vs).zip(args.iter().copied()).collect();
+        self.tys.subst(b, &s)
+    }
+    pub fn con_subst(&self, c: ConId, tys: &[Ty]) -> Vec<(TvId, Ty)> {
+        let c = self.con_of(c);
+        c.univ.iter().chain(&c.ex).copied().zip(tys.iter().copied()).collect()
+    }
+
+    pub fn type_of(&mut self, e: E) -> Ty {
+        match self.at(e) {
+            CE::Var(v) => self.vars[v.0 as usize].ty,
+            CE::Lit(_, t) | CE::Case(_, _, t, _) | CE::Jump(_, _, t) => t,
+            CE::App(f, l) => {
+                let mut t = self.type_of(f);
+                for _ in 0..l.len {
+                    match self.as_fun(t) {
+                        Some((_, r)) => t = r,
+                        None => return t,
+                    }
+                }
+                t
+            }
+            CE::TyApp(f, l) => {
+                let t = self.type_of(f);
+                let args = self.vec(l);
+                self.inst_ty(t, &args)
+            }
+            CE::Lam(vs, b) => {
+                let r = self.type_of(b);
+                let args: Vec<Ty> = self.list(vs).map(|v| self.vars[v.0 as usize].ty).collect();
+                self.tys.funcs(&args, r)
+            }
+            CE::TyLam(vs, b) => {
+                let r = self.type_of(b);
+                let vs = self.vec(vs);
+                self.tys.forall(&vs, &[], r)
+            }
+            CE::Con(c, tys, _) => {
+                let tys = self.vec(tys);
+                let s = self.con_subst(c, &tys);
+                let r = self.con_of(c).result;
+                self.tys.subst(r, &s)
+            }
+            CE::Prim(p, tys, args) => {
+                let mut t = self.prims[p.0 as usize].ty;
+                if tys.len > 0 {
+                    let tys = self.vec(tys);
+                    t = self.inst_ty(t, &tys);
+                }
+                for _ in 0..args.len {
+                    match self.as_fun(t) {
+                        Some((_, r)) => t = r,
+                        None => return t,
+                    }
+                }
+                t
+            }
+            CE::Let(_, _, b) | CE::Rec(_, _, b) | CE::Join(_, _, _, b, _) => self.type_of(b),
+        }
+    }
+
+    /// Calls `f` on every direct subexpression.
+    pub fn children(&self, e: E, f: &mut impl FnMut(E)) {
+        match self.at(e) {
+            CE::Var(_) | CE::Lit(..) => {}
+            CE::App(g, l) => {
+                f(g);
+                self.list(l).for_each(f);
+            }
+            CE::TyApp(b, _) | CE::Lam(_, b) | CE::TyLam(_, b) => f(b),
+            CE::Con(_, _, l) | CE::Prim(_, _, l) | CE::Jump(_, l, _) => self.list(l).for_each(f),
+            CE::Let(_, a, b) | CE::Join(_, _, a, b, _) => {
+                f(a);
+                f(b);
+            }
+            CE::Rec(_, l, b) => {
+                self.list(l).for_each(&mut *f);
+                f(b);
+            }
+            CE::Case(s, _, _, alts) => {
+                f(s);
+                for i in 0..alts.len {
+                    f(self.alts[(alts.start + i) as usize].body);
+                }
+            }
+        }
+    }
+}

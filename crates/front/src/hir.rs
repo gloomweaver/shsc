@@ -325,7 +325,7 @@ known! {
         pat_error "patError", sel_error "recSelError", con_error "recConError",
         no_method "noMethodError", unpack "unpackCString#", unpack_utf8 "unpackCStringUtf8#",
         eq_string "eqString", mk_ratio "mkRationalLit", big_lit "integerFromWords#",
-        main_wrapper "runMainIO",
+        main_wrapper "runMainIO", mk_tr_con "mkTrCon#", otherwise "otherwise",
     }
     cons {
         nil "[]", cons ":", unit "()", true_ "True", false_ "False", i_hash "I#", c_hash "C#",
@@ -339,6 +339,6 @@ known! {
     }
     classes {
         c_eq "Eq", c_ord "Ord", c_show "Show", c_num "Num", c_integral "Integral",
-        c_fractional "Fractional", c_monad "Monad", c_enum "Enum", c_is_string "IsString",
+        c_fractional "Fractional", c_monad "Monad", c_enum "Enum", c_is_string "IsString", c_typeable "Typeable",
     }
 }

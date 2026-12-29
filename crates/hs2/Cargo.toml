@@ -5,4 +5,5 @@ edition.workspace = true
 
 [dependencies]
 front = { path = "../front" }
+mid = { path = "../mid" }
 syntax = { path = "../syntax" }

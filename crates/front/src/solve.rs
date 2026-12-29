@@ -243,7 +243,7 @@ impl Checker<'_> {
             TyNode::Eq(a, b) => return if self.unify(a, b) { Outcome::Done } else { Outcome::Impossible },
             _ => return Outcome::Impossible,
         };
-        if self.names.str(self.h.class(c).name) == "Typeable" && self.h.class(c).module == ModId(0) {
+        if c == self.h.known.c_typeable {
             return self.typeable(w, c, args[0]);
         }
         let mut best: Option<(InstId, Vec<(TvId, Ty)>)> = None;
