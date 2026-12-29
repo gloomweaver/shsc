@@ -1,3 +1,3 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 module Data.Typeable (Typeable, TypeRep, typeOf, typeRep, cast, Proxy(..)) where
-import Shc.Base
+import Shsc.Base

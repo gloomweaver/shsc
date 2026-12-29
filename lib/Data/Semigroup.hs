@@ -1,5 +1,5 @@
 module Data.Semigroup (Semigroup(..), Min(..), Max(..), First(..), Last(..), Dual(..), Endo(..), All(..), Any(..), Sum(..), Product(..), mtimesDefault) where
-import Shc.Base (Semigroup(..), NonEmpty(..))
+import Shsc.Base (Semigroup(..), NonEmpty(..))
 import Data.Monoid (Dual(..), Endo(..), All(..), Any(..), Sum(..), Product(..))
 
 newtype Min a = Min { getMin :: a } deriving (Eq, Ord, Read, Show, Bounded)

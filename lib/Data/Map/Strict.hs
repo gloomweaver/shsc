@@ -17,13 +17,13 @@ module Data.Map.Strict
 import Prelude hiding (null, filter, map, foldr, foldl, foldl', lookup, take, drop, splitAt)
 import qualified Prelude as P
 import qualified Data.Set as S
-import Shc.Map hiding
+import Shsc.Map hiding
   ( singleton, insert, insertWith, insertWithKey, insertLookupWithKey, findWithDefault, adjust, adjustWithKey,
   alter, alterF, update, updateWithKey, unionWith, unionWithKey, unionsWith, intersectionWith, intersectionWithKey,
   map, mapWithKey, mapMaybe, mapMaybeWithKey, fromSet, fromList, fromListWith, fromListWithKey, fromAscList,
   fromDescList, fromAscListWith, fromDistinctAscList
   )
-import qualified Shc.Map as L
+import qualified Shsc.Map as L
 
 singleton :: k -> a -> Map k a
 singleton k !x = L.singleton k x

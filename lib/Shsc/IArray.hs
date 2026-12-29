@@ -1,8 +1,8 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 -- | The overloaded names of "Data.Array.IArray".
-module Shc.IArray where
-import Shc.Base
-import Shc.Array (IArray, iaBounds, iArray, iListArray, iAt, iIndices, iElems, iAssocs, iUpdate, iAccum, iAccumArray, iIxmap, iaSize)
+module Shsc.IArray where
+import Shsc.Base
+import Shsc.Array (IArray, iaBounds, iArray, iListArray, iAt, iIndices, iElems, iAssocs, iUpdate, iAccum, iAccumArray, iIxmap, iaSize)
 
 infixl 9 !, //, !?
 array :: (IArray a e, Ix i) => (i, i) -> [(i, e)] -> a i e

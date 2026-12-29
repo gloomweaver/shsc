@@ -1,3 +1,3 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 module Data.Bool (Bool(..), (&&), (||), not, otherwise, bool) where
-import Shc.Base
+import Shsc.Base

@@ -1,6 +1,6 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 module Control.Applicative (Applicative(..), Alternative(..), Const(..), ZipList(..), WrappedMonad(..), (<$>), (<$), (<**>), liftA, liftA3, optional, asum) where
-import Shc.Base
+import Shsc.Base
 import Data.Functor.Const
 
 newtype ZipList a = ZipList { getZipList :: [a] } deriving (Show, Eq, Ord)

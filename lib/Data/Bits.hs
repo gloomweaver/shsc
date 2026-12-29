@@ -1,6 +1,6 @@
 {-# LANGUAGE NoImplicitPrelude, MagicHash #-}
 module Data.Bits (Bits(..), FiniteBits(..), toIntegralSized, bitDefault, testBitDefault, popCountDefault, (.^.), (.>>.), (.<<.), (!>>.), (!<<.)) where
-import Shc.Base
+import Shsc.Base
 
 infixl 8 `shift`, `rotate`, `shiftL`, `shiftR`, `rotateL`, `rotateR`, .>>., .<<., !>>., !<<.
 infixl 7 .&.

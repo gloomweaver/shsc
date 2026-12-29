@@ -1,6 +1,6 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 module Data.Traversable (Traversable(..), for, forM, mapAccumL, mapAccumR, fmapDefault, foldMapDefault) where
-import Shc.Base
+import Shsc.Base
 import Data.List (mapAccumL, mapAccumR)
 import Data.Functor.Identity
 import Data.Functor.Const

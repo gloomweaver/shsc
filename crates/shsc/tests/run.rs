@@ -22,7 +22,7 @@ fn programs_behave_like_ghc() {
 fn check(f: &Path) -> Option<String> {
     let want = std::fs::read_to_string(f.with_extension("out")).unwrap();
     assert!(!want.is_empty(), "{} has no expected output", f.display());
-    let out = Command::new("timeout").arg("60").arg(env!("CARGO_BIN_EXE_shc")).arg("run").arg(f).output().unwrap();
+    let out = Command::new("timeout").arg("60").arg(env!("CARGO_BIN_EXE_shsc")).arg("run").arg(f).output().unwrap();
     let got = String::from_utf8_lossy(&out.stdout);
     if got == want {
         return None;

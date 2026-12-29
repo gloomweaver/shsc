@@ -1,5 +1,5 @@
 -- | Maps as size-balanced trees. The lazy and strict modules share this type.
-module Shc.Map where
+module Shsc.Map where
 import Prelude hiding (null, filter, map, foldr, foldl, foldl', lookup, take, drop, splitAt)
 import qualified Prelude as P
 import qualified Data.Foldable as F

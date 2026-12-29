@@ -1,7 +1,7 @@
 {-# LANGUAGE NoImplicitPrelude, MagicHash #-}
 -- | Threads, MVars and transactions.
-module Shc.Conc where
-import Shc.Base
+module Shsc.Conc where
+import Shsc.Base
 
 foreign import prim "c:hs_fork" fork# :: (World# -> Ret# ()) -> World# -> Ret# Thread#
 foreign import prim "c:hs_my_thread" myThread# :: World# -> Ret# Thread#

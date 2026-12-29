@@ -1,6 +1,6 @@
 module Control.Concurrent.Chan (Chan, newChan, writeChan, readChan, dupChan, getChanContents, writeList2Chan) where
 import Control.Exception (mask_)
-import Shc.Conc
+import Shsc.Conc
 import System.IO.Unsafe (unsafeInterleaveIO)
 
 data Chan a = Chan (MVar (Stream a)) (MVar (Stream a))

@@ -1,6 +1,6 @@
 -- | Weak pointers that keep what they point to alive until `finalize`.
 module System.Mem.Weak (Weak, mkWeak, deRefWeak, finalize, mkWeakPtr, addFinalizer, mkWeakPair) where
-import Shc.Base (IORef, newIORef, readIORef, atomicModifyIORef)
+import Shsc.Base (IORef, newIORef, readIORef, atomicModifyIORef)
 
 newtype Weak v = Weak (IORef (Maybe (v, IO ())))
 mkWeak :: k -> v -> Maybe (IO ()) -> IO (Weak v)

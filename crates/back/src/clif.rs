@@ -413,7 +413,7 @@ fn make(
     }
     g.b.seal_all_blocks();
     g.b.finalize(isa.frontend_config());
-    if std::env::var_os("SHC_CLIF").is_some() {
+    if std::env::var_os("SHSC_CLIF").is_some() {
         if let Job::Code(i) = job {
             eprintln!("; {}.{i}\n{}", p.codes[*i].name, ctx.func.display());
         }

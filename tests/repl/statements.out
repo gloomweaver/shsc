@@ -1,74 +1,74 @@
-shci> shci> <interactive>:2:1: error: no instance for `Show (Int -> (Int, [Int]))' to print the result with
+shsci> shsci> <interactive>:2:1: error: no instance for `Show (Int -> (Int, [Int]))' to print the result with
 
-shci> <interactive>:3:1: error: no instance for `Show (a -> a)' to print the result with
+shsci> <interactive>:3:1: error: no instance for `Show (a -> a)' to print the result with
 
-shci> <interactive>:4:4: error: parse error: the input ends too early (or brackets or indentation are wrong)
+shsci> <interactive>:4:4: error: parse error: the input ends too early (or brackets or indentation are wrong)
 
-shci> shci> got user error (x)
-shci> divide by zero
-shci> *** Exception: divide by zero
-shci> shci> shci> 3
-shci> *** Exception: MyE 4
-shci> shci> shci> shci> shci> 2
-shci> shci> 12586269025
-shci> [0,1,1,2,3]
-shci> shci> shci> shci> "from thread"
-shci> shci> shci> Just 9
-shci> shci> 4500001500000
-shci> 4500001500000
-shci> shci> 3
-shci> 8
-shci> 1
+shsci> shsci> got user error (x)
+shsci> divide by zero
+shsci> *** Exception: divide by zero
+shsci> shsci> shsci> 3
+shsci> *** Exception: MyE 4
+shsci> shsci> shsci> shsci> shsci> 2
+shsci> shsci> 12586269025
+shsci> [0,1,1,2,3]
+shsci> shsci> shsci> shsci> "from thread"
+shsci> shsci> shsci> Just 9
+shsci> shsci> 4500001500000
+shsci> 4500001500000
+shsci> shsci> 3
+shsci> 8
+shsci> 1
 2
-shci> "y"
-shci> "three"
-shci> shci| shci| shci| shci> 2
-shci> shci| shci| shci| shci| shci| shci| shci| shci| shci| shci> Node Leaf 1 (Node (Node Leaf 2 Leaf) 3 Leaf)
-shci> insert :: Ord a => a -> Tree a -> Tree a
-shci> type Tree :: * -> *
+shsci> "y"
+shsci> "three"
+shsci> shsci| shsci| shsci| shsci> 2
+shsci> shsci| shsci| shsci| shsci| shsci| shsci| shsci| shsci| shsci| shsci> Node Leaf 1 (Node (Node Leaf 2 Leaf) 3 Leaf)
+shsci> insert :: Ord a => a -> Tree a -> Tree a
+shsci> type Tree :: * -> *
 data Tree a = Leaf | Node (Tree a) a (Tree a)
   	-- Defined at <interactive>:43:1
 instance Show a => Show (Tree a) -- Defined at <interactive>:43:1
-shci> <interactive>:55:1: error: fixity declaration for `+++', which is not defined here
+shsci> <interactive>:55:1: error: fixity declaration for `+++', which is not defined here
 
-shci> shci> "ab"
-shci> (+++) :: [a] -> [a] -> [a]
-shci> shci> "line for x"
-shci> shci> 'c'
-shci> a :: Integer
-shci> shci> 5
-shci> shci> [1,2,3]
-shci> shci> 1
+shsci> shsci> "ab"
+shsci> (+++) :: [a] -> [a] -> [a]
+shsci> shsci> "line for x"
+shsci> shsci> 'c'
+shsci> a :: Integer
+shsci> shsci> 5
+shsci> shsci> [1,2,3]
+shsci> shsci> 1
 2
-shci> [2,3]
-shci> Just 3
-shci> Left 3
-shci> Nothing
-shci> -9223372036854775808
-shci> 1267650600228229401496703205376
-shci> 1.4142135623730951
-shci> "3x"
-shci> ["a","b","c"]
-shci> words "a" :: [String]
-shci> shci> "h\233llo \10003"
-shci> héllo ✓
-shci> 'x'
-shci> ()
-shci> shci> 11
-shci> shci> 42
-shci> shci> ["z","nz"]
-shci> shci> shci> p :: (Int, Int)
-shci> shci> False
-shci> 'c'
-shci> type W :: * -> *
+shsci> [2,3]
+shsci> Just 3
+shsci> Left 3
+shsci> Nothing
+shsci> -9223372036854775808
+shsci> 1267650600228229401496703205376
+shsci> 1.4142135623730951
+shsci> "3x"
+shsci> ["a","b","c"]
+shsci> words "a" :: [String]
+shsci> shsci> "h\233llo \10003"
+shsci> héllo ✓
+shsci> 'x'
+shsci> ()
+shsci> shsci> 11
+shsci> shsci> 42
+shsci> shsci> ["z","nz"]
+shsci> shsci> shsci> p :: (Int, Int)
+shsci> shsci> False
+shsci> 'c'
+shsci> type W :: * -> *
 newtype W a = W {unW :: a}
   	-- Defined at <interactive>:94:1
 instance Eq a => Eq (W a) -- Defined at <interactive>:94:1
 instance Ord a => Ord (W a) -- Defined at <interactive>:94:1
 instance Show a => Show (W a) -- Defined at <interactive>:94:1
-shci> W :: a -> W a
-shci> unW :: W a -> a
-shci> shci> 3 hi
-shci> shci> shci> "shape"
-shci> 3.0
-shci> shci> 
+shsci> W :: a -> W a
+shsci> unW :: W a -> a
+shsci> shsci> 3 hi
+shsci> shsci> shsci> "shape"
+shsci> 3.0
+shsci> shsci> 

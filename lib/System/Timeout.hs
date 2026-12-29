@@ -1,6 +1,6 @@
 module System.Timeout (Timeout, timeout) where
 import Control.Exception
-import Shc.Conc
+import Shsc.Conc
 
 newtype Timeout = Timeout ThreadId deriving Eq
 instance Show Timeout where show _ = "<<timeout>>"

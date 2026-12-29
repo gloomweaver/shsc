@@ -159,7 +159,7 @@ struct Renamer<'a> {
     warnings: Vec<(ModId, Diag)>,
 }
 
-/// How text made for the prompt refers to `Shc.Interactive`.
+/// How text made for the prompt refers to `Shsc.Interactive`.
 pub const PROMPT_QUAL: &str = "G'";
 const MAX_TUPLE: u32 = 15;
 const DEFAULT_FIXITY: (Assoc, u32) = (Assoc::Left, 9);
@@ -547,7 +547,7 @@ impl<'a> Renamer<'a> {
         );
         self.h.known = k;
         if !missing.is_empty() {
-            self.err(Span::default(), format!("Shc.Base does not define: {}", missing.join(", ")));
+            self.err(Span::default(), format!("Shsc.Base does not define: {}", missing.join(", ")));
         }
     }
 
@@ -2050,7 +2050,7 @@ impl<'a> Renamer<'a> {
                     let v = self.fresh(self.s_v, sp);
                     let x = self.evar(v, sp);
                     let loc = self.location(pspan);
-                    let what = if self.at_prompt(rest) { "interactive SHCi command" } else { "do expression" };
+                    let what = if self.at_prompt(rest) { "interactive SHSCi command" } else { "do expression" };
                     let s = self.string(&format!("Pattern match failure in {what} at {loc}"), sp);
                     let fail = self.call(self.h.known.fail, &[s], sp);
                     let w = self.p(HPat::Wild, sp);

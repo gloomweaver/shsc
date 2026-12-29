@@ -1,7 +1,7 @@
 {-# LANGUAGE NoImplicitPrelude, MagicHash #-}
 -- | GHC's names for the operations on unboxed numbers and characters.
 module GHC.Prim (Int#, Word#, Char#, Double#, Float#, Addr#, (+#), (-#), (*#), quotInt#, remInt#, negateInt#, (==#), (/=#), (<#), (<=#), (>#), (>=#), andI#, orI#, xorI#, notI#, int2Word#, word2Int#, ord#, chr#, timesWord#, plusWord#, minusWord#, quotWord#, remWord#, eqWord#, ltWord#, leWord#, eqChar#, neChar#, ltChar#, leChar#, gtChar#, geChar#, (+##), (-##), (*##), (/##), negateDouble#, fabsDouble#, sqrtDouble#, (==##), (/=##), (<##), (<=##), (>##), (>=##), int2Double#, double2Int#, float2Double#, double2Float#, expDouble#, logDouble#, sinDouble#, cosDouble#, tanDouble#, asinDouble#, acosDouble#, atanDouble#, sinhDouble#, coshDouble#, tanhDouble#, indexCharOffAddr#, raise#, dataToTag#, unsafeCoerce#, seq, and#, or#, xor#, not#, uncheckedShiftL#, uncheckedShiftRL#, shiftL#, shiftRL#, uncheckedIShiftL#, uncheckedIShiftRA#, uncheckedIShiftRL#, gtWord#, geWord#, neWord#, plusFloat#, minusFloat#, timesFloat#, divideFloat#, eqFloat#, neFloat#, ltFloat#, leFloat#, gtFloat#, geFloat#, powerFloat#, expFloat#, logFloat#, sinFloat#, cosFloat#, tanFloat#, asinFloat#, acosFloat#, atanFloat#, sinhFloat#, coshFloat#, tanhFloat#, sqrtFloat#, negateFloat#, fabsFloat#, int2Float#, float2Int#, (**##)) where
-import Shc.Base
+import Shsc.Base
 
 infixl 7 **##
 and# :: Word# -> Word# -> Word#

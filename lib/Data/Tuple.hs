@@ -1,3 +1,3 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 module Data.Tuple (fst, snd, curry, uncurry, swap) where
-import Shc.Base
+import Shsc.Base

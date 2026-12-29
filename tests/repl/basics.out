@@ -1,65 +1,65 @@
-shci> 2
-shci> 2
-shci> "abc"
-shci> it :: String
-shci> shci> x :: Num a => a
-shci> shci> 7
-shci> <interactive>:9:1: error: variable not in scope: `foo'
+shsci> 2
+shsci> 2
+shsci> "abc"
+shsci> it :: String
+shsci> shsci> x :: Num a => a
+shsci> shsci> 7
+shsci> <interactive>:9:1: error: variable not in scope: `foo'
 
-shci> <interactive>:10:1: error: no instance for `Num String'
+shsci> <interactive>:10:1: error: no instance for `Num String'
 
-shci> <interactive>:11:1: error: no instance for `Show (a -> a)' to print the result with
+shsci> <interactive>:11:1: error: no instance for `Show (a -> a)' to print the result with
 
-shci> *** Exception: Prelude.undefined
-shci> *** Exception: Prelude.head: empty list
-shci> [1,*** Exception: Prelude.undefined
-shci> 7
-shci> "hello"
-shci> shci> *** Exception: user error (Pattern match failure in interactive SHCi command at <interactive>:18:1-6)
-shci> map :: (a -> b) -> [a] -> [b]
-shci> type Maybe :: * -> *
+shsci> *** Exception: Prelude.undefined
+shsci> *** Exception: Prelude.head: empty list
+shsci> [1,*** Exception: Prelude.undefined
+shsci> 7
+shsci> "hello"
+shsci> shsci> *** Exception: user error (Pattern match failure in interactive SHSCi command at <interactive>:18:1-6)
+shsci> map :: (a -> b) -> [a] -> [b]
+shsci> type Maybe :: * -> *
 data Maybe a = Nothing | Just a
-  	-- Defined in ‘Shc.Base’
-instance Alternative Maybe -- Defined in ‘Shc.Base’
-instance Applicative Maybe -- Defined in ‘Shc.Base’
-instance Eq a => Eq (Maybe a) -- Defined in ‘Shc.Base’
-instance Foldable Maybe -- Defined in ‘Shc.Base’
-instance Functor Maybe -- Defined in ‘Shc.Base’
-instance Monad Maybe -- Defined in ‘Shc.Base’
-instance MonadFail Maybe -- Defined in ‘Shc.Base’
+  	-- Defined in ‘Shsc.Base’
+instance Alternative Maybe -- Defined in ‘Shsc.Base’
+instance Applicative Maybe -- Defined in ‘Shsc.Base’
+instance Eq a => Eq (Maybe a) -- Defined in ‘Shsc.Base’
+instance Foldable Maybe -- Defined in ‘Shsc.Base’
+instance Functor Maybe -- Defined in ‘Shsc.Base’
+instance Monad Maybe -- Defined in ‘Shsc.Base’
+instance MonadFail Maybe -- Defined in ‘Shsc.Base’
 instance MonadFix Maybe -- Defined in ‘Control.Monad.Fix’
-instance MonadPlus Maybe -- Defined in ‘Shc.Base’
-instance Ord a => Ord (Maybe a) -- Defined in ‘Shc.Base’
-instance Read a => Read (Maybe a) -- Defined in ‘Shc.Base’
-instance Semigroup a => Monoid (Maybe a) -- Defined in ‘Shc.Base’
-instance Semigroup a => Semigroup (Maybe a) -- Defined in ‘Shc.Base’
-instance Show a => Show (Maybe a) -- Defined in ‘Shc.Base’
-instance Traversable Maybe -- Defined in ‘Shc.Base’
-shci> Maybe :: * -> *
-shci> shci> A
-shci> []
-shci> ()
-shci> []
-shci> shci> 2432902008176640000
-shci> shci> 4
-shci> shci| shci| shci| shci> g :: Int -> Int
-shci> shci> import Data.Map
+instance MonadPlus Maybe -- Defined in ‘Shsc.Base’
+instance Ord a => Ord (Maybe a) -- Defined in ‘Shsc.Base’
+instance Read a => Read (Maybe a) -- Defined in ‘Shsc.Base’
+instance Semigroup a => Monoid (Maybe a) -- Defined in ‘Shsc.Base’
+instance Semigroup a => Semigroup (Maybe a) -- Defined in ‘Shsc.Base’
+instance Show a => Show (Maybe a) -- Defined in ‘Shsc.Base’
+instance Traversable Maybe -- Defined in ‘Shsc.Base’
+shsci> Maybe :: * -> *
+shsci> shsci> A
+shsci> []
+shsci> ()
+shsci> []
+shsci> shsci> 2432902008176640000
+shsci> shsci> 4
+shsci> shsci| shsci| shsci| shsci> g :: Int -> Int
+shsci> shsci> import Data.Map
 import (implicit) Prelude -- implicit
-shci> x :: Integer
+shsci> x :: Integer
 f :: Num a => a -> a
 it :: Num a => a
 g :: Int -> Int
-shci> *** Exception: x
-shci> unknown command ':foo'
+shsci> *** Exception: x
+shsci> unknown command ':foo'
 use :? for help.
-shci> target ‘nofile’ is not a module name or a source file
-shci> map :: (a -> b) -> Map k a -> Map k b
-  	-- Defined in ‘Shc.Map’
+shsci> target ‘nofile’ is not a module name or a source file
+shsci> map :: (a -> b) -> Map k a -> Map k b
+  	-- Defined in ‘Shsc.Map’
 
 map :: (a -> b) -> [a] -> [b]
-  	-- Defined in ‘Shc.Base’
-shci> "a" :: String
-shci> (+) :: Num a => a -> a -> a
-shci> abcshci> x
-shci> *** Exception: ExitFailure 1
-shci> 
+  	-- Defined in ‘Shsc.Base’
+shsci> "a" :: String
+shsci> (+) :: Num a => a -> a -> a
+shsci> abcshsci> x
+shsci> *** Exception: ExitFailure 1
+shsci> 

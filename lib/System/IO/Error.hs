@@ -3,7 +3,7 @@ module System.IO.Error (IOError, IOErrorType, userError, mkIOError, annotateIOEr
   , isAlreadyExistsError, isDoesNotExistError, isAlreadyInUseError, isFullError, isEOFError, isIllegalOperation, isPermissionError, isUserError
   , ioeGetErrorType, ioeGetLocation, ioeGetErrorString, ioeGetHandle, ioeGetFileName, ioeSetErrorString, ioeSetLocation, ioeSetFileName
   , alreadyExistsErrorType, doesNotExistErrorType, eofErrorType, illegalOperationErrorType, permissionErrorType, userErrorType) where
-import Shc.Base
+import Shsc.Base
 
 tryIOError :: IO a -> IO (Either IOError a)
 tryIOError = try

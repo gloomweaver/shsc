@@ -3,7 +3,7 @@ import Prelude hiding (map, head, tail, last, init, length, zip, zipWith, revers
 import qualified Prelude as P
 import qualified Data.List as L
 import qualified Data.Foldable as F
-import Shc.Base (NonEmpty(..))
+import Shsc.Base (NonEmpty(..))
 
 infixr 5 <|
 map :: (a -> b) -> NonEmpty a -> NonEmpty b

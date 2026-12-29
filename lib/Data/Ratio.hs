@@ -1,6 +1,6 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 module Data.Ratio (Ratio, Rational, (%), numerator, denominator, approxRational) where
-import Shc.Base
+import Shsc.Base
 
 approxRational :: RealFrac a => a -> a -> Rational
 approxRational rat eps = simplest (toRational rat - toRational eps) (toRational rat + toRational eps)

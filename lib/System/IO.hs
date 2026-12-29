@@ -1,6 +1,6 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 module System.IO (IO, FilePath, Handle, IOMode(..), BufferMode(..), stdin, stdout, stderr, withFile, openFile, hClose, readFile, readFile', writeFile, appendFile, hSetBuffering, hGetBuffering, hFlush, hIsEOF, isEOF, hLookAhead, hSetEcho, hGetEcho, hGetChar, hGetLine, hGetContents, hGetContents', hPutChar, hPutStr, hPutStrLn, hPrint, interact, putChar, putStr, putStrLn, print, getChar, getLine, getContents, getContents', readIO, readLn, hSetBinaryMode, hSetEncoding, TextEncoding, utf8, latin1, hReady, hWaitForInput, fixIO, hIsOpen, hIsClosed, hIsReadable, hIsWritable, hSetNewlineMode, NewlineMode(..), Newline(..), noNewlineTranslation, universalNewlineMode, nativeNewline) where
-import Shc.Base hiding (utf8)
+import Shsc.Base hiding (utf8)
 import Control.Monad.Fix
 
 data TextEncoding = TextEncoding String

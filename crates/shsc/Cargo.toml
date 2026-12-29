@@ -1,5 +1,5 @@
 [package]
-name = "shc"
+name = "shsc"
 version.workspace = true
 edition.workspace = true
 

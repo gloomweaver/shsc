@@ -1,4 +1,4 @@
-# shc (Slop Haskell Compiler): a fast Haskell compiler and toolchain
+# shsc (Slop Haskell Compiler): a fast Haskell compiler and toolchain
 
 Goal: beat GHC's compile times while growing from Haskell 2010 to `GHC2024`.
 
@@ -7,8 +7,8 @@ Goal: beat GHC's compile times while growing from Haskell 2010 to `GHC2024`.
 | Topic | Decision | Status |
 | --- | --- | --- |
 | Implementation language | Rust, stable toolchain | chosen as default, can still change |
-| Building shc itself | debug builds may use rustc's Cranelift backend (`./dev`); it must never be needed | chosen |
-| Measuring compile speed | always with an optimized (`--release`) build of shc | chosen |
+| Building shsc itself | debug builds may use rustc's Cranelift backend (`./dev`); it must never be needed | chosen |
+| Measuring compile speed | always with an optimized (`--release`) build of shsc | chosen |
 | Haskell dev builds | Cranelift library, first backend to be built | chosen |
 | Haskell optimized builds | generated C compiled with clang; direct LLVM only if nofib shows the C route holds runtime speed back | chosen |
 | Compilation unit | whole program: parse and check every module, drop unreachable code, then generate code | chosen for Stage 1 |
@@ -20,7 +20,7 @@ Goal: beat GHC's compile times while growing from Haskell 2010 to `GHC2024`.
 ## Pipeline
 
 Every pass is a function from one flat, index-based structure to the next. Every
-structure has a human-readable dump: `shc dump <stage> FILE.hs`.
+structure has a human-readable dump: `shsc dump <stage> FILE.hs`.
 
 | # | Pass | Crate / module | Input to output | Dump |
 | --- | --- | --- | --- | --- |
@@ -49,8 +49,8 @@ parser with bracket and keyword matching, so the pass can be tested alone.
 
 ## Interactive prompt
 
-`shci [-iDIR] [FILE.hs | MODULE]` works like ghci. It is a link to `shc`, which
-starts the prompt under that name; `shc repl` does the same. `crates/repl` holds it.
+`shsci [-iDIR] [FILE.hs | MODULE]` works like ghci. It is a link to `shsc`, which
+starts the prompt under that name; `shsc repl` does the same. `crates/repl` holds it.
 
 - **Two processes.** The prompt compiles; an evaluator (`rt.c` with `repl.c`)
   runs the code. Machine code travels over a socket to addresses that
@@ -78,7 +78,7 @@ starts the prompt under that name; `shc repl` does the same. `crates/repl` holds
    content-addressed caching, lockfiles and Hackage fetching.
 4. **Boss fight.** `TypeFamilies`, `DataKinds`, `CPP`, `TemplateHaskell`,
    `ghc-prim` compatibility, real Hackage libraries.
-   Final exit: shc compiles GHC's own codebase, and the GHC built that way works:
+   Final exit: shsc compiles GHC's own codebase, and the GHC built that way works:
    it compiles programs correctly itself.
 
 A stage is done only when its named suites were run and passed. Results, failures

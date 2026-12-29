@@ -1,3 +1,3 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 module Data.Ix (Ix(range, index, inRange, rangeSize)) where
-import Shc.Base
+import Shsc.Base

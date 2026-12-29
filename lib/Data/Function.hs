@@ -1,6 +1,6 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 module Data.Function (id, const, (.), flip, ($), (&), on, fix, applyWhen) where
-import Shc.Base
+import Shsc.Base
 
 applyWhen :: Bool -> (a -> a) -> a -> a
 applyWhen True f x = f x

@@ -1,7 +1,7 @@
 {-# LANGUAGE NoImplicitPrelude, MagicHash #-}
 -- Fixed-width integers, each held in a full Int#.
-module Shc.Sized (Int8(..), Int16(..), Int32(..), Int64(..), Word8(..), Word16(..), Word32(..), Word64(..), byteSwap16, byteSwap32, byteSwap64, bitReverse8, bitReverse16, bitReverse32, bitReverse64) where
-import Shc.Base
+module Shsc.Sized (Int8(..), Int16(..), Int32(..), Int64(..), Word8(..), Word16(..), Word32(..), Word64(..), byteSwap16, byteSwap32, byteSwap64, bitReverse8, bitReverse16, bitReverse32, bitReverse64) where
+import Shsc.Base
 import Data.Bits
 
 data Int8 = I8# Int#

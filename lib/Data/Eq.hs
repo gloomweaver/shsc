@@ -1,3 +1,3 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 module Data.Eq (Eq(..)) where
-import Shc.Base
+import Shsc.Base

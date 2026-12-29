@@ -1,6 +1,6 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 module Control.Monad.Fix (MonadFix(..), fix) where
-import Shc.Base
+import Shsc.Base
 
 class Monad m => MonadFix m where
   mfix :: (a -> m a) -> m a

@@ -4,7 +4,7 @@ module Control.Monad.ST.Lazy (ST, runST, fixST, strictToLazyST, lazyToStrictST, 
 import Control.Monad.Fix
 import qualified Control.Monad.ST as S
 import qualified Control.Monad.ST.Unsafe as U
-import Shc.Array (MArray(..), STArray, STUArray, Unboxed)
+import Shsc.Array (MArray(..), STArray, STUArray, Unboxed)
 import System.IO.Unsafe
 
 -- | The state's value stands for all effects before it.

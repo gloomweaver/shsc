@@ -1,74 +1,74 @@
-shci> shci> shci> [1 of 1] Compiling Foo              ( Foo.hs, interpreted )
+shsci> shsci> shsci> [1 of 1] Compiling Foo              ( Foo.hs, interpreted )
 Ok, one module loaded.
-shci> 'A'
-shci> <interactive>:5:1: error: variable not in scope: `q'
+shsci> 'A'
+shsci> <interactive>:5:1: error: variable not in scope: `q'
 
-shci> [1,2,3]
-shci> import Data.Char
+shsci> [1,2,3]
+shsci> import Data.Char
 :module +*Foo -- added automatically
-shci> Foo              ( Foo.hs, interpreted )
-shci> shci> shci> [1 of 1] Compiling Foo              ( Foo.hs, interpreted )
+shsci> Foo              ( Foo.hs, interpreted )
+shsci> shsci> shsci> [1 of 1] Compiling Foo              ( Foo.hs, interpreted )
 Ok, one module reloaded.
-shci> 'A'
-shci> <interactive>:13:1: error: variable not in scope: `q'
+shsci> 'A'
+shsci> <interactive>:13:1: error: variable not in scope: `q'
 
-shci> import Data.Char
+shsci> import Data.Char
 :module +*Foo -- added automatically
-shci> [1 of 2] Compiling Foo              ( Foo.hs, interpreted )
+shsci> [1 of 2] Compiling Foo              ( Foo.hs, interpreted )
 [2 of 2] Compiling Bar              ( Bar.hs, interpreted )
 Ok, two modules loaded.
-shci> [3,1,2]
-shci> 1
-shci> bar :: [Int]
-shci> shci> 2.0
-shci> shci> import Data.Char
+shsci> [3,1,2]
+shsci> 1
+shsci> bar :: [Int]
+shsci> shsci> 2.0
+shsci> shsci> import Data.Char
 import (implicit) Prelude -- implicit
-shci> <interactive>:23:1: error: variable not in scope: `bar'
+shsci> <interactive>:23:1: error: variable not in scope: `bar'
 
-shci> [1 of 2] Compiling Foo              ( Foo.hs, interpreted )
+shsci> [1 of 2] Compiling Foo              ( Foo.hs, interpreted )
 [2 of 2] Compiling Bad              ( Bad.hs, interpreted )
 Bad.hs:3:5: error: no instance for `Num Char'
 
 Failed, one module loaded.
-shci> import Data.Char
+shsci> import Data.Char
 :module +*Foo -- added automatically
-shci> 4.0
-shci> Ok, unloaded all modules.
-shci> shci> \x -> x :: a -> a
-shci> foldr :: Foldable t => (a -> b -> b) -> b -> t a -> b
-shci> Maybe :: * -> *
-shci> Either Int :: * -> *
-shci> Monad :: (* -> *) -> Constraint
-shci> String :: *
+shsci> 4.0
+shsci> Ok, unloaded all modules.
+shsci> shsci> \x -> x :: a -> a
+shsci> foldr :: Foldable t => (a -> b -> b) -> b -> t a -> b
+shsci> Maybe :: * -> *
+shsci> Either Int :: * -> *
+shsci> Monad :: (* -> *) -> Constraint
+shsci> String :: *
 = [Char]
-shci> type Foldable :: (* -> *) -> Constraint
+shsci> type Foldable :: (* -> *) -> Constraint
 class Foldable t where
   ...
   foldr :: (a -> b -> b) -> b -> t a -> b
   ...
-  	-- Defined in ‘Shc.Base’
-shci> type Num :: * -> Constraint
+  	-- Defined in ‘Shsc.Base’
+shsci> type Num :: * -> Constraint
 class Num a where
   (+) :: a -> a -> a
   ...
-  	-- Defined in ‘Shc.Base’
+  	-- Defined in ‘Shsc.Base’
 infixl 6 +
-shci> type String :: *
+shsci> type String :: *
 type String = [Char]
-  	-- Defined in ‘Shc.Base’
-shci> [1,2] :: Num a => [a]
-shci> shci> x :: [()]
-shci> shci> x :: Integer
-shci> readFile :: FilePath -> IO String
-shci> shci> a :: Integer
-shci> "a"
+  	-- Defined in ‘Shsc.Base’
+shsci> [1,2] :: Num a => [a]
+shsci> shsci> x :: [()]
+shsci> shsci> x :: Integer
+shsci> readFile :: FilePath -> IO String
+shsci> shsci> a :: Integer
+shsci> "a"
 3
-shci> 3
-shci> shci> z :: Char
-shci> 'a'
+shsci> 3
+shsci> shsci> z :: Char
+shsci> 'a'
 it :: Char
-shci> y :: String
-shci> shci> > 2
+shsci> y :: String
+shsci> shsci> > 2
 > syntax: :set prompt <string>
 
 > > ["a","b"]
