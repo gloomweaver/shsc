@@ -12,7 +12,7 @@ module Data.List
   , sort, sortOn, sortBy, insert, insertBy, nubBy, deleteBy, deleteFirstsBy, unionBy, intersectBy, groupBy
   , maximumBy, minimumBy, genericLength, genericTake, genericDrop, genericSplitAt, genericIndex, genericReplicate
   ) where
-import Ghs.Base
+import Shc.Base
 
 infix 5 \\
 infixl 9 !?

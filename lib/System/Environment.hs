@@ -1,6 +1,6 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 module System.Environment (getArgs, getProgName, withArgs) where
-import Ghs.Base
+import Shc.Base
 
 withArgs :: [String] -> IO a -> IO a
 withArgs _ io = io

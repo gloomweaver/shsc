@@ -6,13 +6,13 @@ use std::process::ExitCode;
 use syntax::intern::Interner;
 use syntax::{layout, lexer, parser};
 
-const USAGE: &str = "ghs, the Glasgow Haskell Slop compiler
+const USAGE: &str = "shc, the Slop Haskell Compiler
 
-usage: ghs build [-iDIR] FILE.hs [-o OUT]
-       ghs run FILE.hs [ARGS]
-       ghsi [-iDIR] [FILE.hs | MODULE]    (or ghs repl)
-       ghs dump <tokens|layout|ast|hir|types|core|opt|stg> FILE.hs
-       ghs --help | --version";
+usage: shc build [-iDIR] FILE.hs [-o OUT]
+       shc run FILE.hs [ARGS]
+       shci [-iDIR] [FILE.hs | MODULE]    (or shc repl)
+       shc dump <tokens|layout|ast|hir|types|core|opt|stg> FILE.hs
+       shc --help | --version";
 
 /// Extra places to look for modules, from `-i`.
 static DIRS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
@@ -25,9 +25,9 @@ fn main() -> ExitCode {
 
 fn run() -> ExitCode {
     let mut args: Vec<String> = std::env::args().collect();
-    // A link named `ghsi` to this program starts the prompt.
+    // A link named `shci` to this program starts the prompt.
     let name = if args.is_empty() { String::new() } else { args.remove(0) };
-    if Path::new(&name).file_name().is_some_and(|n| n == "ghsi") {
+    if Path::new(&name).file_name().is_some_and(|n| n == "shci") {
         args.insert(0, "repl".into());
     }
     if args.first().is_some_and(|a| a == "build") {
@@ -51,7 +51,7 @@ fn run() -> ExitCode {
         ["repl" | "--interactive", ref rest @ ..] => return repl::run(lib_dir(), rest),
         ["dump", what @ ("hir" | "types" | "core" | "opt" | "stg"), file] => dump_program(what, file),
         ["--version"] => {
-            println!("ghs {} (Glasgow Haskell Slop)", env!("CARGO_PKG_VERSION"));
+            println!("shc {} (Slop Haskell Compiler)", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         ["--help"] => {
@@ -72,9 +72,9 @@ fn run() -> ExitCode {
     }
 }
 
-/// The bundled library: `GHS_LIB`, or `lib` in the source tree.
+/// The bundled library: `SHC_LIB`, or `lib` in the source tree.
 fn lib_dir() -> PathBuf {
-    match std::env::var_os("GHS_LIB") {
+    match std::env::var_os("SHC_LIB") {
         Some(p) => p.into(),
         None => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib"),
     }
@@ -124,7 +124,7 @@ fn build(file: &str, out: &Path) -> Result<(), String> {
 
 fn run_program(file: &str, args: &[&str]) -> Result<ExitCode, String> {
     let stem = Path::new(file).file_stem().unwrap_or_default();
-    let dir = std::env::temp_dir().join(format!("ghs-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("shc-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let exe = dir.join(stem);
     let r = build(file, &exe).and_then(|()| {
@@ -176,7 +176,7 @@ fn program(what: &str, file: &str) -> Result<Option<back::stg::Program>, String>
         errors = mid::optimise(&mut c, check);
         time.lap("optimise");
     }
-    let all = std::env::var_os("GHS_ALL").is_some();
+    let all = std::env::var_os("SHC_ALL").is_some();
     if matches!(what, "core" | "opt") {
         print!("{}", mid::dump::dump(&c, |v| all || c.vars[v.0 as usize].own));
     }
@@ -196,14 +196,14 @@ fn program(what: &str, file: &str) -> Result<Option<back::stg::Program>, String>
     Ok(Some(p))
 }
 
-/// Pass timings on stderr when `GHS_TIME` is set.
+/// Pass timings on stderr when `SHC_TIME` is set.
 struct Timer {
     on: bool,
     last: std::time::Instant,
 }
 impl Timer {
     fn new() -> Timer {
-        Timer { on: std::env::var_os("GHS_TIME").is_some(), last: std::time::Instant::now() }
+        Timer { on: std::env::var_os("SHC_TIME").is_some(), last: std::time::Instant::now() }
     }
     fn lap(&mut self, name: &str) {
         if self.on {

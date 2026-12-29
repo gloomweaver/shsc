@@ -9,8 +9,8 @@ module Control.Exception
   , evaluate, mapException, mask, mask_, uninterruptibleMask, uninterruptibleMask_, assert
   , bracket, bracket_, bracketOnError, finally, onException
   ) where
-import Ghs.Base
-import Ghs.Conc (throwTo)
+import Shc.Base
+import Shc.Conc (throwTo)
 
 data ArrayException = IndexOutOfBounds String | UndefinedElement String deriving (Eq, Ord)
 instance Show ArrayException where

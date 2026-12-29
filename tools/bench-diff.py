@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""bench-diff.py OLD NEW: compares ghs's columns in two outputs of `nofib.py bench`."""
+"""bench-diff.py OLD NEW: compares shc's columns in two outputs of `nofib.py bench`."""
 import math, re, sys
 
 
@@ -7,7 +7,7 @@ def load(f):
     d = {}
     for l in open(f):
         v = re.findall(r"([\d.]+)s?", l[14:])
-        if l[:1].isalpha() and len(v) >= 3 and not l.startswith(("program", "ghs")) and "not measured" not in l:
+        if l[:1].isalpha() and len(v) >= 3 and not l.startswith(("program", "shc")) and "not measured" not in l:
             d[l[:14].strip()] = [float(x) for x in v]
     return d
 

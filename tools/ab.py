@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """ab.py OLD NEW [NAMES]: run time (CPU time, best of interleaved runs) of nofib
-programs built by two ghs binaries. Meant for a machine with other work on it."""
+programs built by two shc binaries. Meant for a machine with other work on it."""
 import concurrent.futures as cf
 import math, os, subprocess, sys, tempfile
 
@@ -22,9 +22,9 @@ def cpu(exe, p, d):
 def build(p):
     exes = []
     for k, b in enumerate(bins):
-        N["GHS"] = b
+        N["SHC"] = b
         N["builds"] = lambda k=k: "%s/%d" % (tmp, k)
-        exe, d, r = N["build"](p, "ghs")
+        exe, d, r = N["build"](p, "shc")
         if r[0]:
             print(p["name"], r[2][:200], file=sys.stderr)
             return None

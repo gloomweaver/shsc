@@ -20,7 +20,7 @@ fn runtime() -> Result<PathBuf, String> {
 }
 /// The program that runs code for the interactive prompt.
 pub fn evaluator() -> Result<PathBuf, String> {
-    let text = format!("#define GHS_REPL\n{RUNTIME}\n{REPL}");
+    let text = format!("#define SHC_REPL\n{RUNTIME}\n{REPL}");
     cached("repl", "", &text, &["-rdynamic"], &["-lgc", "-lm", "-ldl"])
 }
 fn cached(name: &str, ext: &str, text: &str, opts: &[&str], libs: &[&str]) -> Result<PathBuf, String> {
@@ -29,7 +29,7 @@ fn cached(name: &str, ext: &str, text: &str, opts: &[&str], libs: &[&str]) -> Re
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cache")))
         .unwrap_or_else(std::env::temp_dir)
-        .join("ghs");
+        .join("shc");
     let obj = base.join(format!("{name}-{hash:016x}{ext}"));
     if obj.exists() {
         return Ok(obj);

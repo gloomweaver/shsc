@@ -1,4 +1,4 @@
-//! The interactive prompt: `ghsi`, or `ghs repl`.
+//! The interactive prompt: `shci`, or `shc repl`.
 mod edit;
 mod eval;
 mod session;
@@ -114,7 +114,7 @@ pub fn run(lib: PathBuf, args: &[&str]) -> ExitCode {
         }
     }
     if !quiet {
-        println!("GHSi, version {}: the Glasgow Haskell Slop compiler  :? for help", env!("CARGO_PKG_VERSION"));
+        println!("SHCi, version {}: the Slop Haskell Compiler  :? for help", env!("CARGO_PKG_VERSION"));
     }
     eval::catch_interrupts();
     let mut s = match Session::new(lib.clone(), dirs) {
@@ -130,11 +130,11 @@ pub fn run(lib: PathBuf, args: &[&str]) -> ExitCode {
     let mut r = Repl {
         s,
         lib,
-        input: Input::new(state.map(|d| d.join("ghs/history"))),
+        input: Input::new(state.map(|d| d.join("shc/history"))),
         line: 0,
         script: Vec::new(),
-        prompt: "ghsi> ".into(),
-        more: "ghsi| ".into(),
+        prompt: "shci> ".into(),
+        more: "shci| ".into(),
         multi: false,
         types: false,
         timing: false,
@@ -149,7 +149,7 @@ pub fn run(lib: PathBuf, args: &[&str]) -> ExitCode {
     r.serve();
     r.input.save();
     if !quiet {
-        println!("Leaving GHSi.");
+        println!("Leaving SHCi.");
     }
     ExitCode::SUCCESS
 }
@@ -644,8 +644,8 @@ impl Repl {
     fn unset(&mut self, rest: &str) -> Result<(), String> {
         for w in rest.split_whitespace() {
             match w {
-                "prompt" => self.prompt = "ghsi> ".into(),
-                "prompt-cont" => self.more = "ghsi| ".into(),
+                "prompt" => self.prompt = "shci> ".into(),
+                "prompt-cont" => self.more = "shci| ".into(),
                 "editor" => self.editor = std::env::var("EDITOR").unwrap_or_default(),
                 "args" => {
                     self.s.args.clear();
@@ -923,6 +923,6 @@ fn modules(s: &Session, lib: &PathBuf) -> Vec<String> {
     for d in s.dirs.iter().chain([&here, lib]) {
         walk(d, "", &mut out, 0);
     }
-    out.retain(|m| !m.starts_with("Ghs."));
+    out.retain(|m| !m.starts_with("Shc."));
     out
 }

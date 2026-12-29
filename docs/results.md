@@ -5,7 +5,7 @@
 Same method as below. Programs start with a 16 MB heap that grows to twice the
 live data.
 
-| ghs relative to (geometric mean, 73 programs) | compile time | run time | program memory |
+| shc relative to (geometric mean, 73 programs) | compile time | run time | program memory |
 | --- | --- | --- | --- |
 | `ghc -O0` | 0.153 | 0.99 | 1.64 |
 | `ghc -O1` | 0.120 | 3.11 | 1.84 |
@@ -15,7 +15,7 @@ programs, sampled with `tools/prof/sample.c`): 86% in integrate, 76% in
 last-piece, 0% in rfib and tak.
 
 ```
-                                     ghs                       -O0                       -O1
+                                     shc                       -O0                       -O1
 program         compile      run      MB  compile      run      MB  compile      run      MB
 bernouilli       0.033s   0.069s    19.7   0.200s   0.045s    11.7   0.239s   0.027s    11.4
 digits-of-e1     0.032s   0.042s    19.7   0.197s   0.082s    11.0   0.228s   0.027s    10.2
@@ -92,54 +92,54 @@ transform        0.052s   0.087s    20.0   0.461s   0.081s    11.9   0.758s   0.
 typecheck        0.038s   0.232s    42.6   0.268s   0.076s    27.8   0.345s   0.046s    10.3
 wang             0.046s   0.126s    20.0   0.250s   0.100s    11.4   0.297s   0.044s    10.5
 wave4main        0.043s   0.222s    20.0   0.268s   0.271s    11.2   0.321s   0.044s    10.4
-ghs relative to ghc -O0 over 73 programs (geometric mean): compile 0.153, run 0.99, memory 1.64
-ghs relative to ghc -O1 over 73 programs (geometric mean): compile 0.120, run 3.11, memory 1.84
+shc relative to ghc -O0 over 73 programs (geometric mean): compile 0.153, run 0.99, memory 1.64
+shc relative to ghc -O1 over 73 programs (geometric mean): compile 0.120, run 3.11, memory 1.84
 ```
 
 ## Speed against GHC, 2026-12-29 (commit 43e6acc)
 
 `tools/nofib.py bench`: nofib's small and medium programs with their FAST input.
-Release build of ghs against GHC 9.10.3, in the same VM (8 cores, Linux on
+Release build of shc against GHC 9.10.3, in the same VM (8 cores, Linux on
 aarch64). Compile time is the best of 2 full builds with linking, run time the
 best of 3. MB is the peak memory of the running program.
 
-| ghs relative to (geometric mean, 73 programs) | compile time | run time | program memory |
+| shc relative to (geometric mean, 73 programs) | compile time | run time | program memory |
 | --- | --- | --- | --- |
 | `ghc -O0` | 0.155 (6.5x faster) | 1.22 (22% slower) | 0.39 |
 | `ghc -O1` | 0.121 (8.3x faster) | 3.80 (3.8x slower) | 0.43 |
 
-Of the 70 programs that run for at least 10 ms with `ghc -O0`, ghs's is faster
+Of the 70 programs that run for at least 10 ms with `ghc -O0`, shc's is faster
 than `-O0`'s in 23 and faster than `-O1`'s in one.
 
-| compile one program | ghs | `ghc -O0` | `ghc -O1` |
+| compile one program | shc | `ghc -O0` | `ghc -O1` |
 | --- | --- | --- | --- |
 | hello world, mean time | 22 ms | 147 ms | 199 ms |
 | hello world, compiler memory | 14 MB | 160 MB | 163 MB |
 | simple (1,124 lines), time | 64 ms | 470 ms | 1294 ms |
 | simple, compiler memory | 39 MB | 204 MB | 254 MB |
 
-| size of compiled programs, as built / stripped | ghs | `ghc -O0` | `ghc -O1` |
+| size of compiled programs, as built / stripped | shc | `ghc -O0` | `ghc -O1` |
 | --- | --- | --- | --- |
 | hello world | 0.16 / 0.14 MB | 12.5 / 7.4 MB | 12.5 / 7.4 MB |
 | simple | 0.73 / 0.61 MB | 13.5 / 7.9 MB | 12.9 / 7.6 MB |
 | geometric mean of the 73 | 0.33 / 0.27 MB | 13.4 / 7.9 MB | 12.9 / 7.6 MB |
 
-libc and libm are shared in all of them; ghs's also need libgc (0.2 MB), GHC's
-libgmp (0.5 MB). The ghs binary is 30.8 MB, stripped 3.9 MB.
+libc and libm are shared in all of them; shc's also need libgc (0.2 MB), GHC's
+libgmp (0.5 MB). The shc binary is 30.8 MB, stripped 3.9 MB.
 
 What to keep in mind:
 
 - Other work was running in the VM, and two programs were measured at a time.
-- ghs compiles the parts of its library that a program uses every time; GHC
-  links a library that was compiled before. ghs uses several cores for code
+- shc compiles the parts of its library that a program uses every time; GHC
+  links a library that was compiled before. shc uses several cores for code
   generation (hello world takes 23 ms on one), GHC was run without `-j`.
-- Not measured: minimax (ghs's program does not finish in a minute) and
+- Not measured: minimax (shc's program does not finish in a minute) and
   secretary (GHC cannot build it here, System.Random is missing).
 - The slowest against `-O1`: integrate 65x, solid 12x, gen_regexps 10x,
   dom-lt 9x.
 
 ```
-                                     ghs                       -O0                       -O1
+                                     shc                       -O0                       -O1
 program         compile      run      MB  compile      run      MB  compile      run      MB
 bernouilli       0.032s   0.124s     3.9   0.197s   0.044s    11.7   0.228s   0.025s    11.4
 digits-of-e1     0.032s   0.052s     2.6   0.190s   0.082s    11.0   0.219s   0.025s    10.2
@@ -216,6 +216,6 @@ transform        0.067s   0.183s     4.7   0.444s   0.082s    11.9   0.709s   0.
 typecheck        0.035s   0.352s    27.5   0.257s   0.078s    27.8   0.350s   0.043s    10.3
 wang             0.042s   0.156s     3.4   0.246s   0.098s    11.4   0.276s   0.042s    10.5
 wave4main        0.041s   0.296s     3.8   0.259s   0.266s    11.2   0.306s   0.043s    10.4
-ghs relative to ghc -O0 over 73 programs (geometric mean): compile 0.155, run 1.22, memory 0.39
-ghs relative to ghc -O1 over 73 programs (geometric mean): compile 0.121, run 3.80, memory 0.43
+shc relative to ghc -O0 over 73 programs (geometric mean): compile 0.155, run 1.22, memory 0.39
+shc relative to ghc -O1 over 73 programs (geometric mean): compile 0.121, run 3.80, memory 0.43
 ```

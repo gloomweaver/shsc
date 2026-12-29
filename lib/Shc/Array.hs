@@ -1,8 +1,8 @@
 {-# LANGUAGE NoImplicitPrelude, MagicHash #-}
 -- | Boxed and unboxed arrays, immutable and mutable. Other modules re-export from here.
-module Ghs.Array where
-import Ghs.Base
-import Ghs.Sized
+module Shc.Array where
+import Shc.Base
+import Shc.Sized
 
 infixl 9 !, //
 

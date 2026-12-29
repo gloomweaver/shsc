@@ -20,4 +20,4 @@ module Prelude
   , IO, putChar, putStr, putStrLn, print, getChar, getLine, getContents, interact
   , FilePath, readFile, writeFile, appendFile, readIO, readLn, IOError, ioError, userError
   ) where
-import Ghs.Base
+import Shc.Base

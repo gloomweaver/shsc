@@ -113,7 +113,7 @@ impl Session {
             front: None,
         };
         s.loading(|l| {
-            for m in [front::load::BASE, "Ghs.Interactive", "Prelude"] {
+            for m in [front::load::BASE, "Shc.Interactive", "Prelude"] {
                 let m = l.names.intern(m);
                 l.module(m, INPUT)?;
             }
@@ -417,7 +417,7 @@ impl Session {
         let end = line + text.lines().count().max(1) - 1;
         let pad = "\n".repeat(line);
         let g = PROMPT_QUAL;
-        let import = format!("{{ import qualified Ghs.Interactive as {g}; ");
+        let import = format!("{{ import qualified Shc.Interactive as {g}; ");
         let bodies = match &kind {
             Kind::Decls(t) => vec![format!("{pad}{t}\n")],
             Kind::Bind(vars) => {
@@ -504,7 +504,7 @@ impl Session {
     /// Compiles what `main` needs and runs it. `trial` is a module whose
     /// constants only stay if this ends well.
     fn execute(&mut self, mut f: Front, main: VarId, trial: Option<usize>) -> Res<Outcome> {
-        let lib = f.out.hir.modules.iter().position(|m| self.names.str(m.name) == "Ghs.Interactive").unwrap();
+        let lib = f.out.hir.modules.iter().position(|m| self.names.str(m.name) == "Shc.Interactive").unwrap();
         f.out.hir.known.main_wrapper = self.top(&f, lib, "start").unwrap();
         let at: FxMap<Sym, usize> = self.mods.iter().enumerate().map(|(i, m)| (m.name, i)).collect();
         let mut keep = mid::desugar::Session { from: self.base as u32, ..Default::default() };
@@ -633,7 +633,7 @@ impl Session {
     pub fn warm_up(&mut self) -> Res<()> {
         let g = PROMPT_QUAL;
         self.settle();
-        let text = self.head(false) + &format!("{{ import qualified Ghs.Interactive as {g}; ghci'main = {g}.give () }}");
+        let text = self.head(false) + &format!("{{ import qualified Shc.Interactive as {g}; ghci'main = {g}.give () }}");
         self.loading(|l| l.text(INPUT.into(), text, None, Some(Context::default())))?;
         if let (Some(f), _) = self.check() {
             let main = self.top(&f, f.at, "ghci'main").unwrap();
@@ -736,7 +736,7 @@ impl Session {
 /// Bugs in the compiler end the input, not the session.
 fn guarded<T>(f: impl FnOnce() -> T) -> Res<T> {
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
-    r.map_err(|_| "ghs itself failed on this input, which is a bug in ghs".into())
+    r.map_err(|_| "shc itself failed on this input, which is a bug in shc".into())
 }
 
 fn no_location(e: String) -> String {

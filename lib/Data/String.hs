@@ -1,3 +1,3 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 module Data.String (String, IsString(..), lines, words, unlines, unwords) where
-import Ghs.Base
+import Shc.Base

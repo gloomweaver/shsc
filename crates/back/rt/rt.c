@@ -32,7 +32,7 @@ typedef W *P;
 enum { CON, FUN, THUNK = 3, IND, HOLE, ARRAY, BYTES };
 #define BLACKHOLE (HOLE | (W)0x0b1ac401 << 32)
 
-#ifdef GHS_REPL
+#ifdef SHC_REPL
 // Code arrives while the runtime runs, so these are filled in later.
 static W (*hs_enter_eval)(W), (*hs_enter_apply1)(W, W), (*hs_enter_apply2)(W, W, W);
 static char *hs_reraise;
@@ -534,7 +534,7 @@ static void poison(P p, W exc) {
   p[0] = THUNK;
 }
 W hs_raise(W exc, W self) {
-#ifdef GHS_REPL
+#ifdef SHC_REPL
   char *__data_start = live_data, *_end = live_top;
 #else
   extern char __data_start[], _end[];
@@ -1181,7 +1181,7 @@ static void segv(int sig, siginfo_t *i, void *u) {
   }
   signal(sig, SIG_DFL);
 }
-#ifdef GHS_REPL
+#ifdef SHC_REPL
 static void run(void);
 #else
 static void run(void) {
@@ -1193,7 +1193,7 @@ int main(int argc, char **argv) {
   argc_ = argc, argv_ = argv;
   setlocale(LC_CTYPE, "C.UTF-8");
   file(&std[0], 0, 1, 0), file(&std[1], 1, 0, 1), file(&std[2], 2, 0, 1);
-#ifdef GHS_REPL
+#ifdef SHC_REPL
   std[1].mode = 0;
 #endif
   GC_set_all_interior_pointers(0);

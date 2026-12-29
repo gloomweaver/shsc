@@ -1,7 +1,7 @@
 {-# LANGUAGE NoImplicitPrelude, MagicHash #-}
 module System.Mem (performGC, performMajorGC, performMinorGC, performBlockingMajorGC) where
-import Ghs.Base
-import Ghs.Conc (done#)
+import Shc.Base
+import Shc.Conc (done#)
 
 foreign import prim "c:hs_gc" gc# :: World# -> Ret# Int#
 performGC, performMajorGC, performMinorGC, performBlockingMajorGC :: IO ()

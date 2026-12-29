@@ -1,7 +1,7 @@
 //! `deriving` clauses, turned into Haskell source for ordinary instances. The
 //! text goes through the normal lexer and parser, so later passes never see a
 //! special case. Library names use the qualifier `B'`, which cannot clash with
-//! a user's module name and always means `Ghs.Base`.
+//! a user's module name and always means `Shc.Base`.
 use std::fmt::Write;
 use syntax::ast::*;
 use syntax::intern::{Interner, Sym};

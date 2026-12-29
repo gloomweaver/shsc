@@ -45,10 +45,10 @@ main = do
   r <- newIORef (0 :: Int)
   forM_ [1 .. 10] $ \i -> modifyIORef r (+ i)
   readIORef r >>= print
-  writeFile "/tmp/ghs-arrays.txt" "line one\nline two\nünï\n"
-  s <- readFile "/tmp/ghs-arrays.txt"
+  writeFile "/tmp/shc-arrays.txt" "line one\nline two\nünï\n"
+  s <- readFile "/tmp/shc-arrays.txt"
   putStr s
-  h <- openFile "/tmp/ghs-arrays.txt" ReadMode
+  h <- openFile "/tmp/shc-arrays.txt" ReadMode
   l <- hGetLine h
   e <- hIsEOF h
   hClose h

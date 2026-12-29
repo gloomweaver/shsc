@@ -1,65 +1,65 @@
-ghsi> 2
-ghsi> 2
-ghsi> "abc"
-ghsi> it :: String
-ghsi> ghsi> x :: Num a => a
-ghsi> ghsi> 7
-ghsi> <interactive>:9:1: error: variable not in scope: `foo'
+shci> 2
+shci> 2
+shci> "abc"
+shci> it :: String
+shci> shci> x :: Num a => a
+shci> shci> 7
+shci> <interactive>:9:1: error: variable not in scope: `foo'
 
-ghsi> <interactive>:10:1: error: no instance for `Num String'
+shci> <interactive>:10:1: error: no instance for `Num String'
 
-ghsi> <interactive>:11:1: error: no instance for `Show (a -> a)' to print the result with
+shci> <interactive>:11:1: error: no instance for `Show (a -> a)' to print the result with
 
-ghsi> *** Exception: Prelude.undefined
-ghsi> *** Exception: Prelude.head: empty list
-ghsi> [1,*** Exception: Prelude.undefined
-ghsi> 7
-ghsi> "hello"
-ghsi> ghsi> *** Exception: user error (Pattern match failure in interactive GHSi command at <interactive>:18:1-6)
-ghsi> map :: (a -> b) -> [a] -> [b]
-ghsi> type Maybe :: * -> *
+shci> *** Exception: Prelude.undefined
+shci> *** Exception: Prelude.head: empty list
+shci> [1,*** Exception: Prelude.undefined
+shci> 7
+shci> "hello"
+shci> shci> *** Exception: user error (Pattern match failure in interactive SHCi command at <interactive>:18:1-6)
+shci> map :: (a -> b) -> [a] -> [b]
+shci> type Maybe :: * -> *
 data Maybe a = Nothing | Just a
-  	-- Defined in ‘Ghs.Base’
-instance Alternative Maybe -- Defined in ‘Ghs.Base’
-instance Applicative Maybe -- Defined in ‘Ghs.Base’
-instance Eq a => Eq (Maybe a) -- Defined in ‘Ghs.Base’
-instance Foldable Maybe -- Defined in ‘Ghs.Base’
-instance Functor Maybe -- Defined in ‘Ghs.Base’
-instance Monad Maybe -- Defined in ‘Ghs.Base’
-instance MonadFail Maybe -- Defined in ‘Ghs.Base’
+  	-- Defined in ‘Shc.Base’
+instance Alternative Maybe -- Defined in ‘Shc.Base’
+instance Applicative Maybe -- Defined in ‘Shc.Base’
+instance Eq a => Eq (Maybe a) -- Defined in ‘Shc.Base’
+instance Foldable Maybe -- Defined in ‘Shc.Base’
+instance Functor Maybe -- Defined in ‘Shc.Base’
+instance Monad Maybe -- Defined in ‘Shc.Base’
+instance MonadFail Maybe -- Defined in ‘Shc.Base’
 instance MonadFix Maybe -- Defined in ‘Control.Monad.Fix’
-instance MonadPlus Maybe -- Defined in ‘Ghs.Base’
-instance Ord a => Ord (Maybe a) -- Defined in ‘Ghs.Base’
-instance Read a => Read (Maybe a) -- Defined in ‘Ghs.Base’
-instance Semigroup a => Monoid (Maybe a) -- Defined in ‘Ghs.Base’
-instance Semigroup a => Semigroup (Maybe a) -- Defined in ‘Ghs.Base’
-instance Show a => Show (Maybe a) -- Defined in ‘Ghs.Base’
-instance Traversable Maybe -- Defined in ‘Ghs.Base’
-ghsi> Maybe :: * -> *
-ghsi> ghsi> A
-ghsi> []
-ghsi> ()
-ghsi> []
-ghsi> ghsi> 2432902008176640000
-ghsi> ghsi> 4
-ghsi> ghsi| ghsi| ghsi| ghsi> g :: Int -> Int
-ghsi> ghsi> import Data.Map
+instance MonadPlus Maybe -- Defined in ‘Shc.Base’
+instance Ord a => Ord (Maybe a) -- Defined in ‘Shc.Base’
+instance Read a => Read (Maybe a) -- Defined in ‘Shc.Base’
+instance Semigroup a => Monoid (Maybe a) -- Defined in ‘Shc.Base’
+instance Semigroup a => Semigroup (Maybe a) -- Defined in ‘Shc.Base’
+instance Show a => Show (Maybe a) -- Defined in ‘Shc.Base’
+instance Traversable Maybe -- Defined in ‘Shc.Base’
+shci> Maybe :: * -> *
+shci> shci> A
+shci> []
+shci> ()
+shci> []
+shci> shci> 2432902008176640000
+shci> shci> 4
+shci> shci| shci| shci| shci> g :: Int -> Int
+shci> shci> import Data.Map
 import (implicit) Prelude -- implicit
-ghsi> x :: Integer
+shci> x :: Integer
 f :: Num a => a -> a
 it :: Num a => a
 g :: Int -> Int
-ghsi> *** Exception: x
-ghsi> unknown command ':foo'
+shci> *** Exception: x
+shci> unknown command ':foo'
 use :? for help.
-ghsi> target ‘nofile’ is not a module name or a source file
-ghsi> map :: (a -> b) -> Map k a -> Map k b
-  	-- Defined in ‘Ghs.Map’
+shci> target ‘nofile’ is not a module name or a source file
+shci> map :: (a -> b) -> Map k a -> Map k b
+  	-- Defined in ‘Shc.Map’
 
 map :: (a -> b) -> [a] -> [b]
-  	-- Defined in ‘Ghs.Base’
-ghsi> "a" :: String
-ghsi> (+) :: Num a => a -> a -> a
-ghsi> abcghsi> x
-ghsi> *** Exception: ExitFailure 1
-ghsi> 
+  	-- Defined in ‘Shc.Base’
+shci> "a" :: String
+shci> (+) :: Num a => a -> a -> a
+shci> abcshci> x
+shci> *** Exception: ExitFailure 1
+shci> 

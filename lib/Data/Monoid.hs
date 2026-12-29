@@ -1,5 +1,5 @@
 module Data.Monoid (Monoid(..), (<>), Dual(..), Endo(..), All(..), Any(..), Sum(..), Product(..), First(..), Last(..), Alt(..), Ap(..)) where
-import Ghs.Base (Endo(..), Alternative(..), NonEmpty(..))
+import Shc.Base (Endo(..), Alternative(..), NonEmpty(..))
 
 newtype Dual a = Dual { getDual :: a } deriving (Eq, Ord, Read, Show, Bounded)
 instance Semigroup a => Semigroup (Dual a) where Dual a <> Dual b = Dual (b <> a)

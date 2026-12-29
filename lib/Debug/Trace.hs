@@ -1,6 +1,6 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 module Debug.Trace (trace, traceShow, traceShowId, traceId, traceM, traceShowM, traceIO, traceWith, traceShowWith, traceEvent, traceEventIO, traceEventWith, traceMarker, traceMarkerIO) where
-import Ghs.Base
+import Shc.Base
 
 traceIO :: String -> IO ()
 traceIO = hPutStrLn stderr

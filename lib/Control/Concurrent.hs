@@ -8,7 +8,7 @@ import Control.Concurrent.Chan
 import Control.Concurrent.MVar
 import Control.Concurrent.QSem
 import Control.Concurrent.QSemN
-import Ghs.Conc
+import Shc.Conc
 import System.Mem.Weak
 
 forkOn :: Int -> IO () -> IO ThreadId

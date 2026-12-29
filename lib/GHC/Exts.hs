@@ -1,6 +1,6 @@
 {-# LANGUAGE NoImplicitPrelude, MagicHash #-}
 module GHC.Exts (module GHC.Prim, Int(..), Word(..), Char(..), Double(..), Float(..), isTrue#, unpackCString#, IsString(..), lazy, inline, oneShot, build, sortWith, the) where
-import Ghs.Base
+import Shc.Base
 import GHC.Prim
 import Data.List (sortBy)
 

@@ -2,7 +2,7 @@
 -- | Objects never move, so an address does as a name. The name keeps the
 -- object alive.
 module System.Mem.StableName (StableName, makeStableName, hashStableName, eqStableName) where
-import Ghs.Base
+import Shc.Base
 
 foreign import prim "c:hs_address" address# :: a -> World# -> Ret# Int#
 data StableName a = StableName Int# a

@@ -1,6 +1,6 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 module System.Exit (ExitCode(..), exitWith, exitFailure, exitSuccess, die) where
-import Ghs.Base
+import Shc.Base
 
 die :: String -> IO a
 die err = hPutStrLn stderr err >> exitFailure

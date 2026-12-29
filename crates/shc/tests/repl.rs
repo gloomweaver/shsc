@@ -15,11 +15,11 @@ fn transcripts() {
         }
         count += 1;
         // One pipe for both streams keeps them in order.
-        let line = format!("exec timeout 60 '{}' repl -v0 < '{}' 2>&1", env!("CARGO_BIN_EXE_ghs"), f.display());
+        let line = format!("exec timeout 60 '{}' repl -v0 < '{}' 2>&1", env!("CARGO_BIN_EXE_shc"), f.display());
         let out = Command::new("sh").arg("-c").arg(line).current_dir(&dir).stdin(Stdio::null()).output().unwrap();
         let got = String::from_utf8_lossy(&out.stdout);
         let want = f.with_extension("out");
-        if std::env::var_os("GHS_BLESS").is_some() {
+        if std::env::var_os("SHC_BLESS").is_some() {
             std::fs::write(&want, got.as_bytes()).unwrap();
             continue;
         }

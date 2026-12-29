@@ -1,8 +1,8 @@
 {-# LANGUAGE MagicHash, UnboxedTuples #-}
 -- | What the interactive prompt wraps around its input.
-module Ghs.Interactive where
+module Shc.Interactive where
 
-import Ghs.Base
+import Shc.Base
 import System.IO (hPutStrLn, hPutStr, hFlush, stdout, stderr, print, putStrLn)
 
 foreign import ccall "hs_repl_failed" replFailed# :: World# -> Ret# Int#
