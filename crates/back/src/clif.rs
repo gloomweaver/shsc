@@ -681,6 +681,9 @@ impl Gen<'_> {
 
     fn atom(&mut self, a: Atom) -> Value {
         match a {
+            // A function without captures that names itself: direct calls do not
+            // pass it.
+            Atom::Var(v) if self.ids.statics.contains_key(&v) => self.data(self.ids.statics[&v], true),
             Atom::Var(v) => match self.env.get(&v) {
                 Some(x) => *x,
                 None => panic!("{}: no value for {}", self.p.codes[self.code.unwrap()].name, self.p.names[v.0 as usize]),

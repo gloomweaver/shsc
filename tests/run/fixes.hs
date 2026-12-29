@@ -28,6 +28,17 @@ sumST xs = runST (do
   writeArray a 0 (sum es)
   readArray a 0)
 
+data Term = V Int | T [Term]
+-- | `go` captures nothing and passes itself on.
+varsIn :: Term -> [Int]
+varsIn t = go t []
+  where go (V x) l = x : l
+        go (T ts) l = fold go l ts
+fold :: (a -> b -> b) -> b -> [a] -> b
+fold _ z [] = z
+fold f z (x : xs) = f x (fold f z xs)
+{-# NOINLINE fold #-}
+
 try' :: a -> IO ()
 try' x = do
   r <- try (evaluate x)
@@ -37,6 +48,7 @@ main :: IO ()
 main = do
   print (runSTArray (newArray (0, 2 :: Int) 'z' >>= \a -> writeArray a 1 'x' >> return a))
   print (sumST [1 .. 10])
+  mapM_ (\t -> print (varsIn t, length (varsIn (T [t, t])))) [T [V 1, T [V 2, T []], V 3], V 4]
   print (two (Sym "-2"), two (Sym "2"))
   print (read "(-1)" :: Int, read "Just (-2.5)" :: Maybe Double)
   print (reads "Just -1" :: [(Maybe Int, String)])
