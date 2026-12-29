@@ -763,8 +763,9 @@ fn settle(dir: &Path) {
     });
 }
 
-/// Brings a copy of a folder up to date, with the times of the files. `list` says what
-/// it was made from, so that files which the build changed or added stay.
+/// Brings a copy of a folder up to date. `list` says what it was made from, so that files
+/// which the build changed or added stay. Files have their own times at first and later the
+/// time of the copy, as one that was moved here may be older than what was made before.
 fn mirror(from: &Path, to: &Path, list: &Path) -> Res<()> {
     use std::os::unix::fs::PermissionsExt;
     fn walk(d: &Path, rel: &Path, out: &mut Vec<(PathBuf, bool)>) {
@@ -782,6 +783,8 @@ fn mirror(from: &Path, to: &Path, list: &Path) -> Res<()> {
     walk(from, Path::new(""), &mut now);
     now.sort();
     let old = fs::read_to_string(list).unwrap_or_default();
+    let first = old.is_empty();
+    let mut changed = Vec::new();
     let mut old: HashMap<&str, &str> = old.lines().filter_map(|l| l.split_once(' ')).map(|(s, p)| (p, s)).collect();
     let mut text = String::new();
     for (r, link) in &now {
@@ -802,6 +805,18 @@ fn mirror(from: &Path, to: &Path, list: &Path) -> Res<()> {
         let m = fs::metadata(&p).map_err(|e| io(&p, e))?;
         fs::copy(&p, &t).and_then(|_| fs::set_permissions(&t, fs::Permissions::from_mode(m.permissions().mode() | 0o200))).map_err(|e| io(&t, e))?;
         let _ = fs::File::options().append(true).open(&t).and_then(|f| f.set_modified(m.modified().unwrap_or(SystemTime::now())));
+        changed.push(t);
+    }
+    if !first && !changed.is_empty() {
+        // The make of macOS compares whole seconds.
+        let last = fs::metadata(list.with_file_name("current")).and_then(|m| m.modified()).ok();
+        let second = |t: SystemTime| t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        while last.is_some_and(|l| second(l) == second(SystemTime::now())) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        for t in &changed {
+            let _ = fs::File::options().append(true).open(t).and_then(|f| f.set_modified(SystemTime::now()));
+        }
     }
     for gone in old.keys() {
         let _ = fs::remove_file(to.join(gone));
