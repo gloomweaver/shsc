@@ -100,6 +100,16 @@ impl Cpp {
                 return String::from_utf8(b).map_err(|_| "the file is not UTF-8".into());
             }
         }
+        // What a `configure` script would write from this template.
+        for d in std::iter::once(&self.dir).chain(&self.includes) {
+            let p = d.join(format!("{name}.in"));
+            let b = std::fs::read(&p).ok();
+            self.read.push((p, b.clone()));
+            if let Some(b) = b {
+                let text = String::from_utf8(b).map_err(|_| "the file is not UTF-8")?;
+                return Ok(configured(&text));
+            }
+        }
         Err("file not found".into())
     }
 
@@ -176,6 +186,11 @@ impl Cpp {
                 }
                 "include" => {
                     let name = rest.trim_matches(|c| c == '"' || c == '<' || c == '>');
+                    if name == "MachDeps.h" {
+                        for (k, v) in MACH_DEPS {
+                            self.macros.insert(k.to_string(), (None, v.to_string()));
+                        }
+                    }
                     // Headers of GHC only define what is built in here.
                     if !matches!(name, "MachDeps.h" | "HsBaseConfig.h" | "ghcautoconf.h" | "ghcplatform.h") {
                         self.depth += 1;
@@ -185,7 +200,7 @@ impl Cpp {
                         let text = self
                             .open(name)
                             .map_err(|e| err(format!("#include {rest}: {e}")))?;
-                        let text = self.run(&text).map_err(|(l, m)| err(format!("{name}:{l}: {m}")))?;
+                        let text = self.run(&blank_comments(&text)).map_err(|(l, m)| err(format!("{name}:{l}: {m}")))?;
                         // Only macros leave the line count alone.
                         if !text.trim().is_empty() {
                             out.push_str(&text);
@@ -282,6 +297,67 @@ impl Cpp {
         let v = p.binary(0)?;
         if p.i < p.s.len() { Err(format!("cannot understand the condition `{s}'")) } else { Ok(v != 0) }
     }
+}
+
+/// Sizes and alignments of the types of `Foreign.Storable`.
+const MACH_DEPS: [(&str, &str); 33] = [
+    ("SIZEOF_HSCHAR", "4"),
+    ("ALIGNMENT_HSCHAR", "4"),
+    ("SIZEOF_HSINT", "8"),
+    ("ALIGNMENT_HSINT", "8"),
+    ("SIZEOF_HSWORD", "8"),
+    ("ALIGNMENT_HSWORD", "8"),
+    ("SIZEOF_HSDOUBLE", "8"),
+    ("ALIGNMENT_HSDOUBLE", "8"),
+    ("SIZEOF_HSFLOAT", "4"),
+    ("ALIGNMENT_HSFLOAT", "4"),
+    ("SIZEOF_HSPTR", "8"),
+    ("ALIGNMENT_HSPTR", "8"),
+    ("SIZEOF_HSFUNPTR", "8"),
+    ("ALIGNMENT_HSFUNPTR", "8"),
+    ("SIZEOF_HSSTABLEPTR", "8"),
+    ("ALIGNMENT_HSSTABLEPTR", "8"),
+    ("SIZEOF_INT8", "1"),
+    ("ALIGNMENT_INT8", "1"),
+    ("SIZEOF_WORD8", "1"),
+    ("ALIGNMENT_WORD8", "1"),
+    ("SIZEOF_INT16", "2"),
+    ("ALIGNMENT_INT16", "2"),
+    ("SIZEOF_WORD16", "2"),
+    ("ALIGNMENT_WORD16", "2"),
+    ("SIZEOF_INT32", "4"),
+    ("ALIGNMENT_INT32", "4"),
+    ("SIZEOF_WORD32", "4"),
+    ("ALIGNMENT_WORD32", "4"),
+    ("SIZEOF_INT64", "8"),
+    ("ALIGNMENT_INT64", "8"),
+    ("SIZEOF_WORD64", "8"),
+    ("ALIGNMENT_WORD64", "8"),
+    ("TAG_BITS", "3"),
+];
+
+/// A header template with what Linux and macOS have defined.
+fn configured(text: &str) -> String {
+    let missing = ["HAVE_MINIX", "HAVE_DECL_ALTZONE", "HAVE_WINDOWS", "HAVE_WINSOCK"];
+    let line = |l: &str| match l.strip_prefix("#undef HAVE_") {
+        Some(n) if !missing.iter().any(|m| m[5..].len() <= n.len() && n.starts_with(&m[5..])) => format!("#define HAVE_{n} 1"),
+        _ => l.to_string(),
+    };
+    text.lines().map(|l| line(l) + "\n").collect()
+}
+
+/// Comments of C as spaces, with their line breaks.
+fn blank_comments(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find("/*") {
+        out.push_str(&rest[..i]);
+        let end = rest[i..].find("*/").map_or(rest.len(), |j| i + j + 2);
+        out.push(' ');
+        out.extend(rest[i..end].chars().filter(|c| *c == '\n'));
+        rest = &rest[end..];
+    }
+    out + rest
 }
 
 fn strip_comments(s: &str) -> String {

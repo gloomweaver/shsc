@@ -1,0 +1,13 @@
+module Quotes
+(clause a x = (quote (ops x + (splice (lift 1)) * (splice y))))
+(clause b c = (quote-typed (tuple (splice-typed c) (splice-typed (d 'c')))))
+(clause t = (quote-type (-> (Maybe (splice (conT (type-name Int)))) (splice u))))
+(clause p = (quote-pat (tuple x (Just _))))
+(clause ds n = (quote-decls(data T
+  (con A)
+  (con B))(clause f (splice (varP n)) = (splice (varE n)))))
+(clause names = (tuple (name f) (name Just) (type-name Maybe) (name +) (type-name []) 'x' '\''))
+(clause q = (quasi sql "select * from |x| where [1]"))
+(clause r = (ops f $ (x (splice y))))
+(splice (pure (list)))
+(splice (makeLenses (type-name T)))

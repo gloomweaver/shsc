@@ -1,7 +1,7 @@
 {-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE MagicHash #-}
-{-# LANGUAGE NoImplicitPrelude #-}
 {-# LANGUAGE UnboxedTuples #-}
+{-# LANGUAGE NoImplicitPrelude #-}
 
 -- | GHC's primitive operations. Written by tools/gen-prim.py.
 --
@@ -784,9 +784,9 @@ module GHC.Prim
   )
 where
 
+import Shsc.Base (Array#, World#)
 import Shsc.Base hiding (Array#, MVar#, MutVar#, StableName#, World#, atomically, catch#, clz#, ctz#, indexArray#, newArray#, newMutVar#, popCnt#, readArray#, readMutVar#, sameMutVar#, sizeofArray#, writeArray#, writeMutVar#)
 import qualified Shsc.Base as B
-import Shsc.Base (Array#, World#)
 import qualified Shsc.Conc as C
 import Shsc.Foreign (addr2Int#, bytesAddr#, eqAddr#, int2Addr#, leAddr#, ltAddr#, minusAddr#, plusAddr#)
 
@@ -2749,16 +2749,16 @@ isEmptyMVar# :: MVar# s a -> State# s -> (# State# s, Int# #)
 isEmptyMVar# m s = case C.fullMVar# m s of (# t, n #) -> (# t, n ==# 0# #)
 
 atomically# :: (State# RealWorld -> (# State# RealWorld, a #)) -> State# RealWorld -> (# State# RealWorld, a #)
-atomically# m s = unIO (C.atomically (C.STM (IO m))) s
+atomically# m s = unIO (C.atomically (C.STM m)) s
 
 retry# :: State# RealWorld -> (# State# RealWorld, a #)
-retry# s = case C.retry of C.STM (IO m) -> m s
+retry# s = case C.retry of C.STM m -> m s
 
 catchRetry# :: (State# RealWorld -> (# State# RealWorld, a #)) -> (State# RealWorld -> (# State# RealWorld, a #)) -> State# RealWorld -> (# State# RealWorld, a #)
-catchRetry# a b s = case C.orElse (C.STM (IO a)) (C.STM (IO b)) of C.STM (IO m) -> m s
+catchRetry# a b s = case C.orElse (C.STM a) (C.STM b) of C.STM m -> m s
 
 catchSTM# :: (State# RealWorld -> (# State# RealWorld, a #)) -> (b -> State# RealWorld -> (# State# RealWorld, a #)) -> State# RealWorld -> (# State# RealWorld, a #)
-catchSTM# a h s = case C.catchSTM (C.STM (IO a)) (\e -> C.STM (IO (h (unsafeCoerce# (e :: SomeException))))) of C.STM (IO m) -> m s
+catchSTM# a h s = case C.catchSTM (C.STM a) (\e -> C.STM (h (unsafeCoerce# (e :: SomeException)))) of C.STM m -> m s
 
 foreign import prim "new_mutvar" newTVar# :: a -> State# s -> (# State# s, TVar# s a #)
 
@@ -2767,7 +2767,7 @@ foreign import prim "read_mutvar" readTVar# :: TVar# s a -> State# s -> (# State
 foreign import prim "read_mutvar" readTVarIO# :: TVar# s a -> State# s -> (# State# s, a #)
 
 writeTVar# :: TVar# s a -> a -> State# s -> State# s
-writeTVar# v x s = case C.writeTVar (C.TVar (IORef (STRef v))) x of C.STM (IO m) -> case m s of (# t, _ #) -> t
+writeTVar# v x s = case C.writeTVar (C.TVar (IORef (STRef v))) x of C.STM m -> case m s of (# t, _ #) -> t
 
 foreign import prim "touch" touchO# :: a -> State# s -> (# State# s, () #)
 

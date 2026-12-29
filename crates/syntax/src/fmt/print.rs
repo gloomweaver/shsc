@@ -241,6 +241,22 @@ impl<'a> Printer<'a> {
             p.inci_if(far && p.multi, |p| p.txt("#)"));
         });
     }
+    /// `(# | a #)`
+    pub fn sum(&mut self, l: &[N], f: impl Fn(&mut Self, &N)) {
+        self.txt("(#");
+        for (i, x) in l.iter().enumerate() {
+            if i > 0 {
+                self.space();
+                self.txt("|");
+            }
+            if x.k != super::tree::K::Hole {
+                self.space();
+                f(self, x);
+            }
+        }
+        self.space();
+        self.txt("#)");
+    }
     /// What follows stays on the line, or goes further in on the next.
     pub fn place(&mut self, hang: bool, f: impl FnOnce(&mut Self)) {
         if hang {

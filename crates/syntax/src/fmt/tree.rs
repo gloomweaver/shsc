@@ -24,7 +24,7 @@ pub enum K {
     App, TyApp, Ops, Neg, Lam, LamCase, LamCases, Let, If, MultiIf, Case, Do, Tuple, Hole, List, Seq, SeqBy, Comp,
     SectL, SectR, Rec, Field, Sig, Paren, As, Prefix, View, Fun, Forall, Qual,
     /// `(# a, b #)`, `'[a, b]`, `f @k` in a type, `@k`, `{k}`.
-    Unboxed, Tick, KindApp, KindArg, Inferred,
+    Unboxed, Sum, Tick, KindApp, KindArg, Inferred,
     // Parts of them.
     Binds, Alt, Rhs, Grhs, Where, Bind, LetS, Group,
     // Declarations.
@@ -852,8 +852,16 @@ impl<'a> Tree<'a> {
             }
             Tok::LUnboxed => {
                 self.next();
-                let l = self.sep_by(Tok::RUnboxed, |p| p.kinded())?;
-                Some(self.node(K::Unboxed, t0, l))
+                if self.eat(Tok::RUnboxed) {
+                    return Some(self.node(K::Unboxed, t0, Vec::new()));
+                }
+                let mut l = vec![self.kinded()?];
+                let sum = self.at(Tok::Bar);
+                while self.eat(if sum { Tok::Bar } else { Tok::Comma }) {
+                    l.push(self.kinded()?);
+                }
+                self.need(Tok::RUnboxed)?;
+                Some(self.node(if sum { K::Sum } else { K::Unboxed }, t0, l))
             }
             Tok::LBrace => {
                 self.next();
@@ -1134,12 +1142,25 @@ impl<'a> Tree<'a> {
             LUnboxed => {
                 self.next();
                 let mut l = Vec::new();
-                while !self.eat(RUnboxed) {
-                    let e0 = self.i;
-                    if self.at(Comma) {
+                while self.eat(Bar) {
+                    l.push(self.hole());
+                }
+                let start = self.i;
+                let mut first = if self.at(RUnboxed) || self.at(Comma) { None } else { Some(self.exp()?) };
+                if !l.is_empty() || self.at(Bar) {
+                    l.push(first?);
+                    while self.eat(Bar) {
+                        l.push(self.hole());
+                    }
+                    self.need(RUnboxed)?;
+                    return Some(self.node(K::Sum, t0, l));
+                }
+                while first.is_some() || !self.eat(RUnboxed) {
+                    let e0 = if first.is_some() { start } else { self.i };
+                    if first.is_none() && self.at(Comma) {
                         l.push(self.hole());
                     } else {
-                        let mut e = self.exp()?;
+                        let mut e = if let Some(e) = first.take() { e } else { self.exp()? };
                         if self.eat(RArrow) {
                             let q = self.exp()?;
                             e = self.node(K::View, e0, vec![e, q]);

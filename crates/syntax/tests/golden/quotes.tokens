@@ -1,0 +1,129 @@
+>2:1 Module
+ 2:8 ConId Quotes
+ 2:15 Where
+>4:1 VarId a
+ 4:3 VarId x
+ 4:5 Equals
+ 4:7 Open
+ 4:10 VarId x
+ 4:12 VarSym +
+ 4:14 Splice
+ 4:15 LParen
+ 4:16 VarId lift
+ 4:21 Int 1
+ 4:22 RParen
+ 4:24 VarSym *
+ 4:26 Splice
+ 4:27 VarId y
+ 4:29 Close
+>5:1 VarId b
+ 5:3 VarId c
+ 5:5 Equals
+ 5:7 Open
+ 5:11 LParen
+ 5:12 Splice
+ 5:14 VarId c
+ 5:15 Comma
+ 5:17 Splice
+ 5:19 LParen
+ 5:20 VarId d
+ 5:22 Char 'c'
+ 5:25 RParen
+ 5:26 RParen
+ 5:28 Close
+>6:1 VarId t
+ 6:3 Equals
+ 6:5 Open
+ 6:9 ConId Maybe
+ 6:15 Splice
+ 6:16 LParen
+ 6:17 VarId conT
+ 6:22 Tick
+ 6:23 Tick
+ 6:24 ConId Int
+ 6:27 RParen
+ 6:29 RArrow
+ 6:32 Splice
+ 6:33 VarId u
+ 6:35 Close
+>7:1 VarId p
+ 7:3 Equals
+ 7:5 Open
+ 7:9 LParen
+ 7:10 VarId x
+ 7:11 Comma
+ 7:13 ConId Just
+ 7:18 Underscore
+ 7:19 RParen
+ 7:21 Close
+>8:1 VarId ds
+ 8:4 VarId n
+ 8:6 Equals
+ 8:8 Open
+>9:3 Data
+ 9:8 ConId T
+ 9:10 Equals
+ 9:12 ConId A
+ 9:14 Bar
+ 9:16 ConId B
+>10:3 VarId f
+ 10:5 Splice
+ 10:6 LParen
+ 10:7 VarId varP
+ 10:12 VarId n
+ 10:13 RParen
+ 10:15 Equals
+ 10:17 Splice
+ 10:18 LParen
+ 10:19 VarId varE
+ 10:24 VarId n
+ 10:25 RParen
+>11:3 Close
+>12:1 VarId names
+ 12:7 Equals
+ 12:9 LParen
+ 12:10 Tick
+ 12:11 VarId f
+ 12:12 Comma
+ 12:14 Tick
+ 12:15 ConId Just
+ 12:19 Comma
+ 12:21 Tick
+ 12:22 Tick
+ 12:23 ConId Maybe
+ 12:28 Comma
+ 12:30 Tick
+ 12:31 LParen
+ 12:32 VarSym +
+ 12:33 RParen
+ 12:34 Comma
+ 12:36 Tick
+ 12:37 Tick
+ 12:38 LBracket
+ 12:39 RBracket
+ 12:40 Comma
+ 12:42 Char 'x'
+ 12:45 Comma
+ 12:47 Char '\''
+ 12:51 RParen
+>13:1 VarId q
+ 13:3 Equals
+ 13:5 Quasi
+>14:1 VarId r
+ 14:3 Equals
+ 14:5 VarId f
+ 14:7 VarSym $
+ 14:9 VarId x
+ 14:11 Splice
+ 14:12 VarId y
+>15:1 Splice
+ 15:2 LParen
+ 15:3 VarId pure
+ 15:8 LBracket
+ 15:9 RBracket
+ 15:10 RParen
+>16:1 VarId makeLenses
+ 16:12 Tick
+ 16:13 Tick
+ 16:14 ConId T
+>17:0 Eof

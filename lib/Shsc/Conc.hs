@@ -215,23 +215,27 @@ modifyMVar m io =
 modifyMVarMasked m io = mask_ (takeMVar m >>= \a -> ((io a >>= evaluate) `onException` putMVar m a) >>= \(a', b) -> putMVar m a' >> return b)
 
 -- | Transactions run one at a time and keep a log that undoes their writes.
-newtype STM a = STM (IO a)
+newtype STM a = STM (World# -> Ret# a)
 
 unSTM :: STM a -> IO a
-unSTM (STM m) = m
+unSTM (STM m) = IO m
+
+-- | An action as a part of a transaction, which cannot undo it.
+unsafeIOToSTM :: IO a -> STM a
+unsafeIOToSTM (IO m) = STM m
 
 -- | A variable for transactions.
 data TVar a = TVar (IORef a)
 
 instance Eq (TVar a) where TVar a == TVar b = a == b
 
-instance Functor STM where fmap f (STM m) = STM (fmap f m)
+instance Functor STM where fmap f m = unsafeIOToSTM (fmap f (unSTM m))
 
 instance Applicative STM where
-  pure x = STM (return x)
-  STM f <*> STM x = STM (f <*> x)
+  pure x = unsafeIOToSTM (return x)
+  f <*> x = unsafeIOToSTM (unSTM f <*> unSTM x)
 
-instance Monad STM where STM m >>= k = STM (m >>= \x -> unSTM (k x))
+instance Monad STM where m >>= k = unsafeIOToSTM (unSTM m >>= \x -> unSTM (k x))
 
 instance Alternative STM where
   empty = retry
@@ -259,11 +263,11 @@ rollback = readIORef stmLog >>= \l -> writeIORef stmLog [] >> sequence_ l
 
 -- | Runs a transaction: other threads see all of its changes or none.
 atomically :: STM a -> IO a
-atomically (STM m) =
+atomically m =
   mask
     ( \restore ->
         let go =
-              done# stmLock# >> writeIORef stmLog [] >> try (restore m) >>= \r -> case r of
+              done# stmLock# >> writeIORef stmLog [] >> try (restore (unSTM m)) >>= \r -> case r of
                 Right x -> readIORef stmLog >>= \l -> unlockSTM (not (null l)) False >> return x
                 Left e ->
                   rollback >> case fromException e of
@@ -284,30 +288,30 @@ nested m h =
 
 -- | Gives up on the transaction and tries again once something it has read was changed.
 retry :: STM a
-retry = STM (throwIO Retry)
+retry = unsafeIOToSTM (throwIO Retry)
 
 -- | Runs the second one if the first gives up with 'retry'.
 orElse :: STM a -> STM a -> STM a
-orElse (STM a) (STM b) =
-  STM
+orElse a b =
+  unsafeIOToSTM
     ( nested
-        a
+        (unSTM a)
         ( \e -> case fromException e of
-            Just Retry -> b
+            Just Retry -> unSTM b
             Nothing -> throwIO e
         )
     )
 
 -- | Throws an exception in a transaction, which undoes its changes.
 throwSTM :: (Exception e) => e -> STM a
-throwSTM e = STM (throwIO e)
+throwSTM e = unsafeIOToSTM (throwIO e)
 
 -- | Handles an exception in a transaction. The changes of the first part are undone.
 catchSTM :: (Exception e) => STM a -> (e -> STM a) -> STM a
-catchSTM (STM a) h =
-  STM
+catchSTM a h =
+  unsafeIOToSTM
     ( nested
-        a
+        (unSTM a)
         ( \e -> case (fromException e, fromException e) of
             (Just Retry, _) -> throwIO e
             (_, Just x) -> unSTM (h x)
@@ -315,12 +319,9 @@ catchSTM (STM a) h =
         )
     )
 
-unsafeIOToSTM :: IO a -> STM a
-unsafeIOToSTM = STM
-
 -- | Makes a variable in a transaction.
 newTVar :: a -> STM (TVar a)
-newTVar x = STM (newTVarIO x)
+newTVar x = unsafeIOToSTM (newTVarIO x)
 
 -- | Makes a variable outside of a transaction.
 newTVarIO :: a -> IO (TVar a)
@@ -328,7 +329,7 @@ newTVarIO x = fmap TVar (newIORef x)
 
 -- | The value of a variable.
 readTVar :: TVar a -> STM a
-readTVar (TVar r) = STM (readIORef r)
+readTVar (TVar r) = unsafeIOToSTM (readIORef r)
 
 -- | The value of a variable, outside of a transaction.
 readTVarIO :: TVar a -> IO a
@@ -336,7 +337,7 @@ readTVarIO v = atomically (readTVar v)
 
 -- | Gives a variable a new value.
 writeTVar :: TVar a -> a -> STM ()
-writeTVar (TVar r) x = STM (readIORef r >>= \old -> modifyIORef stmLog (writeIORef r old :) >> writeIORef r x)
+writeTVar (TVar r) x = unsafeIOToSTM (readIORef r >>= \old -> modifyIORef stmLog (writeIORef r old :) >> writeIORef r x)
 
 instance (Semigroup a) => Semigroup (STM a) where (<>) = liftA2 (<>)
 

@@ -131,6 +131,7 @@ impl Printer<'_> {
             K::List if n.c.len() == 1 => self.across(&[n.c[0].sp], |p| p.enclosed("[", "]", false, |p| p.ty(&n.c[0]))),
             K::List => self.enclosed("[", "]", false, |p| p.sep(&n.c, |p| p.comma(), item)),
             K::Tuple => self.enclosed("(", ")", false, |p| p.sep(&n.c, |p| p.comma(), item)),
+            K::Sum => self.sum(&n.c, item),
             K::Unboxed => self.hashes(false, |p| p.sep(&n.c, |p| p.comma(), item)),
             K::Tick => {
                 let l = &n.c[0];
@@ -354,6 +355,7 @@ impl Printer<'_> {
                 p.enclosed("(", ")", far, |p| p.sep(&n.c, |p| p.txt(","), |p, e| if e.k != K::Hole { p.here(|p| p.exp(e)) }))
             }),
             K::Tuple => self.enclosed("(", ")", far, |p| p.sep(&n.c, |p| p.comma(), |p, e| p.here(|p| p.exp(e)))),
+            K::Sum => self.sum(&n.c, |p, e| p.here(|p| p.exp(e))),
             K::Unboxed if n.c.iter().any(|c| c.k == K::Hole) => self.in_layout(false, |p| {
                 p.hashes(far, |p| p.sep(&n.c, |p| p.txt(","), |p, e| if e.k != K::Hole { p.here(|p| p.exp(e)) }))
             }),
@@ -586,6 +588,7 @@ impl Printer<'_> {
             K::Paren => self.node(&n.c[0], |p, x| p.enclosed("(", ")", true, |p| p.pat_in(x))),
             K::List => self.enclosed("[", "]", true, |p| p.sep(&n.c, |p| p.comma(), |p, x| p.pat(x))),
             K::Tuple => self.enclosed("(", ")", true, |p| p.sep(&n.c, |p| p.comma(), |p, x| p.here(|p| p.pat(x)))),
+            K::Sum => self.sum(&n.c, |p, x| p.here(|p| p.pat(x))),
             K::Unboxed => self.hashes(true, |p| p.sep(&n.c, |p| p.comma(), |p, x| p.here(|p| p.pat(x)))),
             K::App | K::TyApp => self.here(|p| {
                 let (mut l, mut f) = (Vec::new(), n);

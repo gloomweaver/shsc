@@ -19,7 +19,7 @@ pub use crate::manifest::{repo_name, package_name, Bin, Manifest, Require, FILE}
 /// Packages that come with the compiler, with the versions GHC 9.10.3 has.
 /// Hackage's copies of those marked `true` cannot replace them. The others are used
 /// when a package needs another version than the one here.
-const BUILTIN: [(&str, &str, bool); 13] = [
+const BUILTIN: [(&str, &str, bool); 12] = [
     ("base", "4.20.2.0", true),
     ("ghc-prim", "0.12.0", true),
     ("ghc-bignum", "1.3", true),
@@ -31,7 +31,6 @@ const BUILTIN: [(&str, &str, bool); 13] = [
     ("rts", "1.0.2", true),
     ("system-cxx-std-lib", "1.0", true),
     ("array", "0.5.8.0", false),
-    ("containers", "0.7", false),
     ("pretty", "1.1.3.6", false),
 ];
 

@@ -1,5 +1,6 @@
 //! Lexer: source text to a flat token array (Haskell 2010 report, chapter 2).
 //! Layout is not handled here; tokens only carry the column facts it needs.
+use crate::ast::Quote;
 use crate::intern::{FxMap, Interner, Sym};
 use crate::span::{Diag, Span};
 
@@ -21,6 +22,15 @@ pub enum Tok {
     Cases,
     /// `(#` and `#)`, only with UnboxedTuples or UnboxedSums.
     LUnboxed, RUnboxed,
+    // Only with TemplateHaskell, TemplateHaskellQuotes or QuasiQuotes.
+    /// `[|`, `[e|`, `[||`, `[p|`, `[t|`, `[d|`; the value is a `Quote`.
+    Open,
+    /// `|]` and `||]`.
+    Close,
+    /// `$` and `$$` right before a name or parenthesis; 1 for the second.
+    Splice,
+    /// `[name|text|]`; the value is an index into `Lexed::quasi`.
+    Quasi,
     // Inserted by layout.
     VLBrace, VRBrace, VSemi,
     Eof,
@@ -58,6 +68,8 @@ pub struct Lexed {
     pub toks: Vec<Token>,
     pub quals: Vec<(Sym, Sym)>,
     pub lits: Vec<Lit>,
+    /// Quoter and text, a string in `lits`.
+    pub quasi: Vec<(Sym, Sym, u32)>,
     /// Names from LANGUAGE pragmas, in order.
     pub exts: Vec<Sym>,
     pub errors: Vec<Diag>,
@@ -114,6 +126,8 @@ struct Lexer<'a> {
     magic_hash: bool,
     unboxed: bool,
     lambda_case: bool,
+    quotes: bool,
+    quasi: bool,
     forall: Sym,
     names: &'a mut Interner,
     reserved: &'a Reserved,
@@ -161,6 +175,8 @@ pub fn lex_with(src: &str, names: &mut Interner, reserved: &Reserved, exts: &[St
         magic_hash: false,
         unboxed: false,
         lambda_case: false,
+        quotes: false,
+        quasi: false,
         forall: names.intern("forall"),
         names,
         reserved,
@@ -259,6 +275,9 @@ impl<'a> Lexer<'a> {
                 }
                 b'(' => self.special(Tok::LParen),
                 b')' => self.special(Tok::RParen),
+                b'[' if (self.quotes || self.quasi) && self.open_quote() => {}
+                b'|' if self.quotes && self.close_quote() => {}
+                b'$' if self.quotes && self.splice() => {}
                 b'[' => self.special(Tok::LBracket),
                 b']' => self.special(Tok::RBracket),
                 b'{' => self.special(Tok::LBrace),
@@ -291,6 +310,76 @@ impl<'a> Lexer<'a> {
         let (lo, col) = (self.pos, self.col());
         self.pos += 1;
         self.push(t, lo, col, 0);
+    }
+
+    fn open_quote(&mut self) -> bool {
+        let (lo, col, bol) = (self.pos, self.col(), self.bol);
+        let end = self.src[lo + 1..].find(|c: char| !is_ident_char(c) && c != '.').map_or(lo + 1, |i| lo + 1 + i);
+        if self.b.get(end) != Some(&b'|') {
+            return false;
+        }
+        let name = &self.src[lo + 1..end];
+        if self.quotes {
+            let twice = self.b.get(end + 1) == Some(&b'|') && self.b.get(end + 2) != Some(&b']');
+            let q = match name {
+                "" | "e" if twice => Quote::Typed,
+                "" | "e" => Quote::Exp,
+                "p" => Quote::Pat,
+                "t" => Quote::Type,
+                "d" => Quote::Decls,
+                _ => return self.quasi && self.quasi_quote(lo, col, bol, end),
+            };
+            self.pos = end + if q == Quote::Typed { 2 } else { 1 };
+            self.push(Tok::Open, lo, col, q as u32);
+            return true;
+        }
+        self.quasi && self.quasi_quote(lo, col, bol, end)
+    }
+    fn quasi_quote(&mut self, lo: usize, col: u32, bol: bool, end: usize) -> bool {
+        let name = &self.src[lo + 1..end];
+        let last = name.rfind('.').map_or(0, |i| i + 1);
+        if !name[last..].starts_with(|c: char| c == '_' || c.is_lowercase()) {
+            return false;
+        }
+        let Some(len) = self.src[end + 1..].find("|]") else {
+            self.err(lo, "unterminated quasi-quotation");
+            return false;
+        };
+        let q = self.names.intern(&name[..last.saturating_sub(1)]);
+        let n = self.names.intern(&name[last..]);
+        let text = &self.src[end + 1..end + 1 + len];
+        self.out.lits.push(Lit::Str(text.chars().filter(|c| *c != '\r').map(|c| c as u32).collect()));
+        self.out.quasi.push((q, n, self.out.lits.len() as u32 - 1));
+        while self.pos < end + len + 3 {
+            self.bump();
+        }
+        self.bol = bol;
+        self.push(Tok::Quasi, lo, col, self.out.quasi.len() as u32 - 1);
+        true
+    }
+    fn close_quote(&mut self) -> bool {
+        let n = match (self.at(1), self.at(2)) {
+            (b']', _) => 2,
+            (b'|', b']') => 3,
+            _ => return false,
+        };
+        let (lo, col) = (self.pos, self.col());
+        self.pos += n;
+        self.push(Tok::Close, lo, col, (n == 3) as u32);
+        true
+    }
+    fn splice(&mut self) -> bool {
+        let (lo, col) = (self.pos, self.col());
+        let n = 1 + (self.at(1) == b'$') as usize;
+        let before = self.src[..lo].chars().next_back().unwrap_or(' ');
+        let tight = is_ident_char(before) || is_symbol(before) || matches!(before, ')' | ']' | '}' | '"');
+        let next = self.src[lo + n..].chars().next().unwrap_or(' ');
+        if tight || !(next == '(' || next == '_' || next.is_alphabetic()) {
+            return false;
+        }
+        self.pos += n;
+        self.push(Tok::Splice, lo, col, n as u32 - 1);
+        true
     }
 
     /// Consumes `--` comments; false when the dashes start an operator.
@@ -354,6 +443,8 @@ impl<'a> Lexer<'a> {
         match e {
             "MagicHash" => self.magic_hash = true,
             "UnboxedTuples" | "UnboxedSums" => self.unboxed = true,
+            "TemplateHaskell" | "TemplateHaskellQuotes" => self.quotes = true,
+            "QuasiQuotes" => self.quasi = true,
             "LambdaCase" | "GHC2024" => self.lambda_case = true,
             _ => {}
         }

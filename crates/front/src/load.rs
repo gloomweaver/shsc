@@ -1,5 +1,5 @@
 //! Finds, reads and parses the modules a program needs, in dependency order.
-use crate::{derive, source};
+use crate::{derive, quote, source};
 use std::collections::HashMap;
 use cimport::CModule;
 use std::path::{Path, PathBuf};
@@ -446,6 +446,10 @@ impl<'a> Loader<'a> {
                 self.module(m, &file)?;
             }
         }
+        if quote::used(&ast) {
+            let m = self.names.intern(quote::MODULE);
+            self.library(m)?;
+        }
         if implicit_prelude {
             deps.push(self.module(self.prelude, &file)?);
         }
@@ -457,12 +461,18 @@ impl<'a> Loader<'a> {
             Err(e) => return Err(e.show(&file, &src)),
             Ok((text, _)) if text.is_empty() => None,
             Ok((text, from)) => {
-                let mut lexed = lexer::lex(&text, self.names, &self.reserved);
+                let quotes = ["TemplateHaskellQuotes", "MagicHash"].map(String::from);
+                let exts = if text.contains("[|") { &quotes[..] } else { &[] };
+                let mut lexed = lexer::lex_with(&text, self.names, &self.reserved, exts);
                 match parser::parse(&mut lexed, self.names) {
                     Err(_) if self.recover => None,
                     Err(e) => return Err(format!("internal error in derived code: {}", e.render(&file, &text))),
                     Ok(mut a) => {
                         // Errors point at the deriving clause.
+                        if quote::used(&a) {
+                            let m = self.names.intern(quote::MODULE);
+                            self.library(m)?;
+                        }
                         a.relocate(|s| from[from.partition_point(|f| f.0 <= s.lo).max(1) - 1].1);
                         Some(a)
                     }

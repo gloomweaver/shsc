@@ -80,6 +80,8 @@ pub enum Expr {
     TupleSection(List<ExprId>),
     /// `(# a, b #)`
     Unboxed(List<ExprId>),
+    /// `(# | e | #)`: which alternative, counted from 0, and of how many.
+    Sum(ExprId, u8, u8),
     List(List<ExprId>),
     /// from, then, to; the last two may be `NONE`.
     Seq(ExprId, ExprId, ExprId),
@@ -100,8 +102,26 @@ pub enum Expr {
     Lazy(ExprId),
     Bang(ExprId),
     View(ExprId, ExprId),
+    /// `[| .. |]`: one node, or a list of declarations.
+    Quote(Quote, List<u32>),
+    /// `'f` or, with the flag, `''T`.
+    NameOf(Name, bool),
+    /// `$e`, or `$$e` with the flag.
+    Splice(ExprId, bool),
+    /// `[q|text|]`
+    Quasi(Name, LitId),
     /// Missing or broken code, only from `parse_recover`.
     Bad,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Quote {
+    Exp,
+    Typed,
+    Pat,
+    Type,
+    Decls,
 }
 
 /// Missing optional child.
@@ -120,6 +140,7 @@ pub enum Pat {
     Rec(Name, List<FieldId>, bool),
     Tuple(List<PatId>),
     Unboxed(List<PatId>),
+    Sum(PatId, u8, u8),
     List(List<PatId>),
     As(Sym, PatId),
     Lazy(PatId),
@@ -129,6 +150,8 @@ pub enum Pat {
     Paren(PatId),
     /// `@t` among the arguments of a constructor.
     TyArg(TypeId),
+    /// `$e` or a quasi-quotation.
+    Splice(ExprId),
 }
 
 #[derive(Clone, Copy)]
@@ -161,8 +184,12 @@ pub enum Type {
     PromotedTuple(List<TypeId>),
     /// `(# a, b #)`
     Unboxed(List<TypeId>),
+    /// `(# a | b #)`
+    Sum(List<TypeId>),
     /// Number, string or character.
     Lit(LitId),
+    /// `$e` or a quasi-quotation.
+    Splice(ExprId),
     Wild,
 }
 
@@ -254,6 +281,8 @@ pub enum Decl {
     /// `default f :: t` in a class.
     DefaultSig(List<Sym>, TypeId),
     PatSyn(u32),
+    /// `$e`, a quasi-quotation or just an expression at the top level.
+    Splice(ExprId),
     /// `pattern P :: t`
     PatSig(List<Sym>, TypeId),
 }
@@ -399,8 +428,26 @@ pub struct Ast {
     pub inst: Vec<InstDecl>,
     pub family: Vec<FamDecl>,
     pub patsyn: Vec<PatSyn>,
+    /// The declarations in quotes, apart from those of the module. Their numbers
+    /// start at `QUOTED`.
+    pub quoted: Quoted,
     pub lits: Vec<Lit>,
     pub extra: Vec<u32>,
+}
+
+#[derive(Default)]
+pub struct Quoted {
+    pub data: Vec<DataDecl>,
+    pub class: Vec<ClassDecl>,
+    pub inst: Vec<InstDecl>,
+    pub family: Vec<FamDecl>,
+    pub patsyn: Vec<PatSyn>,
+}
+pub const QUOTED: u32 = 1 << 31;
+
+/// A declaration by its number, in the module or in a quote.
+pub fn pick<T: Copy>(own: &[T], quoted: &[T], i: u32) -> T {
+    if i >= QUOTED { quoted[(i - QUOTED) as usize] } else { own[i as usize] }
 }
 
 macro_rules! arenas {

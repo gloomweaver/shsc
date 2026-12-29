@@ -452,6 +452,7 @@ impl Session {
                 add(n);
                 self.pat_vars(a, q, out);
             }
+            Pat::Sum(q, ..) => self.pat_vars(a, q, out),
             Pat::Con(_, l) | Pat::Ops(l) | Pat::Tuple(l) | Pat::Unboxed(l) | Pat::List(l) => {
                 a.list(l).for_each(|q| self.pat_vars(a, q, out))
             }
@@ -467,7 +468,7 @@ impl Session {
             }
             Pat::Lazy(q) | Pat::Bang(q) | Pat::Sig(q, _) | Pat::View(_, q) | Pat::Paren(q) => self.pat_vars(a, q, out),
             Pat::TyArg(_) => {}
-            Pat::Wild | Pat::Lit(_) | Pat::NegLit(_) => {}
+            Pat::Wild | Pat::Splice(_) | Pat::Lit(_) | Pat::NegLit(_) => {}
         }
     }
 

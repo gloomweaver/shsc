@@ -69,6 +69,7 @@ impl<'a> Layout<'a> {
             Tok::RBrace => {
                 self.ctx.pop();
             }
+            Tok::Open if self.cur.val == crate::ast::Quote::Decls as u32 => self.open = true,
             Tok::Let | Tok::Where | Tok::Do | Tok::Of | Tok::Cases => self.open = true,
             // `\case` opens a block of alternatives.
             Tok::Case if self.next >= 2 => {

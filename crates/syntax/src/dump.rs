@@ -158,7 +158,7 @@ impl Dumper<'_> {
                     self.p("(instance ");
                 }
                 let inst = matches!(self.a[d], Decl::DataInst(_));
-                let d = self.a.data[i as usize];
+                let d = pick(&self.a.data, &self.a.quoted.data, i);
                 self.p(if d.newtype { "(newtype " } else { "(data " });
                 self.sym(d.name);
                 self.many(d.vars, Self::ty);
@@ -192,7 +192,7 @@ impl Dumper<'_> {
                 self.ty(t);
             }
             Decl::Class(i) => {
-                let c = self.a.class[i as usize];
+                let c = pick(&self.a.class, &self.a.quoted.class, i);
                 self.p("(class ");
                 self.sym(c.name);
                 self.many(c.vars, Self::ty);
@@ -200,7 +200,7 @@ impl Dumper<'_> {
                 self.nest(c.decls, Self::decl);
             }
             Decl::Instance(i) => {
-                let c = self.a.inst[i as usize];
+                let c = pick(&self.a.inst, &self.a.quoted.inst, i);
                 self.p("(instance ");
                 self.ty(c.head);
                 self.nest(c.decls, Self::decl);
@@ -214,7 +214,7 @@ impl Dumper<'_> {
                 }
             }
             Decl::Family(i) => {
-                let f = self.a.family[i as usize];
+                let f = pick(&self.a.family, &self.a.quoted.family, i);
                 self.p(if f.data { "(data family " } else { "(type family " });
                 self.sym(f.name);
                 self.many(f.vars, Self::ty);
@@ -239,7 +239,7 @@ impl Dumper<'_> {
                 self.ty(t);
             }
             Decl::PatSyn(i) => {
-                let s = self.a.patsyn[i as usize];
+                let s = pick(&self.a.patsyn, &self.a.quoted.patsyn, i);
                 self.p(if s.record { "(pattern record " } else { "(pattern " });
                 self.sym(s.name);
                 self.many(s.args, Self::sym);
@@ -249,6 +249,10 @@ impl Dumper<'_> {
                 });
                 self.pat(s.pat);
                 self.nest(s.build, Self::decl);
+            }
+            Decl::Splice(e) => {
+                self.p("(splice ");
+                self.expr(e);
             }
             Decl::Default(l) => {
                 self.p("(default");
@@ -387,6 +391,37 @@ impl Dumper<'_> {
             Expr::NegMark => return self.p("neg"),
             Expr::Wild => return self.p("_"),
             Expr::Bad => return self.p("<error>"),
+            Expr::Quote(q, l) => {
+                self.p(match q {
+                    Quote::Exp => "(quote ",
+                    Quote::Typed => "(quote-typed ",
+                    Quote::Pat => "(quote-pat ",
+                    Quote::Type => "(quote-type ",
+                    Quote::Decls => "(quote-decls",
+                });
+                for i in self.a.raw(l) {
+                    match q {
+                        Quote::Exp | Quote::Typed => self.expr(ExprId(*i)),
+                        Quote::Pat => self.pat(PatId(*i)),
+                        Quote::Type => self.ty(TypeId(*i)),
+                        Quote::Decls => self.decl(DeclId(*i)),
+                    }
+                }
+            }
+            Expr::NameOf(n, t) => {
+                self.p(if t { "(type-name " } else { "(name " });
+                self.name(n);
+            }
+            Expr::Splice(e, t) => {
+                self.p(if t { "(splice-typed " } else { "(splice " });
+                self.expr(e);
+            }
+            Expr::Quasi(n, l) => {
+                self.p("(quasi ");
+                self.name(n);
+                self.p(" ");
+                self.lit(l);
+            }
             Expr::Paren(e) => return self.expr(e),
             Expr::App(f, args) => {
                 self.p("(");
@@ -434,6 +469,11 @@ impl Dumper<'_> {
             Expr::LamCases(ds) => {
                 self.p("(\\cases");
                 self.nest(ds, Self::decl);
+            }
+            Expr::Sum(e, i, n) => {
+                self.p(&format!("(#sum {i}/{n} "));
+                self.expr(e);
+                self.p(")");
             }
             Expr::Unboxed(l) => {
                 self.p("(#tuple");
@@ -548,6 +588,11 @@ impl Dumper<'_> {
                     self.p(" ..");
                 }
             }
+            Pat::Sum(p, i, n) => {
+                self.p(&format!("(#sum {i}/{n} "));
+                self.pat(p);
+                self.p(")");
+            }
             Pat::Unboxed(l) => {
                 self.p("(#tuple");
                 self.many(l, Self::pat);
@@ -585,6 +630,10 @@ impl Dumper<'_> {
                 self.p(" ");
                 self.ty(t);
             }
+            Pat::Splice(e) => {
+                self.p("(splice ");
+                self.expr(e);
+            }
             Pat::View(e, p) => {
                 self.p("(view ");
                 self.expr(e);
@@ -616,6 +665,10 @@ impl Dumper<'_> {
                 return self.ty(t);
             }
             Type::Wild => return self.p("_"),
+            Type::Splice(e) => {
+                self.p("(splice ");
+                self.expr(e);
+            }
             Type::Lit(l) => return self.lit(l),
             Type::Promoted(n) => {
                 self.p("'");
@@ -631,6 +684,10 @@ impl Dumper<'_> {
             }
             Type::PromotedTuple(l) => {
                 self.p("('tuple");
+                self.many(l, Self::ty);
+            }
+            Type::Sum(l) => {
+                self.p("(#sum");
                 self.many(l, Self::ty);
             }
             Type::Unboxed(l) => {

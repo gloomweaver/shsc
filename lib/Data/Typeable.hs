@@ -1,7 +1,7 @@
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
-module Data.Typeable (Typeable, typeOf, typeRep, (:~:) (..), (:~~:) (..), cast, eqT, heqT, decT, hdecT, gcast, gcast1, gcast2, TypeRep, typeRepFingerprint, rnfTypeRep, showsTypeRep, mkFunTy, funResultTy, splitTyConApp, typeRepArgs, typeRepTyCon, TyCon, tyConPackage, tyConModule, tyConName, rnfTyCon, tyConFingerprint, trLiftedRep, typeOf1, typeOf2, typeOf3, typeOf4, typeOf5, typeOf6, typeOf7, Proxy (..)) where
+module Data.Typeable (Typeable, typeOf, typeRep, (:~:) (..), (:~~:) (..), cast, eqT, heqT, decT, hdecT, gcast, gcast1, gcast2, TypeRep, typeRepFingerprint, rnfTypeRep, showsTypeRep, mkFunTy, funResultTy, splitTyConApp, typeRepArgs, typeRepTyCon, TyCon, tyConKey, keyTyCon, tyConPackage, tyConModule, tyConName, rnfTyCon, tyConFingerprint, trLiftedRep, typeOf1, typeOf2, typeOf3, typeOf4, typeOf5, typeOf6, typeOf7, Proxy (..)) where
 
 import Data.Type.Equality
 import Data.Void (Void)
@@ -42,6 +42,13 @@ gcast2 x = fmap (\Refl -> x) (eqT :: Maybe (t :~: t'))
 newtype TyCon = TyCon String deriving (Eq, Ord)
 
 instance Show TyCon where showsPrec _ = showString . tyConName
+
+-- | Module and name with a bar between them.
+tyConKey :: TyCon -> String
+tyConKey (TyCon s) = s
+
+keyTyCon :: String -> TyCon
+keyTyCon = TyCon
 
 tyConPackage, tyConModule, tyConName :: TyCon -> String
 tyConPackage _ = "main"

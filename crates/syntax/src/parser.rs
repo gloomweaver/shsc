@@ -33,6 +33,7 @@ struct Known {
     /// `*` is an operator.
     no_star: bool,
     synonyms: bool,
+    quotes: bool,
     export: Sym,
     c: Sym,
 }
@@ -51,6 +52,14 @@ pub struct Parser<'a> {
     errors: Vec<Diag>,
     /// Open brackets in expressions; only kept for recovery.
     brackets: u32,
+    /// Inside of `[d| .. |]`.
+    in_quote: bool,
+}
+
+fn put<T>(in_quote: bool, own: &mut Vec<T>, quoted: &mut Vec<T>, x: T) -> u32 {
+    let (v, base) = if in_quote { (quoted, QUOTED) } else { (own, 0) };
+    v.push(x);
+    base + v.len() as u32 - 1
 }
 
 /// Parses a whole module. The first syntax error ends the parse.
@@ -96,6 +105,7 @@ fn run(lexed: &mut Lexed, names: &mut Interner, recover: bool, trace: bool) -> P
         heq: i("~~"),
         no_star: false,
         synonyms: false,
+        quotes: false,
         export: i("export"),
         c: i("C"),
     };
@@ -103,6 +113,7 @@ fn run(lexed: &mut Lexed, names: &mut Interner, recover: bool, trace: bool) -> P
     for e in &lexed.exts {
         known.no_star |= names.str(*e) == "NoStarIsType";
         known.synonyms |= names.str(*e) == "PatternSynonyms";
+        known.quotes |= matches!(names.str(*e), "TemplateHaskell" | "TemplateHaskellQuotes" | "QuasiQuotes");
     }
     let mut p = Parser {
         l: Layout::new(&lexed.toks),
@@ -115,6 +126,7 @@ fn run(lexed: &mut Lexed, names: &mut Interner, recover: bool, trace: bool) -> P
         recover,
         errors: Vec::new(),
         brackets: 0,
+        in_quote: false,
     };
     if trace {
         // The first token may have opened the module's block already.
@@ -160,7 +172,7 @@ push_node! {
 /// What an operand-position token starts, for "can this block item begin here".
 fn ends_block(t: Tok) -> bool {
     matches!(t, Tok::Where | Tok::Then | Tok::Else | Tok::Of | Tok::In | Tok::RParen
-        | Tok::RBracket | Tok::Comma | Tok::Eof | Tok::RBrace | Tok::RUnboxed)
+        | Tok::RBracket | Tok::Comma | Tok::Eof | Tok::RBrace | Tok::RUnboxed | Tok::Close)
 }
 
 impl<'a> Parser<'a> {
@@ -253,7 +265,7 @@ impl<'a> Parser<'a> {
     }
     /// ` !x`: space before and none after.
     fn prefix_occurrence(&self) -> bool {
-        let closed = matches!(self.l.peek_raw().kind, Tok::RParen | Tok::Comma | Tok::RBracket | Tok::RUnboxed);
+        let closed = matches!(self.l.peek_raw().kind, Tok::RParen | Tok::Comma | Tok::RBracket | Tok::RUnboxed | Tok::Close);
         !closed && self.tight_after() && (!self.tight_before() || self.after_open_bracket())
     }
     fn after_open_bracket(&self) -> bool {
@@ -261,7 +273,7 @@ impl<'a> Parser<'a> {
         // The raw token before `cur`; `peek_at` cannot go back, so search.
         let i = self.lexed.toks.partition_point(|t| t.span.lo < n);
         i > 0 && matches!(self.lexed.toks[i - 1].kind,
-            Tok::LParen | Tok::LUnboxed | Tok::LBracket | Tok::Comma | Tok::Semi | Tok::LBrace | Tok::Backslash)
+            Tok::LParen | Tok::LUnboxed | Tok::LBracket | Tok::Open | Tok::Comma | Tok::Semi | Tok::LBrace | Tok::Backslash)
     }
 
     fn save<T: Into<u32>>(&mut self, t: T) {
@@ -351,7 +363,8 @@ impl<'a> Parser<'a> {
         match k {
             Tok::Backquote | Tok::ConSym | Tok::QVarSym | Tok::QConSym => true,
             Tok::VarSym => self.cur().val != self.known.minus.0 && !self.prefix_occurrence(),
-            Tok::Deriving => self.l.depth() > 1,
+            // Not `deriving instance` in `[d| .. |]`.
+            Tok::Deriving => self.l.depth() > 1 && !(0..2).any(|i| self.l.peek_at(i).kind == Tok::Instance),
             _ => false,
         }
     }
@@ -653,8 +666,8 @@ impl<'a> Parser<'a> {
                 self.next();
                 let head = self.ty_sig()?;
                 let decls = self.members(true)?;
-                self.a.inst.push(InstDecl { head, decls });
-                Decl::Instance(self.a.inst.len() as u32 - 1)
+                let i = put(self.in_quote, &mut self.a.inst, &mut self.a.quoted.inst, InstDecl { head, decls });
+                Decl::Instance(i)
             }
             Tok::Deriving => {
                 self.next();
@@ -689,9 +702,30 @@ impl<'a> Parser<'a> {
             {
                 self.pattern_synonym()?
             }
+            _ if self.known.quotes => return self.value_or_splice(),
             _ => return self.value_decl(),
         };
         let d = self.decl(d, self.since(lo));
+        self.save(d);
+        Ok(())
+    }
+    /// An expression alone in place of a declaration is a splice.
+    fn value_or_splice(&mut self) -> P<()> {
+        let first = self.cur().kind;
+        if matches!(first, Tok::Infixl | Tok::Infixr | Tok::Infix) {
+            return self.value_decl();
+        }
+        let lo = self.lo();
+        let head = self.op_expr()?;
+        let end = matches!(self.cur().kind, Tok::Semi | Tok::VSemi | Tok::VRBrace | Tok::RBrace | Tok::Eof | Tok::Close);
+        if !end {
+            return self.value_decl_from(lo, head);
+        }
+        let e = match self.a[head] {
+            Expr::Splice(e, false) => e,
+            _ => head,
+        };
+        let d = self.decl(Decl::Splice(e), self.since(lo));
         self.save(d);
         Ok(())
     }
@@ -798,8 +832,8 @@ impl<'a> Parser<'a> {
             })?;
         }
         let eqs = self.list(m);
-        self.a.family.push(FamDecl { data, name, vars, more, closed, eqs });
-        Ok(Decl::Family(self.a.family.len() as u32 - 1))
+        let i = put(self.in_quote, &mut self.a.family, &mut self.a.quoted.family, FamDecl { data, name, vars, more, closed, eqs });
+        Ok(Decl::Family(i))
     }
     /// `F [a] b = t`
     fn equation(&mut self, lo: u32) -> P<()> {
@@ -951,8 +985,8 @@ impl<'a> Parser<'a> {
             dir = PatDir::Explicit;
             build = self.where_block()?;
         }
-        self.a.patsyn.push(PatSyn { name: name.n, args, record, infix, dir, pat, expr, build });
-        Ok(Decl::PatSyn(self.a.patsyn.len() as u32 - 1))
+        let i = put(self.in_quote, &mut self.a.patsyn, &mut self.a.quoted.patsyn, PatSyn { name: name.n, args, record, infix, dir, pat, expr, build });
+        Ok(Decl::PatSyn(i))
     }
     /// The type after `via`, up to `instance`.
     fn atype_or_app(&mut self) -> P<TypeId> {
@@ -987,8 +1021,8 @@ impl<'a> Parser<'a> {
         }
         let deps = self.list(m);
         let decls = self.members(false)?;
-        self.a.class.push(ClassDecl { ctx, name, vars, deps, decls });
-        Ok(Decl::Class(self.a.class.len() as u32 - 1))
+        let i = put(self.in_quote, &mut self.a.class, &mut self.a.quoted.class, ClassDecl { ctx, name, vars, deps, decls });
+        Ok(Decl::Class(i))
     }
 
     fn data(&mut self, newtype: bool, inst: bool) -> P<Decl> {
@@ -1051,8 +1085,7 @@ impl<'a> Parser<'a> {
             }
         }
         let deriv = self.list(m);
-        self.a.data.push(DataDecl { newtype, ctx, name, vars, more, cons, deriv });
-        let i = self.a.data.len() as u32 - 1;
+        let i = put(self.in_quote, &mut self.a.data, &mut self.a.quoted.data, DataDecl { newtype, ctx, name, vars, more, cons, deriv });
         Ok(if inst { Decl::DataInst(i) } else { Decl::Data(i) })
     }
 
@@ -1231,11 +1264,15 @@ impl<'a> Parser<'a> {
         if self.at_word(self.known.forall) {
             forall = self.binders()?;
         }
+        let record = |p: &mut Self| -> P<_> {
+            let (args, labels) = p.record_fields()?;
+            p.expect(Tok::RArrow, "`->'")?;
+            Ok((args, labels, p.ty()?))
+        };
         if self.at(Tok::LBrace) {
-            (args, labels) = self.record_fields()?;
-            self.expect(Tok::RArrow, "`->'")?;
-            result = self.ty()?;
+            (args, labels, result) = record(self)?;
         } else {
+            'body: {
             let mut first = self.con_btype()?;
             first = self.ops_after(first)?;
             let mut all: Vec<u32> = Vec::new();
@@ -1250,6 +1287,13 @@ impl<'a> Parser<'a> {
                 }
                 let c = self.context(first)?;
                 all.extend(self.a.raw(c));
+                if self.at(Tok::LBrace) {
+                    let m = self.mark();
+                    self.scratch.extend(all);
+                    ctx = self.list(m);
+                    (args, labels, result) = record(self)?;
+                    break 'body;
+                }
                 first = self.con_btype()?;
                 first = self.ops_after(first)?;
             }
@@ -1264,6 +1308,7 @@ impl<'a> Parser<'a> {
             }
             args = self.list(m);
             result = first;
+            }
         }
         for name in names {
             let c = Con { name, args, labels, forall, ctx, result: result.0, infix: false };
@@ -1324,6 +1369,9 @@ impl<'a> Parser<'a> {
         }
 
         let head = self.op_expr()?;
+        self.value_decl_from(lo, head)
+    }
+    fn value_decl_from(&mut self, lo: u32, head: ExprId) -> P<()> {
         if self.at(Tok::Comma) || self.at(Tok::DColon) {
             let mut vars = vec![self.sig_var(head)?];
             while self.eat(Tok::Comma) {
@@ -1611,7 +1659,7 @@ impl<'a> Parser<'a> {
             Tok::Tick => !matches!(self.l.peek_raw().kind, Tok::ConSym | Tok::QConSym | Tok::Backquote),
             // `T @k`
             Tok::At => self.prefix_occurrence(),
-            k => matches!(k, Tok::ConId | Tok::QConId | Tok::LParen | Tok::LBracket | Tok::LUnboxed
+            k => matches!(k, Tok::ConId | Tok::QConId | Tok::LParen | Tok::LBracket | Tok::LUnboxed | Tok::Splice | Tok::Quasi
                 | Tok::Int | Tok::Str | Tok::Char | Tok::Underscore),
         }
     }
@@ -1649,13 +1697,26 @@ impl<'a> Parser<'a> {
                 self.next();
                 Type::Wild
             }
+            Tok::Splice | Tok::Quasi => Type::Splice(self.splice()?),
             Tok::Int | Tok::Str | Tok::Char => {
                 self.next();
                 Type::Lit(LitId(t.val))
             }
             Tok::LUnboxed => {
                 self.next();
-                Type::Unboxed(self.types_to(Tok::RUnboxed, "`#)'")?)
+                let m = self.mark();
+                let mut sum = false;
+                if !self.at(Tok::RUnboxed) {
+                    let t = self.ty()?;
+                    self.save(t);
+                    sum = self.at(Tok::Bar);
+                    while self.eat(if sum { Tok::Bar } else { Tok::Comma }) {
+                        let t = self.ty()?;
+                        self.save(t);
+                    }
+                }
+                self.expect(Tok::RUnboxed, "`#)'")?;
+                if sum { Type::Sum(self.list(m)) } else { Type::Unboxed(self.list(m)) }
             }
             Tok::Tick => {
                 self.next();
@@ -1995,7 +2056,8 @@ impl<'a> Parser<'a> {
             Tok::VarId | Tok::QVarId | Tok::ConId | Tok::QConId | Tok::Underscore | Tok::LParen | Tok::LUnboxed
             | Tok::LBracket | Tok::Int | Tok::Frac | Tok::Char | Tok::Str | Tok::IntHash
             | Tok::WordHash | Tok::DoubleHash | Tok::FloatHash | Tok::CharHash | Tok::StrHash
-            | Tok::Tilde => true,
+            | Tok::Tilde | Tok::Open | Tok::Splice | Tok::Quasi => true,
+            Tok::Tick => self.known.quotes,
             // BlockArguments
             Tok::Do | Tok::Backslash | Tok::Case | Tok::Let | Tok::If => true,
             Tok::VarSym => t.val == self.known.bang.0 && self.prefix_occurrence(),
@@ -2029,6 +2091,19 @@ impl<'a> Parser<'a> {
     }
 
     /// Atom followed by any number of record braces.
+    /// Counts and passes `|`; `||` is two.
+    fn bars(&mut self) -> u8 {
+        let mut n = 0u8;
+        loop {
+            let t = self.cur();
+            n = n.saturating_add(match t.kind {
+                Tok::Bar => 1,
+                Tok::VarSym if self.names.str(Sym(t.val)).bytes().all(|c| c == b'|') => (t.span.hi - t.span.lo) as u8,
+                _ => return n,
+            });
+            self.next();
+        }
+    }
     fn aexp(&mut self) -> P<ExprId> {
         let lo = self.lo();
         let mut e = self.atom()?;
@@ -2115,6 +2190,7 @@ impl<'a> Parser<'a> {
                 self.next();
                 self.brackets += 1;
                 let m = self.mark();
+                let before = self.bars();
                 while !self.at(Tok::RUnboxed) {
                     let e = self.exp()?;
                     let e = if self.eat(Tok::RArrow) {
@@ -2125,8 +2201,12 @@ impl<'a> Parser<'a> {
                         e
                     };
                     self.save(e);
-                    if self.at(Tok::Bar) {
-                        return self.fail(self.cur().span, "unboxed sums are not supported yet");
+                    let after = self.bars();
+                    if before + after > 0 {
+                        self.expect(Tok::RUnboxed, "`#)'")?;
+                        self.brackets -= 1;
+                        self.scratch.truncate(m);
+                        return Ok(self.expr(Expr::Sum(e, before, before + after + 1), self.since(lo)));
                     }
                     if !self.eat(Tok::Comma) {
                         break;
@@ -2142,6 +2222,17 @@ impl<'a> Parser<'a> {
                 self.brackets -= 1;
                 return r;
             }
+            Tok::Splice => {
+                let typed = t.val == 1;
+                Expr::Splice(self.splice()?, typed)
+            }
+            Tok::Quasi => {
+                self.next();
+                let (q, n, l) = self.lexed.quasi[t.val as usize];
+                Expr::Quasi(Name { q, n }, LitId(l))
+            }
+            Tok::Open => return self.quote(),
+            Tok::Tick if self.known.quotes => self.name_of()?,
             Tok::Tick => return self.fail(t.span, "lexical error in character literal"),
             _ => match self.unexpected("an expression") {
                 Err(e) if self.recover => {
@@ -2152,6 +2243,98 @@ impl<'a> Parser<'a> {
             },
         };
         Ok(self.expr(node, self.since(lo)))
+    }
+
+    /// What stands after `$`, or a quasi-quotation.
+    fn splice(&mut self) -> P<ExprId> {
+        if self.at(Tok::Splice) {
+            self.next();
+            // `$x{..}` updates the result, so there is no `aexp` here.
+        }
+        match self.cur().kind {
+            Tok::VarId => {
+                let t = self.next();
+                Ok(self.expr(Expr::Var(Name::unqual(Sym(t.val))), t.span))
+            }
+            _ => self.atom(),
+        }
+    }
+    fn quote(&mut self) -> P<ExprId> {
+        let t = self.next();
+        let lo = t.span.lo;
+        self.brackets += 1;
+        let kinds = [Quote::Exp, Quote::Typed, Quote::Pat, Quote::Type, Quote::Decls];
+        let kind = kinds[t.val as usize];
+        let m = self.mark();
+        match kind {
+            Quote::Exp | Quote::Typed => {
+                let e = self.exp()?;
+                self.save(e);
+            }
+            Quote::Pat => {
+                let e = self.exp()?;
+                let e = if self.eat(Tok::RArrow) {
+                    let p = self.exp()?;
+                    self.expr(Expr::View(e, p), self.since(lo))
+                } else {
+                    e
+                };
+                let p = self.to_pat(e)?;
+                self.save(p);
+            }
+            Quote::Type => {
+                let t = self.ty_sig()?;
+                self.save(t);
+            }
+            Quote::Decls => {
+                let old = std::mem::replace(&mut self.in_quote, true);
+                let r = self.block(|p| p.top_decl());
+                self.in_quote = old;
+                r?
+            }
+        }
+        self.expect(Tok::Close, "`|]'")?;
+        self.brackets -= 1;
+        let l = self.list(m);
+        Ok(self.expr(Expr::Quote(kind, l), self.since(lo)))
+    }
+    /// `'f`, `'(+)`, `''T`, `''[]`
+    fn name_of(&mut self) -> P<Expr> {
+        self.next();
+        let typ = self.eat(Tok::Tick);
+        let t = self.cur();
+        if typ {
+            let node = self.atype()?;
+            let n = match self.a[node] {
+                Type::Con(n) => n,
+                Type::Var(s) => Name::unqual(s),
+                Type::ListCon => Name::unqual(self.names.intern("[]")),
+                Type::FunCon => Name::unqual(self.names.intern("->")),
+                Type::TupleCon(0) => Name::unqual(tuple_name(self.names, 0)),
+                Type::TupleCon(n) => Name::unqual(tuple_name(self.names, n - 1)),
+                _ => return self.fail(t.span, "expected the name of a type"),
+            };
+            return Ok(Expr::NameOf(n, true));
+        }
+        match t.kind {
+            Tok::LBracket => {
+                self.next();
+                self.expect(Tok::RBracket, "`]'")?;
+                Ok(Expr::NameOf(Name::unqual(self.names.intern("[]")), false))
+            }
+            Tok::VarId | Tok::QVarId | Tok::ConId | Tok::QConId => {
+                self.next();
+                Ok(Expr::NameOf(self.qual(t), false))
+            }
+            Tok::LParen => {
+                let e = self.paren()?;
+                match self.a[e] {
+                    Expr::Var(n) | Expr::Con(n) => Ok(Expr::NameOf(n, false)),
+                    _ => self.fail(t.span, "expected a name"),
+                }
+            }
+            _ => self.unexpected("a name"),
+        }
     }
 
     fn tuple_con(&mut self, commas: u32) -> Expr {
@@ -2370,6 +2553,7 @@ impl<'a> Parser<'a> {
             }
             Expr::Tuple(l) => Pat::Tuple(self.pats(l)?),
             Expr::Unboxed(l) => Pat::Unboxed(self.pats(l)?),
+            Expr::Sum(e, i, n) => Pat::Sum(self.to_pat(e)?, i, n),
             Expr::List(l) => Pat::List(self.pats(l)?),
             Expr::As(n, e) => Pat::As(n, self.to_pat(e)?),
             Expr::Lazy(e) => Pat::Lazy(self.to_pat(e)?),
@@ -2378,6 +2562,8 @@ impl<'a> Parser<'a> {
             Expr::Sig(e, t) => Pat::Sig(self.to_pat(e)?, t),
             Expr::View(f, e) => Pat::View(f, self.to_pat(e)?),
             Expr::Paren(e) => Pat::Paren(self.to_pat(e)?),
+            Expr::Splice(e, _) => Pat::Splice(e),
+            Expr::Quasi(..) => Pat::Splice(e),
             _ => return self.fail(span, "parse error in pattern"),
         };
         Ok(self.pat(node, span))

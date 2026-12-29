@@ -9,8 +9,9 @@ use syntax::intern::{Interner, Sym};
 use syntax::span::Diag;
 
 pub const BASE_QUAL: &str = "B'";
-/// The modules that `Generic` and `Data` need, with their qualifiers.
-pub const QUALS: [(&str, &str); 3] = [("T'", "Data.Typeable"), ("G'", "GHC.Generics"), ("D'", "Data.Data")];
+/// The modules that `Generic`, `Data` and `Lift` need, with their qualifiers.
+pub const QUALS: [(&str, &str); 4] =
+    [("T'", "Data.Typeable"), ("G'", "GHC.Generics"), ("D'", "Data.Data"), ("L'", "Language.Haskell.TH.Syntax")];
 
 struct C {
     /// As an expression or pattern head: `Foo` or `(:+:)`.
@@ -175,8 +176,9 @@ fn ty_in(a: &Ast, names: &Interner, t: TypeId, s: &[(Sym, String)]) -> String {
         Type::PromotedList(l) => format!("'[ {} ]", many(l, ", ")),
         Type::PromotedTuple(l) => format!("'( {} )", many(l, ", ")),
         Type::Unboxed(l) => format!("(# {} #)", many(l, ", ")),
+        Type::Sum(l) => format!("(# {} #)", many(l, " | ")),
         Type::Lit(l) => syntax::dump::lit_text(&a.lits[l.0 as usize], names),
-        Type::Wild => "_".into(),
+        Type::Wild | Type::Splice(_) => "_".into(),
     }
 }
 
@@ -307,6 +309,10 @@ fn emit(
                 out.insert_str(start + "instance ".len(), &format!("({}) => ", functors.join(", ")));
             }
         }
+        "Lift" if stock => {
+            let fields: Vec<Vec<TypeId>> = b.list(d.cons).map(|c| b.list(b[c].args).collect()).collect();
+            lift(out, b, names, &cons, &fields);
+        }
         "Data" if stock => data(out, b, names, d, &cons, module),
         _ if via != NONE => {
             let _ = writeln!(out, "newtype'deriving = () :: {}", ty(a, names, TypeId(via)));
@@ -342,7 +348,7 @@ impl Walk<'_> {
             Type::App(f, l) => self.has(f) || a.list(l).any(|t| self.has(t)),
             Type::Fun(x, y) => self.has(x) || self.has(y),
             Type::List(x) | Type::Kinded(x, _) | Type::Bang(x) | Type::Forall(_, x) | Type::Qual(_, x) => self.has(x),
-            Type::Tuple(l) | Type::Ops(l) | Type::Unboxed(l) | Type::PromotedList(l) | Type::PromotedTuple(l) => {
+            Type::Tuple(l) | Type::Ops(l) | Type::Unboxed(l) | Type::Sum(l) | Type::PromotedList(l) | Type::PromotedTuple(l) => {
                 a.list(l).any(|t| self.has(t))
             }
             _ => false,
@@ -868,6 +874,34 @@ fn generic(o: &mut String, a: &Ast, names: &Interner, d: &DataDecl, cons: &[C], 
     Some(())
 }
 
+/// `lift (C a b) = [| C a b |]`, with literals for unboxed fields.
+fn lift(o: &mut String, a: &Ast, names: &Interner, cons: &[C], fields: &[Vec<TypeId>]) {
+    if cons.is_empty() {
+        let _ = writeln!(o, "lift x' = B'.seq x' (B'.error \"Void lift\")");
+    }
+    for (i, (c, ts)) in cons.iter().zip(fields).enumerate() {
+        let args: Vec<String> = ts
+            .iter()
+            .zip(vars("a", c.n))
+            .map(|(t, x)| {
+                let t = if let Type::Bang(t) = a[*t] { t } else { *t };
+                let Type::Con(n) = a[t] else { return x };
+                let (con, value) = match names.str(n.n) {
+                    "Int#" => ("IntPrimL", format!("B'.toInteger (B'.I# {x})")),
+                    "Word#" => ("WordPrimL", format!("B'.toInteger (B'.W# {x})")),
+                    "Double#" => ("DoublePrimL", format!("B'.toRational (B'.D# {x})")),
+                    "Float#" => ("FloatPrimL", format!("B'.toRational (B'.F# {x})")),
+                    "Char#" => ("CharPrimL", format!("B'.C# {x}")),
+                    _ => return x,
+                };
+                format!("$(B'.pure (L'.LitE (L'.{con} ({value}))))")
+            })
+            .collect();
+        let sep = if i > 0 { "; " } else { "" };
+        let _ = writeln!(o, "{sep}lift {} = [| {} {} |]", c.pat("a"), c.head, args.join(" "));
+    }
+}
+
 fn data(o: &mut String, a: &Ast, names: &Interner, d: &DataDecl, cons: &[C], module: &str) {
     if cons.is_empty() {
         let _ = writeln!(o, "gfoldl _ _ v = B'.seq v (B'.error \"Void gfoldl\")\n; toConstr v = B'.seq v (B'.error \"Void toConstr\")");
@@ -914,7 +948,7 @@ pub fn applies(a: &Ast, t: TypeId, v: Sym) -> bool {
         Type::App(f, l) => matches!(a[f], Type::Var(w) if w == v) || any(l),
         Type::Fun(x, y) => applies(a, x, v) || applies(a, y, v),
         Type::List(x) | Type::Kinded(x, _) | Type::Bang(x) | Type::Forall(_, x) | Type::Qual(_, x) => applies(a, x, v),
-        Type::Tuple(l) | Type::Ops(l) | Type::Unboxed(l) => any(l),
+        Type::Tuple(l) | Type::Ops(l) | Type::Unboxed(l) | Type::Sum(l) => any(l),
         _ => false,
     }
 }
@@ -926,7 +960,7 @@ fn variable(a: &Ast, t: TypeId) -> bool {
         Type::App(f, l) => variable(a, f) || a.list(l).any(|t| variable(a, t)),
         Type::Fun(x, y) => variable(a, x) || variable(a, y),
         Type::List(x) | Type::Kinded(x, _) | Type::Bang(x) | Type::Forall(_, x) | Type::Qual(_, x) => variable(a, x),
-        Type::Tuple(l) | Type::Ops(l) | Type::Unboxed(l) => a.list(l).any(|t| variable(a, t)),
+        Type::Tuple(l) | Type::Ops(l) | Type::Unboxed(l) | Type::Sum(l) => a.list(l).any(|t| variable(a, t)),
         _ => false,
     }
 }

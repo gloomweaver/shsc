@@ -107,7 +107,7 @@ pub fn lookup_ty(scopes: &[Scope], mods: &[Source], m: usize, n: Name) -> Vec<Ty
 }
 
 #[derive(Clone, Copy)]
-enum OpTok {
+pub enum OpTok {
     Operand(u32),
     Op(u32, (Assoc, u32)),
     Neg(Span),
@@ -168,28 +168,29 @@ pub struct Output {
     pub index: Index,
 }
 
-struct Renamer<'a> {
-    h: Hir,
-    names: &'a mut Interner,
-    scopes: Vec<Scope>,
-    mods: &'a [Source],
-    m: usize,
-    a: &'a Ast,
+pub struct Renamer<'a> {
+    pub h: Hir,
+    pub names: &'a mut Interner,
+    pub scopes: Vec<Scope>,
+    pub mods: &'a [Source],
+    pub m: usize,
+    pub a: &'a Ast,
     lit_base: u32,
     in_derived: bool,
     val_cache: FxMap<Name, Option<Val>>,
     ty_cache: FxMap<Name, Option<Ty>>,
-    local: FxMap<Sym, VarId>,
-    undo: Vec<(Sym, Option<VarId>)>,
+    pub local: FxMap<Sym, VarId>,
+    pub undo: Vec<(Sym, Option<VarId>)>,
     /// Every variable use so far, for dependency analysis.
     uses: Vec<VarId>,
     base_qual: Sym,
-    quals: [(Sym, Sym); 3],
+    quals: [(Sym, Sym); 4],
     /// `fromListN`, `fromList` and `toList` with `OverloadedLists`.
     lists: Option<[VarId; 3]>,
-    empty: Sym,
+    pub q: crate::quote::State,
+    pub empty: Sym,
     s_go: Sym,
-    s_v: Sym,
+    pub s_v: Sym,
     s_newtype: Sym,
     indexed: bool,
     index: Index,
@@ -214,7 +215,9 @@ struct Renamer<'a> {
 /// How text made for the prompt refers to `Shsc.Interactive`.
 pub const PROMPT_QUAL: &str = "G'";
 const MAX_TUPLE: u32 = 15;
-const DEFAULT_FIXITY: (Assoc, u32) = (Assoc::Left, 9);
+/// Alternatives of an unboxed sum.
+const MAX_SUM: u8 = 8;
+pub const DEFAULT_FIXITY: (Assoc, u32) = (Assoc::Left, 9);
 
 pub fn rename(mods: &[Source], names: &mut Interner) -> Output {
     run(mods, names, false, None)
@@ -283,6 +286,7 @@ fn run(
         base_qual,
         quals,
         lists: None,
+        q: Default::default(),
         empty: Sym(0),
         s_go,
         s_v,
@@ -312,7 +316,7 @@ fn run(
 }
 
 impl<'a> Renamer<'a> {
-    fn err(&mut self, span: Span, msg: impl Into<String>) {
+    pub fn err(&mut self, span: Span, msg: impl Into<String>) {
         let msg = msg.into();
         if self.in_derived {
             let m = format!("in derived code: {msg}");
@@ -325,7 +329,7 @@ impl<'a> Renamer<'a> {
         ModId(self.m as u32)
     }
     #[inline]
-    fn note(&mut self, span: Span, r: Ref) {
+    pub fn note(&mut self, span: Span, r: Ref) {
         if self.indexed && !self.in_derived {
             self.index.refs.push((self.mid(), span, r));
         }
@@ -341,7 +345,7 @@ impl<'a> Renamer<'a> {
     }
     /// The name may come from code that did not parse or a module that is not
     /// there, which was reported before.
-    fn excused(&self, n: Name) -> bool {
+    pub fn excused(&self, n: Name) -> bool {
         let src = &self.mods[self.m];
         n.q == Sym(0) && src.ast.lost.contains(&n.n)
             || src.deps.iter().enumerate().any(|(k, d)| {
@@ -353,17 +357,17 @@ impl<'a> Renamer<'a> {
 
     // ----- arena helpers -----
 
-    fn mk<T>(&mut self, items: impl IntoIterator<Item = impl Into<u32>>) -> List<T> {
+    pub fn mk<T>(&mut self, items: impl IntoIterator<Item = impl Into<u32>>) -> List<T> {
         let start = self.h.extra.len() as u32;
         self.h.extra.extend(items.into_iter().map(Into::into));
         List::new(start, self.h.extra.len() as u32 - start)
     }
-    fn e(&mut self, n: HExpr, span: Span) -> EId {
+    pub fn e(&mut self, n: HExpr, span: Span) -> EId {
         self.h.exprs.push(n);
         self.h.espans.push(span);
         EId(self.h.exprs.len() as u32 - 1)
     }
-    fn p(&mut self, n: HPat, span: Span) -> PId {
+    pub fn p(&mut self, n: HPat, span: Span) -> PId {
         self.h.pats.push(n);
         self.h.pspans.push(span);
         PId(self.h.pats.len() as u32 - 1)
@@ -373,23 +377,23 @@ impl<'a> Renamer<'a> {
         self.h.tspans.push(span);
         TId(self.h.tys.len() as u32 - 1)
     }
-    fn evar(&mut self, v: VarId, span: Span) -> EId {
+    pub fn evar(&mut self, v: VarId, span: Span) -> EId {
         self.uses.push(v);
         self.e(HExpr::Var(v), span)
     }
-    fn app(&mut self, f: EId, args: &[EId], span: Span) -> EId {
+    pub fn app(&mut self, f: EId, args: &[EId], span: Span) -> EId {
         let l = self.mk(args.iter().copied());
         self.e(HExpr::App(f, l), span)
     }
-    fn call(&mut self, f: VarId, args: &[EId], span: Span) -> EId {
+    pub fn call(&mut self, f: VarId, args: &[EId], span: Span) -> EId {
         let f = self.evar(f, span);
         self.app(f, args, span)
     }
-    fn con_app(&mut self, c: DConId, args: &[EId], span: Span) -> EId {
+    pub fn con_app(&mut self, c: DConId, args: &[EId], span: Span) -> EId {
         let f = self.e(HExpr::Con(c), span);
         if args.is_empty() { f } else { self.app(f, args, span) }
     }
-    fn string(&mut self, s: &str, span: Span) -> EId {
+    pub fn string(&mut self, s: &str, span: Span) -> EId {
         self.h.lits.push(Lit::Str(s.chars().map(|c| c as u32).collect()));
         self.e(HExpr::Lit(self.h.lits.len() as u32 - 1), span)
     }
@@ -421,13 +425,13 @@ impl<'a> Renamer<'a> {
         self.h.vars.push(Var { name, module: self.mid(), kind, fixity: None, span });
         VarId(self.h.vars.len() as u32 - 1)
     }
-    fn fresh(&mut self, name: Sym, span: Span) -> VarId {
+    pub fn fresh(&mut self, name: Sym, span: Span) -> VarId {
         self.new_var(name, VarKind::Local, span)
     }
 
     // ----- scopes -----
 
-    fn declare(&mut self, name: Sym, span: Span) -> VarId {
+    pub fn declare(&mut self, name: Sym, span: Span) -> VarId {
         let v = self.new_var(name, VarKind::Local, span);
         if self.indexed && !self.in_derived {
             let old = self.local.get(&name).copied().or_else(|| {
@@ -444,7 +448,7 @@ impl<'a> Renamer<'a> {
         self.undo.push((name, old));
         v
     }
-    fn restore(&mut self, mark: usize) {
+    pub fn restore(&mut self, mark: usize) {
         while self.undo.len() > mark {
             let (n, old) = self.undo.pop().unwrap();
             match old {
@@ -473,20 +477,20 @@ impl<'a> Renamer<'a> {
         }
         self.quals.iter().find(|x| x.0 == q).and_then(|x| self.mods.iter().position(|m| m.name == x.1))
     }
-    fn find_val(&self, n: Name) -> Vec<Val> {
+    pub fn find_val(&self, n: Name) -> Vec<Val> {
         if let Some(m) = self.derived_qual(n.q) {
             return self.scopes[m].tops.vals.get(&n.n).copied().into_iter().collect();
         }
         lookup_val(&self.scopes, self.mods, self.m, n)
     }
-    fn find_ty(&self, n: Name) -> Vec<Ty> {
+    pub fn find_ty(&self, n: Name) -> Vec<Ty> {
         if let Some(m) = self.derived_qual(n.q) {
             return self.scopes[m].tops.types.get(&n.n).copied().into_iter().collect();
         }
         lookup_ty(&self.scopes, self.mods, self.m, n)
     }
 
-    fn show_name(&self, n: Name) -> String {
+    pub fn show_name(&self, n: Name) -> String {
         if n.q == Sym(0) {
             self.names.str(n.n).to_string()
         } else {
@@ -495,7 +499,7 @@ impl<'a> Renamer<'a> {
     }
 
     /// Global value by name, with an error when missing or ambiguous.
-    fn global(&mut self, n: Name, span: Span, what: &str) -> Option<Val> {
+    pub fn global(&mut self, n: Name, span: Span, what: &str) -> Option<Val> {
         if let Some(r) = self.val_cache.get(&n) {
             if r.is_some() {
                 return *r;
@@ -515,9 +519,9 @@ impl<'a> Renamer<'a> {
         self.val_cache.insert(n, r);
         r
     }
-    fn builtin_con(&self, n: Sym) -> Option<DConId> {
+    pub fn builtin_con(&self, n: Sym) -> Option<DConId> {
         let s = self.names.str(n);
-        if s == ":" || s.starts_with('(') {
+        if s == ":" || s == "[]" || s.starts_with('(') {
             if let Some(Val::Con(c)) = self.scopes[0].tops.vals.get(&n) {
                 return Some(*c);
             }
@@ -562,7 +566,7 @@ impl<'a> Renamer<'a> {
         let m = format!("the pattern synonym `{}' cannot be used in an expression", self.names.str(self.h.var(v).name));
         self.err(span, m);
     }
-    fn is_syn(&self, v: Val) -> bool {
+    pub fn is_syn(&self, v: Val) -> bool {
         matches!(v, Val::Var(v) if self.h.syn_of.contains_key(&v))
     }
     fn tyname(&mut self, n: Name, span: Span) -> Option<Ty> {
@@ -616,6 +620,9 @@ impl<'a> Renamer<'a> {
         }
         self.exports();
         self.fixities();
+        for d in src.ast.decls.iter().filter(|d| matches!(src.ast[**d], Decl::Splice(_))) {
+            self.err(src.ast.decl_span(*d), "Template Haskell splices are not supported yet");
+        }
 
         self.lit_base = self.h.lits.len() as u32;
         self.h.lits.extend(src.ast.lits.iter().cloned());
@@ -695,6 +702,11 @@ impl<'a> Renamer<'a> {
             add(self, &name, n, &[(&name, vars[..n].to_vec())]);
             let name = format!("(#{}#)", ",".repeat(n - 1));
             add(self, &name, n, &[(&name, vars[..n].to_vec())]);
+        }
+        for n in 2..=MAX_SUM {
+            let cons: Vec<String> = (0..n).map(|i| Self::sum_con(i, n)).collect();
+            let cons: Vec<(&str, Vec<TId>)> = cons.iter().enumerate().map(|(i, c)| (&c[..], vec![vars[i]])).collect();
+            add(self, &Self::sum(n), n as usize, &cons);
         }
         // `[a]` occurs inside its own constructor; the id is the next one.
         let list = self.t(HTy::Con(TyConId(self.h.tycons.len() as u32)), sp);
@@ -1023,7 +1035,7 @@ impl<'a> Renamer<'a> {
         }
     }
 
-    fn binder_syms(&self, l: List<TypeId>) -> Vec<Sym> {
+    pub fn binder_syms(&self, l: List<TypeId>) -> Vec<Sym> {
         self.a
             .list(l)
             .map(|t| match self.a[t] {
@@ -1064,9 +1076,9 @@ impl<'a> Renamer<'a> {
                 self.type_vars(b, out);
             }
             Type::List(t) | Type::Kinded(t, _) | Type::Bang(t) => self.type_vars(t, out),
-            Type::Tuple(l) | Type::Ops(l) | Type::PromotedList(l) | Type::PromotedTuple(l) | Type::Unboxed(l) => many(l, out),
+            Type::Tuple(l) | Type::Ops(l) | Type::PromotedList(l) | Type::PromotedTuple(l) | Type::Unboxed(l) | Type::Sum(l) => many(l, out),
             Type::Forall(..) | Type::Qual(..) => {}
-            Type::Con(_) | Type::ListCon | Type::FunCon | Type::TupleCon(_) | Type::Star | Type::Promoted(_) | Type::Lit(_) | Type::Wild => {}
+            Type::Con(_) | Type::ListCon | Type::FunCon | Type::TupleCon(_) | Type::Star | Type::Promoted(_) | Type::Lit(_) | Type::Wild | Type::Splice(_) => {}
         }
     }
     fn family(&mut self, i: u32, class: ClassId, span: Span) {
@@ -1678,6 +1690,13 @@ impl<'a> Renamer<'a> {
             None => HTy::Hole,
         }
     }
+    fn sum(n: u8) -> String {
+        format!("(#{}#)", "|".repeat(n as usize - 1))
+    }
+    /// Alternative `i` of an unboxed sum with `n` of them.
+    fn sum_con(i: u8, n: u8) -> String {
+        format!("(#{}_{}#)", "|".repeat(i as usize), "|".repeat((n - i - 1) as usize))
+    }
     fn unboxed(l: u32) -> String {
         match l {
             0 => "()".into(),
@@ -1790,6 +1809,11 @@ impl<'a> Renamer<'a> {
                 let l = self.tys(l);
                 HTy::App(f, self.mk(l))
             }
+            Type::Sum(l) => {
+                let f = self.known_ty(&Self::sum(l.len as u8), span);
+                let l = self.tys(l);
+                HTy::App(f, self.mk(l))
+            }
             Type::Unboxed(l) => {
                 let f = self.known_ty(&Self::unboxed(l.len), span);
                 if l.is_empty() {
@@ -1810,6 +1834,10 @@ impl<'a> Renamer<'a> {
                 })
             }
             Type::Wild => HTy::Hole,
+            Type::Splice(_) => {
+                self.err(span, "Template Haskell splices are not supported yet");
+                HTy::Hole
+            }
         };
         self.t(node, span)
     }
@@ -2462,7 +2490,7 @@ impl<'a> Renamer<'a> {
 
     // ----- patterns -----
 
-    fn pat_vars(&self, p: PatId, out: &mut Vec<(Sym, Span)>) {
+    pub fn pat_vars(&self, p: PatId, out: &mut Vec<(Sym, Span)>) {
         let span = self.a.pat_span(p);
         match self.a[p] {
             Pat::Var(s) => out.push((s, span)),
@@ -2470,6 +2498,7 @@ impl<'a> Renamer<'a> {
                 out.push((s, span));
                 self.pat_vars(p, out);
             }
+            Pat::Sum(p, ..) => self.pat_vars(p, out),
             Pat::Con(_, l) | Pat::Ops(l) | Pat::Tuple(l) | Pat::Unboxed(l) | Pat::List(l) => {
                 for p in self.a.list(l) {
                     self.pat_vars(p, out);
@@ -2492,11 +2521,11 @@ impl<'a> Renamer<'a> {
             Pat::Lazy(p) | Pat::Bang(p) | Pat::Sig(p, _) | Pat::View(_, p) | Pat::Paren(p) => {
                 self.pat_vars(p, out)
             }
-            Pat::Wild | Pat::Lit(_) | Pat::NegLit(_) | Pat::TyArg(_) => {}
+            Pat::Wild | Pat::Lit(_) | Pat::NegLit(_) | Pat::TyArg(_) | Pat::Splice(_) => {}
         }
     }
     /// Fields that `..` stands for, with their positions.
-    fn wildcard_fields(&self, c: Name, given: List<FieldId>) -> Vec<(Sym, usize)> {
+    pub fn wildcard_fields(&self, c: Name, given: List<FieldId>) -> Vec<(Sym, usize)> {
         let c = match self.find_val(c).first().copied() {
             Some(Val::Con(c)) => c,
             Some(Val::Var(v)) if self.is_syn(Val::Var(v)) => self.h.syns[self.h.syn_of[&v] as usize].con,
@@ -2507,7 +2536,7 @@ impl<'a> Renamer<'a> {
         let names = fields.iter().map(|f| self.h.var(*f).name).enumerate();
         names.filter(|(_, n)| !given.contains(n)).map(|(i, n)| (n, i)).collect()
     }
-    fn check_distinct(&mut self, vs: &[(Sym, Span)]) {
+    pub fn check_distinct(&mut self, vs: &[(Sym, Span)]) {
         let mut sorted: Vec<_> = vs.to_vec();
         sorted.sort_by_key(|(s, sp)| (*s, sp.lo));
         for w in sorted.windows(2) {
@@ -2573,7 +2602,7 @@ impl<'a> Renamer<'a> {
         let e = self.evar(m, span);
         HPat::View(e, self.p(node, span))
     }
-    fn tuple_con(&mut self, n: u32, span: Span) -> Option<DConId> {
+    pub fn tuple_con(&mut self, n: u32, span: Span) -> Option<DConId> {
         let s = self.names.intern(&format!("({})", ",".repeat(n.saturating_sub(1) as usize)));
         self.dcon(Name::unqual(s), span)
     }
@@ -2668,6 +2697,16 @@ impl<'a> Renamer<'a> {
                     args.into_iter().map(|a| a.unwrap_or_else(|| self.p(HPat::Wild, span))).collect();
                 self.con_pat(c, args, span)
             }
+            Pat::Sum(p, i, n) => {
+                let arg = self.pat(p);
+                match self.known_con(&Self::sum_con(i, n)) {
+                    Some(c) => self.con_pat(c, vec![arg], span),
+                    None => {
+                        self.err(span, format!("unboxed sums have at most {MAX_SUM} alternatives"));
+                        HPat::Wild
+                    }
+                }
+            }
             Pat::Unboxed(l) => {
                 let c = self.known_con(&Self::unboxed(l.len));
                 let args = self.pats(l);
@@ -2711,6 +2750,10 @@ impl<'a> Renamer<'a> {
                 HPat::View(e, self.pat(p))
             }
             Pat::Paren(p) => return self.pat(p),
+            Pat::Splice(_) => {
+                self.err(span, "Template Haskell splices are not supported yet");
+                HPat::Wild
+            }
             Pat::TyArg(_) => {
                 self.err(span, "a type argument needs a constructor");
                 HPat::Wild
@@ -2744,7 +2787,7 @@ impl<'a> Renamer<'a> {
     }
 
     /// Resolution by fixity: the algorithm of section 10.6 of the report.
-    fn resolve(
+    pub fn resolve(
         &mut self,
         toks: Vec<OpTok>,
         span: Span,
@@ -2805,6 +2848,9 @@ impl<'a> Renamer<'a> {
     /// `- 5` becomes a negative literal through `negate`, which the type
     /// checker folds when the type is known.
     fn negated(&mut self, e: EId, span: Span) -> EId {
+        if let Some(e) = self.q_negated(e, span) {
+            return e;
+        }
         self.call(self.h.known.negate, &[e], span)
     }
 
@@ -2824,12 +2870,13 @@ impl<'a> Renamer<'a> {
         v.into_iter().map(|e| self.expr(e)).collect()
     }
 
-    fn var(&mut self, n: Name, span: Span) -> HExpr {
+    pub fn var(&mut self, n: Name, span: Span) -> HExpr {
         if n.q == Sym(0) {
             if let Some(v) = self.local.get(&n.n) {
                 let v = *v;
                 self.uses.push(v);
                 self.note(span, Ref::Val(Val::Var(v)));
+                self.check_level(v, span);
                 return HExpr::Var(v);
             }
         }
@@ -2844,7 +2891,7 @@ impl<'a> Renamer<'a> {
         }
     }
 
-    fn expr(&mut self, e: ExprId) -> EId {
+    pub fn expr(&mut self, e: ExprId) -> EId {
         let span = self.a.expr_span(e);
         self.look(span);
         let node = match self.a[e] {
@@ -2947,6 +2994,16 @@ impl<'a> Renamer<'a> {
                 let e = self.do_stmts(&v, span);
                 self.restore(mark);
                 return e;
+            }
+            Expr::Sum(x, i, n) => {
+                let arg = self.expr(x);
+                match self.known_con(&Self::sum_con(i, n)) {
+                    Some(c) => return self.con_app(c, &[arg], span),
+                    None => {
+                        self.err(span, format!("unboxed sums have at most {MAX_SUM} alternatives"));
+                        HExpr::Var(VarId::NONE)
+                    }
+                }
             }
             Expr::Unboxed(l) => {
                 let c = self.known_con(&Self::unboxed(l.len));
@@ -3069,6 +3126,10 @@ impl<'a> Renamer<'a> {
                 let e = self.expr(e);
                 HExpr::Sig(e, self.ty(t))
             }
+            Expr::Quote(q, l) => return self.quote(q, l, span),
+            Expr::NameOf(n, t) => return self.name_of(n, t, span),
+            Expr::Splice(e, t) => return self.splice(e, t, span),
+            Expr::Quasi(..) => return self.splice(e, false, span),
             Expr::Wild => {
                 self.err(span, "found hole: `_'");
                 HExpr::Var(VarId::NONE)
