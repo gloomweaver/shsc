@@ -1,4 +1,4 @@
-synerrors.hs:7:18: error: couldn't match expected type `Bool' with actual type `Maybe ?6705'
+synerrors.hs:7:18: error: couldn't match expected type `Bool' with actual type `Maybe ?1'
 synerrors.hs:9:11: error: couldn't match expected type `Int' with actual type `Char'
 synerrors.hs:11:9: error: couldn't match expected type `Bool' with actual type `Char'
 synerrors.hs:9:15: error: no instance for `Num (Int, Int, Int)'

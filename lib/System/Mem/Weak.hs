@@ -1,7 +1,7 @@
 -- | Weak pointers that keep what they point to alive until `finalize`.
-module System.Mem.Weak (Weak, mkWeak, deRefWeak, finalize, mkWeakPtr, addFinalizer, mkWeakPair) where
+module System.Mem.Weak (Weak, mkWeak, deRefWeak, finalize, mkWeakPtr, addFinalizer, mkWeakPair, setFinalizerExceptionHandler, getFinalizerExceptionHandler, printToHandleFinalizerExceptionHandler) where
 
-import Shsc.Base (IORef, atomicModifyIORef, newIORef, readIORef)
+import Shsc.Base (IORef, SomeException, Handle, atomicModifyIORef, displayException, hPutStrLn, newIORef, readIORef, stderr, unsafePerformIO, writeIORef)
 
 newtype Weak v = Weak (IORef (Maybe (v, IO ())))
 
@@ -22,3 +22,16 @@ addFinalizer key f = mkWeakPtr key (Just f) >> return ()
 
 mkWeakPair :: k -> v -> Maybe (IO ()) -> IO (Weak (k, v))
 mkWeakPair k v f = mkWeak k (k, v) f
+
+handler :: IORef (SomeException -> IO ())
+handler = unsafePerformIO (newIORef (printToHandleFinalizerExceptionHandler stderr))
+{-# NOINLINE handler #-}
+
+setFinalizerExceptionHandler :: (SomeException -> IO ()) -> IO ()
+setFinalizerExceptionHandler = writeIORef handler
+
+getFinalizerExceptionHandler :: IO (SomeException -> IO ())
+getFinalizerExceptionHandler = readIORef handler
+
+printToHandleFinalizerExceptionHandler :: Handle -> SomeException -> IO ()
+printToHandleFinalizerExceptionHandler h se = hPutStrLn h ("Exception during weak pointer finalization (ignored): " ++ displayException se)

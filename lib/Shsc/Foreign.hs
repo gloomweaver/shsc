@@ -315,7 +315,7 @@ foreign import ccall "memmove" c_memmove :: Ptr a -> Ptr a -> Word -> IO (Ptr ()
 foreign import ccall "memset" c_memset :: Ptr a -> Int32 -> Word -> IO (Ptr ())
 
 outOfMemory :: String -> IO a
-outOfMemory f = ioError (IOError Nothing ResourceExhausted f "out of memory" Nothing)
+outOfMemory f = ioError (IOError Nothing ResourceExhausted f "out of memory" Nothing Nothing)
 
 failIfNull :: String -> IO (Ptr a) -> IO (Ptr a)
 failIfNull name f = f >>= \p -> if p == nullPtr then outOfMemory name else return p

@@ -281,3 +281,7 @@ readTVarIO v = atomically (readTVar v)
 
 writeTVar :: TVar a -> a -> STM ()
 writeTVar (TVar r) x = STM (readIORef r >>= \old -> modifyIORef stmLog (writeIORef r old :) >> writeIORef r x)
+
+instance (Semigroup a) => Semigroup (STM a) where (<>) = liftA2 (<>)
+
+instance (Monoid a) => Monoid (STM a) where mempty = pure mempty

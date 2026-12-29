@@ -40,10 +40,11 @@ impl C {
 /// become `instance {- newtype -}` heads without a body, which the renamer
 /// recognises by the marker method `newtype'deriving`.
 /// Also says where each instance starts in the text and where it was asked for.
-pub fn instances(a: &Ast, names: &Interner) -> Result<(String, Vec<(u32, Span)>), Box<Diag>> {
+/// `other` finds a data type of another module.
+pub fn instances<'a>(a: &'a Ast, names: &Interner, other: impl Fn(Sym) -> Option<(&'a Ast, DataDecl)>) -> Result<(String, Vec<(u32, Span)>), Box<Diag>> {
     let mut out = String::new();
     let mut from = Vec::new();
-    let mut standalone: Vec<((Strategy, u32), TypeId, DataDecl)> = Vec::new();
+    let mut standalone: Vec<((Strategy, u32), TypeId, (Sym, &Ast, DataDecl))> = Vec::new();
     // Instances of data families may be in class instances.
     let inner = a.inst.iter().flat_map(|i| a.list(i.decls)).filter(|d| matches!(a[*d], Decl::DataInst(_)));
     let all: Vec<DeclId> = a.decls.iter().copied().chain(inner).collect();
@@ -53,7 +54,7 @@ pub fn instances(a: &Ast, names: &Interner) -> Result<(String, Vec<(u32, Span)>)
                 let data = a.data[i as usize];
                 for c in a.raw(data.deriv).to_vec().chunks(3) {
                     from.push((out.len() as u32, a.type_span(TypeId(c[1]))));
-                    emit(&mut out, a, names, &data, (c[0], c[2]), TypeId(c[1]), None)?;
+                    emit(&mut out, a, names, (Sym(0), a, &data), (c[0], c[2]), TypeId(c[1]), None)?;
                 }
             }
             Decl::Deriving(s, t, v) => {
@@ -61,19 +62,20 @@ pub fn instances(a: &Ast, names: &Interner) -> Result<(String, Vec<(u32, Span)>)
                     Type::Qual(_, h) => h,
                     _ => t,
                 };
-                let data = subject(a, head).and_then(|n| {
-                    all.iter().find_map(|d| match a[*d] {
+                let data = subject(a, head).and_then(|Name { q, n }| {
+                    let own = all.iter().find_map(|d| match a[*d] {
                         Decl::Data(i) if a.data[i as usize].name == n => Some(a.data[i as usize]),
                         Decl::DataInst(i) if a.data[i as usize].name == n && same_args(a, names, head, &a.data[i as usize]) => {
                             Some(a.data[i as usize])
                         }
                         _ => None,
-                    })
+                    });
+                    own.map(|d| (q, a, d)).or_else(|| other(n).map(|(b, d)| (q, b, d)))
                 });
                 match data {
                     Some(d) => standalone.push(((s, v), t, d)),
                     None => {
-                        let m = "standalone deriving needs a data type from the same module";
+                        let m = "standalone deriving needs a data type or newtype";
                         return Err(Box::new(Diag::new(a.type_span(t), m)));
                     }
                 }
@@ -92,7 +94,7 @@ pub fn instances(a: &Ast, names: &Interner) -> Result<(String, Vec<(u32, Span)>)
         let args: Vec<TypeId> = a.list(args).collect();
         let class = args[..args.len() - 1].iter().map(|t| ty(a, names, *t)).collect::<Vec<_>>().join(" ");
         from.push((out.len() as u32, a.type_span(head)));
-        emit(&mut out, a, names, &d, (s.0 as u32, s.1), cls, Some((ctx, class, ty(a, names, arg))))?;
+        emit(&mut out, a, names, (d.0, d.1, &d.2), (s.0 as u32, s.1), cls, Some((ctx, class, ty(a, names, arg))))?;
     }
     Ok((out, from))
 }
@@ -105,13 +107,15 @@ fn same_args(a: &Ast, names: &Interner, head: TypeId, d: &DataDecl) -> bool {
 }
 
 /// Data type that a standalone deriving head is about.
-fn subject(a: &Ast, head: TypeId) -> Option<Sym> {
+fn subject(a: &Ast, head: TypeId) -> Option<Name> {
     let Type::App(_, args) = a[head] else { return None };
     let mut t = a.list(args).last()?;
     loop {
         match a[t] {
             Type::App(f, _) => t = f,
-            Type::Con(n) => return Some(n.n),
+            // `a :~: b`
+            Type::Ops(l) if l.len == 3 => t = a.list(l).nth(1)?,
+            Type::Con(n) => return Some(n),
             _ => return None,
         }
     }
@@ -168,7 +172,8 @@ fn emit(
     out: &mut String,
     a: &Ast,
     names: &Interner,
-    d: &DataDecl,
+    // The data type, the module it is from and how that is written here.
+    (qual, b, d): (Sym, &Ast, &DataDecl),
     (strategy, via): (u32, u32),
     class: TypeId,
     head: Option<(String, String, String)>,
@@ -179,26 +184,26 @@ fn emit(
         return Err(Box::new(Diag::new(a.type_span(class), "cannot derive this class")));
     };
     let cname = names.str(cn.n);
-    let cons: Vec<C> = a
+    let cons: Vec<C> = b
         .list(d.cons)
         .map(|c| {
-            let c = a[c];
+            let c = b[c];
             let plain = names.str(c.name).to_string();
-            let prec = a.decls.iter().find_map(|d| match a[*d] {
-                Decl::Fixity(_, p, ops) if a.list(ops).any(|o| o == c.name) => Some(p),
+            let prec = b.decls.iter().find_map(|d| match b[*d] {
+                Decl::Fixity(_, p, ops) if b.list(ops).any(|o| o == c.name) => Some(p),
                 _ => None,
             });
             C {
-                head: paren_op(&plain),
+                head: if qual == Sym(0) { paren_op(&plain) } else { paren_op(&format!("{}.{plain}", names.str(qual))) },
                 n: c.args.len as usize,
-                labels: a.list(c.labels).map(|l| names.str(l).to_string()).collect(),
+                labels: b.list(c.labels).map(|l| names.str(l).to_string()).collect(),
                 infix: c.infix,
                 prec: prec.unwrap_or(9),
                 plain,
             }
         })
         .collect();
-    let tyvars: Vec<String> = a.list(d.vars).map(|v| ty(a, names, v)).collect();
+    let tyvars: Vec<String> = b.list(d.vars).map(|v| ty(b, names, v)).collect();
     let functor = matches!(cname, "Functor" | "Foldable" | "Traversable");
     // Without kinds, classes over type constructors are known by name.
     let higher = functor
@@ -219,16 +224,16 @@ fn emit(
         "Bounded" if stock => bounded(out, &cons),
         "Ix" if stock => ix(out, &cons),
         "Functor" | "Foldable" | "Traversable" if stock => {
-            let v = a.list(d.vars).last().map(|v| match a[v] {
-                Type::Kinded(v, _) => a[v],
+            let v = b.list(d.vars).last().map(|v| match b[v] {
+                Type::Kinded(v, _) => b[v],
                 v => v,
             });
             let Some(Type::Var(v)) = v else {
                 let m = format!("cannot derive `{cname}' for a type without parameters");
                 return Err(Box::new(Diag::new(a.type_span(class), m)));
             };
-            let fields: Vec<Vec<TypeId>> = a.list(d.cons).map(|c| a.list(a[c].args).collect()).collect();
-            let mut w = Walk { a, v, next: 0 };
+            let fields: Vec<Vec<TypeId>> = b.list(d.cons).map(|c| b.list(b[c].args).collect()).collect();
+            let mut w = Walk { a: b, v, next: 0 };
             let bad = match cname {
                 "Functor" => w.functor(out, &cons, &fields),
                 "Foldable" => w.foldable(out, &cons, &fields),

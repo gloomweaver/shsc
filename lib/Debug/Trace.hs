@@ -1,6 +1,6 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 
-module Debug.Trace (trace, traceShow, traceShowId, traceId, traceM, traceShowM, traceIO, traceWith, traceShowWith, traceEvent, traceEventIO, traceEventWith, traceMarker, traceMarkerIO) where
+module Debug.Trace (trace, traceStack, putTraceMsg, flushEventLog, traceShow, traceShowId, traceId, traceM, traceShowM, traceIO, traceWith, traceShowWith, traceEvent, traceEventIO, traceEventWith, traceMarker, traceMarkerIO) where
 
 import Shsc.Base
 
@@ -42,3 +42,12 @@ traceMarker = traceEvent
 
 traceEventWith :: (a -> String) -> a -> a
 traceEventWith f a = traceEvent (f a) a
+
+putTraceMsg :: String -> IO ()
+putTraceMsg = traceIO
+
+traceStack :: String -> a -> a
+traceStack = trace
+
+flushEventLog :: IO ()
+flushEventLog = return ()

@@ -483,8 +483,39 @@ impl Checker<'_> {
                 let (p, q) = (self.coercible(f, g, last, fuel - 1)?, self.coercible(x, *y, last, fuel - 1)?);
                 Some(p && q)
             }
-            _ => None,
+            _ => {
+                // By way of a type that a given constraint relates to one of them.
+                for (x, y) in self.given_dicts(c) {
+                    let (x, y) = (self.norm(x), self.norm(y));
+                    for (p, q) in [(x, y), (y, x)] {
+                        if p == a && p != q {
+                            if let r @ Some(_) = self.coercible(q, b, last, fuel / 3) {
+                                return r;
+                            }
+                        }
+                    }
+                }
+                None
+            }
         }
+    }
+    /// The types of all given constraints of a class with two parameters.
+    fn given_dicts(&self, c: ClassId) -> Vec<(Ty, Ty)> {
+        let mut out = Vec::new();
+        let mut s = self.scope;
+        while s.0 != 0 {
+            for (g, _) in &self.scopes[s.0 as usize].givens {
+                match self.t.tys.node(*g) {
+                    TyNode::Dict(d, l) if d == c => {
+                        let l = self.t.tys.vec(l);
+                        out.push((l[0], l[1]));
+                    }
+                    _ => {}
+                }
+            }
+            s = self.scopes[s.0 as usize].parent;
+        }
+        out
     }
     /// What a newtype stands for.
     fn unwrapped(&mut self, t: Ty) -> Option<Ty> {

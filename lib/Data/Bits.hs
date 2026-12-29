@@ -1,8 +1,13 @@
+{-# LANGUAGE DerivingStrategies #-}
+{-# LANGUAGE GeneralizedNewtypeDeriving #-}
 {-# LANGUAGE MagicHash #-}
+{-# LANGUAGE StandaloneDeriving #-}
 {-# LANGUAGE NoImplicitPrelude #-}
 
-module Data.Bits (Bits (..), FiniteBits (..), toIntegralSized, bitDefault, testBitDefault, popCountDefault, (.^.), (.>>.), (.<<.), (!>>.), (!<<.)) where
+module Data.Bits (Bits (..), FiniteBits (..), And (..), Ior (..), Xor (..), Iff (..), oneBits, toIntegralSized, bitDefault, testBitDefault, popCountDefault, (.^.), (.>>.), (.<<.), (!>>.), (!<<.)) where
 
+import Data.Functor.Const (Const (..))
+import Data.Functor.Identity (Identity (..))
 import Shsc.Base
 
 infixl 8 `shift`, `rotate`, `shiftL`, `shiftR`, `rotateL`, `rotateR`, .>>., .<<., !>>., !<<.
@@ -186,3 +191,39 @@ instance Bits Integer where
 
 big :: (BigInt# -> BigInt# -> BigInt#) -> Integer -> Integer -> Integer
 big op a b = norm# (op (toBig# a) (toBig# b))
+
+oneBits :: (FiniteBits a) => a
+oneBits = complement zeroBits
+
+deriving newtype instance (Bits a) => Bits (Identity a)
+
+deriving newtype instance (FiniteBits a) => FiniteBits (Identity a)
+
+deriving newtype instance (Bits a) => Bits (Const a b)
+
+deriving newtype instance (FiniteBits a) => FiniteBits (Const a b)
+
+newtype And a = And {getAnd :: a} deriving newtype (Bounded, Enum, Bits, FiniteBits, Eq) deriving stock (Show, Read)
+
+instance (Bits a) => Semigroup (And a) where And x <> And y = And (x .&. y)
+
+instance (FiniteBits a) => Monoid (And a) where mempty = And oneBits
+
+newtype Ior a = Ior {getIor :: a} deriving newtype (Bounded, Enum, Bits, FiniteBits, Eq) deriving stock (Show, Read)
+
+instance (Bits a) => Semigroup (Ior a) where Ior x <> Ior y = Ior (x .|. y)
+
+instance (Bits a) => Monoid (Ior a) where mempty = Ior zeroBits
+
+newtype Xor a = Xor {getXor :: a} deriving newtype (Bounded, Enum, Bits, FiniteBits, Eq) deriving stock (Show, Read)
+
+instance (Bits a) => Semigroup (Xor a) where Xor x <> Xor y = Xor (x `xor` y)
+
+instance (Bits a) => Monoid (Xor a) where mempty = Xor zeroBits
+
+-- | True where both bits are the same.
+newtype Iff a = Iff {getIff :: a} deriving newtype (Bounded, Enum, Bits, FiniteBits, Eq) deriving stock (Show, Read)
+
+instance (FiniteBits a) => Semigroup (Iff a) where Iff x <> Iff y = Iff (complement (x `xor` y))
+
+instance (FiniteBits a) => Monoid (Iff a) where mempty = Iff oneBits

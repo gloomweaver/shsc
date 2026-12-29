@@ -1,0 +1,33 @@
+("/tmp/shsc",".txt")
+False
+21
+21
+world
+12
+'\955'
+12
+'x'
+False
+'\n'
+True
+'l'
+Jello
+world
+("utf8","a\195\169\226\130\172\240\157\132\158\n","a\233\8364\119070\n")
+("latin1","a\233\n","a\233\n")
+("16le","a\NUL\233\NUL\172 4\216\RS\221\n\NUL","a\233\8364\119070\n")
+("16be","\NULa\NUL\233 \172\216\&4\221\RS\NUL\n","a\233\8364\119070\n")
+("32le","a\NUL\NUL\NUL\233\NUL\NUL\NUL\172 \NUL\NUL\RS\209\SOH\NUL\n\NUL\NUL\NUL","a\233\8364\119070\n")
+("32be","\NUL\NUL\NULa\NUL\NUL\NUL\233\NUL\NUL \172\NUL\SOH\209\RS\NUL\NUL\NUL\n","a\233\8364\119070\n")
+"one\r\ntwo\r\n"
+["one","two"]
+(5,[1,2,3,4,5],19995,2009985,0)
+"none"
+illegal operation
+False
+Just "some text"
+Nothing
+SHSC_X: getEnv: does not exist (no environment variable)
+["a","b"]
+"me"
+does not exist (x)

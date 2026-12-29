@@ -14,4 +14,4 @@ clearErrno :: IO ()
 clearErrno = IO (\w -> case setErrno# 0# w of Ret# _ -> Ret# ())
 
 errnoIOError :: String -> Int -> Maybe String -> IOError
-errnoIOError loc n@(I# n#) = IOError Nothing (errnoKind n) loc (unpackCString# (strerror# n#))
+errnoIOError loc n@(I# n#) = IOError Nothing (errnoKind n) loc (unpackCString# (strerror# n#)) (Just n)

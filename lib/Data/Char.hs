@@ -7,6 +7,8 @@ module Data.Char
     isSpace,
     isLower,
     isUpper,
+    isLowerCase,
+    isUpperCase,
     isAlpha,
     isLetter,
     isDigit,
@@ -86,7 +88,16 @@ data GeneralCategory
   | Surrogate
   | PrivateUse
   | NotAssigned
-  deriving (Show, Eq, Ord, Enum, Bounded)
+  deriving (Show, Read, Eq, Ord, Enum, Bounded, Ix)
 
 generalCategory :: Char -> GeneralCategory
 generalCategory (C# c) = toEnum (I# (gencat# c))
+
+-- | By the property of the Unicode database, which takes in more than letters.
+isLowerCase, isUpperCase :: Char -> Bool
+isLowerCase c = generalCategory c == LowercaseLetter || any (inside c) ["\xaa\xaa", "\xba\xba", "\x2b0\x2b8", "\x2c0\x2c1", "\x2e0\x2e4", "\x345\x345", "\x37a\x37a", "\x10fc\x10fc", "\x1d2c\x1d6a", "\x1d78\x1d78", "\x1d9b\x1dbf", "\x2071\x2071", "\x207f\x207f", "\x2090\x209c", "\x2170\x217f", "\x24d0\x24e9", "\x2c7c\x2c7d", "\xa69c\xa69d", "\xa770\xa770", "\xa7f2\xa7f4", "\xa7f8\xa7f9", "\xab5c\xab5f", "\xab69\xab69", "\x10780\x10780", "\x10783\x10785", "\x10787\x107b0", "\x107b2\x107ba", "\x1e030\x1e06d"]
+isUpperCase c = generalCategory c == UppercaseLetter || any (inside c) ["\x2160\x216f", "\x24b6\x24cf", "\x1f130\x1f149", "\x1f150\x1f169", "\x1f170\x1f189"]
+
+inside :: Char -> String -> Bool
+inside c [a, b] = a <= c && c <= b
+inside _ _ = False

@@ -1859,7 +1859,10 @@ impl<'a> Checker<'a> {
                 // are about may come from the others.
                 let own = |s: &Self, t: Ty| matches!(s.t.tys.node(s.head(t)), TyNode::Forall(_, ps, _) if ps.len > 0);
                 let (late, early): (Vec<_>, Vec<_>) = args.into_iter().zip(tys).partition(|x| own(self, x.1));
-                for (a, t) in early.into_iter().chain(late) {
+                // `\Refl -> x` learns its types from the pattern, so what it
+                // matches on should be known first.
+                let (gadts, early): (Vec<_>, Vec<_>) = early.into_iter().partition(|x| self.opens_unknown(x.0, x.1));
+                for (a, t) in early.into_iter().chain(gadts).chain(late) {
                     self.check_sigma(a, t);
                 }
                 self.t.expr_ty[e.0 as usize] = r;
@@ -1939,6 +1942,22 @@ impl<'a> Checker<'a> {
             self.expect(t, w, span);
         }
         t
+    }
+
+    /// A function whose first pattern brings equalities or contexts, for a
+    /// type that is not known yet.
+    fn opens_unknown(&mut self, e: EId, t: Ty) -> bool {
+        let HExpr::Lam(ps, _) = self.h.exprs[e.0 as usize] else { return false };
+        let Some(p) = self.h.list(ps).next() else { return false };
+        let HPat::Con(c, _) = self.h.pats[p.0 as usize] else { return false };
+        if self.t.cons[c.0 as usize].ctx.is_empty() {
+            return false;
+        }
+        let t = self.head(t);
+        let TyNode::Con(_, l) = self.t.tys.node(t) else { return true };
+        let Some(a) = self.t.tys.vec(l).first().copied() else { return true };
+        let a = self.head(a);
+        matches!(self.t.tys.node(a), TyNode::Meta(_))
     }
 
     /// `f @t`: fixes the first variable that is still open.

@@ -32,6 +32,27 @@ fn passes(file: &Path) -> (String, String) {
     (hir, types)
 }
 
+/// Unknown types, `?6712`, numbered in the order of their appearance.
+fn renumber(s: &str) -> String {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find('?') {
+        let n = rest[i + 1..].bytes().take_while(u8::is_ascii_digit).count();
+        let (before, num) = (&rest[..i + 1], &rest[i + 1..i + 1 + n]);
+        out += before;
+        if n > 0 {
+            let at = seen.iter().position(|x| *x == num).unwrap_or(seen.len());
+            if at == seen.len() {
+                seen.push(num);
+            }
+            out += &(at + 1).to_string();
+        }
+        rest = &rest[i + 1 + n..];
+    }
+    out + rest
+}
+
 #[test]
 fn snapshots() {
     let root = env!("CARGO_MANIFEST_DIR");
@@ -45,8 +66,9 @@ fn snapshots() {
             if got.is_empty() {
                 continue;
             }
-            // Keep machine paths out of the snapshots.
-            let got = got.replace(&format!("{}/", dir.display()), "");
+            // Keep machine paths out of the snapshots, and what depends on
+            // the size of the library.
+            let got = renumber(&got.replace(&format!("{}/", dir.display()), ""));
             let want_file = f.with_extension(ext);
             if std::env::var_os("UPDATE_GOLDEN").is_some() {
                 std::fs::write(&want_file, &got).unwrap();

@@ -5,11 +5,9 @@ module Control.Monad
     Monad (..),
     MonadFail (..),
     MonadPlus (..),
-    mapM,
     mapM_,
     forM,
     forM_,
-    sequence,
     sequence_,
     (=<<),
     (>=>),
@@ -34,6 +32,9 @@ module Control.Monad
     liftM,
     liftM2,
     liftM3,
+    liftM4,
+    liftM5,
+    Traversable (mapM, sequence),
     ap,
     (<$!>),
     (<$>),
@@ -46,3 +47,9 @@ infixl 4 <$!>
 
 (<$!>) :: (Monad m) => (a -> b) -> m a -> m b
 f <$!> m = m >>= \x -> let z = f x in z `seq` return z
+
+liftM4 :: (Monad m) => (a1 -> a2 -> a3 -> a4 -> r) -> m a1 -> m a2 -> m a3 -> m a4 -> m r
+liftM4 f m1 m2 m3 m4 = liftM3 f m1 m2 m3 `ap` m4
+
+liftM5 :: (Monad m) => (a1 -> a2 -> a3 -> a4 -> a5 -> r) -> m a1 -> m a2 -> m a3 -> m a4 -> m a5 -> m r
+liftM5 f m1 m2 m3 m4 m5 = liftM4 f m1 m2 m3 m4 `ap` m5

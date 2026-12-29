@@ -1,9 +1,10 @@
-module Control.Arrow (Arrow (..), Kleisli (..), returnA, (^>>), (>>^), (<<^), (^<<), (>>>), (<<<), ArrowZero (..), ArrowPlus (..), ArrowChoice (..), ArrowApply (..), ArrowLoop (..)) where
+module Control.Arrow (Arrow (..), Kleisli (..), returnA, (^>>), (>>^), (<<^), (^<<), (>>>), (<<<), ArrowZero (..), ArrowPlus (..), ArrowChoice (..), ArrowApply (..), ArrowLoop (..), ArrowMonad (..), leftApp) where
 
 import Control.Category
 import Control.Monad (MonadPlus (..))
 import Control.Monad.Fix
 import Prelude hiding (id, (.))
+import Shsc.Base (Alternative (..))
 
 infixr 5 <+>
 
@@ -115,3 +116,38 @@ instance ArrowLoop (->) where loop f b = let (c, d) = f (b, d) in c
 
 instance (MonadFix m) => ArrowLoop (Kleisli m) where
   loop (Kleisli f) = Kleisli (\x -> fmap fst (mfix (\ ~(_, d) -> f (x, d))))
+
+instance (Functor m) => Functor (Kleisli m a) where fmap f (Kleisli g) = Kleisli (fmap f . g)
+
+instance (Applicative m) => Applicative (Kleisli m a) where
+  pure = Kleisli . const . pure
+  Kleisli f <*> Kleisli g = Kleisli (\x -> f x <*> g x)
+
+instance (Alternative m) => Alternative (Kleisli m a) where
+  empty = Kleisli (const empty)
+  Kleisli g <|> Kleisli h = Kleisli (\x -> g x <|> h x)
+
+instance (Monad m) => Monad (Kleisli m a) where Kleisli f >>= k = Kleisli (\x -> f x >>= \a -> runKleisli (k a) x)
+
+instance (MonadPlus m) => MonadPlus (Kleisli m a)
+
+-- | An arrow from nothing is a monad if it can apply arrows.
+newtype ArrowMonad a b = ArrowMonad (a () b)
+
+instance (Arrow a) => Functor (ArrowMonad a) where fmap f (ArrowMonad m) = ArrowMonad (m >>^ f)
+
+instance (Arrow a) => Applicative (ArrowMonad a) where
+  pure x = ArrowMonad (arr (const x))
+  ArrowMonad f <*> ArrowMonad x = ArrowMonad (f &&& x >>> arr (uncurry id))
+
+instance (ArrowApply a) => Monad (ArrowMonad a) where
+  ArrowMonad m >>= f = ArrowMonad (m >>> arr (\x -> let ArrowMonad h = f x in (h, ())) >>> app)
+
+instance (ArrowPlus a) => Alternative (ArrowMonad a) where
+  empty = ArrowMonad zeroArrow
+  ArrowMonad x <|> ArrowMonad y = ArrowMonad (x <+> y)
+
+instance (ArrowApply a, ArrowPlus a) => MonadPlus (ArrowMonad a)
+
+leftApp :: (ArrowApply a) => a b c -> a (Either b d) (Either c d)
+leftApp f = arr ((\b -> (arr (\() -> b) >>> f >>> arr Left, ())) ||| (\d -> (arr (\() -> d) >>> arr Right, ()))) >>> app

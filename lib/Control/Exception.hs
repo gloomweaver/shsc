@@ -1,4 +1,6 @@
 {-# LANGUAGE NoImplicitPrelude #-}
+{-# LANGUAGE PatternSynonyms #-}
+{-# LANGUAGE ViewPatterns #-}
 
 module Control.Exception
   ( SomeException (..),
@@ -9,7 +11,13 @@ module Control.Exception
     AssertionFailed (..),
     AsyncException (..),
     NonTermination (..),
-    ErrorCall (..),
+    ErrorCall (.., ErrorCallWithLocation),
+    RecUpdError (..),
+    CompactionFailed (..),
+    ExceptionWithContext (..),
+    someExceptionContext,
+    addExceptionContext,
+    annotateIO,
     PatternMatchFail (..),
     RecSelError (..),
     RecConError (..),
@@ -54,6 +62,7 @@ module Control.Exception
   )
 where
 
+import Control.Exception.Context
 import Shsc.Base
 import Shsc.Conc (throwTo)
 
@@ -149,3 +158,41 @@ interruptible act =
 
 allowInterrupt :: IO ()
 allowInterrupt = interruptible (return ())
+
+-- | The location is not kept.
+pattern ErrorCallWithLocation :: String -> String -> ErrorCall
+pattern ErrorCallWithLocation err loc <- ((\(ErrorCall e) -> (e, "")) -> (err, loc)) where ErrorCallWithLocation err _ = ErrorCall err
+
+{-# COMPLETE ErrorCallWithLocation #-}
+
+newtype RecUpdError = RecUpdError String
+
+instance Show RecUpdError where showsPrec _ (RecUpdError e) = showString e
+
+instance Exception RecUpdError
+
+newtype CompactionFailed = CompactionFailed String
+
+instance Show CompactionFailed where showsPrec _ (CompactionFailed why) = showString ("compaction failed: " ++ why)
+
+instance Exception CompactionFailed
+
+-- Exceptions carry no context of their own yet: what is added is dropped.
+data ExceptionWithContext a = ExceptionWithContext ExceptionContext a
+
+instance (Show a) => Show (ExceptionWithContext a) where
+  showsPrec _ (ExceptionWithContext _ e) = showString "ExceptionWithContext _ " . showsPrec 11 e
+
+instance (Exception a) => Exception (ExceptionWithContext a) where
+  toException (ExceptionWithContext _ e) = toException e
+  fromException se = fmap (ExceptionWithContext emptyExceptionContext) (fromException se)
+  displayException (ExceptionWithContext _ e) = displayException e
+
+someExceptionContext :: SomeException -> ExceptionContext
+someExceptionContext _ = emptyExceptionContext
+
+addExceptionContext :: (ExceptionAnnotation a) => a -> SomeException -> SomeException
+addExceptionContext _ e = e
+
+annotateIO :: (ExceptionAnnotation e) => e -> IO a -> IO a
+annotateIO _ io = io

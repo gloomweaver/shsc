@@ -1,6 +1,8 @@
-module Data.Version (Version (..), showVersion, makeVersion) where
+module Data.Version (Version (..), showVersion, parseVersion, makeVersion) where
 
+import Data.Char (isAlphaNum, isDigit)
 import Data.List (intercalate, sort)
+import Text.ParserCombinators.ReadP
 
 -- | The tags have no meaning and are only kept for old programs.
 data Version = Version {versionBranch :: [Int], versionTags :: [String]}
@@ -17,3 +19,9 @@ showVersion (Version branch tags) = intercalate "." (map show branch) ++ concatM
 
 makeVersion :: [Int] -> Version
 makeVersion b = Version b []
+
+parseVersion :: ReadP Version
+parseVersion = do
+  branch <- sepBy1 (fmap read (munch1 isDigit)) (char '.')
+  tags <- many (char '-' >> munch1 isAlphaNum)
+  pure Version {versionBranch = branch, versionTags = tags}

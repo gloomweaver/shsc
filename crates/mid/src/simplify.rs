@@ -1381,7 +1381,24 @@ impl Simp<'_, '_> {
         let alts = self.c.alts(alts).to_vec();
         let a = alts.iter().find(|a| a.con == AltCon::Con(c) || a.con == AltCon::Default).copied();
         let Some(a) = a else {
-            // Types rule this out; only unreachable GADT code gets here.
+            // Types rule this out; only unreachable GADT code gets here. What
+            // its variables stand for does not matter.
+            for v in self.c.vec(alts[0].vars) {
+                let t = self.c.vars[v.0 as usize].ty;
+                let t = self.st(t);
+                let e = match self.c.rep(t) {
+                    Rep::Lifted => {
+                        let name = self.c.names.intern("never");
+                        let x = self.nv(name, t);
+                        let e = self.c.var(x);
+                        let (vs, es) = (self.c.mk(&[x]), self.c.mk(&[e]));
+                        self.c.e(CE::Rec(vs, es, e))
+                    }
+                    Rep::Double => self.c.e(CE::Lit(Lit::Double(0), t)),
+                    _ => self.c.e(CE::Lit(Lit::Int(0), t)),
+                };
+                self.sub[v.0 as usize] = Sub::Done(e);
+            }
             return self.simp(alts[0].body, k);
         };
         // The fields as variables, then the constructor itself if it is used.

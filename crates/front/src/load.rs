@@ -360,6 +360,27 @@ impl<'a> Loader<'a> {
         self.within(LIB, |l| l.add(format!("{header} (generated)"), text, Some(key), None, Some(c)))
     }
 
+    /// A data type by name in these modules or in what they import.
+    fn data_type(&self, deps: &[usize], n: Sym) -> Option<(&Ast, syntax::ast::DataDecl)> {
+        let mut todo: std::collections::VecDeque<usize> = deps.iter().copied().collect();
+        let mut seen = vec![false; self.mods.len()];
+        while let Some(m) = todo.pop_front() {
+            if std::mem::replace(&mut seen[m], true) {
+                continue;
+            }
+            let m = &self.mods[m];
+            for d in &m.ast.decls {
+                if let syntax::ast::Decl::Data(i) = m.ast[*d] {
+                    if m.ast.data[i as usize].name == n {
+                        return Some((&m.ast, m.ast.data[i as usize]));
+                    }
+                }
+            }
+            todo.extend(&m.deps);
+        }
+        None
+    }
+
     fn add(&mut self, file: String, src: String, want: Option<Sym>, repl: Option<Context>, c: Option<Arc<CModule>>) -> Result<usize, String> {
         let exts = self.units.get(self.unit as usize).map_or(&[][..], |u| &u.exts);
         let mut lexed = lexer::lex_with(&src, self.names, &self.reserved, exts);
@@ -413,7 +434,7 @@ impl<'a> Loader<'a> {
         if implicit_prelude {
             deps.push(self.module(self.prelude, &file)?);
         }
-        let derived = match derive::instances(&ast, self.names) {
+        let derived = match derive::instances(&ast, self.names, |n| self.data_type(&deps, n)) {
             Err(e) if self.recover => {
                 self.errors.push((file.clone(), *e));
                 None

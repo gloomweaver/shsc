@@ -218,6 +218,10 @@ foreign import prim "double_from_bits" doubleFromBits# :: Int# -> Double#
 
 foreign import prim "c:exp" expDouble# :: Double# -> Double#
 
+foreign import prim "c:log1p" log1pDouble# :: Double# -> Double#
+
+foreign import prim "c:expm1" expm1Double# :: Double# -> Double#
+
 foreign import prim "c:log" logDouble# :: Double# -> Double#
 
 foreign import prim "c:sin" sinDouble# :: Double# -> Double#
@@ -380,6 +384,8 @@ foreign import prim "c:hs_flush" hFlush# :: Addr# -> World# -> Ret# Int#
 foreign import prim "c:hs_close" hClose# :: Addr# -> World# -> Ret# Int#
 
 foreign import prim "c:hs_std_handle" stdHandle# :: Int# -> Addr#
+
+foreign import prim "int_eq" sameAddr# :: Addr# -> Addr# -> Int#
 
 foreign import prim "c:hs_open" hOpen# :: MutByteArray# -> Int# -> World# -> Ret# Addr#
 
@@ -984,6 +990,11 @@ class (Fractional a) => Floating a where
   (**), logBase :: a -> a -> a
   sin, cos, tan, asin, acos, atan :: a -> a
   sinh, cosh, tanh, asinh, acosh, atanh :: a -> a
+  log1p, expm1, log1pexp, log1mexp :: a -> a
+  log1p x = log (1 + x)
+  expm1 x = exp x - 1
+  log1pexp x = log1p (exp x)
+  log1mexp x = log1p (negate (exp x))
   x ** y = exp (log x * y)
   logBase x y = log y / log x
   sqrt x = x ** 0.5
@@ -1220,6 +1231,13 @@ instance Fractional Double where
   fromRational = rationalToDouble
 
 instance Floating Double where
+  log1p (D# x) = D# (log1pDouble# x)
+  expm1 (D# x) = D# (expm1Double# x)
+  log1mexp x = if x > negate (log 2) then log (negate (expm1 x)) else log1p (negate (exp x))
+  log1pexp a
+    | a <= 18 = log1p (exp a)
+    | a <= 100 = a + exp (negate a)
+    | otherwise = a
   pi = 3.141592653589793
   exp (D# x) = D# (expDouble# x)
   log (D# x) = D# (logDouble# x)
@@ -1359,6 +1377,10 @@ instance Fractional Float where
   fromRational = rationalToFloat
 
 instance Floating Float where
+  log1p x = double2Float (log1p (float2Double x))
+  expm1 x = double2Float (expm1 (float2Double x))
+  log1mexp x = double2Float (log1mexp (float2Double x))
+  log1pexp x = double2Float (log1pexp (float2Double x))
   pi = 3.1415927
   exp = liftFloat exp
   log = liftFloat log
@@ -2008,6 +2030,8 @@ class Foldable t where
   minimum t = listFoldl1 "minimum" min (toList t)
   sum t = foldl' (+) 0 t
   product t = foldl' (*) 1 t
+  foldMap' :: (Monoid m) => (a -> m) -> t a -> m
+  foldMap' f = foldl' (\acc a -> acc <> f a) mempty
 
 emptyListError :: String -> a
 emptyListError fun = errorWithoutStackTrace ("Prelude." ++ fun ++ ": empty list")
@@ -2105,6 +2129,15 @@ instance Traversable (Either a) where
 
 instance Traversable ((,) a) where
   traverse f (x, y) = (,) x <$> f y
+
+instance Applicative NonEmpty where
+  pure a = a :| []
+  (<*>) = ap
+
+instance Monad NonEmpty where
+  (a :| as) >>= f = case f a of b :| bs -> b :| (bs ++ (as >>= \x -> case f x of c :| cs -> c : cs))
+
+deriving instance (Read a) => Read (NonEmpty a)
 
 instance Traversable NonEmpty where
   traverse f (a :| as) = liftA2 (:|) (f a) (traverse f as)
@@ -2654,12 +2687,123 @@ roundTo d is = case f d True is of
 type ReadS a = String -> [(a, String)]
 
 class Read a where
+  {-# MINIMAL readsPrec | readPrec #-}
   readsPrec :: Int -> ReadS a
   readList :: ReadS [a]
-  readList = readListDefault
+  readPrec :: ReadPrec a
+  readListPrec :: ReadPrec [a]
+  readsPrec = readPrec_to_S readPrec
+  readList = readListByLex
+  readPrec = readS_to_Prec readsPrec
+  readListPrec = readS_to_Prec (\_ -> readList)
 
-readListDefault :: (Read a) => ReadS [a]
-readListDefault = readParen False (\r -> [pr | ("[", s) <- lex r, pr <- readl s])
+-- | A parser that tries all alternatives side by side.
+data P a
+  = Get (Char -> P a)
+  | Look (String -> P a)
+  | Fail
+  | Result a (P a)
+  | Final [(a, String)]
+
+instance Functor P where fmap = liftM
+
+instance Applicative P where
+  pure x = Result x Fail
+  (<*>) = ap
+
+instance Monad P where
+  Get f >>= k = Get (\c -> f c >>= k)
+  Look f >>= k = Look (\s -> f s >>= k)
+  Fail >>= _ = Fail
+  Result x p >>= k = k x <|> (p >>= k)
+  Final rs >>= k = final [r | (x, s) <- rs, r <- runP (k x) s]
+
+instance MonadFail P where fail _ = Fail
+
+instance Alternative P where
+  empty = Fail
+  Get f <|> Get g = Get (\c -> f c <|> g c)
+  Result x p <|> q = Result x (p <|> q)
+  p <|> Result x q = Result x (p <|> q)
+  Fail <|> p = p
+  p <|> Fail = p
+  Final r <|> Final t = Final (r ++ t)
+  Final r <|> Look f = Look (\s -> Final (r ++ runP (f s) s))
+  Final r <|> p = Look (\s -> Final (r ++ runP p s))
+  Look f <|> Final r = Look (\s -> Final (runP (f s) s ++ r))
+  p <|> Final r = Look (\s -> Final (runP p s ++ r))
+  Look f <|> Look g = Look (\s -> f s <|> g s)
+  Look f <|> p = Look (\s -> f s <|> p)
+  p <|> Look f = Look (\s -> p <|> f s)
+
+final :: [(a, String)] -> P a
+final [] = Fail
+final rs = Final rs
+
+runP :: P a -> ReadS a
+runP (Get f) (c : s) = runP (f c) s
+runP (Look f) s = runP (f s) s
+runP (Result x p) s = (x, s) : runP p s
+runP (Final rs) _ = rs
+runP _ _ = []
+
+newtype ReadP a = R (forall b. (a -> P b) -> P b)
+
+unR :: ReadP a -> (a -> P b) -> P b
+unR (R f) = f
+
+instance Functor ReadP where fmap h (R f) = R (\k -> f (\x -> k (h x)))
+
+instance Applicative ReadP where
+  pure x = R (\k -> k x)
+  (<*>) = ap
+
+instance Monad ReadP where R m >>= f = R (\k -> m (\a -> unR (f a) k))
+
+instance MonadFail ReadP where fail _ = R (\_ -> Fail)
+
+instance Alternative ReadP where
+  empty = R (\_ -> Fail)
+  R f <|> R g = R (\k -> f k <|> g k)
+
+instance MonadPlus ReadP
+
+readP_to_S :: ReadP a -> ReadS a
+readP_to_S (R f) = runP (f (\x -> Result x Fail))
+
+readS_to_P :: ReadS a -> ReadP a
+readS_to_P r = R (\k -> Look (\s -> final [bs | (a, t) <- r s, bs <- runP (k a) t]))
+
+-- | A parser that knows the precedence around it.
+newtype ReadPrec a = ReadPrec (Int -> ReadP a)
+
+instance Functor ReadPrec where fmap h (ReadPrec f) = ReadPrec (\n -> fmap h (f n))
+
+instance Applicative ReadPrec where
+  pure x = ReadPrec (\_ -> pure x)
+  (<*>) = ap
+
+instance Monad ReadPrec where ReadPrec f >>= k = ReadPrec (\n -> f n >>= \a -> readPrec_to_P (k a) n)
+
+instance MonadFail ReadPrec where fail s = ReadPrec (\_ -> fail s)
+
+instance Alternative ReadPrec where
+  empty = ReadPrec (\_ -> empty)
+  ReadPrec f <|> ReadPrec g = ReadPrec (\n -> f n <|> g n)
+
+instance MonadPlus ReadPrec
+
+readPrec_to_P :: ReadPrec a -> Int -> ReadP a
+readPrec_to_P (ReadPrec f) = f
+
+readPrec_to_S :: ReadPrec a -> Int -> ReadS a
+readPrec_to_S (ReadPrec f) n = readP_to_S (f n)
+
+readS_to_Prec :: (Int -> ReadS a) -> ReadPrec a
+readS_to_Prec f = ReadPrec (\n -> readS_to_P (f n))
+
+readListByLex :: (Read a) => ReadS [a]
+readListByLex = readParen False (\r -> [pr | ("[", s) <- lex r, pr <- readl s])
   where
     readl s = [([], t) | ("]", t) <- lex s] ++ [(x : xs, u) | (x, t) <- reads s, (xs, u) <- readl' t]
     readl' s = [([], t) | ("]", t) <- lex s] ++ [(x : xs, v) | (",", t) <- lex s, (x, u) <- reads t, (xs, v) <- readl' u]
@@ -2802,7 +2946,7 @@ instance Read Float where readsPrec = readFloating (\s -> double2Float (stringTo
 
 instance Read Char where
   readsPrec _ = readParen False (\r -> [(unesc c, t) | ('\'' : s, t) <- lex r, (c, "'") <- lexLitChar s])
-  readList r0 = readParen False (\r -> [(chars s, t) | ('"' : s, t) <- lex r]) r0 ++ readListDefault r0
+  readList r0 = readParen False (\r -> [(chars s, t) | ('"' : s, t) <- lex r]) r0 ++ readListByLex r0
     where
       chars "\"" = []
       chars ('\\' : '&' : s) = chars s
@@ -2943,25 +3087,65 @@ utf8 c
 
 -- Exceptions
 
-data Proxy t = Proxy
+data Proxy t = Proxy deriving (Bounded, Read)
+
+instance Eq (Proxy t) where _ == _ = True
+
+instance Ord (Proxy t) where compare _ _ = EQ
+
+instance Show (Proxy t) where showsPrec _ _ = showString "Proxy"
+
+instance Enum (Proxy t) where
+  toEnum n = if n == 0 then Proxy else errorWithoutStackTrace "Proxy.toEnum: 0 expected"
+  fromEnum _ = 0
+  enumFrom _ = [Proxy]
+  enumFromTo _ _ = [Proxy]
+  enumFromThen _ _ = let r = Proxy : r in r
+  enumFromThenTo _ _ _ = let r = Proxy : r in r
+
+instance Semigroup (Proxy t) where _ <> _ = Proxy
+
+instance Monoid (Proxy t) where mempty = Proxy
+
+instance Functor Proxy where fmap _ _ = Proxy
+
+instance Applicative Proxy where pure _ = Proxy; _ <*> _ = Proxy
+
+instance Monad Proxy where _ >>= _ = Proxy
+
+instance Alternative Proxy where empty = Proxy; _ <|> _ = Proxy
+
+instance MonadPlus Proxy
+
+instance Foldable Proxy where foldr _ z _ = z
+
+instance Traversable Proxy where traverse _ _ = pure Proxy
+
+instance Ix (Proxy t) where
+  range _ = [Proxy]
+  unsafeIndex _ _ = 0
+  index _ _ = 0
+  inRange _ _ = True
 
 -- | Instances come from the compiler.
 class Typeable a where
   typeRep# :: Proxy a -> TypeRep
 
-data TypeRep = TypeRep String [TypeRep]
+type TypeRep = SomeTypeRep
 
-instance Eq TypeRep where
-  TypeRep a as == TypeRep b bs = eqString a b && as == bs
+data SomeTypeRep = MkRep String [TypeRep]
 
-instance Ord TypeRep where
-  compare (TypeRep a as) (TypeRep b bs) = compare (a, as) (b, bs)
+instance Eq SomeTypeRep where
+  MkRep a as == MkRep b bs = eqString a b && as == bs
+
+instance Ord SomeTypeRep where
+  compare (MkRep a as) (MkRep b bs) = compare (a, as) (b, bs)
 
 mkTrCon# :: Addr# -> [TypeRep] -> TypeRep
-mkTrCon# s = TypeRep (unpackCStringUtf8# s)
+mkTrCon# s = MkRep (unpackCStringUtf8# s)
 
-instance Show TypeRep where
-  showsPrec p (TypeRep q as) = case as of
+instance Show SomeTypeRep where
+  showsPrec p (MkRep q as) = case as of
     [] -> showString (if name == "->" then "FUN" else name)
     [a] | name == "[]" -> showChar '[' . shows a . showChar ']'
     [a, b] | name == "->" -> showParen (p > 8) (showsPrec 9 a . showString " -> " . showsPrec 8 b)
@@ -2999,6 +3183,8 @@ class (Typeable e, Show e) => Exception e where
   toException :: e -> SomeException
   fromException :: SomeException -> Maybe e
   displayException :: e -> String
+  backtraceDesired :: e -> Bool
+  backtraceDesired _ = True
   toException = SomeException
   fromException (SomeException e) = cast e
   displayException = show
@@ -3278,6 +3464,7 @@ data IOException = IOError
     ioe_type :: IOErrorType,
     ioe_location :: String,
     ioe_description :: String,
+    ioe_code :: Maybe Int,
     ioe_filename :: Maybe String
   }
 
@@ -3295,7 +3482,7 @@ instance Eq IOException where
       == ioe_filename b
 
 instance Show IOException where
-  showsPrec _ (IOError hdl iot loc s fn) =
+  showsPrec _ (IOError hdl iot loc s _ fn) =
     ( case fn of
         Nothing -> case hdl of
           Nothing -> id
@@ -3309,7 +3496,7 @@ instance Show IOException where
 instance Exception IOException
 
 userError :: String -> IOError
-userError str = IOError Nothing UserError "" str Nothing
+userError str = IOError Nothing UserError "" str Nothing Nothing
 
 ioError :: IOError -> IO a
 ioError = throwIO
@@ -3322,13 +3509,13 @@ catchIOError = catch
 data Handle = Handle String Addr#
 
 instance Eq Handle where
-  Handle a _ == Handle b _ = a == b
+  Handle _ a == Handle _ b = isTrue# (sameAddr# a b)
 
 instance Show Handle where
   showsPrec _ (Handle name _) = showString name
 
 data IOMode = ReadMode | WriteMode | AppendMode | ReadWriteMode
-  deriving (Eq, Ord, Show, Read, Enum)
+  deriving (Eq, Ord, Show, Read, Enum, Ix)
 
 data BufferMode = NoBuffering | LineBuffering | BlockBuffering (Maybe Int)
   deriving (Eq, Ord, Show, Read)
@@ -3341,13 +3528,13 @@ stdout = Handle "<stdout>" (stdHandle# 1#)
 stderr = Handle "<stderr>" (stdHandle# 2#)
 
 ioFail :: IOErrorType -> String -> String -> Handle -> IO a
-ioFail t loc msg h = ioError (IOError (Just h) t loc msg Nothing)
+ioFail t loc msg h = ioError (IOError (Just h) t loc msg Nothing Nothing)
 
 errnoError :: String -> Maybe String -> IO a
 errnoError loc file =
   IO
     ( \w -> case errno# w of
-        Ret# n -> unIO (ioError (IOError Nothing (errnoKind (I# n)) loc (unpackCString# (strerror# n)) file)) w
+        Ret# n -> unIO (ioError (IOError Nothing (errnoKind (I# n)) loc (unpackCString# (strerror# n)) (Just (I# n)) file)) w
     )
 
 errnoKind :: Int -> IOErrorType
@@ -3629,7 +3816,7 @@ readLn = getLine >>= readIO
 -- Program start and end
 
 exitWith :: ExitCode -> IO a
-exitWith (ExitFailure n) | n == 0 = ioError (IOError Nothing IllegalOperation "exitWith" "invalid argument" Nothing)
+exitWith (ExitFailure n) | n == 0 = ioError (IOError Nothing IllegalOperation "exitWith" "invalid argument" Nothing Nothing)
 exitWith code = throwIO code
 
 exitFailure, exitSuccess :: IO a
@@ -3640,10 +3827,21 @@ getArg :: Int -> IO String
 getArg (I# i) = IO (\w -> case argv# i w of Ret# a -> Ret# (unpackCStringUtf8# a))
 
 getArgs :: IO [String]
-getArgs = IO (\w -> case argc# w of Ret# n -> unIO (mapM getArg (enumFromTo 1 (I# n - 1))) w)
+getArgs =
+  readIORef givenArgs >>= \g -> case g of
+    (Just as, _) -> return as
+    _ -> IO (\w -> case argc# w of Ret# n -> unIO (mapM getArg (enumFromTo 1 (I# n - 1))) w)
 
 getProgName :: IO String
-getProgName = fmap (reverse . takeWhile (/= '/') . reverse) (getArg 0)
+getProgName =
+  readIORef givenArgs >>= \g -> case g of
+    (_, Just n) -> return n
+    _ -> fmap (reverse . takeWhile (/= '/') . reverse) (getArg 0)
+
+-- | Arguments and name set by `withArgs` and `withProgName`.
+givenArgs :: IORef (Maybe [String], Maybe String)
+givenArgs = unsafePerformIO (newIORef (Nothing, Nothing))
+{-# NOINLINE givenArgs #-}
 
 -- | Wrapped around `main` by the compiler.
 runMainIO :: IO a -> IO ()
@@ -3796,6 +3994,12 @@ instance Applicative (ST s) where
   ST m <*> ST n = ST (\w -> case m w of Ret# f -> case n w of Ret# a -> Ret# (f a))
   liftA2 f (ST m) (ST n) = ST (\w -> case m w of Ret# a -> case n w of Ret# b -> Ret# (f a b))
   ST m *> ST n = ST (\w -> case m w of Ret# _ -> n w)
+
+instance (Semigroup a) => Semigroup (ST s a) where (<>) = liftA2 (<>)
+
+instance (Monoid a) => Monoid (ST s a) where mempty = pure mempty
+
+instance Show (ST s a) where showsPrec _ _ = showString "<<ST action>>"
 
 instance Monad (ST s) where
   ST m >>= k = ST (\w -> case m w of Ret# a -> unST (k a) w)

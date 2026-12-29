@@ -1,0 +1,10 @@
+(W 3,[W 1,W 2,W (-3)])
+(Nothing,Left "Prelude.read: no parse")
+V {name = "a\nb", val = 1500.0} :+ N 3
+[["1","22","333"]]
+[("","abc"),("a","bc"),("ab","c"),("abc","")]
+[(("ab","ab"),"c")]
+[[(Ident "foo'1"," x")],[(Number (MkDecimal [1,2] (Just [5]) (Just (-3)))," ")],[(Number (MkNumber 16 [1,15]),"")],[(Char '\n',"")],[(String "a\tb\1234\&5","")],[(Punc "->","")],[(Symbol "+++","")],[(EOF,"")],[(Punc "`","")]]
+[Just (1 % 80),Just (3 % 1),Just (16 % 1)]
+[((1,'x',[True,False])," rest")]
+[(Just (-3),"")]

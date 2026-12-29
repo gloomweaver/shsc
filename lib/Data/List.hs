@@ -79,6 +79,13 @@ module Data.List
     zip3,
     zip4,
     zip5,
+    zip6,
+    zip7,
+    zipWith6,
+    zipWith7,
+    unzip5,
+    unzip6,
+    unzip7,
     zipWith,
     zipWith3,
     zipWith4,
@@ -118,6 +125,7 @@ module Data.List
 where
 
 import Shsc.Base
+import Shsc.State (mapAccumL, mapAccumR)
 
 infix 5 \\
 
@@ -173,36 +181,6 @@ permutations xs0 = xs0 : perms xs0 []
 foldl1' :: (a -> a -> a) -> [a] -> a
 foldl1' f (x : xs) = foldl' f x xs
 foldl1' _ [] = errorWithoutStackTrace "Prelude.foldl1': empty list"
-
-mapAccumL :: (Traversable t) => (s -> a -> (s, b)) -> s -> t a -> (s, t b)
-mapAccumL f s t = let (r, s') = runAccum (traverse (\a -> Accum (\z -> let (z', b) = f z a in (b, z'))) t) s in (s', r)
-
-mapAccumR :: (Traversable t) => (s -> a -> (s, b)) -> s -> t a -> (s, t b)
-mapAccumR f s t = let (r, s') = runBack (traverse (\a -> Back (\z -> let (z', b) = f z a in (b, z'))) t) s in (s', r)
-
-newtype Accum s a = Accum (s -> (a, s))
-
-runAccum :: Accum s a -> s -> (a, s)
-runAccum (Accum f) = f
-
-instance Functor (Accum s) where
-  fmap f (Accum k) = Accum (\s -> let (v, s') = k s in (f v, s'))
-
-instance Applicative (Accum s) where
-  pure x = Accum (\s -> (x, s))
-  Accum kf <*> Accum kv = Accum (\s -> let (f, s') = kf s; (v, s'') = kv s' in (f v, s''))
-
-newtype Back s a = Back (s -> (a, s))
-
-runBack :: Back s a -> s -> (a, s)
-runBack (Back f) = f
-
-instance Functor (Back s) where
-  fmap f (Back k) = Back (\s -> let (v, s') = k s in (f v, s'))
-
-instance Applicative (Back s) where
-  pure x = Back (\s -> (x, s))
-  Back kf <*> Back kv = Back (\s -> let (v, s') = kv s; (f, s'') = kf s' in (f v, s''))
 
 iterate' :: (a -> a) -> a -> [a]
 iterate' f x = let x' = f x in x' `seq` (x : iterate' f x')
@@ -394,3 +372,26 @@ genericIndex _ _ = errorWithoutStackTrace "List.genericIndex: index too large."
 
 genericReplicate :: (Integral i) => i -> a -> [a]
 genericReplicate n x = genericTake n (repeat x)
+
+zip6 :: [a] -> [b] -> [c] -> [d] -> [e] -> [f] -> [(a, b, c, d, e, f)]
+zip6 = zipWith6 (,,,,,)
+
+zip7 :: [a] -> [b] -> [c] -> [d] -> [e] -> [f] -> [g] -> [(a, b, c, d, e, f, g)]
+zip7 = zipWith7 (,,,,,,)
+
+zipWith6 :: (a -> b -> c -> d -> e -> f -> g) -> [a] -> [b] -> [c] -> [d] -> [e] -> [f] -> [g]
+zipWith6 z (a : as) (b : bs) (c : cs) (d : ds) (e : es) (f : fs) = z a b c d e f : zipWith6 z as bs cs ds es fs
+zipWith6 _ _ _ _ _ _ _ = []
+
+zipWith7 :: (a -> b -> c -> d -> e -> f -> g -> h) -> [a] -> [b] -> [c] -> [d] -> [e] -> [f] -> [g] -> [h]
+zipWith7 z (a : as) (b : bs) (c : cs) (d : ds) (e : es) (f : fs) (g : gs) = z a b c d e f g : zipWith7 z as bs cs ds es fs gs
+zipWith7 _ _ _ _ _ _ _ _ = []
+
+unzip5 :: [(a, b, c, d, e)] -> ([a], [b], [c], [d], [e])
+unzip5 = foldr (\(a, b, c, d, e) ~(as, bs, cs, ds, es) -> (a : as, b : bs, c : cs, d : ds, e : es)) ([], [], [], [], [])
+
+unzip6 :: [(a, b, c, d, e, f)] -> ([a], [b], [c], [d], [e], [f])
+unzip6 = foldr (\(a, b, c, d, e, f) ~(as, bs, cs, ds, es, fs) -> (a : as, b : bs, c : cs, d : ds, e : es, f : fs)) ([], [], [], [], [], [])
+
+unzip7 :: [(a, b, c, d, e, f, g)] -> ([a], [b], [c], [d], [e], [f], [g])
+unzip7 = foldr (\(a, b, c, d, e, f, g) ~(as, bs, cs, ds, es, fs, gs) -> (a : as, b : bs, c : cs, d : ds, e : es, f : fs, g : gs)) ([], [], [], [], [], [], [])

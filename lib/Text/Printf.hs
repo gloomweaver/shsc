@@ -1,65 +1,97 @@
-module Text.Printf (printf, hPrintf, PrintfType, PrintfArg (..), HPrintfType, IsChar (..), UArg) where
+-- | C's `printf`, for any number of arguments of types that say how.
+module Text.Printf (printf, hPrintf, PrintfArg (..), FieldFormatter, FieldFormat (..), FormatAdjustment (..), FormatSign (..), vFmt, ModifierParser, FormatParse (..), formatString, formatChar, formatInt, formatInteger, formatRealFloat, errorBadFormat, errorShortFormat, errorMissingArgument, errorBadArgument, perror, PrintfType, HPrintfType, IsChar (..)) where
 
 import Data.Char
 import Data.Int
 import Data.Word
 import Numeric
+import Numeric.Natural
 import System.IO
 
-data UArg = UChar Char | UString String | UInteger Integer Integer | UDouble Double
+type FieldFormatter = FieldFormat -> ShowS
 
-class PrintfArg a where toUArg :: a -> UArg
+type ModifierParser = String -> FormatParse
 
-class IsChar c where toChar :: c -> Char; fromChar :: Char -> c
+data FormatAdjustment = LeftAdjust | ZeroPad
 
-instance IsChar Char where toChar c = c; fromChar c = c
+data FormatSign = SignPlus | SignSpace
 
-instance PrintfArg Char where toUArg = UChar
+data FieldFormat = FieldFormat
+  { fmtWidth :: Maybe Int,
+    fmtPrecision :: Maybe Int,
+    fmtAdjust :: Maybe FormatAdjustment,
+    fmtSign :: Maybe FormatSign,
+    fmtAlternate :: Bool,
+    fmtModifiers :: String,
+    fmtChar :: Char
+  }
 
-instance (IsChar c) => PrintfArg [c] where toUArg = UString . map toChar
+data FormatParse = FormatParse {fpModifiers :: String, fpChar :: Char, fpRest :: String}
 
-instance PrintfArg Int where toUArg = bounded
+type UPrintf = (ModifierParser, FieldFormatter)
 
-instance PrintfArg Word where toUArg = bounded
+class PrintfArg a where
+  {-# MINIMAL formatArg #-}
+  formatArg :: a -> FieldFormatter
+  parseFormat :: a -> ModifierParser
+  parseFormat _ (c : cs) = FormatParse "" c cs
+  parseFormat _ "" = errorShortFormat
 
-instance PrintfArg Int8 where toUArg = bounded
+class IsChar c where
+  toChar :: c -> Char
+  fromChar :: Char -> c
 
-instance PrintfArg Int16 where toUArg = bounded
+instance IsChar Char where
+  toChar c = c
+  fromChar c = c
 
-instance PrintfArg Int32 where toUArg = bounded
+instance PrintfArg Char where
+  formatArg = formatChar
+  parseFormat _ cf = parseIntFormat (undefined :: Int) cf
 
-instance PrintfArg Int64 where toUArg = bounded
+instance (IsChar c) => PrintfArg [c] where formatArg = formatString
 
-instance PrintfArg Word8 where toUArg = bounded
+instance PrintfArg Int where formatArg = formatInt; parseFormat = parseIntFormat
 
-instance PrintfArg Word16 where toUArg = bounded
+instance PrintfArg Int8 where formatArg = formatInt; parseFormat = parseIntFormat
 
-instance PrintfArg Word32 where toUArg = bounded
+instance PrintfArg Int16 where formatArg = formatInt; parseFormat = parseIntFormat
 
-instance PrintfArg Word64 where toUArg = bounded
+instance PrintfArg Int32 where formatArg = formatInt; parseFormat = parseIntFormat
 
-instance PrintfArg Integer where toUArg = UInteger 0
+instance PrintfArg Int64 where formatArg = formatInt; parseFormat = parseIntFormat
 
-instance PrintfArg Double where toUArg = UDouble
+instance PrintfArg Word where formatArg = formatInt; parseFormat = parseIntFormat
 
-instance PrintfArg Float where toUArg = UDouble . realToFrac
+instance PrintfArg Word8 where formatArg = formatInt; parseFormat = parseIntFormat
 
-bounded :: (Integral a, Bounded a) => a -> UArg
-bounded x = UInteger (toInteger (minBound `asTypeOf` x)) (toInteger x)
+instance PrintfArg Word16 where formatArg = formatInt; parseFormat = parseIntFormat
 
-class PrintfType t where spr :: String -> [UArg] -> t
+instance PrintfArg Word32 where formatArg = formatInt; parseFormat = parseIntFormat
+
+instance PrintfArg Word64 where formatArg = formatInt; parseFormat = parseIntFormat
+
+instance PrintfArg Integer where formatArg = formatInteger; parseFormat = parseIntFormat
+
+instance PrintfArg Natural where formatArg = formatInteger . toInteger; parseFormat = parseIntFormat
+
+instance PrintfArg Float where formatArg = formatRealFloat
+
+instance PrintfArg Double where formatArg = formatRealFloat
+
+class PrintfType t where spr :: String -> [UPrintf] -> t
 
 instance (IsChar c) => PrintfType [c] where spr fmts args = map fromChar (uprintf fmts (reverse args))
 
 instance (a ~ ()) => PrintfType (IO a) where spr fmts args = putStr (uprintf fmts (reverse args))
 
-instance (PrintfArg a, PrintfType r) => PrintfType (a -> r) where spr fmts args = \a -> spr fmts (toUArg a : args)
+instance (PrintfArg a, PrintfType r) => PrintfType (a -> r) where spr fmts args = \a -> spr fmts ((parseFormat a, formatArg a) : args)
 
-class HPrintfType t where hspr :: Handle -> String -> [UArg] -> t
+class HPrintfType t where hspr :: Handle -> String -> [UPrintf] -> t
 
 instance (a ~ ()) => HPrintfType (IO a) where hspr h fmts args = hPutStr h (uprintf fmts (reverse args))
 
-instance (PrintfArg a, HPrintfType r) => HPrintfType (a -> r) where hspr h fmts args = \a -> hspr h fmts (toUArg a : args)
+instance (PrintfArg a, HPrintfType r) => HPrintfType (a -> r) where hspr h fmts args = \a -> hspr h fmts ((parseFormat a, formatArg a) : args)
 
 printf :: (PrintfType r) => String -> r
 printf fmts = spr fmts []
@@ -70,19 +102,27 @@ hPrintf h fmts = hspr h fmts []
 perror :: String -> a
 perror s = errorWithoutStackTrace ("printf: " ++ s)
 
-argerr :: a
-argerr = perror "argument list ended prematurely"
+errorBadFormat :: Char -> a
+errorBadFormat c = perror ("bad formatting char " ++ show c)
+
+errorShortFormat, errorMissingArgument, errorBadArgument :: a
+errorShortFormat = perror "formatting string ended prematurely"
+errorMissingArgument = perror "argument list ended prematurely"
+errorBadArgument = perror "bad argument"
+
+-- The format string
+
+uprintf :: String -> [UPrintf] -> String
+uprintf "" [] = ""
+uprintf "" _ = errorShortFormat
+uprintf ('%' : '%' : cs) us = '%' : uprintf cs us
+uprintf ('%' : _) [] = errorMissingArgument
+uprintf ('%' : cs) us@(_ : _) = spec cs us
+uprintf (c : cs) us = c : uprintf cs us
 
 data Flags = Flags {left, zero, plus, space, alt :: Bool}
 
-uprintf :: String -> [UArg] -> String
-uprintf "" [] = ""
-uprintf "" _ = perror "formatting string ended prematurely"
-uprintf ('%' : '%' : cs) us = '%' : uprintf cs us
-uprintf ('%' : cs) us = spec cs us
-uprintf (c : cs) us = c : uprintf cs us
-
-spec :: String -> [UArg] -> String
+spec :: String -> [UPrintf] -> String
 spec cs0 us0 =
   let (fl, cs1) = flags (Flags False False False False False) cs0
       (w0, cs2, us1) = number cs1 us0
@@ -90,14 +130,15 @@ spec cs0 us0 =
         '.' : r -> let (p, r', u) = number r us1 in (Just (maybe 0 id p), r', u)
         _ -> (Nothing, cs2, us1)
       (fl', w) = case w0 of
-        Just n | n < 0 -> (fl {left = True}, negate n)
-        Just n -> (fl, n)
-        Nothing -> (fl, 0)
-      cs4 = dropWhile (`elem` "hlLqjzt") cs3
-   in case (cs4, us2) of
-        ([], _) -> argerr
-        (_, []) -> argerr
-        (c : rest, u : us) -> pad fl' w (one fl' prec c u) ++ uprintf rest us
+        Just n | n < 0 -> (fl {left = True}, Just (negate n))
+        n -> (fl, n)
+   in case us2 of
+        [] -> errorMissingArgument
+        (parse, format) : us ->
+          let FormatParse ms c rest = case cs3 of "" -> errorShortFormat; _ -> parse cs3
+              adjust = if left fl' then Just LeftAdjust else if zero fl' then Just ZeroPad else Nothing
+              sign = if plus fl' then Just SignPlus else if space fl' then Just SignSpace else Nothing
+           in format (FieldFormat w prec adjust sign (alt fl') ms c) (uprintf rest us)
 
 flags :: Flags -> String -> (Flags, String)
 flags f ('-' : r) = flags f {left = True} r
@@ -107,64 +148,93 @@ flags f (' ' : r) = flags f {space = True} r
 flags f ('#' : r) = flags f {alt = True} r
 flags f r = (f, r)
 
-number :: String -> [UArg] -> (Maybe Int, String, [UArg])
+number :: String -> [UPrintf] -> (Maybe Int, String, [UPrintf])
 number ('*' : r) us = case us of
-  UInteger _ n : us' -> (Just (fromInteger n), r, us')
-  _ -> argerr
+  (_, f) : us' -> (Just (read (f (vFmt 'd' (FieldFormat Nothing Nothing Nothing Nothing False "" 'd')) "")), r, us')
+  _ -> errorMissingArgument
 number r us = case span isDigit r of
   ("", _) -> (Nothing, r, us)
   (ds, r') -> (Just (read ds), r', us)
 
--- | Sign or prefix, and the rest.
-pad :: Flags -> Int -> (String, String) -> String
-pad f w (pre, s)
-  | left f = pre ++ s ++ replicate n ' '
-  | zero f = pre ++ replicate n '0' ++ s
-  | otherwise = replicate n ' ' ++ pre ++ s
-  where
-    n = w - length pre - length s
+-- Formatting one argument
 
-one :: Flags -> Maybe Int -> Char -> UArg -> (String, String)
-one f prec c u = case (c, u) of
-  ('v', UChar _) -> one f prec 'c' u
-  ('v', UString _) -> one f prec 's' u
-  ('v', UInteger _ _) -> one f prec 'd' u
-  ('v', UDouble _) -> one f prec 'g' u
-  ('c', UChar x) -> ("", [x])
-  ('s', UString s) -> ("", maybe s (`take` s) prec)
-  (_, UChar x) | c `elem` "dioxXbu" -> one f prec c (UInteger 0 (toInteger (ord x)))
-  (_, UInteger _ n) | c `elem` "di" -> signed (n < 0) (digits (show (abs n)))
-  ('u', UInteger m n) -> ("", digits (show (wrap m n)))
-  ('x', UInteger m n) -> (prefix n "0x", digits (showHex (wrap m n) ""))
-  ('X', UInteger m n) -> (prefix n "0X", digits (map toUpper (showHex (wrap m n) "")))
-  ('o', UInteger m n) -> (prefix n "0", digits (showOct (wrap m n) ""))
-  ('b', UInteger m n) -> (prefix n "0b", digits (showBin (wrap m n) ""))
-  ('c', UInteger _ n) -> ("", [chr (fromInteger n)])
-  (_, UDouble d)
-    | c `elem` "eEfFgG" ->
-        let s = real c prec d
-         in case s of
-              '-' : r -> ("-", r)
-              _ -> signed False s
-  _ -> perror ("bad formatting char " ++ show c)
+vFmt :: Char -> FieldFormat -> FieldFormat
+vFmt c ufmt@(FieldFormat {fmtChar = 'v'}) = ufmt {fmtChar = c}
+vFmt _ ufmt = ufmt
+
+parseIntFormat :: a -> String -> FormatParse
+parseIntFormat _ s = case dropWhile (`elem` "hlLqjzt") s of
+  c : cs -> FormatParse (takeWhile (`elem` "hlLqjzt") s) c cs
+  "" -> errorShortFormat
+
+formatChar :: Char -> FieldFormatter
+formatChar x ufmt = case fmtChar (vFmt 'c' ufmt) of
+  'c' -> pad ufmt ("", trunc (fmtPrecision ufmt) [x])
+  _ -> formatIntegral (Just 0) (toInteger (ord x)) (vFmt 'c' ufmt)
   where
-    signed neg s = (if neg then "-" else if plus f then "+" else if space f then " " else "", s)
-    digits s = maybe s (\p -> replicate (p - length s) '0' ++ s) prec
-    prefix n p = if alt f && n /= 0 then p else ""
-    wrap m n
+    trunc p s = maybe s (`take` s) p
+
+formatString :: (IsChar c) => [c] -> FieldFormatter
+formatString x ufmt = case fmtChar (vFmt 's' ufmt) of
+  's' -> pad ufmt ("", maybe id take (fmtPrecision ufmt) (map toChar x))
+  c -> errorBadFormat c
+
+formatInt :: (Integral a, Bounded a) => a -> FieldFormatter
+formatInt x = formatIntegral (Just (toInteger (minBound `asTypeOf` x))) (toInteger x)
+
+formatInteger :: Integer -> FieldFormatter
+formatInteger = formatIntegral Nothing
+
+formatIntegral :: Maybe Integer -> Integer -> FieldFormatter
+formatIntegral m n ufmt0 = case fmtChar ufmt of
+  'd' -> pad ufmt signed
+  'i' -> pad ufmt signed
+  'u' -> pad ufmt ("", digits (show wrapped))
+  'x' -> pad ufmt (prefix "0x", digits (showHex wrapped ""))
+  'X' -> pad ufmt (prefix "0X", digits (map toUpper (showHex wrapped "")))
+  'b' -> pad ufmt (prefix "0b", digits (showBin wrapped ""))
+  'o' -> pad ufmt (prefix "0", digits (showOct wrapped ""))
+  'c'
+    | n >= 0 && n <= 0x10ffff && null (maybe "" show (fmtPrecision ufmt)) && null (fmtModifiers ufmt) -> pad ufmt ("", [chr (fromInteger n)])
+    | otherwise -> perror "illegal char conversion"
+  c -> errorBadFormat c
+  where
+    ufmt = vFmt 'd' (case ufmt0 of FieldFormat {fmtPrecision = Just _, fmtAdjust = Just ZeroPad} -> ufmt0 {fmtAdjust = Nothing}; _ -> ufmt0)
+    signed = (if n < 0 then "-" else signOf ufmt, digits (show (abs n)))
+    digits s = maybe s (\p -> replicate (p - length s) '0' ++ s) (fmtPrecision ufmt)
+    prefix p = if fmtAlternate ufmt && n /= 0 then p else ""
+    wrapped
       | n >= 0 = n
-      | m == 0 = perror "bad formatting char for negative Integer"
-      | otherwise = n - 2 * m
+      | Just k <- m = n - 2 * k
+      | otherwise = perror "bad formatting char for negative Integer"
 
-real :: Char -> Maybe Int -> Double -> String
-real c prec d = case c of
-  'e' -> showEFloat prec d ""
-  'E' -> map toUpper (showEFloat prec d "")
-  'f' -> showFFloat prec d ""
-  'F' -> map toUpper (showFFloat prec d "")
-  'g' -> general
-  _ -> map toUpper general
+signOf :: FieldFormat -> String
+signOf f = case fmtSign f of
+  Just SignPlus -> "+"
+  Just SignSpace -> " "
+  Nothing -> ""
+
+formatRealFloat :: (RealFloat a) => a -> FieldFormatter
+formatRealFloat x ufmt0 = case c of
+  _ | c `elem` "eEfFgG" -> case real of
+    '-' : r -> pad ufmt ("-", r)
+    r -> pad ufmt (signOf ufmt, r)
+  _ -> errorBadFormat c
   where
-    general
-      | d /= 0 && (abs d < 0.1 || abs d >= 10000000) = showEFloat prec d ""
-      | otherwise = showFFloat prec d ""
+    ufmt = vFmt 'g' ufmt0
+    c = fmtChar ufmt
+    prec = fmtPrecision ufmt
+    alternate = fmtAlternate ufmt
+    real = (if isUpper c then map toUpper else id) (case toLower c of
+      'e' -> showEFloat prec x ""
+      'f' -> (if alternate then showFFloatAlt else showFFloat) prec x ""
+      _ -> (if alternate then showGFloatAlt else showGFloat) prec x "")
+
+-- | Sign or prefix, and the rest.
+pad :: FieldFormat -> (String, String) -> ShowS
+pad f (pre, s) = case fmtAdjust f of
+  Just LeftAdjust -> showString pre . showString s . fill ' '
+  Just ZeroPad -> showString pre . fill '0' . showString s
+  Nothing -> fill ' ' . showString pre . showString s
+  where
+    fill c = showString (replicate (maybe 0 id (fmtWidth f) - length pre - length s) c)

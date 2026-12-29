@@ -4,7 +4,11 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <locale.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #include <math.h>
+#include <poll.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <stdint.h>
@@ -14,6 +18,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 #include <wctype.h>
@@ -990,9 +995,11 @@ double hs_read_double(P bytes) { return strtod((char *)(bytes + 2), 0); }
 
 enum { CLOSED = -2, WRONG = -3, SEMI = -4 };
 typedef struct {
-  int fd, state, mode, echo;
+  int fd, state, mode;
   int can_read, can_write;
   W back; // looked-ahead character or -2
+  int back_len;  // and how many bytes it has
+  int enc, crlf_in, crlf_out;  // see `encode`
   unsigned pos, len, out;
   unsigned char in[8192], buf[8192];
 } File;
@@ -1012,20 +1019,55 @@ static W put_out(File *f) {
   f->out = 0;
   return 0;
 }
+// What a handle that is open both ways has read ahead is given back.
+static void unread(File *f) {
+  int n = f->len - f->pos + (f->back != -2 ? f->back_len : 0);
+  if (n) lseek(f->fd, -n, SEEK_CUR);
+  f->pos = f->len = 0, f->back = -2;
+}
+enum { UTF8, CHAR8, UTF16LE, UTF16BE, UTF32LE, UTF32BE };
+static inline int utf8(unsigned char *b, W c) {
+  if (c < 0x80) return b[0] = c, 1;
+  if (c < 0x800) return b[0] = 0xc0 | c >> 6, b[1] = 0x80 | (c & 63), 2;
+  if (c < 0x10000) return b[0] = 0xe0 | c >> 12, b[1] = 0x80 | (c >> 6 & 63), b[2] = 0x80 | (c & 63), 3;
+  b[0] = 0xf0 | c >> 18, b[1] = 0x80 | (c >> 12 & 63), b[2] = 0x80 | (c >> 6 & 63), b[3] = 0x80 | (c & 63);
+  return 4;
+}
+static int unit(unsigned char *b, W v, int n, int big) {
+  for (int i = 0; i < n; i++) b[i] = v >> 8 * (big ? n - 1 - i : i);
+  return n;
+}
+// Bytes of a character as the handle writes it, at most 8.
+static __attribute__((noinline)) int encode(File *f, unsigned char *b, W c) {
+  int n = 0;
+  if (c == '\n' && f->crlf_out) {
+    f->crlf_out = 0;
+    n = encode(f, b, '\r');
+    f->crlf_out = 1;
+    b += n;
+  }
+  switch (f->enc) {
+  case UTF8: return n + utf8(b, c);
+  case CHAR8: return b[0] = c, n + 1;
+  case UTF16LE:
+  case UTF16BE: {
+    int big = f->enc == UTF16BE;
+    if (c < 0x10000) return n + unit(b, c, 2, big);
+    c -= 0x10000;
+    return unit(b, 0xd800 | c >> 10, 2, big), unit(b + 2, 0xdc00 | (c & 0x3ff), 2, big), n + 4;
+  }
+  default: return n + unit(b, c, 4, f->enc == UTF32BE);
+  }
+}
+static inline int put_char(File *f, unsigned char *b, W c) {
+  return __builtin_expect(f->enc | f->crlf_out, 0) ? encode(f, b, c) : utf8(b, c);
+}
 W hs_putc(File *f, W c) {
   if (f->state) return f->state;
   if (!f->can_write) return WRONG;
-  if (f->out + 4 > sizeof f->buf && put_out(f)) return WRONG;
-  unsigned char *b = f->buf;
-  if (c < 0x80)
-    b[f->out++] = c;
-  else if (c < 0x800)
-    b[f->out++] = 0xc0 | c >> 6, b[f->out++] = 0x80 | (c & 63);
-  else if (c < 0x10000)
-    b[f->out++] = 0xe0 | c >> 12, b[f->out++] = 0x80 | (c >> 6 & 63), b[f->out++] = 0x80 | (c & 63);
-  else
-    b[f->out++] = 0xf0 | c >> 18, b[f->out++] = 0x80 | (c >> 12 & 63), b[f->out++] = 0x80 | (c >> 6 & 63),
-    b[f->out++] = 0x80 | (c & 63);
+  if (f->can_read) unread(f);
+  if (f->out + 8 > sizeof f->buf && put_out(f)) return WRONG;
+  f->out += put_char(f, f->buf + f->out, c);
   if (f->mode == 0 || (f->mode == 1 && c == '\n')) return put_out(f);
   return 0;
 }
@@ -1049,6 +1091,7 @@ static void commit(Out *o, int flush) {
   File *f = o->f;
   if (f->state) o->bad = f->state;
   if (!o->bad) {
+    if (f->can_read) unread(f);
     if (f->out + o->n > sizeof f->buf) o->bad = put_out(f);
     memcpy(f->buf + f->out, o->b, o->n);
     f->out += o->n;
@@ -1057,17 +1100,8 @@ static void commit(Out *o, int flush) {
   o->n = 0;
 }
 W hs_out_char(Out *o, W c) {
-  unsigned char *b = o->b;
-  if (c < 0x80)
-    b[o->n++] = c;
-  else if (c < 0x800)
-    b[o->n++] = 0xc0 | c >> 6, b[o->n++] = 0x80 | (c & 63);
-  else if (c < 0x10000)
-    b[o->n++] = 0xe0 | c >> 12, b[o->n++] = 0x80 | (c >> 6 & 63), b[o->n++] = 0x80 | (c & 63);
-  else
-    b[o->n++] = 0xf0 | c >> 18, b[o->n++] = 0x80 | (c >> 12 & 63), b[o->n++] = 0x80 | (c >> 6 & 63),
-    b[o->n++] = 0x80 | (c & 63);
-  if (o->n > sizeof o->b - 8 || o->f->mode == 0 || (c == '\n' && o->f->mode == 1)) commit(o, o->f->mode < 2);
+  o->n += put_char(o->f, o->b + o->n, c);
+  if (o->n > sizeof o->b - 16 || o->f->mode == 0 || (c == '\n' && o->f->mode == 1)) commit(o, o->f->mode < 2);
   return 0;
 }
 W hs_out_end(Out *o) {
@@ -1088,15 +1122,11 @@ static int byte(File *f) {
   }
   return f->in[f->pos++];
 }
-static W next(File *f) {
-  if (f->back != -2) {
-    W c = f->back;
-    f->back = -2;
-    return c;
-  }
+static W decode(File *f) {
   int c = byte(f);
-  if (c < 0x80) return c;
+  if (c < 0x80 || f->enc == CHAR8) return f->back_len = 1, c;
   int n = c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : c >= 0xc0 ? 1 : 0;
+  f->back_len = 1;
   if (!n) return 0xfffd;
   W r = c & (0x3f >> n);
   while (n--) {
@@ -1105,9 +1135,47 @@ static W next(File *f) {
       if (d >= 0) f->pos--;
       return 0xfffd;
     }
+    f->back_len++;
     r = r << 6 | (d & 63);
   }
   return r;
+}
+static W get_unit(File *f, int n, int big) {
+  W r = 0;
+  for (int i = 0; i < n; i++) {
+    int c = byte(f);
+    if (c < 0) return i ? 0xfffd : -1;
+    r = big ? r << 8 | c : r | (W)c << 8 * i;
+  }
+  return r;
+}
+static __attribute__((noinline)) W decode_wide(File *f) {
+  int big = f->enc == UTF16BE || f->enc == UTF32BE;
+  int n = f->enc < UTF32LE ? 2 : 4;
+  W c = get_unit(f, n, big);
+  f->back_len = n;
+  if (n == 2 && c >> 10 == 0x36) {
+    W d = get_unit(f, 2, big);
+    f->back_len = 4;
+    return d >> 10 == 0x37 ? 0x10000 + ((c & 0x3ff) << 10 | (d & 0x3ff)) : 0xfffd;
+  }
+  return c;
+}
+static W next(File *f) {
+  if (f->back != -2) {
+    W c = f->back;
+    f->back = -2;
+    return c;
+  }
+  if (f->out && f->can_read) put_out(f);
+  W c = f->enc > CHAR8 ? decode_wide(f) : decode(f);
+  if (c == '\r' && f->crlf_in) {
+    int n = f->back_len;
+    W d = f->enc > CHAR8 ? decode_wide(f) : decode(f);
+    if (d == '\n') return f->back_len += n, d;
+    if (d >= 0) f->back = d;
+  }
+  return c;
 }
 static W readable(File *f) { return f->state ? f->state : f->can_read ? 0 : WRONG; }
 W hs_getc(File *f) {
@@ -1118,7 +1186,8 @@ W hs_peekc(File *f) {
   W s = readable(f);
   if (s) return s;
   W c = next(f);
-  if (c >= 0) f->back = c;
+  // After a lone return the next character already waits.
+  if (c >= 0 && f->back == -2) f->back = c;
   return c;
 }
 W hs_flush(File *f) {
@@ -1133,7 +1202,7 @@ W hs_close(File *f) {
 }
 W hs_std_handle(W n) { return (W)&std[n]; }
 static void file(File *f, int fd, int r, int w) {
-  f->fd = fd, f->state = 0, f->echo = 1, f->back = -2;
+  f->fd = fd, f->state = 0, f->back = -2;
   f->can_read = r, f->can_write = w;
   f->mode = fd == 2 ? 0 : isatty(fd) ? 1 : 2;
 }
@@ -1145,6 +1214,120 @@ W hs_open(P name, W mode) {
   file(f, fd, mode == 0 || mode == 3, mode != 0);
   return (W)f;
 }
+W hs_open_fd(W fd, W mode) {
+  File *f = calloc(1, sizeof *f);
+  file(f, fd, mode == 0 || mode == 3, mode != 0);
+  return (W)f;
+}
+// A new file; the X's in its name are replaced.
+W hs_open_temp(char *name, W suffix, W mode) {
+  int fd = mkstemps(name, suffix);
+  if (fd < 0) return 0;
+  if (mode) {
+    mode_t u = umask(0);
+    umask(u);
+    fchmod(fd, mode & ~u);
+  }
+  fcntl(fd, F_SETFD, FD_CLOEXEC);
+  return hs_open_fd(fd, 3);
+}
+// `how`: 0 waits for all n bytes, 1 for some, 2 for none.
+W hs_file_read(File *f, unsigned char *to, W n, W how) {
+  W s = readable(f), got = 0;
+  if (s) return s;
+  if (f->back != -2) f->pos -= f->back_len, f->back = -2;
+  if (f->out && f->can_read) put_out(f);
+  while (got < n) {
+    W have = f->len - f->pos;
+    if (!have) {
+      if (how && got) break;
+      if (how == 2) {
+        struct pollfd p = {f->fd, POLLIN, 0};
+        if (poll(&p, 1, 0) <= 0) break;
+      }
+      if (byte(f) < 0) break;
+      f->pos--;
+      continue;
+    }
+    if (have > n - got) have = n - got;
+    memcpy(to + got, f->in + f->pos, have);
+    f->pos += have, got += have;
+  }
+  return got;
+}
+W hs_file_write(File *f, unsigned char *from, W n) {
+  if (f->state) return f->state;
+  if (!f->can_write) return WRONG;
+  if (f->can_read) unread(f);
+  if (f->out + n > sizeof f->buf && put_out(f)) return WRONG;
+  if (n <= sizeof f->buf) {
+    memcpy(f->buf + f->out, from, n);
+    f->out += n;
+    return f->mode < 2 ? put_out(f) : 0;
+  }
+  while (n > 0) {
+    ssize_t k = write(f->fd, from, n);
+    if (k < 0 && errno != EINTR) return WRONG;
+    if (k > 0) from += k, n -= k;
+  }
+  return 0;
+}
+W hs_tell(File *f) {
+  off_t at = lseek(f->fd, 0, SEEK_CUR);
+  if (at < 0) return -1;
+  return at - (f->len - f->pos) - (f->back != -2 ? f->back_len : 0) + f->out;
+}
+W hs_seek(File *f, W mode, W off) {
+  if (f->out && put_out(f)) return -1;
+  unread(f);
+  return lseek(f->fd, off, mode == 0 ? SEEK_SET : mode == 1 ? SEEK_CUR : SEEK_END);
+}
+// 0 size, 1 whether it can seek, 2 whether it is a terminal, 3 descriptor.
+W hs_file(File *f, W what) {
+  struct stat st;
+  switch (what) {
+  case 0:
+    if (f->out) put_out(f);
+    return fstat(f->fd, &st) ? -1 : S_ISREG(st.st_mode) ? st.st_size : -2;
+  case 1: return lseek(f->fd, 0, SEEK_CUR) >= 0;
+  case 2: return isatty(f->fd);
+  default: return f->fd;
+  }
+}
+W hs_set_size(File *f, W n) {
+  if (f->out) put_out(f);
+  return ftruncate(f->fd, n);
+}
+W hs_set_text(File *f, W enc, W in, W out) {
+  if (f->back != -2 && f->pos >= f->back_len) f->pos -= f->back_len, f->back = -2;
+  f->enc = enc, f->crlf_in = in, f->crlf_out = out;
+  return 0;
+}
+// Whether there is input within so many milliseconds; -1 at the end.
+W hs_ready(File *f, W ms) {
+  W s = readable(f);
+  if (s) return s;
+  if (f->back != -2 || f->pos < f->len) return 1;
+  struct pollfd p = {f->fd, POLLIN, 0};
+  if (poll(&p, 1, ms) <= 0) return 0;
+  if (byte(f) < 0) return -1;
+  f->pos--;
+  return 1;
+}
+extern char **environ;
+char *hs_exe_path(void) {
+  static char b[4096];
+#ifdef __APPLE__
+  uint32_t n = sizeof b;
+  char raw[4096];
+  if (_NSGetExecutablePath(raw, &n) || !realpath(raw, b)) *b = 0;
+#else
+  ssize_t n = readlink("/proc/self/exe", b, sizeof b - 1);
+  b[n > 0 ? n : 0] = 0;
+#endif
+  return b;
+}
+W hs_environ(W i) { return (W)environ[i]; }
 W hs_is_null(W p) { return p == 0; }
 W hs_errno(void) { return errno; }
 W hs_strerror(W n) { return (W)strerror(n); }
@@ -1152,7 +1335,13 @@ W hs_handle_get(File *f, W k) {
   switch (k) {
   case 0: return readable(f);
   case 1: return f->mode;
-  case 2: return f->echo;
+  case 2: {
+    struct termios t;
+    return tcgetattr(f->fd, &t) ? 0 : (t.c_lflag & ECHO) != 0;
+  }
+  case 4: return f->enc;
+  case 5: return f->crlf_in | f->crlf_out << 1;
+  case 6: return f->can_write;
   default: {
     if (f->state == CLOSED) return -1;
     W c = next(f);
@@ -1167,7 +1356,13 @@ W hs_handle_set(File *f, W k, W v) {
     if (v == 0) put_out(f);
     f->mode = v;
   }
-  if (k == 2) f->echo = v;
+  if (k == 2) {
+    struct termios t;
+    if (!tcgetattr(f->fd, &t)) {
+      t.c_lflag = v ? t.c_lflag | ECHO : t.c_lflag & ~(tcflag_t)ECHO;
+      tcsetattr(f->fd, TCSANOW, &t);
+    }
+  }
   return 0;
 }
 // Stable names: objects move, so each one that was asked about gets a number.

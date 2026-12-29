@@ -10,6 +10,9 @@ module Numeric
     showEFloat,
     showFFloat,
     showGFloat,
+    showGFloatAlt,
+    showHFloat,
+    Floating (..),
     showFFloatAlt,
     showFloat,
     floatToDigits,
@@ -132,3 +135,31 @@ lexDigits :: ReadS String
 lexDigits s = case span isDigit s of
   ([], _) -> []
   p -> [p]
+
+showGFloatAlt :: (RealFloat a) => Maybe Int -> a -> ShowS
+showGFloatAlt d x
+  | x /= 0 && (abs x < 0.1 || abs x >= 10000000) = let s = digitsFor FFExponent d x in showString (point s)
+  | otherwise = showFFloatAlt d x
+  where
+    point s = case break (== 'e') s of
+      (m, e) -> (if '.' `elem` m then m else m ++ ".") ++ e
+
+showHFloat :: (RealFloat a) => a -> ShowS
+showHFloat = showString . fmt
+  where
+    fmt x
+      | isNaN x = "NaN"
+      | isInfinite x = (if x < 0 then "-" else "") ++ "Infinity"
+      | x < 0 || isNegativeZero x = '-' : cvt (negate x)
+      | otherwise = cvt x
+    cvt x
+      | x == 0 = "0x0p+0"
+      | otherwise = case floatToDigits 2 x of
+          (d : ds, e) -> "0x" ++ show d ++ frac ds ++ "p" ++ show (e - 1)
+          _ -> errorWithoutStackTrace "Impossible happened: showHFloat"
+    frac digits
+      | all (== 0) digits = ""
+      | otherwise = "." ++ mk digits
+    mk [] = ""
+    mk (a : b : c : d : r) = showHex (8 * a + 4 * b + 2 * c + d) (mk r)
+    mk r = mk (take 4 (r ++ repeat 0))

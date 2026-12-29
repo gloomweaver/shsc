@@ -485,6 +485,14 @@ impl<'a> Parser<'a> {
                 if paren {
                     self.expect(Tok::RParen, "`)'")?;
                 }
+                // Equality of types is built in.
+                if t.kind == Tok::Tilde || t.kind == Tok::VarSym && Sym(t.val) == self.known.heq {
+                    if !self.eat(Tok::Comma) {
+                        self.expect(Tok::RParen, "`,' or `)'")?;
+                        return Ok(());
+                    }
+                    continue;
+                }
                 let name = self.qual(t);
                 let mut subs = Subs::None;
                 if self.eat(Tok::LParen) {

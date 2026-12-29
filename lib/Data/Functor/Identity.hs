@@ -1,9 +1,19 @@
+{-# LANGUAGE DerivingStrategies #-}
+{-# LANGUAGE GeneralizedNewtypeDeriving #-}
+
 module Data.Functor.Identity (Identity (..)) where
 
-newtype Identity a = Identity {runIdentity :: a} deriving (Eq, Ord)
+import Control.Monad.Fix
+import Shsc.Base (IsString, Ix)
+
+newtype Identity a = Identity {runIdentity :: a}
+  deriving newtype (Eq, Ord, Bounded, Enum, Num, Real, Integral, Fractional, Floating, RealFrac, RealFloat, Ix, IsString, Semigroup, Monoid)
 
 instance (Show a) => Show (Identity a) where
   showsPrec d (Identity x) = showParen (d >= 11) (showString "Identity " . showsPrec 11 x)
+
+instance (Read a) => Read (Identity a) where
+  readsPrec d = readParen (d > 10) (\r -> [(Identity x, t) | ("Identity", s) <- lex r, (x, t) <- readsPrec 11 s])
 
 instance Functor Identity where fmap f (Identity a) = Identity (f a)
 
@@ -13,10 +23,13 @@ instance Applicative Identity where
 
 instance Monad Identity where m >>= k = k (runIdentity m)
 
-instance Foldable Identity where foldr f z (Identity x) = f x z
+instance MonadFix Identity where mfix f = Identity (fix (runIdentity . f))
+
+instance Foldable Identity where
+  foldMap f (Identity x) = f x
+  foldr f z (Identity x) = f x z
+  length _ = 1
+  null _ = False
+  elem x (Identity y) = x == y
 
 instance Traversable Identity where traverse f (Identity x) = Identity <$> f x
-
-instance (Semigroup a) => Semigroup (Identity a) where Identity a <> Identity b = Identity (a <> b)
-
-instance (Monoid a) => Monoid (Identity a) where mempty = Identity mempty

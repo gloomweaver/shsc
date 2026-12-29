@@ -1,8 +1,10 @@
+{-# LANGUAGE DeriveTraversable #-}
+
 module Data.Complex (Complex (..), realPart, imagPart, mkPolar, cis, polar, magnitude, phase, conjugate) where
 
 infix 6 :+
 
-data Complex a = !a :+ !a deriving (Eq, Show, Read)
+data Complex a = !a :+ !a deriving (Eq, Show, Read, Functor, Foldable, Traversable)
 
 realPart, imagPart :: Complex a -> a
 realPart (x :+ _) = x
@@ -84,4 +86,8 @@ instance (RealFloat a) => Floating (Complex a) where
   acosh z = log (z + (sqrt (z + 1)) * (sqrt (z - 1)))
   atanh z = 0.5 * log ((1.0 + z) / (1.0 - z))
 
-instance Functor Complex where fmap f (a :+ b) = f a :+ f b
+instance Applicative Complex where
+  pure a = a :+ a
+  (f :+ g) <*> (a :+ b) = f a :+ g b
+
+instance Monad Complex where a :+ b >>= f = realPart (f a) :+ imagPart (f b)

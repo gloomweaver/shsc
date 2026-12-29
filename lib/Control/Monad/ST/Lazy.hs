@@ -3,9 +3,10 @@
 {-# LANGUAGE RankNTypes #-}
 
 -- | State threads that run only as far as their results are needed.
-module Control.Monad.ST.Lazy (ST, runST, fixST, strictToLazyST, lazyToStrictST, unsafeInterleaveST, unsafeIOToST) where
+module Control.Monad.ST.Lazy (ST, stToIO, RealWorld, runST, fixST, strictToLazyST, lazyToStrictST, unsafeInterleaveST, unsafeIOToST) where
 
 import Control.Monad.Fix
+import Control.Monad.ST (RealWorld)
 import qualified Control.Monad.ST as S
 import qualified Control.Monad.ST.Unsafe as U
 import Shsc.Array (MArray (..), STArray, STUArray, Unboxed)
@@ -65,3 +66,6 @@ lazyToStrictST (ST m) = case m Done of (a, Done) -> return a
 
 unsafeInterleaveST :: ST s a -> ST s a
 unsafeInterleaveST (ST m) = ST (\s -> (fst (m s), s))
+
+stToIO :: ST RealWorld a -> IO a
+stToIO = S.stToIO . lazyToStrictST

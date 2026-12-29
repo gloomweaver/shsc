@@ -1,5 +1,6 @@
-{-# LANGUAGE NoImplicitPrelude #-}
+module Text.Read (Read (..), ReadS, reads, read, readParen, lex, readMaybe, readEither, module Text.ParserCombinators.ReadPrec, Lexeme (..), lexP, expectP, parens, readListDefault, readListPrecDefault) where
 
-module Text.Read (Read (..), ReadS, reads, read, readParen, lex, readMaybe, readEither) where
-
-import Shsc.Base
+import Shsc.Base (readEither, readMaybe)
+import Shsc.Read
+import Text.ParserCombinators.ReadPrec
+import Text.Read.Lex (Lexeme (..))

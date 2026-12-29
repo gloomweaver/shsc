@@ -5,5 +5,5 @@ famerrors.hs:7:5: error: couldn't match expected type `Bool' with actual type `I
 famerrors.hs:16:7: error: couldn't match expected type `Int' with actual type `F Bool'
 famerrors.hs:20:3: error: couldn't match expected type `D Bool' with actual type `D Int'
 famerrors.hs:23:13: error: couldn't match expected type `F Bool' with actual type `Int'
-famerrors.hs:11:11: error: couldn't match type `F a' with `F ?6693'
+famerrors.hs:11:11: error: couldn't match type `F a' with `F ?1'
 famerrors.hs:23:5: error: couldn't match type `F Bool' with `Int'

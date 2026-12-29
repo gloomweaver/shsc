@@ -1,9 +1,16 @@
+{-# LANGUAGE GADTs #-}
 {-# LANGUAGE MagicHash #-}
-{-# LANGUAGE NoImplicitPrelude #-}
 
-module Unsafe.Coerce (unsafeCoerce) where
+module Unsafe.Coerce (unsafeCoerce, unsafeCoerceUnlifted, unsafeCoerceAddr, unsafeEqualityProof, UnsafeEquality (..), unsafeCoerce#) where
 
-import Shsc.Base
+import Shsc.Base (unsafeCoerce#)
 
-unsafeCoerce :: a -> b
+unsafeCoerce, unsafeCoerceUnlifted, unsafeCoerceAddr :: a -> b
 unsafeCoerce x = unsafeCoerce# x
+unsafeCoerceUnlifted x = unsafeCoerce# x
+unsafeCoerceAddr x = unsafeCoerce# x
+
+data UnsafeEquality a b where UnsafeRefl :: UnsafeEquality a a
+
+unsafeEqualityProof :: forall a b. UnsafeEquality a b
+unsafeEqualityProof = unsafeCoerce# (UnsafeRefl :: UnsafeEquality a a)
