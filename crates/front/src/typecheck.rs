@@ -561,6 +561,7 @@ impl<'a> Checker<'a> {
                     xs.into_iter().zip(ys).all(|(x, y)| self.unify(x, y))
                 }
             }
+            (TyNode::Eq(a, b), TyNode::Eq(c, d)) => self.unify(a, c) && self.unify(b, d),
             (TyNode::Forall(vs, ps, x), TyNode::Forall(ws, qs, y)) => {
                 if vs.len != ws.len || ps.len != qs.len {
                     return false;

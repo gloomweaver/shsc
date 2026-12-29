@@ -168,8 +168,8 @@ expText e = case e of
   MultiIfE alts -> parens ("if " ++ unwords ["| " ++ guardText g ++ " -> " ++ expText x | (g, x) <- alts])
   LetE ds x -> parens ("let " ++ braces (decsText ds) ++ " in " ++ expText x)
   CaseE x ms -> parens ("case " ++ expText x ++ " of " ++ braces (semis (map match ms)))
-  DoE _ ss -> parens ("do " ++ braces (semis (map stmt ss)))
-  MDoE _ ss -> parens ("mdo " ++ braces (semis (map stmt ss)))
+  DoE m ss -> parens (from m ++ "do " ++ braces (semis (map stmt ss)))
+  MDoE m ss -> parens (from m ++ "mdo " ++ braces (semis (map stmt ss)))
   CompE ss -> case (init ss, last ss) of
     ([ParS parts], NoBindS x) -> "[" ++ expText x ++ concat [" | " ++ commas (map stmt p) | p <- parts] ++ "]"
     (qs, NoBindS x) -> "[" ++ expText x ++ " | " ++ commas (map stmt qs) ++ "]"
@@ -227,6 +227,10 @@ body sep b ds = rhs ++ (if null ds then "" else " where " ++ braces (decsText ds
 guardText :: Guard -> String
 guardText (NormalG e) = expText e
 guardText (PatG ss) = commas (map stmt ss)
+
+-- The module of a qualified @do@, with its dot.
+from :: Maybe ModName -> String
+from = maybe "" (\(ModName m) -> m ++ ".")
 
 stmt :: Stmt -> String
 stmt s = case s of

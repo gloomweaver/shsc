@@ -642,7 +642,9 @@ impl Renamer<'_> {
                 let l = self.q_stmts(ss);
                 self.restore(mark);
                 let l = self.items(l, span);
-                let m = self.maybe(None, span);
+                let from = self.a.do_from.iter().find(|d| d.0 == e).map(|d| self.names.str(d.1).to_string());
+                let from = from.map(|m| self.string(&m, span)).map(|s| self.node("ModName", &[s], span));
+                let m = self.maybe(from, span);
                 node(self, "DoE", &[m, l])
             }
             Expr::ListComp(e, ss) => {

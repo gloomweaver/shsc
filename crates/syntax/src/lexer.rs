@@ -135,6 +135,9 @@ struct Lexer<'a> {
     bol: bool,
     magic_hash: bool,
     decimals: bool,
+    hex_floats: bool,
+    multiline: bool,
+    qualified_do: bool,
     recursive: bool,
     arrows: bool,
     record_dot: bool,
@@ -150,7 +153,7 @@ struct Lexer<'a> {
     unboxed: bool,
     lambda_case: bool,
     /// The settings outside of a splice's text.
-    around: Option<[bool; 9]>,
+    around: Option<[bool; 10]>,
     quotes: bool,
     quasi: bool,
     forall: Sym,
@@ -199,6 +202,9 @@ pub fn lex_with(src: &str, names: &mut Interner, reserved: &Reserved, exts: &[St
         bol: true,
         magic_hash: false,
         decimals: false,
+        hex_floats: false,
+        multiline: false,
+        qualified_do: false,
         recursive: false,
         arrows: false,
         record_dot: false,
@@ -230,6 +236,42 @@ pub fn lex_with(src: &str, names: &mut Interner, reserved: &Reserved, exts: &[St
     }
     l.run();
     l.out
+}
+
+/// `\&` or a gap, which end the indentation of a line.
+const NOTHING: u32 = u32::MAX;
+
+/// The text of a string in `"""`: without what its lines are indented by, and without the
+/// line breaks right after the opening and before the closing quotes.
+fn unindent(text: &[u32], escaped: &[bool]) -> Vec<u32> {
+    let all: Vec<(u32, bool)> = text.iter().copied().zip(escaped.iter().copied()).collect();
+    // Of each line: how far it is indented, and what follows.
+    let mut lines: Vec<(usize, &[(u32, bool)])> = Vec::new();
+    for (i, l) in all.split(|c| *c == (10, false)).enumerate() {
+        let n = if i == 0 { 0 } else { l.iter().take_while(|c| !c.1).count() };
+        let width = l[..n].iter().fold(0, |w, c| if c.0 == 9 { w / 8 * 8 + 8 } else { w + 1 });
+        lines.push((width, &l[n..]));
+    }
+    let common = lines.iter().skip(1).filter(|l| !l.1.is_empty()).map(|l| l.0).min().unwrap_or(0);
+    let mut out = Vec::new();
+    for (i, (width, rest)) in lines.iter().enumerate() {
+        if i > 0 {
+            out.push(10);
+        }
+        if !rest.is_empty() {
+            let cut = if i > 0 { common } else { 0 };
+            out.extend(std::iter::repeat_n(32, width - cut));
+            out.extend(rest.iter().map(|c| c.0).filter(|c| *c != NOTHING));
+        }
+    }
+    let blank = |l: Option<&(usize, &[(u32, bool)])>| lines.len() > 1 && l.is_some_and(|l| l.1.is_empty());
+    if blank(lines.last()) {
+        out.pop();
+    }
+    if blank(lines.first()) && !out.is_empty() {
+        out.remove(0);
+    }
+    out
 }
 
 impl<'a> Lexer<'a> {
@@ -516,7 +558,8 @@ impl<'a> Lexer<'a> {
         let column = text[..len].strip_prefix("{-#SPLICED ").and_then(|t| t.trim_end_matches("#-}").trim().parse::<isize>().ok());
         match column {
             None => {
-                self.around = Some([self.magic_hash, self.unboxed, self.lambda_case, self.recursive, self.quotes, self.quasi, self.record_dot, self.labels, self.decimals]);
+                self.around = Some([self.magic_hash, self.unboxed, self.lambda_case, self.recursive, self.quotes, self.quasi, self.record_dot, self.labels, self.decimals, self.qualified_do]);
+                self.qualified_do = true;
                 (self.magic_hash, self.unboxed, self.lambda_case, self.recursive) = (true, true, true, true);
                 (self.quotes, self.quasi, self.record_dot, self.labels, self.decimals) = (false, false, false, false, false);
                 let col = self.col();
@@ -525,7 +568,7 @@ impl<'a> Lexer<'a> {
             }
             Some(c) => {
                 if let Some(a) = self.around.take() {
-                    [self.magic_hash, self.unboxed, self.lambda_case, self.recursive, self.quotes, self.quasi, self.record_dot, self.labels, self.decimals] = a;
+                    [self.magic_hash, self.unboxed, self.lambda_case, self.recursive, self.quotes, self.quasi, self.record_dot, self.labels, self.decimals, self.qualified_do] = a;
                 }
                 self.pos += len;
                 self.line_start = self.pos;
@@ -545,6 +588,8 @@ impl<'a> Lexer<'a> {
             for e in body[split..].split(',').map(str::trim).filter(|e| !e.is_empty()) {
                 self.extension(e);
             }
+        } else if body[..split].to_ascii_lowercase().starts_with("options") {
+            body[split..].split_whitespace().filter_map(|w| w.strip_prefix("-X")).for_each(|e| self.extension(e));
         } else if body.eq_ignore_ascii_case("unpack") {
             self.out.unpack.push((self.src.len() - after.trim_start().len()) as u32);
         } else if body[..split].eq_ignore_ascii_case("inline") {
@@ -573,10 +618,13 @@ impl<'a> Lexer<'a> {
             "OverloadedLabels" => self.labels = true,
             "ImplicitParams" => self.implicit = true,
             "ExtendedLiterals" => (self.magic_hash, self.sized) = (true, true),
-            "RecursiveDo" => self.recursive = true,
+            "RecursiveDo" | "DoRec" => self.recursive = true,
             "Arrows" => self.arrows = true,
             "LinearTypes" => self.linear = true,
             "NumDecimals" => self.decimals = true,
+            "HexFloatLiterals" => self.hex_floats = true,
+            "MultilineStrings" => self.multiline = true,
+            "QualifiedDo" => self.qualified_do = true,
             "LambdaCase" | "GHC2024" => self.lambda_case = true,
             _ => {}
         }
@@ -641,6 +689,12 @@ impl<'a> Lexer<'a> {
                         Some(k) => self.push(k, lo, col, 0),
                         None => self.push(Tok::VarId, lo, col, sym.0),
                     };
+                }
+                if self.qualified_do && (text == "do" || text == "mdo" && self.recursive) {
+                    let q = self.names.intern(&self.src[lo..start - 1]);
+                    self.seek(end);
+                    self.out.quals.push((q, sym));
+                    return self.push(Tok::Do, lo, col, (self.out.quals.len() as u32) << 2 | u32::from(text == "mdo"));
                 }
                 if word.is_some() {
                     // `M.where` is the constructor `M`, then `.`, then `where`.
@@ -758,9 +812,16 @@ impl<'a> Lexer<'a> {
             (b'0', b'b') => 2,
             _ => 10,
         };
-        if radix != 10 && (self.at(2) as char).is_digit(radix) {
+        let gap = (2..).take_while(|i| self.at(*i) == b'_').count();
+        if radix != 10 && (self.at(2 + gap) as char).is_digit(radix) {
             self.pos += 2;
             self.digits(radix);
+            if self.hex_floats && radix == 16 {
+                if let Some(text) = self.hex_float(lo + 2) {
+                    let s = self.names.intern(&text);
+                    return self.finish_frac(lo, col, s);
+                }
+            }
             let lit = self.int_lit(&self.src[lo + 2..self.pos].replace('_', ""), radix);
             return self.finish_int(lo, col, lit);
         }
@@ -795,13 +856,65 @@ impl<'a> Lexer<'a> {
                 return self.finish_int(lo, col, lit);
             }
         }
+        let s = self.names.intern(&text);
+        self.finish_frac(lo, col, s);
+    }
+    fn finish_frac(&mut self, lo: usize, col: u32, s: Sym) {
         let mut kind = Tok::Frac;
         if self.magic_hash && self.at(0) == b'#' {
             kind = if self.at(1) == b'#' { Tok::DoubleHash } else { Tok::FloatHash };
             self.pos += if self.at(1) == b'#' { 2 } else { 1 };
         }
-        let s = self.names.intern(&text);
         self.push_lit(kind, lo, col, Lit::Frac(s));
+    }
+    /// The rest of `0x1.8p-3` after its first digits, in decimal notation.
+    fn hex_float(&mut self, lo: usize) -> Option<String> {
+        let whole = self.src[lo..self.pos].to_string();
+        let (start, mut part) = (self.pos, String::new());
+        if self.at(0) == b'.' && self.at(1).is_ascii_hexdigit() {
+            self.pos += 1;
+            self.digits(16);
+            part = self.src[start + 1..self.pos].replace('_', "");
+        }
+        let mut exp = 0i64;
+        let mut e = 0;
+        while self.at(e) == b'_' {
+            e += 1;
+        }
+        let sign = matches!(self.at(e + 1), b'+' | b'-') as usize;
+        if self.at(e) | 0x20 == b'p' && self.at(e + 1 + sign).is_ascii_digit() {
+            let minus = self.at(e + 1) == b'-';
+            self.pos += e + 1 + sign;
+            let from = self.pos;
+            self.digits(10);
+            exp = self.src[from..self.pos].replace('_', "").parse().unwrap_or(i64::MAX);
+            exp = if minus { -exp } else { exp };
+        } else if part.is_empty() {
+            self.pos = start;
+            return None;
+        }
+        let exp = exp.saturating_sub(4 * part.len() as i64);
+        if exp.abs() > 20_000 {
+            self.err(lo, "the exponent of this number is too large");
+            return Some("0.0".into());
+        }
+        // Decimal digits, the last one first. A half is five tenths.
+        let mut d: Vec<u8> = vec![0];
+        let mut step = |by: u32, add: u32| {
+            let mut carry = add;
+            for x in d.iter_mut() {
+                let v = *x as u32 * by + carry;
+                (*x, carry) = ((v % 10) as u8, v / 10);
+            }
+            while carry > 0 {
+                d.push((carry % 10) as u8);
+                carry /= 10;
+            }
+        };
+        whole.chars().chain(part.chars()).filter_map(|c| c.to_digit(16)).for_each(|c| step(16, c));
+        (0..exp.abs()).for_each(|_| step(if exp < 0 { 5 } else { 2 }, 0));
+        let digits: String = d.iter().rev().map(|x| (b'0' + x) as char).collect();
+        Some(format!("{digits}.0e{}", exp.min(0)))
     }
     fn finish_int(&mut self, lo: usize, col: u32, lit: Lit) {
         let mut kind = Tok::Int;
@@ -845,7 +958,8 @@ impl<'a> Lexer<'a> {
         // Not a character: `'X`, `'[a, b]`, `''T`, `a ': b`.
         let next = self.ch().unwrap_or(' ');
         let closed = self.src[self.pos + next.len_utf8().min(self.b.len() - self.pos)..].starts_with('\'');
-        if !closed && (is_ident_start(next) || matches!(next, '[' | '(' | ':' | '\'' | '`')) {
+        let second = next.is_whitespace() && self.out.toks.last().is_some_and(|t| t.kind == Tok::Tick && t.span.hi as usize == lo);
+        if !closed && (second || is_ident_start(next) || matches!(next, '[' | '(' | ':' | '\'' | '`')) {
             return self.push(Tok::Tick, lo, col, 0);
         }
         let c = match self.at(0) {
@@ -872,17 +986,41 @@ impl<'a> Lexer<'a> {
 
     fn string(&mut self) {
         let (lo, col, bol) = (self.pos, self.col(), self.bol);
-        self.pos += 1;
+        let long = self.multiline && self.b[lo..].starts_with(b"\"\"\"");
+        self.pos += if long { 3 } else { 1 };
         let mut out = Vec::new();
+        // Which characters come from escapes, in a string of several lines.
+        let mut escaped = Vec::new();
         loop {
+            escaped.resize(out.len(), true);
             match self.at(0) {
+                b'"' if long && !self.b[self.pos..].starts_with(b"\"\"\"") => {
+                    out.push(b'"' as u32);
+                    self.pos += 1;
+                }
                 b'"' => break,
+                b'\n' if long => {
+                    out.push(10);
+                    escaped.push(false);
+                    self.bump();
+                }
+                b' ' | b'\t' if long => {
+                    out.push(self.at(0) as u32);
+                    escaped.push(false);
+                    self.bump();
+                }
+                b'\r' if long => self.pos += 1,
                 b'\n' | 0 => {
                     self.err(lo, "unterminated string literal");
                     self.bol = bol;
                     return self.push_lit(Tok::Str, lo, col, Lit::Str(out.into()));
                 }
-                b'\\' if self.at(1) == b'&' => self.pos += 2,
+                b'\\' if self.at(1) == b'&' => {
+                    self.pos += 2;
+                    if long {
+                        out.push(NOTHING);
+                    }
+                }
                 b'\\' if self.at(1).is_ascii_whitespace() => {
                     self.pos += 1;
                     while self.at(0).is_ascii_whitespace() {
@@ -892,6 +1030,9 @@ impl<'a> Lexer<'a> {
                         return self.err(lo, "lexical error in string gap");
                     }
                     self.pos += 1;
+                    if long {
+                        out.push(NOTHING);
+                    }
                 }
                 b'\\' => {
                     let after = self.pos + 1;
@@ -911,7 +1052,10 @@ impl<'a> Lexer<'a> {
                 }
             }
         }
-        self.pos += 1;
+        self.pos += if long { 3 } else { 1 };
+        if long {
+            out = unindent(&out, &escaped);
+        }
         // A gap may have crossed lines; the token still starts where it did.
         self.bol = bol;
         let mut kind = Tok::Str;

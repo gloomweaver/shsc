@@ -2559,6 +2559,35 @@ instance (Monoid a) => Applicative ((,) a) where
 instance (Monoid a) => Monad ((,) a) where
   (u, a) >>= k = case k a of (v, b) -> (u <> v, b)
 
+instance Functor ((,,) a b) where
+  fmap f (a, b, x) = (a, b, f x)
+
+instance Functor ((,,,) a b c) where
+  fmap f (a, b, c, x) = (a, b, c, f x)
+
+instance Functor ((,,,,) a b c d) where
+  fmap f (a, b, c, d, x) = (a, b, c, d, f x)
+
+instance Functor ((,,,,,) a b c d e) where
+  fmap f (a, b, c, d, e, x) = (a, b, c, d, e, f x)
+
+instance Functor ((,,,,,,) a b c d e g) where
+  fmap f (a, b, c, d, e, g, x) = (a, b, c, d, e, g, f x)
+
+instance (Monoid a, Monoid b) => Applicative ((,,) a b) where
+  pure x = (mempty, mempty, x)
+  (a, b, f) <*> (a', b', x) = (a <> a', b <> b', f x)
+
+instance (Monoid a, Monoid b, Monoid c) => Applicative ((,,,) a b c) where
+  pure x = (mempty, mempty, mempty, x)
+  (a, b, c, f) <*> (a', b', c', x) = (a <> a', b <> b', c <> c', f x)
+
+instance (Monoid a, Monoid b) => Monad ((,,) a b) where
+  (a, b, x) >>= k = case k x of (a', b', y) -> (a <> a', b <> b', y)
+
+instance (Monoid a, Monoid b, Monoid c) => Monad ((,,,) a b c) where
+  (a, b, c, x) >>= k = case k x of (a', b', c', y) -> (a <> a', b <> b', c <> c', y)
+
 instance Functor NonEmpty where
   fmap f (a :| as) = f a :| map f as
 

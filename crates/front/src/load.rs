@@ -780,6 +780,7 @@ impl<'a> Loader<'a> {
                 cpp.include(&cimport::parts::own_headers().into_iter().collect::<Vec<_>>());
                 cpp.define(&u.macros);
             }
+            cpp.include(&source::system_headers());
             let r = cpp.run(&src);
             if let Some(w) = &mut self.watch {
                 for (p, b) in &cpp.read {
