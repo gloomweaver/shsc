@@ -12,6 +12,8 @@ Goal: beat GHC's compile times while growing from Haskell 2010 to `GHC2024`.
 | Haskell dev builds | Cranelift library, first backend to be built | chosen |
 | Haskell optimized builds | generated C compiled with clang; direct LLVM only if nofib shows the C route holds runtime speed back | chosen |
 | Compilation unit | whole program: parse and check every module, drop unreachable code, then generate code | chosen for Stage 1 |
+| Garbage collector, early stages | bdwgc (conservative, non-moving), linked into compiled programs only and kept behind a small allocation interface in `rts/`. Pointers must stay visible to it, so no tag bits that hide them | chosen |
+| Garbage collector, later | our own copying, generational collector behind the same interface | goal |
 | Dependencies | none in the compiler apart from a codegen library | rule |
 
 ## Pipeline
