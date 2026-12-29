@@ -263,7 +263,7 @@ pub struct Loader<'a> {
     reserved: Reserved,
     /// The first one is the program.
     pub units: Vec<Unit>,
-    lib: PathBuf,
+    pub lib: PathBuf,
     /// The unit of the module being loaded.
     pub unit: u32,
     /// Splices need modules that are ready before all are loaded.
@@ -286,6 +286,9 @@ pub struct Loader<'a> {
     pub overlay: HashMap<PathBuf, String>,
     /// Libraries that imports have named so far.
     remotes: Vec<Arc<Remote>>,
+    /// Where programs for splices are kept, and the files that were read so far with
+    /// their hashes.
+    pub kept: Option<(crate::saved::Place, std::rc::Rc<std::cell::RefCell<crate::saved::Reads>>)>,
 }
 
 pub const BASE: &str = "Shsc.Base";
@@ -390,6 +393,7 @@ impl<'a> Loader<'a> {
             lib,
             unit: 0,
             watch: None,
+            kept: None,
             mods: Vec::new(),
             state: FxMap::default(),
             boots: FxMap::default(),

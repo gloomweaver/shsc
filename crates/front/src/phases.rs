@@ -87,6 +87,7 @@ impl Job<'_> {
 
     fn loader<'n>(&self, names: &'n mut Interner, reads: &Rc<RefCell<Reads>>) -> Loader<'n> {
         let mut l = Loader::with_units(names, self.units.clone(), self.lib.clone());
+        l.kept = self.saved.clone().filter(|_| self.hash.is_some() && !self.only_names).map(|p| (p, reads.clone()));
         let (reads, hash) = (reads.clone(), self.hash);
         let fixed: Vec<PathBuf> = self.units.iter().filter(|u| u.fixed).flat_map(|u| u.dirs.iter().chain(&u.includes).cloned()).collect();
         l.watch = Some(Box::new(move |p, b| {

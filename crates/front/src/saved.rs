@@ -12,11 +12,11 @@ use crate::load::Source;
 use crate::phases::{Done, Set};
 use crate::rename::{More, Output, Scope};
 use crate::typecheck::Checked;
-use std::os::unix::fs::{FileExt, MetadataExt};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
-use syntax::intern::Interner;
+use syntax::intern::{FxMap, Interner};
 use syntax::save::{checksum, In, Out, Save};
 use syntax::save_struct;
 
@@ -36,8 +36,11 @@ type Stamp = Option<Vec<u64>>;
 
 /// Length and checksum of each of the five parts, and a checksum of these.
 const HEAD: usize = 88;
-const LIMIT: u64 = 400 << 20;
 const DAYS: u64 = 30;
+
+/// Results of the first phase, better guesses, programs that run splices, and how many
+/// bytes to keep of each. With many packages a result takes more than 100 MB.
+const KINDS: [(&str, u64); 3] = [("mods", 1 << 30), ("set", 16 << 20), ("prog", 400 << 20)];
 
 /// Files are written while the compiler goes on.
 static WRITING: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec::new());
@@ -87,10 +90,51 @@ impl Place {
     pub fn learn(&self, guess: &Set, set: &Set) {
         let mut o = Out::default();
         (self.full(guess), set.iter().cloned().collect::<Vec<_>>()).put(&mut o);
-        let path = self.file(guess).with_extension("set");
+        self.put(&self.file(guess).with_extension("set"), &o.bytes);
+    }
+
+    /// Writes the program that was kept for `key` to `out`, if there is one, and gives the
+    /// types that were kept with it.
+    pub fn program(&self, key: &str, out: &Path) -> Option<FxMap<u32, String>> {
+        let path = self.dir.join(key).with_extension("prog");
+        let get = || {
+            let b = std::fs::read(&path).ok()?;
+            let (sum, b) = b.split_first_chunk::<8>()?;
+            if u64::from_le_bytes(*sum) != checksum(b) {
+                return None;
+            }
+            let (types, b) = b.split_at_checked(u64::from_le_bytes(*b.first_chunk()?) as usize)?;
+            let mut f = std::fs::File::options().write(true).create_new(true).mode(0o755).open(out).ok()?;
+            std::io::Write::write_all(&mut f, b).ok()?;
+            Some(<FxMap<u32, String> as Save>::get(&mut In::new(&types[8..])))
+        };
+        let types = get();
+        if types.is_some() {
+            let _ = std::fs::File::options().append(true).open(&path).and_then(|f| f.set_modified(SystemTime::now()));
+        } else {
+            let _ = std::fs::remove_file(out);
+        }
+        types
+    }
+
+    pub fn keep_program(&self, key: &str, exe: &Path, types: &FxMap<u32, String>) {
+        let Ok(b) = std::fs::read(exe) else { return };
+        // The length of the types, the types, the program.
+        let mut o = Out::default();
+        o.bytes.extend([0; 8]);
+        types.put(&mut o);
+        let n = o.bytes.len() as u64;
+        o.bytes[..8].copy_from_slice(&n.to_le_bytes());
+        o.bytes.extend(b);
+        self.put(&self.dir.join(key).with_extension("prog"), &o.bytes);
+        trim(&self.dir);
+    }
+
+    /// Writes a file with a checksum in front. A full disk is no reason for a build to fail.
+    fn put(&self, path: &Path, b: &[u8]) {
         let part = path.with_extension(format!("part{}s", std::process::id()));
-        let all = [&checksum(&o.bytes).to_le_bytes()[..], &o.bytes].concat();
-        let ok = std::fs::create_dir_all(&self.dir).and_then(|()| std::fs::write(&part, all)).and_then(|()| std::fs::rename(&part, &path));
+        let all = [&checksum(b).to_le_bytes()[..], b].concat();
+        let ok = std::fs::create_dir_all(&self.dir).and_then(|()| std::fs::write(&part, all)).and_then(|()| std::fs::rename(&part, path));
         if ok.is_err() {
             let _ = std::fs::remove_file(&part);
         }
@@ -193,26 +237,32 @@ impl Place {
             if ok.is_err() {
                 let _ = std::fs::remove_file(&part);
             }
-            trim(&dir, LIMIT);
+            trim(&dir);
         };
         WRITING.lock().unwrap().push(std::thread::spawn(write));
     }
 }
 
-/// Removes what was not used for long, and the oldest files beyond `limit` bytes.
-fn trim(dir: &Path, limit: u64) {
+/// Removes what was not used for long, and of each kind the oldest files beyond its limit.
+fn trim(dir: &Path) {
     let files = std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| {
         let m = e.metadata().ok()?;
         Some((m.modified().ok()?.elapsed().unwrap_or_default(), m.len(), e.path()))
     });
-    let mut files: Vec<_> = files.filter(|f| f.2.extension().is_some_and(|e| e.to_string_lossy().starts_with("part") || e == "mods" || e == "set")).collect();
+    let mut files: Vec<_> = files.collect();
     files.sort();
-    let mut sum = 0;
+    let mut sums = KINDS.map(|_| 0);
     for (age, len, path) in files {
-        sum += len;
-        let part = path.extension().is_some_and(|e| e != "mods" && e != "set");
-        if age.as_secs() > if part { 3600 } else { DAYS * 86400 } || sum > limit && !part {
-            let _ = std::fs::remove_file(path);
+        let Some(e) = path.extension().map(|e| e.to_string_lossy()) else { continue };
+        let old = match KINDS.iter().position(|k| k.0 == e) {
+            Some(k) => {
+                sums[k] += len;
+                age.as_secs() > DAYS * 86400 || sums[k] > KINDS[k].1
+            }
+            None => e.starts_with("part") && age.as_secs() > 3600,
+        };
+        if old {
+            let _ = std::fs::remove_file(&path);
         }
     }
 }

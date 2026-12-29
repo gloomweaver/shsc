@@ -526,9 +526,59 @@ impl Loader<'_> {
         Ok(())
     }
 
+    /// A hash of everything that the program for the splices of the last module is made
+    /// from, or nothing where not all of it is known.
+    fn program_key(&self) -> Option<String> {
+        let (place, reads) = self.kept.as_ref()?;
+        // C libraries that are built here may be other ones next time.
+        if self.units.iter().any(|u| !u.c_watch.is_empty() || !u.c_code.is_empty()) {
+            return None;
+        }
+        let n = self.mods.len();
+        let (mut used, mut todo) = (vec![false; n], vec![n - 1]);
+        while let Some(i) = todo.pop() {
+            if !std::mem::replace(&mut used[i], true) {
+                let m = &self.mods[i];
+                todo.extend(m.deps.iter().chain(&m.also).copied());
+                todo.extend((0..n).filter(|&j| self.mods[j].of_boot == Some(i) || m.of_boot == Some(j)));
+            }
+        }
+        let mut key = format!("{}\n{:?}\n", place.key, self.units);
+        for m in (0..n).filter(|i| used[*i]).map(|i| &self.mods[i]) {
+            let fixed = self.is_fixed(m.unit);
+            // Headers may change without a trace here.
+            if m.c.is_some() || m.remote.is_some() || m.repl.is_some() || m.missing || !fixed && m.src.contains("capi") {
+                return None;
+            }
+            key.push_str(&format!("{} {:?} {:?} {}\n", m.unit, self.names.str(m.name), m.file, m.boot));
+            if !fixed {
+                key.push_str(&format!("{} {}\n", m.src.len(), m.src));
+            }
+        }
+        // Modules of fixed packages stay as they are, but the library may be changed.
+        let mut lib: Vec<_> = reads.borrow().iter().filter(|r| r.0.starts_with(&self.lib)).cloned().collect();
+        lib.sort();
+        lib.dedup();
+        key.push_str(&format!("{lib:?}\n{:?}", crate::load::archives(&self.units, &self.mods).ok()?));
+        Some((place.hash)(key.as_bytes()))
+    }
+
     /// The program, and the types of typed splices that say all, with their places.
     fn build(&mut self, build: Build) -> Result<(Folder, FxMap<u32, String>), String> {
         let n = self.mods.len();
+        static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let k = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("shsc-splice-{}-{k}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let folder = Folder(dir);
+        let exe = folder.0.join("splices");
+        let key = self.program_key();
+        let place = self.kept.as_ref().map(|k| k.0.clone());
+        if let (Some(k), Some(p)) = (&key, &place) {
+            if let Some(types) = p.program(k, &exe) {
+                return Ok((folder, types));
+            }
+        }
         let out = rename::resume(self.progress.out.clone(), &self.mods, self.names, n, false, None);
         report(&out.hir, &out.errors)?;
         let typed = self.names.intern("typedS");
@@ -540,14 +590,12 @@ impl Loader<'_> {
         report(&out.hir, &c.errors)?;
         let asked = reify::Asked::new(&out, Some(&c.t), self.names, &self.mods);
         let types = c.fixed.iter().filter_map(|(at, t)| Some((*at, asked.source(&c.t, *t)?))).collect();
-        static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let k = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("shsc-splice-{}-{k}", std::process::id()));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let folder = Folder(dir);
         let main = out.main.expect("the program for splices has `main'");
         let p = Program { units: &self.units, mods: &self.mods, hir: out.hir, typed: c.t, names: self.names, main };
-        build(p, &folder.0.join("splices"))?;
+        build(p, &exe)?;
+        if let (Some(k), Some(p)) = (&key, &place) {
+            p.keep_program(k, &exe, &types);
+        }
         Ok((folder, types))
     }
 

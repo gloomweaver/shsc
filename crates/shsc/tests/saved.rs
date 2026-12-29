@@ -152,6 +152,51 @@ fn wrong_guesses_are_remembered() {
     assert_eq!(w.build().1, "[1,8]\n");
 }
 
+/// The programs that run splices are made again only if something went into them that
+/// is not as it was.
+#[test]
+fn programs_for_splices() {
+    let w = World::new("splices");
+    w.write("shsc.yaml", "name: p\n");
+    let th = |n: u32| format!("{{-# LANGUAGE TemplateHaskell #-}}\nmodule Gen where\nimport Language.Haskell.TH\nimport Deep\ntyped :: (Show a, Bounded a) => Code Q a -> Code Q String\ntyped x = [|| show (maxBound `asTypeOf` $$x) ||]\ngen :: Q Exp\ngen = litE (integerL (deep + {n}))\n");
+    w.write("Deep.hs", "module Deep where\ndeep :: Integer\ndeep = 100\n");
+    w.write("Gen.hs", &th(1));
+    w.write("Other.hs", "module Other where\nother :: Int\nother = 1\n");
+    w.write("Use.hs", "{-# LANGUAGE TemplateHaskell #-}\nmodule Use where\nimport Gen\nuse :: Int\nuse = $(gen) + length $$(typed [|| True ||]) - 4\n");
+    w.write("Main.hs", "module Main where\nimport Use\nimport Other\nmain :: IO ()\nmain = print (use, other)\n");
+    let kept = || w.files().iter().filter(|f| f.extension().is_some_and(|e| e == "prog")).count();
+    assert_eq!(w.build().1, "(101,1)\n");
+    let first = kept();
+    assert!(first > 0);
+    // Not something that the splice can reach.
+    w.write("Other.hs", "module Other where\nother :: Int\nother = 2\n");
+    assert_eq!(w.build().1, "(101,2)\n");
+    assert_eq!(kept(), first);
+    w.write("Gen.hs", &th(2));
+    assert_eq!(w.build().1, "(102,2)\n");
+    assert_eq!(kept(), first + 1);
+    w.write("Deep.hs", "module Deep where\ndeep :: Integer\ndeep = 200\n");
+    assert_eq!(w.build().1, "(202,2)\n");
+    // As before, so what was kept is used again.
+    let now = kept();
+    w.write("Deep.hs", "module Deep where\ndeep :: Integer\ndeep = 100\n");
+    w.write("Gen.hs", &th(1));
+    assert_eq!(w.build().1, "(101,2)\n");
+    assert_eq!(kept(), now);
+    // The library may change too.
+    let list = std::fs::read_to_string(w.dir.join("lib/Data/List.hs")).unwrap();
+    w.write("lib/Data/List.hs", &format!("{list}\nunusedHere :: Int\nunusedHere = 1\n"));
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    w.write("Other.hs", "module Other where\nother :: Int\nother = 3\n");
+    assert_eq!(w.build().1, "(101,3)\n");
+    // Damaged programs do not run.
+    for f in w.files().iter().filter(|f| f.extension().is_some_and(|e| e == "prog")) {
+        std::fs::write(f, "12345678 no").unwrap();
+    }
+    w.write("Other.hs", "module Other where\nother :: Int\nother = 4\n");
+    assert_eq!(w.build().1, "(101,4)\n");
+}
+
 #[test]
 fn imports_that_are_not_what_they_seem() {
     let w = World::new("imports");

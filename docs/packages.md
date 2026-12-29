@@ -309,7 +309,8 @@ share. Two things are.
 type-checked. After a change to your program only your own modules are checked again.
 It is made anew when the compiler, a package, its flags or the modules that you import
 from packages change; each such set takes up to about 50 MB. Those not used for a month
-are removed, and the oldest when there are more than 400 MB. `SHSC_SAVED=0` does without.
+are removed, and the oldest when there is more than 1 GB, or 400 MB of programs that run
+splices. `SHSC_SAVED=0` does without.
 
 `build/` has the finished program, keyed by the compiler, the
 options, the packages with their flags, and the contents of every file that was read

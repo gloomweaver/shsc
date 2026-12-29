@@ -399,7 +399,9 @@ fn program(what: &str, release: bool, file: &str, project: &Option<packages::Pro
         }
         None => vec![load::Unit { dirs: [&[dir], dirs].concat(), ..Default::default() }],
     };
-    let saved = packages::saved(&units, inputs.is_some());
+    let mut saved = packages::saved(&units, inputs.is_some());
+    // Programs that run splices are linked with these.
+    LIBS.with(|l| saved.iter_mut().for_each(|s| s.key.push_str(&format!("\n{:?}", l.borrow()))));
     let front::phases::Done { mut names, mods, out: r, checked, reads } = front::phases::Job {
         file: path,
         units: units.clone(),

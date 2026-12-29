@@ -48,12 +48,17 @@ instead: 10 to 15 ms rather than 100 to 250 with packages.
 - **Which modules** the first phase has is guessed from lines that start with `import`.
   Once the program is loaded, `phases::wrong` checks the guess. If it was wrong, the
   phase is done again for the right modules: more would bring instances that the program
-  does not import.
+  does not import. Imports under `#if` make many guesses wrong, so what was right is kept
+  too (`Place::better`), and the next build with the same guess starts with it.
 - **When it is valid.** The name of the file is a hash of the compiler, the library's
   folder, the packages with their flags, clang, and the modules. Inside are the size, times
   and inode of every file that was read or looked for in vain, other than those of
   packages, which never change. A file that is newer than the build is not trusted, and
   then nothing is saved. Damaged files are noticed and written again.
+- **Programs that run splices** are kept as well, under a hash of the compiler, the
+  packages, the library files and the text of all own modules that they can reach
+  (`Loader::program_key`). They still run in each build, since a splice may read files.
+  With C headers or C libraries built from source in play, they are made each time.
 - **Own modules** are all checked in each build. This takes less than a millisecond for
   small programs.
 - `rename::resume` and `typecheck::resume` go on after any module; the prompt and the
