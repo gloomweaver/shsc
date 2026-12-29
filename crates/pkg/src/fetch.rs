@@ -38,10 +38,20 @@ pub fn download(url: &str, accept: &str, limit: u64, out: &mut dyn Write) -> Res
         return Err(format!("{url} is needed, but SHSC_OFFLINE is set"));
     }
     let bad = |e: &dyn std::fmt::Display| format!("{url}: {e}");
-    let mut res = agent().get(url).header("Accept", accept).call().map_err(|e| match e {
-        ureq::Error::StatusCode(404) => format!("{url}: not found"),
-        e => bad(&e),
-    })?;
+    let mut tries = 0;
+    let mut res = loop {
+        match agent().get(url).header("Accept", accept).call() {
+            Ok(r) => break r,
+            Err(ureq::Error::StatusCode(404)) => return Err(format!("{url}: not found")),
+            // Asking again does not help against a clear answer.
+            Err(e @ ureq::Error::StatusCode(..=499)) => return Err(bad(&e)),
+            Err(e) if tries == 2 => return Err(bad(&e)),
+            Err(_) => {
+                tries += 1;
+                std::thread::sleep(Duration::from_secs(tries));
+            }
+        }
+    };
     let total = res.body().content_length();
     let mut body = res.body_mut().with_config().limit(limit + 1).reader();
     let mut hash = Sha256::new();
