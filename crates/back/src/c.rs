@@ -95,7 +95,15 @@ static inline W take(W words) {
   }
   return hs_fill(words);
 }
-#define WROTE(p, slot) do { if (!likely((U)(p) >> 36 == 1)) hs_write((W)(slot)); } while (0)
+// See `rt/os.h`.
+#ifdef __APPLE__
+#define YOUNG(p) ((U)(p) >> 36 == 257)
+#define US "_"
+#else
+#define YOUNG(p) ((U)(p) >> 36 == 1)
+#define US
+#endif
+#define WROTE(p, slot) do { if (!likely(YOUNG(p))) hs_write((W)(slot)); } while (0)
 #define OTHERS do { if (!likely(!hs_tick)) hs_loop_tick(); } while (0)
 "#;
 
@@ -155,9 +163,9 @@ pub fn compile(p: &Program) -> Vec<String> {
     for (i, (n, s)) in p.cfuns.iter().zip(&shapes).enumerate() {
         if let Some((args, r)) = s {
             let d = match n.strip_prefix('&') {
-                Some(n) => format!("__attribute__((visibility(\"default\"))) extern char x_{i}[] __asm__(\"{n}\");"),
+                Some(n) => format!("__attribute__((visibility(\"default\"))) extern char x_{i}[] __asm__(US \"{n}\");"),
                 None if n == "*" => continue,
-                None => format!("__attribute__((visibility(\"default\"))) {} x_{i}({}) __asm__(\"{n}\");", c_type(*r), c_types(args)),
+                None => format!("__attribute__((visibility(\"default\"))) {} x_{i}({}) __asm__(US \"{n}\");", c_type(*r), c_types(args)),
             };
             names.insert(format!("x_{i}"), Name { decl: d, fixed: true, users: BTreeSet::new() });
         }
@@ -389,12 +397,18 @@ fn c_types(l: &[Kind]) -> String {
 }
 
 /// See `exports` in `clif`.
-fn export(o: &mut String, i: usize, name: &str, kinds: &str, f: &str) {
-    let kinds: Vec<Kind> = kinds.chars().map(Kind::of).collect();
+fn export(o: &mut String, i: usize, name: &str, letters: &str, f: &str) {
+    let kinds: Vec<Kind> = letters.chars().map(Kind::of).collect();
     let (ret, args) = kinds.split_last().unwrap();
-    let ps: Vec<String> = args.iter().enumerate().map(|(i, k)| format!("{} a{i}", c_type(*k))).collect();
+    let param = |k: char| match k {
+        'w' => "int",
+        'h' => "short",
+        'b' => "char",
+        k => c_type(Kind::of(k)),
+    };
+    let ps: Vec<String> = letters.chars().take(args.len()).enumerate().map(|(i, k)| format!("{} a{i}", param(k))).collect();
     let ps = if ps.is_empty() { "void".into() } else { ps.join(", ") };
-    writeln!(o, "W hs_exported(W, W);\n{0} e_{i}({ps}) __asm__(\"{name}\");\n{0} e_{i}({ps}) {{\n  W l[{1}];", c_type(*ret), kinds.len()).unwrap();
+    writeln!(o, "W hs_exported(W, W);\n{0} e_{i}({ps}) __asm__(US \"{name}\");\n{0} e_{i}({ps}) {{\n  W l[{1}];", c_type(*ret), kinds.len()).unwrap();
     for (i, k) in args.iter().enumerate() {
         let x = if *k == Kind::Int { format!("a{i}") } else { format!("B(a{i})") };
         writeln!(o, "  l[{i}] = {x};").unwrap();
@@ -606,7 +620,7 @@ impl Gen<'_> {
             let (t, l) = (self.temp(), self.label());
             self.expr(&c.body, To::Var(t, l));
             put!(self, "l{l}:;\nAT(me, 1) = t{t};\nAT(me, 0) = {};", word(IND | shape));
-            put!(self, "if (!likely((U)me >> 36 == 1)) hs_update(me);\nreturn t{t};");
+            put!(self, "if (!likely(YOUNG(me))) hs_update(me);\nreturn t{t};");
         } else {
             put!(self, "again:;");
             self.expr(&c.body, To::Return);

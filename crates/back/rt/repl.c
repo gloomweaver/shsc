@@ -48,7 +48,7 @@ static void execute(W io) {
   hs_flush(&std[1]);
 }
 static void run(void) {
-  char *code = mmap(0, 2 * live_size, PROT_READ | PROT_WRITE | PROT_EXEC,
+  char *code = mmap(0, 2 * live_size, PROT_CODE,
                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
   if (code == MAP_FAILED) die("cannot reserve memory for code", 1);
   live_data = live_top = code + live_size;
@@ -66,8 +66,12 @@ static void run(void) {
     case 'L': {  // address, bytes
       char *to;
       get(&to, 8);
+      if (to < live_data && open_code(to, h.len - 8)) die("cannot change memory for code", 1);
       get(to, h.len - 8);
-      if (to < live_data) __builtin___clear_cache(to, to + h.len - 8);
+      if (to < live_data) {
+        if (close_code(to, h.len - 8)) die("the system does not allow new code", 1);
+        __builtin___clear_cache(to, to + h.len - 8);
+      }
       else if (to + h.len - 8 > live_top) live_top = to + h.len - 8;
       break;
     }

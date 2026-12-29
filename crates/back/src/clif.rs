@@ -42,7 +42,8 @@ pub const MOST: usize = 2000;
 pub const BYTES: i64 = 8;
 /// Bits of an address below the ones that tell the kind of memory.
 const REGION: i64 = 36;
-const NURSERY: i64 = 1;
+/// See `FIRST_REGION` in `rt/os.h`.
+const NURSERY: i64 = if cfg!(target_os = "macos") { 257 } else { 1 };
 
 pub fn header(kind: i64, hi: u32, ptrs: usize, raws: usize) -> i64 {
     assert!(ptrs < 0xfff && raws < 0x7ff, "object with {ptrs} + {raws} fields");
@@ -126,7 +127,7 @@ pub fn target() -> std::sync::Arc<dyn TargetIsa> {
     ] {
         flags.set(k, v).unwrap();
     }
-    cranelift_codegen::isa::lookup_by_name(&format!("{}-unknown-linux-gnu", std::env::consts::ARCH))
+    cranelift_codegen::isa::lookup_by_name(&if cfg!(target_os = "macos") { "aarch64-apple-darwin".into() } else { format!("{}-unknown-linux-gnu", std::env::consts::ARCH) })
         .unwrap()
         .finish(settings::Flags::new(flags))
         .unwrap()
@@ -151,7 +152,16 @@ pub fn compile(p: &Program) -> Vec<u8> {
 
 fn export_sig(kinds: &str) -> Signature {
     let (args, ret) = kinds.split_at(kinds.len() - 1);
-    call_sig(args.chars().map(Kind::of), Kind::of(ret.chars().next().unwrap()))
+    let mut s = call_sig(args.chars().map(Kind::of), Kind::of(ret.chars().next().unwrap()));
+    for (p, k) in s.params.iter_mut().zip(args.chars()) {
+        p.value_type = match k {
+            'w' => I32,
+            'h' => I16,
+            'b' => I8,
+            _ => p.value_type,
+        };
+    }
+    s
 }
 
 /// The functions that C finds by name. Each puts its arguments into an array
@@ -176,6 +186,9 @@ fn exports(p: &Program, m: &mut ObjectModule, statics: &HashMap<V, DataId>) {
             let mut v = b.block_params(block)[i];
             if k == 'f' {
                 v = b.ins().fpromote(F64, v);
+            }
+            if matches!(k, 'w' | 'h' | 'b') {
+                v = b.ins().uextend(I64, v);
             }
             b.ins().stack_store(I64, v, slot, i as i32 * 8);
         }
@@ -223,16 +236,15 @@ pub fn emit<M: Module>(
     }
     // One name can be imported with several types, but is declared once.
     let mut declared: HashMap<&str, (FuncId, Signature)> = HashMap::new();
-    for (n, s) in p.cfuns.iter().zip(&shapes) {
-        if let (Some(s), false) = (s, n.starts_with(['&', '*'])) {
-            declared.entry(n).or_insert_with(|| (import(m, n, s), s.clone()));
-        }
-    }
-    // What the program exports itself is known already.
     if how == Use::Program {
         for (_, n, kinds) in &p.exports {
             let s = export_sig(kinds);
             declared.insert(n, (m.declare_function(n, Linkage::Export, &s).unwrap(), s));
+        }
+    }
+    for (n, s) in p.cfuns.iter().zip(&shapes) {
+        if let (Some(s), false) = (s, n.starts_with(['&', '*'])) {
+            declared.entry(n).or_insert_with(|| (import(m, n, s), s.clone()));
         }
     }
     let cfuns = p
@@ -432,9 +444,10 @@ fn tail_sig(n: usize) -> Signature {
     s.returns.push(AbiParam::new(I64));
     s
 }
+const C_CALLS: CallConv = if cfg!(target_os = "macos") { CallConv::AppleAarch64 } else { CallConv::SystemV };
 fn c_sig(args: &[bool], ret: bool) -> Signature {
     let t = |d: bool| AbiParam::new(if d { F64 } else { I64 });
-    let mut s = Signature::new(CallConv::SystemV);
+    let mut s = Signature::new(C_CALLS);
     s.params = args.iter().map(|d| t(*d)).collect();
     s.returns.push(t(ret));
     s
@@ -446,7 +459,7 @@ fn call_sig(args: impl Iterator<Item = Kind>, ret: Kind) -> Signature {
         Kind::Double => F64,
         Kind::Float => F32,
     });
-    let mut s = Signature::new(CallConv::SystemV);
+    let mut s = Signature::new(C_CALLS);
     s.params = args.map(t).collect();
     s.returns.push(t(ret));
     s

@@ -3,7 +3,7 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [main, macos]
     tags: ["v*"]
   pull_request:
 
@@ -20,7 +20,7 @@ jobs:
       matrix:
         # The oldest Ubuntu there is, as programs need the C library they were built
         # with or a later one.
-        os: [ubuntu-22.04, ubuntu-22.04-arm]
+        os: [ubuntu-22.04, ubuntu-22.04-arm, macos-15, macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -28,12 +28,13 @@ jobs:
         with:
           persist-credentials: false
       - name: clang for optimized builds
+        if: runner.os == 'Linux'
         run: |
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/llvm.asc > /dev/null
           echo "deb http://apt.llvm.org/jammy/ llvm-toolchain-jammy-20 main" | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update -q && sudo apt-get install -qy clang-20 pkg-config cmake
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - run: cargo test --release --locked
+      - run: clang --version && cargo test --release --locked --no-fail-fast
       - run: tools/package.sh
       - name: The archive works by itself
         run: |

@@ -7,6 +7,20 @@ use front::foreign::{CTy, Reader, Signature};
 /// The body of the last alternative is still to come.
 type Steps = Vec<(E, V, Vec<Alt>)>;
 
+/// macOS gives arguments on the stack no more room than they need, where Linux
+/// gives each 8 bytes. This many are in registers, of integers and of floats.
+const PACKED: bool = cfg!(target_os = "macos");
+const IN_REGISTERS: usize = 8;
+
+/// Bytes of an integer in C.
+fn width(c: &CTy) -> i64 {
+    match c {
+        CTy::Bool => 1,
+        CTy::Boxed { narrow: Some(n), .. } => n.trim_start_matches(|c: char| !c.is_ascii_digit()).parse::<i64>().unwrap() / 8,
+        _ => 8,
+    }
+}
+
 impl Ds<'_> {
     fn c_signature(&mut self, ty: Ty) -> Signature {
         let mut r = Reader { h: self.h, cons: &self.t.cons, tys: &mut self.c.tys, names: self.c.names };
@@ -40,6 +54,11 @@ impl Ds<'_> {
             let (e, t) = self.unpack(v, c, &mut steps);
             raws.push(e);
             types.push(t);
+        }
+        // The first argument of a call through a pointer is the pointer.
+        let from = (entity == "dynamic" || entity == "*") as usize;
+        if PACKED {
+            self.pack_stack(&s.args, from, &mut raws, &mut types);
         }
         let raw = self.raw_type(&s.result.1);
         let e = if s.io {
@@ -112,7 +131,12 @@ impl Ds<'_> {
         let mut args = Vec::new();
         for (i, a) in s.args.iter().enumerate() {
             let raw = self.raw_type(&a.1);
-            kinds.push(self.letter(raw));
+            kinds.push(match (self.letter(raw), width(&a.1)) {
+                ('i', 1) if PACKED => 'b',
+                ('i', 2) if PACKED => 'h',
+                ('i', 4) if PACKED => 'w',
+                (k, _) => k,
+            });
             let rt = self.ret_type(raw);
             let l = [self.c.var(p), self.c.int(i as i64 * 8, int), self.c.var(w2)];
             let read = self.prim(Op::AddrRead64, &[addr, int, world], rt, &l);
@@ -169,6 +193,43 @@ impl Ds<'_> {
             self.c.exports.push((self.c.keep.len(), name.to_string(), kinds));
             self.c.keep.push(v);
         }
+    }
+
+    /// Puts integers that share a word of the stack into one argument.
+    fn pack_stack(&mut self, args: &[(Ty, CTy)], from: usize, raws: &mut Vec<E>, types: &mut Vec<Ty>) {
+        let is_int = |s: &Self, t: &Ty| s.letter(*t) == 'i';
+        let ints: Vec<usize> = (from..args.len()).filter(|i| is_int(self, &types[*i])).collect();
+        let Some(rest) = ints.get(IN_REGISTERS..).filter(|r| r.iter().any(|i| width(&args[*i].1) < 8)) else { return };
+        let floats = args.len() - from - ints.len();
+        assert!(floats <= IN_REGISTERS, "a C function with so many arguments, integers and floats, is not supported on macOS");
+        let int = self.c.tys.con(self.h.known.int_h, &[]);
+        let mut words: Vec<E> = Vec::new();
+        let mut end = 0;
+        for i in rest {
+            let n = width(&args[*i].1);
+            let at = (end + n - 1) / n * n;
+            end = at + n;
+            let mut x = raws[*i];
+            if n < 8 {
+                let op = Op::named(&format!("narrow_u{}", n * 8)).unwrap();
+                x = self.prim(op, &[types[*i]], int, &[x]);
+            }
+            if at % 8 == 0 {
+                words.push(x);
+                continue;
+            }
+            let by = self.c.int(at % 8 * 8, int);
+            let x = self.prim(Op::named("int_shl").unwrap(), &[int, int], int, &[x, by]);
+            let last = words.pop().unwrap();
+            words.push(self.prim(Op::named("int_or").unwrap(), &[int, int], int, &[last, x]));
+        }
+        // Floats are in registers, so their place among the integers does not matter.
+        for i in rest.iter().rev() {
+            raws.remove(*i);
+            types.remove(*i);
+        }
+        types.extend(words.iter().map(|_| int));
+        raws.extend(words);
     }
 
     // ----- pieces -----
