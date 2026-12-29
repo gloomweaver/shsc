@@ -121,6 +121,8 @@ pub fn target() -> std::sync::Arc<dyn TargetIsa> {
         ("enable_verifier", if cfg!(debug_assertions) { "true" } else { "false" }),
         ("unwind_info", "false"),
         ("enable_probestack", "false"),
+        // Tail calls need them on x86-64. AArch64 has them anyway.
+        ("preserve_frame_pointers", "true"),
     ] {
         flags.set(k, v).unwrap();
     }
