@@ -293,12 +293,8 @@ impl Engine {
                 let mods = std::mem::take(&mut l.mods);
                 let mut f = First { set: set.clone(), units: packages.into(), ..First::default() };
                 if r.is_ok() {
-                    let mut out = rename::rename_indexed(&mods, &mut self.names, None);
-                    out.main = None;
-                    out.index.refs.clear();
-                    out.index.shadows.clear();
-                    out.index.own.iter_mut().for_each(|o| *o = Default::default());
-                    (f.mods, f.done.out) = (mods, out);
+                    let out = rename::rename_indexed(&mods, &mut self.names, None);
+                    (f.mods, f.done.out) = (mods, library_only(out));
                 }
                 if r.is_err() || !f.done.out.errors.is_empty() {
                     f.bad = Some(Instant::now());
@@ -316,6 +312,27 @@ impl Engine {
         if f.bad.is_some() {
             (f.mods, f.done) = Default::default();
         }
+        f
+    }
+    /// For names alone it does no harm if there are more modules, so one is used for all
+    /// files, and grows.
+    fn names_first(&mut self, set: &Set, units: &[Unit], packages: &str) -> First {
+        let fits = |f: &First| f.bad.is_none() && f.units == packages && (f.done.checked.is_none() || set.is_subset(&f.set));
+        let Some(i) = self.firsts.iter().rposition(fits) else { return self.first(set, units, packages, false) };
+        let mut f = self.firsts.remove(i);
+        if set.is_subset(&f.set) {
+            return f;
+        }
+        let mut l = Loader::with_units(&mut self.names, units.to_vec(), self.lib.clone()).with_modules(std::mem::take(&mut f.mods));
+        l.make = false;
+        let r = l.all(set);
+        f.mods = std::mem::take(&mut l.mods);
+        let out = rename::resume(std::mem::take(&mut f.done.out), &f.mods, &mut self.names, f.mods.len(), true, None);
+        if r.is_err() || !out.errors.is_empty() {
+            return self.first(set, units, packages, false);
+        }
+        f.set.extend(set.iter().cloned());
+        f.done.out = library_only(out);
         f
     }
     fn keep(&mut self, f: First) {
@@ -367,8 +384,7 @@ impl Engine {
                         s
                     }
                 };
-                f = self.first(&set, &units, &packages, typed == Some(true));
-                self.needs.insert(key.clone(), (packages.clone(), set));
+                f = if typed == Some(true) { self.first(&set, &units, &packages, true) } else { self.names_first(&set, &units, &packages) };
                 if f.bad.is_some() {
                     self.keep(std::mem::take(&mut f));
                     together = true;
@@ -385,7 +401,9 @@ impl Engine {
                 Some(i) => Ok(i),
                 None => l.file_of(unit, file),
             });
-            let exact = if together || r.is_err() { None } else { front::phases::wrong(&l, first) };
+            let new = |i: usize| i >= first && l.mods[i].c.is_none() && !l.mods[i].missing && l.is_fixed(l.mods[i].unit);
+            let enough = typed == Some(false) && !(0..l.mods.len()).any(new);
+            let exact = if together || enough || r.is_err() { None } else { front::phases::wrong(&l, first) };
             let (mut mods, errors) = (std::mem::take(&mut l.mods), std::mem::take(&mut l.errors));
             self.open = std::mem::take(&mut l.overlay);
             let m = match r {
@@ -422,6 +440,9 @@ impl Engine {
             let tail = mods.split_off(first);
             if !together {
                 f.mods = mods;
+                if typed == Some(true) {
+                    self.needs.insert(key, (packages, f.set.clone()));
+                }
                 self.keep(f);
             }
             return Ok((out, first, tail));
@@ -725,6 +746,15 @@ impl std::hash::Hash for Ref2 {
             v.0.hash(h);
         }
     }
+}
+
+/// Without what is only of use for a file that is open.
+fn library_only(mut out: rename::Output) -> rename::Output {
+    out.main = None;
+    out.index.refs.clear();
+    out.index.shadows.clear();
+    out.index.own.iter_mut().for_each(|o| *o = Default::default());
+    out
 }
 
 /// Start of the top-level declaration around `at`: the last line that begins in

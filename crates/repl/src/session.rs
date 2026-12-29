@@ -1,8 +1,7 @@
 //! What has been loaded and typed so far, and how new input is run.
 //!
 //! Every input becomes a small module of its own behind the library and the
-//! user's modules. The front end runs over all of them each time, which takes
-//! a few milliseconds. Only the parts that an input needs are compiled again,
+//! user's modules. The front end goes on from what it knows of those. Only the parts that an input needs are compiled again,
 //! except for constants: the evaluator keeps those, see `live`.
 use crate::eval::{Evaluator, Outcome};
 use crate::show::Show;
@@ -13,6 +12,7 @@ use front::rename::{self, Filter, Val, PROMPT_QUAL};
 use front::typecheck::{self, Typed};
 use front::types::TyNode;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use syntax::ast::{Ast, Decl, Expr, Pat, PatId, Stmt};
 use syntax::intern::{FxMap, Interner, Sym};
 use syntax::lexer::{self, Reserved, Tok};
@@ -39,6 +39,13 @@ pub struct Front {
 }
 type Errors = Vec<(ModId, Diag)>;
 
+/// What the front end found out about the first modules, all without errors.
+#[derive(Clone)]
+struct Known {
+    out: rename::Output,
+    checked: typecheck::Checked,
+}
+
 /// A module made from an input.
 struct Input {
     index: usize,
@@ -54,6 +61,15 @@ pub type FindC = fn() -> Res<CFlags>;
 /// Finds the packages of the project here, or those that these imports name. The file is
 /// the one that they are for, unless the prompt itself has some.
 pub type FindPackages = fn(Option<&Path>, &[Named]) -> Res<Vec<Unit>>;
+
+#[derive(Default)]
+struct Fixed {
+    set: front::phases::Set,
+    packages: String,
+    /// How many modules there are with them.
+    end: usize,
+    known: Option<Rc<Known>>,
+}
 
 pub struct Session {
     pub names: Interner,
@@ -73,6 +89,11 @@ pub struct Session {
     kept: usize,
     /// How many modules belong to the prompt itself.
     base: usize,
+    /// For these, which are some of the first `kept`.
+    known: Option<Rc<Known>>,
+    /// Modules of the library and packages that the targets need come next. Loading again
+    /// keeps them if this is still the same.
+    fixed: Fixed,
     pub open: Vec<Open>,
     /// The module that holds the imports of `open`.
     scope: Option<usize>,
@@ -126,6 +147,8 @@ impl Session {
             mods: Vec::new(),
             kept: 0,
             base: 0,
+            known: None,
+            fixed: Fixed::default(),
             open: Vec::new(),
             scope: None,
             inputs: Vec::new(),
@@ -148,6 +171,7 @@ impl Session {
             Ok(())
         })?;
         s.base = s.mods.len();
+        s.fixed.end = s.base;
         s.kept = s.base;
         s.rescope()?;
         Ok(s)
@@ -172,16 +196,10 @@ impl Session {
     fn give_packages(&mut self, targets: &[String]) {
         let mut named = Vec::new();
         let none = Default::default();
+        let dirs = [&[PathBuf::new()], &self.dirs[..]].concat();
         for t in targets {
-            let t = t.trim_start_matches('*');
-            let rel = t.replace('.', "/");
-            let dirs = || [PathBuf::new()].into_iter().chain(self.dirs.iter().cloned());
-            let file = if t.ends_with(".hs") || t.ends_with(".lhs") {
-                Some(PathBuf::from(t))
-            } else {
-                dirs().flat_map(|d| ["hs", "lhs"].map(|e| d.join(format!("{rel}.{e}")))).find(|p| p.is_file())
-            };
-            named.extend(file.iter().flat_map(|f| front::named::packages(f, &dirs().collect::<Vec<_>>(), &none)));
+            let file = self.target(t);
+            named.extend(file.iter().flat_map(|f| front::named::packages(f, &dirs, &none)));
         }
         let of_files = named.len();
         for o in &self.open {
@@ -204,6 +222,40 @@ impl Session {
             }
         }
     }
+    /// Starts the modules anew with those of the library and packages that the targets
+    /// seem to need. If these are the ones that were there, they stay.
+    fn give_fixed(&mut self, targets: &[String]) {
+        let packages = format!("{:?}", self.units.iter().enumerate().skip(1).collect::<Vec<_>>());
+        let files: Vec<PathBuf> = targets.iter().filter_map(|t| self.target(t)).collect();
+        // The file of a target may be anywhere.
+        self.mods.truncate(self.fixed.end);
+        let set = self.loading(|l| Ok(files.iter().flat_map(|f| l.guess(f)).collect::<front::phases::Set>())).unwrap_or_default();
+        if set != self.fixed.set || packages != self.fixed.packages {
+            self.mods.truncate(self.base);
+            self.fixed = Fixed { set, packages, end: self.base, known: None };
+            let set = self.fixed.set.clone();
+            if self.loading(|l| l.all(&set)).is_ok() {
+                self.fixed.end = self.mods.len();
+            } else {
+                // What is wrong shows when the targets are loaded.
+                self.mods.truncate(self.base);
+                self.fixed.set.clear();
+            }
+        }
+        self.kept = self.fixed.end;
+        self.known = self.fixed.known.clone();
+    }
+    /// The file of something to load.
+    fn target(&self, t: &str) -> Option<PathBuf> {
+        let t = t.trim_start_matches('*');
+        if t.ends_with(".hs") || t.ends_with(".lhs") {
+            return Some(PathBuf::from(t));
+        }
+        let rel = t.replace('.', "/");
+        let mut dirs = [PathBuf::new()].into_iter().chain(self.dirs.iter().cloned());
+        dirs.find_map(|d| ["hs", "lhs"].map(|e| d.join(format!("{rel}.{e}"))).into_iter().find(|p| p.is_file()))
+    }
+
     /// Takes new units, where those that were there keep their numbers.
     fn adopt(&mut self, new: Vec<Unit>) {
         fn put(k: u32, new: &[Unit], to: &mut Vec<Option<u32>>, all: &mut Vec<Unit>) -> u32 {
@@ -356,7 +408,9 @@ impl Session {
         text += "\n";
         let i = self.loading(|l| l.text(INPUT.into(), text, None, None)).map_err(no_location)?;
         // An import may name things that do not exist.
-        let r = rename::rename(&self.mods, &mut self.names);
+        self.advance();
+        let done = self.known.as_ref().map(|k| k.out.clone()).unwrap_or_default();
+        let r = rename::resume(done, &self.mods, &mut self.names, self.mods.len(), false, None);
         if !r.errors.is_empty() {
             let e = self.render(&r.errors, 0, usize::MAX);
             self.settle();
@@ -407,16 +461,44 @@ impl Session {
 
     // ----- front end -----
 
+    /// Finds out all about the modules that stay.
+    fn advance(&mut self) {
+        let old = self.known.take().filter(|k| k.checked.modules <= self.kept);
+        if old.as_ref().is_some_and(|k| k.checked.modules == self.kept) {
+            self.known = old;
+            return;
+        }
+        let (mods, names, to) = (&self.mods, &mut self.names, self.kept);
+        let r = guarded(|| {
+            let (out, checked) = match old.map(Rc::unwrap_or_clone) {
+                Some(k) => (k.out, Some(k.checked)),
+                None => Default::default(),
+            };
+            let out = rename::resume(out, mods, names, to, false, None);
+            if !out.errors.is_empty() {
+                return None;
+            }
+            let checked = typecheck::resume(checked, &out.hir, names, None, to);
+            checked.errors.is_empty().then(|| Rc::new(Known { out, checked }))
+        });
+        self.known = r.ok().flatten();
+        if self.kept == self.fixed.end {
+            self.fixed.known = self.known.clone();
+        }
+    }
+
     /// Renames and checks all modules. Without a result, renaming failed.
     fn check(&mut self) -> (Option<Front>, Errors) {
+        self.advance();
+        let (done, checked) = self.known.as_ref().map(|k| (k.out.clone(), Some(k.checked.clone()))).unwrap_or_default();
         let (mods, names) = (&self.mods, &mut self.names);
         let r = guarded(|| {
-            let mut out = rename::rename(mods, names);
+            let mut out = rename::resume(done, mods, names, mods.len(), false, None);
             if !out.errors.is_empty() {
                 return (None, std::mem::take(&mut out.errors));
             }
-            let (typed, errors) = typecheck::check(&out.hir, names, None);
-            (Some(Front { out, typed, at: mods.len() - 1 }), errors)
+            let c = typecheck::resume(checked, &out.hir, names, None, mods.len());
+            (Some(Front { out, typed: c.t, at: mods.len() - 1 }), c.errors)
         });
         r.unwrap_or_else(|e| (None, vec![(ModId(self.mods.len() as u32 - 1), Diag::new(Default::default(), e))]))
     }
@@ -728,6 +810,8 @@ impl Session {
         let mut gone: Vec<usize> = self.inputs.iter().filter(|i| i.ran).map(|i| i.index).collect();
         let lost = !gone.is_empty();
         while !gone.is_empty() {
+            // Modules in the middle change.
+            self.known = None;
             self.inputs.retain(|i| !gone.contains(&i.index));
             for c in self.mods.iter_mut().filter_map(|m| m.repl.as_mut()) {
                 c.session.retain(|i| !gone.contains(i));
@@ -831,12 +915,11 @@ impl Session {
         self.loaded.clear();
         self.front = None;
         self.scope = None;
-        self.mods.truncate(self.base);
-        self.kept = self.base;
         self.find_libraries();
         self.units.truncate(1);
         self.named = None;
         self.give_packages(&targets);
+        self.give_fixed(&targets);
         let mut bad = None;
         let mut tops = Vec::new();
         for t in &targets {
@@ -875,6 +958,9 @@ impl Session {
         }
         self.mods.truncate(good);
         self.kept = self.mods.len();
+        if good < self.fixed.end {
+            self.fixed = Fixed { end: self.base, ..Fixed::default() };
+        }
         self.loaded = user.into_iter().filter(|i| *i < good).collect();
         self.targets = targets;
         // The last target is what the prompt looks into.

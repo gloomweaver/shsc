@@ -63,7 +63,9 @@ fn compare(e: &mut Engine, f: &Path, src: &str) {
         let a = e.analyse(f, None).unwrap();
         let errors: Vec<_> = a.errors.iter().map(|(f, d)| format!("{f} {:?} {}", d.span, plain(&d.msg))).collect();
         let lint: Vec<_> = a.lint.iter().map(|l| format!("{:?} {}", l.diag.span, l.diag.msg)).collect();
-        (errors, lint)
+        // `shsc lint` only looks at names.
+        let alone = e.lint(f).map(|(_, l)| l.iter().map(|l| format!("{:?} {}", l.diag.span, l.diag.msg)).collect::<Vec<_>>());
+        (errors, lint, alone)
     };
     assert_eq!(say(e), say(&mut all), "{}\n{src}", f.display());
 }
