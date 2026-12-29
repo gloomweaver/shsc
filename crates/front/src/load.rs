@@ -439,6 +439,13 @@ impl<'a> Loader<'a> {
                 }
             }
         }
+        if ast.exts.iter().any(|e| self.names.str(*e) == "OverloadedLists") {
+            // What list syntax means then.
+            let m = self.names.intern("GHC.IsList");
+            if m != name {
+                self.module(m, &file)?;
+            }
+        }
         if implicit_prelude {
             deps.push(self.module(self.prelude, &file)?);
         }

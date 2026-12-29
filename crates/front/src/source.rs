@@ -111,10 +111,20 @@ impl Cpp {
         while let Some((n, l)) = lines.next() {
             let on = ifs.last().is_none_or(|i| i.0);
             let Some(d) = l.strip_prefix('#').filter(|d| d.trim_start().starts_with(|c| ident(c)) || d.trim().is_empty()) else {
-                if on {
-                    out.push_str(&self.expand(l, 0));
+                let mut l = std::borrow::Cow::Borrowed(l);
+                let mut extra = 1;
+                // The arguments of a macro may go on for some lines.
+                while on && extra < 100 && self.unclosed(&l) {
+                    let Some((_, next)) = lines.next() else { break };
+                    l = format!("{l} {}", next.trim_start()).into();
+                    extra += 1;
                 }
-                out.push('\n');
+                if on {
+                    out.push_str(&self.expand(&l, 0));
+                }
+                for _ in 0..extra {
+                    out.push('\n');
+                }
                 continue;
             };
             let mut d = d.trim().to_string();
@@ -191,6 +201,20 @@ impl Cpp {
             }
         }
         if ifs.is_empty() { Ok(out) } else { Err((src.lines().count(), "unterminated #if".into())) }
+    }
+
+    /// Whether a line ends inside of the arguments of a macro.
+    fn unclosed(&self, l: &str) -> bool {
+        self.macros.iter().filter(|m| m.1.0.is_some()).any(|(name, _)| {
+            l.match_indices(name.as_str()).any(|(i, _)| {
+                let rest = &l[i + name.len()..];
+                !l[..i].ends_with(ident) && !l[..i].contains("--") && rest.starts_with('(') && {
+                    let cs: Vec<char> = rest.chars().collect();
+                    let (_, end) = arguments(&cs, 1);
+                    end == cs.len() && !(cs.ends_with(&[')']) && cs.iter().filter(|c| **c == '(').count() == cs.iter().filter(|c| **c == ')').count())
+                }
+            })
+        })
     }
 
     /// Replaces macros outside of strings and comments.
@@ -303,7 +327,8 @@ fn subst(body: &str, ps: &[String], args: &[String]) -> String {
     }
     // Without the space that ended the last word.
     out.pop();
-    out.replace("##", "")
+    // `##` is no operator of the traditional preprocessor, which GHC uses.
+    out
 }
 
 struct Cond {

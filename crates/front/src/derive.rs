@@ -196,6 +196,10 @@ fn emit(
         return Err(Box::new(Diag::new(a.type_span(class), "cannot derive this class")));
     };
     let cname = names.str(cn.n);
+    if cname == "Typeable" {
+        // Every type has it.
+        return Ok(());
+    }
     let cons: Vec<C> = b
         .list(d.cons)
         .map(|c| {

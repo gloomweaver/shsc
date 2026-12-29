@@ -185,6 +185,8 @@ struct Renamer<'a> {
     uses: Vec<VarId>,
     base_qual: Sym,
     quals: [(Sym, Sym); 3],
+    /// `fromListN`, `fromList` and `toList` with `OverloadedLists`.
+    lists: Option<[VarId; 3]>,
     empty: Sym,
     s_go: Sym,
     s_v: Sym,
@@ -280,6 +282,7 @@ fn run(
         uses: Vec::new(),
         base_qual,
         quals,
+        lists: None,
         empty: Sym(0),
         s_go,
         s_v,
@@ -451,6 +454,18 @@ impl<'a> Renamer<'a> {
         }
     }
 
+    fn list_functions(&mut self) -> Option<[VarId; 3]> {
+        let m = self.names.intern("GHC.IsList");
+        let m = self.mods[..self.m].iter().position(|x| x.name == m)?;
+        let f = ["fromListN", "fromList", "toList"].map(|n| {
+            let n = self.names.intern(n);
+            match self.scopes[m].tops.vals.get(&n) {
+                Some(Val::Var(v)) => *v,
+                _ => VarId::NONE,
+            }
+        });
+        Some(f)
+    }
     /// The module that a qualifier of derived code means.
     fn derived_qual(&self, q: Sym) -> Option<usize> {
         if q == self.base_qual {
@@ -608,6 +623,8 @@ impl<'a> Renamer<'a> {
         self.synonym_types();
         self.classes_and_instances();
         let decls = &src.ast.decls;
+        let on = src.ast.exts.iter().any(|e| self.names.str(*e) == "OverloadedLists");
+        self.lists = on.then(|| self.list_functions()).flatten();
         self.bindings(decls, true);
         self.instance_bodies();
         self.typed_defaults();
@@ -617,6 +634,7 @@ impl<'a> Renamer<'a> {
         if let Some(d) = &src.derived {
             self.a = d;
             self.in_derived = true;
+            self.lists = None;
             self.lit_base = self.h.lits.len() as u32;
             self.h.lits.extend(d.lits.iter().cloned());
             self.classes_and_instances();
@@ -2672,6 +2690,10 @@ impl<'a> Renamer<'a> {
                     let l = self.mk([a, p]);
                     p = self.p(HPat::Con(self.h.known.cons, l), span);
                 }
+                if let Some([_, _, to_list]) = self.lists {
+                    let f = self.evar(to_list, span);
+                    return self.p(HPat::View(f, p), span);
+                }
                 return p;
             }
             Pat::As(s, p) => {
@@ -2976,6 +2998,11 @@ impl<'a> Renamer<'a> {
                     let sp = self.h.espans[a.0 as usize];
                     e = self.con_app(self.h.known.cons, &[a, e], sp);
                 }
+                if let Some([from_list_n, ..]) = self.lists {
+                    self.h.lits.push(Lit::Int(l.len as u64));
+                    let n = self.e(HExpr::Lit(self.h.lits.len() as u32 - 1), span);
+                    return self.call(from_list_n, &[n, e], span);
+                }
                 return e;
             }
             Expr::Seq(a, b, c) => {
@@ -2988,7 +3015,11 @@ impl<'a> Renamer<'a> {
                 };
                 let args: Vec<EId> =
                     [a, b, c].into_iter().filter(|e| e.0 != NONE).map(|e| self.expr(e)).collect();
-                return self.call(f, &args, span);
+                let e = self.call(f, &args, span);
+                return match self.lists {
+                    Some([_, from_list, _]) => self.call(from_list, &[e], span),
+                    None => e,
+                };
             }
             Expr::ListComp(e, ss) => {
                 let v: Vec<StmtId> = self.a.list(ss).collect();
