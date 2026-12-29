@@ -44,6 +44,14 @@ impl Ds<'_> {
             let e = self.con_with(*con, args, a);
             return self.c.ty_lam(&s.tvs, e);
         }
+        let between;
+        let entity = match entity.strip_prefix("capi:").and_then(|e| e.split_once(':')) {
+            Some((header, name)) => {
+                between = self.capi(header, name, &s);
+                &between[..]
+            }
+            None => entity,
+        };
         let op = self.cfun(entity);
         let mut params = Vec::new();
         let mut steps = Vec::new();
@@ -84,6 +92,55 @@ impl Ds<'_> {
         };
         let e = self.c.lam(&params, e);
         self.c.ty_lam(&s.tvs, e)
+    }
+
+    /// The type in C of what is passed, as wide as `width` says.
+    fn c_type(&self, c: &CTy) -> &'static str {
+        let raw = match c {
+            CTy::Unit => return "void",
+            CTy::Bool => return "_Bool",
+            CTy::Boxed { narrow: Some(n), .. } => {
+                return match *n {
+                    "narrow_s8" => "signed char",
+                    "narrow_s16" => "short",
+                    "narrow_s32" => "int",
+                    "narrow_u8" => "unsigned char",
+                    "narrow_u16" => "unsigned short",
+                    _ => "unsigned int",
+                };
+            }
+            CTy::Raw(t) => *t,
+            CTy::Boxed { raw, .. } => *raw,
+        };
+        let k = &self.h.known;
+        match self.c.tys.node(raw) {
+            TyNode::Con(c, _) if c == k.float_h => "float",
+            TyNode::Con(c, _) if c == k.double_h => "double",
+            TyNode::Con(c, _) if c == k.int_h => "long",
+            TyNode::Con(c, _) if c == k.word_h || c == k.char_h => "unsigned long",
+            _ => "void *",
+        }
+    }
+
+    /// Writes a C function that calls `name`, or reads it for `=name`, and gives its name.
+    fn capi(&mut self, header: &str, name: &str, s: &Signature) -> String {
+        let args: Vec<&str> = s.args.iter().map(|a| self.c_type(&a.1)).collect();
+        let result = self.c_type(&s.result.1);
+        let params: Vec<String> = args.iter().enumerate().map(|(i, t)| format!("{t} a{i}")).collect();
+        let e = match name.strip_prefix('=') {
+            Some(v) => v.to_string(),
+            None => format!("{name}({})", (0..args.len()).map(|i| format!("a{i}")).collect::<Vec<_>>().join(", ")),
+        };
+        let body = if result == "void" { e } else { format!("return ({result})({e})") };
+        let rest = format!("({}) {{ {body}; }}", if params.is_empty() { "void".into() } else { params.join(", ") });
+        let mut h = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(&(header, result, &rest), &mut h);
+        let f = format!("shsc_capi_{:016x}", std::hash::Hasher::finish(&h));
+        let text = format!("{result} {f}{rest}");
+        if !self.c.capi.iter().any(|c| c.2 == text) {
+            self.c.capi.push((self.module, header.into(), text));
+        }
+        f
     }
 
     /// `\f w -> hs_new_callback (adapter f) "kinds" w`. C calls the adapter with

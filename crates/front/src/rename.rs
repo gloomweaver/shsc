@@ -2052,8 +2052,13 @@ impl<'a> Renamer<'a> {
                     };
                     // Primitive operations are written `foreign import prim`.
                     let text = &self.mods[self.m].src[span.lo as usize..span.hi as usize];
-                    let prim = text.split_whitespace().nth(2) == Some("prim");
-                    let entity = if prim { entity } else { c_entity(&entity, self.names.str(n)) };
+                    let how = text.split_whitespace().nth(2);
+                    let prim = how == Some("prim");
+                    let entity = match how {
+                        _ if prim => entity,
+                        Some("capi") => capi_entity(&entity, self.names.str(n)),
+                        _ => c_entity(&entity, self.names.str(n)),
+                    };
                     let k = self.h.foreigns.len() as u32;
                     self.h.vars[v.0 as usize].kind = VarKind::Foreign(k);
                     self.h.sigs.insert(v, ty);
@@ -3750,6 +3755,20 @@ fn scc_orders_dependencies_first() {
 /// What a foreign import refers to: `wrapper`, `*` for "dynamic", `&name` for
 /// an address, or the name of a function. The header is of no use without a
 /// C compiler, and the standard makes it optional.
+/// `capi:HEADER:NAME` or `capi:HEADER:=NAME` for what only C can call or read: macros,
+/// constants and functions whose types only the header knows.
+fn capi_entity(s: &str, name: &str) -> String {
+    let words: Vec<&str> = s.split_whitespace().filter(|w| *w != "static").collect();
+    let header = words.iter().find(|w| w.ends_with(".h")).copied().unwrap_or("");
+    let rest: Vec<&str> = words.iter().copied().filter(|w| !w.ends_with(".h")).collect();
+    match rest[..] {
+        [] if !header.is_empty() => format!("capi:{header}:{name}"),
+        ["value", n] => format!("capi:{header}:={n}"),
+        [n] if !header.is_empty() && !n.starts_with('&') && !matches!(n, "dynamic" | "wrapper") => format!("capi:{header}:{n}"),
+        _ => c_entity(s, name),
+    }
+}
+
 fn c_entity(s: &str, name: &str) -> String {
     let mut words: Vec<&str> = s.split_whitespace().collect();
     if words.first() == Some(&"static") {

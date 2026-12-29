@@ -151,6 +151,9 @@ pub struct Core<'a> {
     /// `foreign export`: place in `keep`, name for C, how arguments and result
     /// travel (see `adapter`).
     pub exports: Vec<(usize, String, String)>,
+    /// C functions that stand between a `capi` import and what it names, each with the
+    /// module of the import and the header.
+    pub capi: Vec<(front::hir::ModId, String, String)>,
     /// Representation of types headed by each type constructor.
     tc_rep: Vec<Rep>,
     pub ret_con: ConId,
@@ -191,6 +194,7 @@ impl<'a> Core<'a> {
             main: V::NONE,
             keep: Vec::new(),
             exports: Vec::new(),
+            capi: Vec::new(),
             tc_rep,
             ret_con,
             str_map: FxMap::default(),

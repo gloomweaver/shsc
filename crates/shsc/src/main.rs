@@ -325,8 +325,8 @@ fn program(what: &str, file: &str, project: &Option<packages::Project>, dirs: &[
     let mut l = load::Loader::with_units(&mut names, units, lib_dir());
     l.watch = inputs.as_ref().map(packages::watch);
     l.program(path)?;
-    let c_code = if what.is_empty() { l.c_archives()? } else { vec![] };
-    let mods = l.mods;
+    let mut c_code = if what.is_empty() { l.c_archives()? } else { vec![] };
+    let (mods, units) = (l.mods, l.units);
     let headers = mods.iter().filter_map(|m| m.c.clone()).collect();
     let remotes = load::remotes(&mods);
     time.lap("parse");
@@ -348,6 +348,11 @@ fn program(what: &str, file: &str, project: &Option<packages::Project>, dirs: &[
     let main = r.main.ok_or("the program has no `main'")?;
     let mut c = mid::desugar::desugar(&r.hir, t, &mut names, main);
     time.lap("desugar");
+    if what.is_empty() && !c.capi.is_empty() {
+        let l: Vec<_> = c.capi.iter().map(|(m, h, t)| (mods[m.0 as usize].unit, h.clone(), t.clone())).collect();
+        c_code.splice(0..0, load::capi(&units, &l)?);
+        time.lap("capi");
+    }
     // Checking between passes costs time, so only while developing.
     let check = !what.is_empty() || cfg!(debug_assertions);
     let mut errors = vec![];

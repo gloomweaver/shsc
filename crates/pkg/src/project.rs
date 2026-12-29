@@ -709,6 +709,7 @@ impl Builder<'_> {
             }
         };
         let mut warnings = Vec::new();
+        k.tools.retain(|t| t != "hsc2hs");
         if !k.tools.is_empty() {
             warnings.push(format!("needs tools that shsc does not run ({})", k.tools.join(", ")));
         }

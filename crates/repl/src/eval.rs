@@ -50,6 +50,8 @@ pub struct Evaluator {
     linker: Linker,
     /// How many C headers its libraries were made for.
     pub headers: usize,
+    /// Archives and `capi` functions it has.
+    pub given: Vec<String>,
 }
 
 impl Evaluator {
@@ -69,7 +71,7 @@ impl Evaluator {
         };
         drop(unsafe { <UnixStream as std::os::fd::FromRawFd>::from_raw_fd(fd) });
         let child = child.map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
-        let mut ev = Evaluator { child, link: ours, linker: Linker::new(0, 0, 0), headers: usize::MAX };
+        let mut ev = Evaluator { child, link: ours, linker: Linker::new(0, 0, 0), headers: usize::MAX, given: Vec::new() };
         let mut at = [0u64; 3];
         for a in &mut at {
             *a = ev.word().map_err(|e| ev.lost(e))?;

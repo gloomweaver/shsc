@@ -262,14 +262,34 @@ impl Session {
         }
         let mut libs = self.c.1.clone();
         front::load::remotes(&self.mods).iter().for_each(|r| libs.extend(r.libs.iter().cloned()));
+        let archives = front::load::archives(&self.units, &self.mods)?;
+        let given = &mut self.ev.as_mut().unwrap().given;
+        libs.splice(0..0, archives.into_iter().filter(|a| !given.contains(a)).collect::<Vec<_>>());
+        given.extend(libs.iter().filter(|l| l.ends_with(".a")).cloned());
         if !objects.is_empty() || !libs.is_empty() {
             let out = std::env::temp_dir().join(format!("shsci-{}-{}.so", std::process::id(), self.count));
+            let ev = self.ev.as_mut().unwrap();
             let r = back::link::shared(&out, &objects, &libs).and_then(|()| ev.library(&out));
             let _ = std::fs::remove_file(&out);
             r?;
         }
         self.ev.as_mut().unwrap().headers = headers;
         Ok(())
+    }
+    /// Loads the C functions behind `capi` imports.
+    fn give_capi(&mut self, l: &[(ModId, String, String)]) -> Res<()> {
+        let ev = self.ev.as_ref().unwrap();
+        let new: Vec<_> = l.iter().filter(|c| !ev.given.contains(&c.2)).map(|(m, h, t)| (self.mods[m.0 as usize].unit, h.clone(), t.clone())).collect();
+        if new.is_empty() {
+            return Ok(());
+        }
+        let objects: Vec<PathBuf> = front::load::capi(&self.units, &new)?.into_iter().map(PathBuf::from).collect();
+        let out = std::env::temp_dir().join(format!("shsci-{}-{}c.so", std::process::id(), self.count));
+        let ev = self.ev.as_mut().unwrap();
+        let r = back::link::shared(&out, &objects, &[]).and_then(|()| ev.library(&out));
+        let _ = std::fs::remove_file(&out);
+        ev.given.extend(new.into_iter().map(|c| c.2));
+        r
     }
     /// Forgets modules that were only tried.
     fn settle(&mut self) {
@@ -669,10 +689,10 @@ impl Session {
             }
         }
         let names = &mut self.names;
-        let (p, keep) = guarded(|| {
+        let (p, keep, capi) = guarded(|| {
             let (mut c, keep) = mid::desugar::desugar_part(&f.out.hir, f.typed, names, main, keep);
             let errors = mid::optimise(&mut c, cfg!(debug_assertions));
-            if errors.is_empty() { Ok((back::stg::lower(&mut c), keep)) } else { Err(errors.join("\n")) }
+            if errors.is_empty() { Ok((back::stg::lower(&mut c), keep, std::mem::take(&mut c.capi))) } else { Err(errors.join("\n")) }
         })??;
         if self.ev.is_none() {
             let mut ev = Evaluator::start()?;
@@ -682,6 +702,7 @@ impl Session {
             self.ev = Some(ev);
         }
         self.give_libraries()?;
+        self.give_capi(&capi)?;
         let ev = self.ev.as_mut().unwrap();
         let r = ev.load(&p).and_then(|(main, kept)| Ok((ev.run(main)?, kept)));
         let (r, kept) = match r {

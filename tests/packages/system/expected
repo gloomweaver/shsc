@@ -1,0 +1,16 @@
+HELLO
+(440000,True)
+(ExitFailure 3,"out\n","err\n")
+Left "no-such-program"
+Nothing
+usr1
+child
+Just (Exited (ExitFailure 7))
+2
+(1,True,False)
+False
+["bcd2","bcd3","bcd4","bcd5","bcd6"]
+[127.0.0.1:80]
+(2024-03-02,86405s)
+2024-01-02 01:01:01
+True

@@ -245,6 +245,33 @@ impl Parts {
         l.join("\n")
     }
 
+    /// Compiles the functions between `capi` imports and C: headers, and definitions.
+    pub fn capi(&self, headers: &[&str], text: &str) -> Res<PathBuf> {
+        self.configure()?;
+        let clang = clang()?;
+        let mut flags = self.all_flags()?;
+        flags.extend(["-O2", "-w", "-fPIC", "-ffunction-sections"].map(String::from));
+        if cfg!(target_os = "linux") && !flags.iter().any(|f| f.starts_with("-D_GNU_SOURCE")) {
+            flags.push("-D_GNU_SOURCE".into());
+        }
+        let src: String = ["stdint.h", "HsFFI.h"].iter().chain(headers).map(|h| format!("#include \"{h}\"\n")).chain([text.to_string()]).collect();
+        let dir = cache().join("capi").join(hash(&[&src, &flags.join("\0"), &self.headers(), &stamp(&clang)]));
+        let out = dir.join("capi.o");
+        if !out.is_file() {
+            std::fs::create_dir_all(&dir).map_err(|e| err(&dir, e))?;
+            let file = dir.join("capi.c");
+            write(&file, src.as_bytes())?;
+            let tmp = dir.join(format!("{}.o", std::process::id()));
+            let o = Command::new(&clang).args(&flags).arg("-c").arg("-o").arg(&tmp).arg(&file).stdin(Stdio::null()).output().map_err(|e| format!("cannot run {}: {e}", clang.display()))?;
+            if !o.status.success() {
+                let e = String::from_utf8_lossy(&o.stderr);
+                return Err(format!("error: C does not accept what `foreign import capi' asks for:\n{}", e.lines().take(12).collect::<Vec<_>>().join("\n")));
+            }
+            std::fs::rename(&tmp, &out).map_err(|e| err(&out, e))?;
+        }
+        Ok(out)
+    }
+
     /// The compiled C sources, and whether some are C++.
     pub fn archive(&self) -> Res<Option<(PathBuf, bool)>> {
         let known = |p: &&PathBuf| p.extension().is_some_and(|x| ["c", "cc", "cpp", "cxx", "S", "s"].iter().any(|y| x == *y));

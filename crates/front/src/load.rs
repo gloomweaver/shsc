@@ -203,7 +203,7 @@ pub struct Loader<'a> {
     pub names: &'a mut Interner,
     reserved: Reserved,
     /// The first one is the program.
-    units: Vec<Unit>,
+    pub units: Vec<Unit>,
     lib: PathBuf,
     /// The unit of the module being loaded.
     unit: u32,
@@ -237,6 +237,52 @@ fn package_name(s: &str) -> bool {
 pub fn quoted(s: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "@/._-+:".contains(c);
     if s.chars().all(plain) { s.into() } else { format!("'{}'", s.replace('\'', "'\\''")) }
+}
+
+fn parts(units: &[Unit], unit: u32) -> cimport::parts::Parts {
+    let mut p = units.get(unit as usize).map(|u| u.parts.clone()).unwrap_or_default();
+    p.flags.extend(units.first().into_iter().flat_map(|u| u.cflags.iter().cloned()));
+    p
+}
+
+/// Compiles what `capi` imports need, given as unit, header and text: the object files.
+pub fn capi(units: &[Unit], wanted: &[(u32, String, String)]) -> Result<Vec<String>, String> {
+    let mut by: Vec<u32> = wanted.iter().map(|w| w.0).collect();
+    by.sort();
+    by.dedup();
+    let one = |u: u32| {
+        let of = || wanted.iter().filter(move |w| w.0 == u);
+        let mut headers: Vec<&str> = Vec::new();
+        of().map(|w| &w.1[..]).filter(|h| !h.is_empty()).for_each(|h| if !headers.contains(&h) { headers.push(h) });
+        let text: String = of().map(|w| format!("{}\n", w.2)).collect();
+        parts(units, u).capi(&headers, &text).map(|p| p.display().to_string())
+    };
+    by.into_iter().map(one).collect()
+}
+
+/// The C sources of all units from which something was loaded, as flags for the
+/// linker: what needs others comes first.
+pub fn archives(units: &[Unit], mods: &[Source]) -> Result<Vec<String>, String> {
+    let used: Vec<bool> = (0..units.len() as u32).map(|i| mods.iter().any(|m| m.unit == i)).collect();
+    fn visit(units: &[Unit], i: usize, seen: &mut Vec<bool>, order: &mut Vec<usize>) {
+        if !std::mem::replace(&mut seen[i], true) {
+            units[i].deps.iter().for_each(|d| visit(units, *d as usize, seen, order));
+            order.push(i);
+        }
+    }
+    let (mut seen, mut order) = (vec![false; units.len()], Vec::new());
+    (0..units.len()).for_each(|i| visit(units, i, &mut seen, &mut order));
+    let (mut out, mut cxx) = (Vec::new(), false);
+    for i in order.into_iter().rev().filter(|i| used[*i]) {
+        if let Some((lib, c)) = parts(units, i as u32).archive()? {
+            out.push(lib.display().to_string());
+            cxx |= c;
+        }
+    }
+    if cxx {
+        out.push(if cfg!(target_os = "macos") { "-lc++" } else { "-lstdc++" }.into());
+    }
+    Ok(out)
 }
 
 impl<'a> Loader<'a> {
@@ -486,34 +532,11 @@ impl<'a> Loader<'a> {
 
     /// The C side of a unit. The C libraries of the program are there for all.
     fn parts(&self, unit: u32) -> cimport::parts::Parts {
-        let mut p = self.units.get(unit as usize).map(|u| u.parts.clone()).unwrap_or_default();
-        p.flags.extend(self.units.first().into_iter().flat_map(|u| u.cflags.iter().cloned()));
-        p
+        parts(&self.units, unit)
     }
-
-    /// The C sources of all units from which something was loaded, as flags for the
-    /// linker: what needs others comes first.
+    /// See `archives`.
     pub fn c_archives(&self) -> Result<Vec<String>, String> {
-        let used: Vec<bool> = (0..self.units.len() as u32).map(|i| self.mods.iter().any(|m| m.unit == i)).collect();
-        fn visit(units: &[Unit], i: usize, seen: &mut Vec<bool>, order: &mut Vec<usize>) {
-            if !std::mem::replace(&mut seen[i], true) {
-                units[i].deps.iter().for_each(|d| visit(units, *d as usize, seen, order));
-                order.push(i);
-            }
-        }
-        let (mut seen, mut order) = (vec![false; self.units.len()], Vec::new());
-        (0..self.units.len()).for_each(|i| visit(&self.units, i, &mut seen, &mut order));
-        let (mut out, mut cxx) = (Vec::new(), false);
-        for i in order.into_iter().rev().filter(|i| used[*i]) {
-            if let Some((lib, c)) = self.parts(i as u32).archive()? {
-                out.push(lib.display().to_string());
-                cxx |= c;
-            }
-        }
-        if cxx {
-            out.push(if cfg!(target_os = "macos") { "-lc++" } else { "-lstdc++" }.into());
-        }
-        Ok(out)
+        archives(&self.units, &self.mods)
     }
 
     pub fn file(&mut self, path: &Path, want: Option<Sym>) -> Result<usize, String> {

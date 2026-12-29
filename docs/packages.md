@@ -85,8 +85,8 @@ work as before.
   no versions fit it, `allow-newer` is added for it, with a note.
 - **Settled once**: `shsc.yaml` has no conditions. Those on the system, the compiler and
   flags are decided for this machine and listed.
-- **Not taken over**: test suites, benchmarks, code made by `Setup.hs`, `configure`, alex,
-  happy, hsc2hs or c2hs, and options for GHC. What there is of this is listed.
+- **Not taken over**: test suites, benchmarks, code made by `Setup.hs`, alex, happy
+  or c2hs, and options for GHC. What there is of this is listed.
 
 At the end shsc checks all modules and lists the packages that it cannot compile yet, with
 the first reason for each. An existing `shsc.yaml` is kept.
@@ -245,7 +245,25 @@ does no harm. `shsc pkg verify` hashes everything again.
 - Archives cannot write outside of their directory, no links are ever created, and
   size and number of files are limited.
 - No code of a package runs when it is fetched or built: no `Setup.hs`, no
-  `configure`, no hsc2hs, alex or happy. `shsc install` says when a package has them.
+  `configure`, alex or happy. `shsc install` says when a package has them. See
+  [C code in packages](#c-code-in-packages) for what happens instead.
+
+## C code in packages
+
+Packages such as unix, network and time need a C compiler, and shsc uses clang for it. It
+does without the scripts that Cabal would run:
+
+- **`c-sources`** are compiled and linked. Of `cc-options`, those for macros, warnings, the
+  standard, `-m` and `-f` are used, and none that load code or write files.
+- **`.hsc` files** are read by shsc itself. clang compiles the constants, sizes and offsets
+  that they ask for, and the values are read from the object file, so nothing runs.
+- **Headers that `configure` writes** are filled in from their templates (`config.h.in`): for each
+  macro, clang is asked whether the header, function, type or field exists.
+  A macro that means something else stays undefined.
+- **`foreign import capi`** becomes a small C function, so macros and constants work.
+
+The results are kept in `~/.cache/shsc/c`. The editor and `shsc lint` do not start this
+work; they use what `shsc build` or `shsc run` has left there.
 
 ## Choosing versions
 

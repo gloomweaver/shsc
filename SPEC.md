@@ -228,6 +228,10 @@ one file can, in the import.
   of C files in the project as missing.
 - **Packages get no say.** Flags come only from the project's own file. What a package
   needs is reported by name for the user to link.
+- **C code of Haskell packages** (`cimport::parts`): `c-sources`, `.hsc` files, the headers
+  that `configure` fills in, and wrappers for `capi` imports. Every question goes to clang as
+  one source that is compiled and not run; answers are errors by line, or constants behind
+  a marker in the object file.
 - Test: `import C "sqlite3.h"` in a small `Main.hs`, `shsc link sqlite3`, `shsc run` runs
   `SELECT 1 + 1` and prints `2`.
 
@@ -243,6 +247,10 @@ one file can, in the import.
    `ghc-prim` compatibility, real Hackage libraries.
    Final exit: shsc compiles GHC's own codebase, and the GHC built that way works:
    it compiles programs correctly itself.
+5. **Last: an experiment.** A low-level language of our own, like GHC's Cmm, that `-O`
+   optimizes and turns into machine code without clang (Cranelift can emit it). It is
+   compared with the way through C in run time, compile time and size. C stays the way of
+   `-O` unless the numbers speak for the other.
 
 A stage is done only when its named suites were run and passed. Results, failures
 included, go in `docs/results.md`.

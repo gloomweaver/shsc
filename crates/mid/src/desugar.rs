@@ -598,6 +598,7 @@ impl Ds<'_> {
     }
     fn foreign(&mut self, v: VarId, f: u32) {
         let f = &self.h.foreigns[f as usize];
+        self.module = self.h.var(v).module;
         let w = self.vmap[v.0 as usize];
         let ty = self.c.vars[w.0 as usize].ty;
         let entity = &f.entity;

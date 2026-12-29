@@ -373,12 +373,12 @@ fn package(dir: &Path, path: &str, c: &Cabal, local: &BTreeMap<String, String>, 
         }
         m.links.push(c_lib);
     }
-    if !matches!(c.build_type.as_str(), "Simple" | "") {
+    if !matches!(c.build_type.as_str(), "Simple" | "Configure" | "") {
         notes.push(("build", format!("the {} build of Setup.hs", c.build_type.to_lowercase())));
     }
     let mut made = Vec::new();
     for d in dirs.iter().flatten() {
-        for (ext, tool) in [("hsc", "hsc2hs"), ("x", "alex"), ("y", "happy"), ("ly", "happy"), ("chs", "c2hs")] {
+        for (ext, tool) in [("x", "alex"), ("y", "happy"), ("ly", "happy"), ("chs", "c2hs")] {
             // Without the module itself, which somebody may have put there.
             let l = glob(&dir.join(d), &format!("**/*.{ext}")).into_iter().filter(|f| f.starts_with(char::is_uppercase) && !dir.join(d).join(f).with_extension("hs").exists());
             add(&mut made, &l.map(|f| ("module", format!("{}, which {tool} would write", join(d, &f)))).collect::<Vec<_>>());

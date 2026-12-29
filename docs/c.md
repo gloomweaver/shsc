@@ -278,6 +278,9 @@ gets and builds it. The editor never does that by itself.
   for: a package that imports a header by its address is refused. An editor fetches and
   builds only when you choose that. Before you run a file from somebody else, look at its
   imports as you would look at the rest of it. `commands` go to a shell, and nothing else does.
+- C sources of Haskell packages are compiled, and their code runs when your program does, as
+  that of the package's Haskell modules does. No script of a package runs, see
+  [C code in packages](packages.md#c-code-in-packages).
 - Flags that could load code into the compiler or write files, such as `-fplugin` or
   `-o`, are refused, also when they come from `shsc.yaml`. An editor uses them too.
 - clang, pkg-config and the linker are started without a shell.
