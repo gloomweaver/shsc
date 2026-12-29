@@ -3,7 +3,8 @@ use front::{hir::ModId, load, rename, typecheck};
 use std::path::Path;
 use syntax::intern::Interner;
 
-fn core_of(file: &Path) -> String {
+/// Core as desugared and as optimised.
+fn core_of(file: &Path) -> [String; 2] {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut names = Interner::new();
     let mut l = load::Loader::new(&mut names, vec![root.join("../../lib")]);
@@ -19,7 +20,10 @@ fn core_of(file: &Path) -> String {
     let mut c = mid::desugar::desugar(&r.hir, t, &mut names, r.main.unwrap());
     let errors = mid::lint::lint(&mut c);
     assert!(errors.is_empty(), "{errors:#?}");
-    mid::dump::dump(&c, |v| c.vars[v.0 as usize].own)
+    let plain = mid::dump::dump(&c, |v| c.vars[v.0 as usize].own);
+    let errors = mid::optimise(&mut c, true);
+    assert!(errors.is_empty(), "{}: {errors:#?}", file.display());
+    [plain, mid::dump::dump(&c, |v| c.vars[v.0 as usize].own)]
 }
 
 #[test]
@@ -30,12 +34,19 @@ fn snapshots() {
         if f.extension().is_none_or(|e| e != "hs") {
             continue;
         }
-        let got = core_of(&f);
-        let want = f.with_extension("core");
-        if std::env::var_os("UPDATE_GOLDEN").is_some() {
-            std::fs::write(&want, &got).unwrap();
-        } else if std::fs::read_to_string(&want).unwrap_or_default() != got {
-            bad.push(want.display().to_string());
+        let [plain, opt] = core_of(&f);
+        // Optimised code of the larger examples changes too often to read.
+        let small = f.file_stem().is_some_and(|n| n == "strict");
+        for (ext, got) in [("core", plain), ("opt", opt)] {
+            if ext == "opt" && !small {
+                continue;
+            }
+            let want = f.with_extension(ext);
+            if std::env::var_os("UPDATE_GOLDEN").is_some() {
+                std::fs::write(&want, &got).unwrap();
+            } else if std::fs::read_to_string(&want).unwrap_or_default() != got {
+                bad.push(want.display().to_string());
+            }
         }
     }
     assert!(bad.is_empty(), "snapshots differ: {bad:#?}");
@@ -57,7 +68,6 @@ fn lint_finds_errors() {
     let list = c.tys.con(r.hir.known.char, &[]);
     let x = c.fresh("x", int);
     let xe = c.var(x);
-    // Unbound variable.
     c.tops.push((x, xe));
     let y = c.fresh("y", list);
     let one = c.int(1, int);

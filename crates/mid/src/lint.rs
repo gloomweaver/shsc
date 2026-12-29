@@ -185,7 +185,7 @@ impl Lint<'_, '_> {
             CE::Let(v, r, b) => {
                 let t = self.expr(r, &[]);
                 let want = self.ty(v);
-                if self.c.strict_ty(want) {
+                if self.c.strict_ty(want) && !matches!(self.c.at(r), CE::Con(..)) {
                     let m = format!("lazy binding of the unlifted `{}'", self.name(v));
                     self.err(m);
                 }

@@ -1,0 +1,1926 @@
+//! The simplifier: one pass over the program that does beta reduction,
+//! inlining, case of known constructor, case of case, let floating, join
+//! points, constant folding and specialisation of overloaded functions.
+//!
+//! Every binder in the input is unique, so substitutions live in tables
+//! indexed by variable and need no environments. Whatever is copied gets fresh
+//! binders first. The context of the current expression is a continuation, `K`.
+use crate::core::*;
+use crate::occur::{self, Tables};
+use crate::prim::{Effect, Op};
+use front::hir::Hir;
+use front::types::*;
+use syntax::ast::List;
+use syntax::intern::FxMap;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct KId(u32);
+const STOP: KId = KId(0);
+
+#[derive(Clone, Copy, Debug)]
+enum K {
+    Stop,
+    /// Applied to an argument; the flag marks a finished, trivial one.
+    App(E, bool, KId),
+    Ty(List<Ty>, KId),
+    /// Scrutinised. The flag marks small alternatives that may be copied.
+    Sel(V, Ty, List<Alt>, bool, KId),
+}
+
+#[derive(Clone, Copy)]
+enum Sub {
+    None,
+    /// Replaced by a finished, trivial expression.
+    Done(E),
+    /// Used once: simplified at that place.
+    Susp(E),
+    /// Join point used once: body goes to the jump, in this context.
+    Join(List<V>, E, KId),
+    /// Small join point, copied to each jump.
+    JoinCopy(List<V>, E),
+    /// A function all of whose calls are jumps now.
+    Jumps,
+}
+
+/// What is known about a variable of the output.
+#[derive(Clone, Copy)]
+enum Def {
+    None,
+    Evaluated,
+    /// Constructor with trivial arguments, or a literal.
+    Value(E),
+    /// Small function.
+    Fun(E),
+    /// Function with this many parameters.
+    Arity(u32),
+}
+
+#[derive(Clone, Copy)]
+struct Unf {
+    rhs: E,
+    size: u32,
+    /// Value parameters.
+    arity: u32,
+    breaker: bool,
+    /// The body builds a dictionary.
+    dict_fun: bool,
+    /// Parameters that the body scrutinises or calls.
+    keen: u64,
+    /// Calls with this many arguments never return.
+    bottom: u32,
+}
+
+/// Calls of a local function: type arguments and dictionaries of each.
+#[derive(Default)]
+struct Uses {
+    calls: Vec<(Vec<Ty>, Vec<E>)>,
+    /// What is bound around the place being looked at.
+    vars: Vec<V>,
+    tvs: Vec<TvId>,
+    /// Arguments may use what is bound inside.
+    inner: bool,
+}
+
+enum Wrap {
+    Let(V, E),
+    Eval(V, E),
+    Rec(Vec<V>, Vec<E>),
+    Join(V, List<V>, E),
+}
+
+pub struct Simp<'a, 'b> {
+    c: &'a mut Core<'b>,
+    t: Tables,
+    ks: Vec<K>,
+    sub: Vec<Sub>,
+    def: Vec<Def>,
+    unf: Vec<Option<Unf>>,
+    tvs: FxMap<TvId, Ty>,
+    ren: Vec<(u32, V)>,
+    epoch: u32,
+    depth: u32,
+    /// Specialised copies by function, types and dictionaries.
+    specs: FxMap<Box<[u32]>, V>,
+    pending: Vec<(V, E)>,
+    /// Last round: no more copying, just clean up.
+    last: bool,
+}
+
+const SMALL: u32 = 12;
+
+pub fn simplify(c: &mut Core, rounds: u32) {
+    let mut s = Simp {
+        c,
+        t: Tables::default(),
+        ks: vec![K::Stop],
+        sub: vec![],
+        def: vec![],
+        unf: vec![],
+        tvs: FxMap::default(),
+        ren: vec![],
+        epoch: 0,
+        depth: 0,
+        specs: FxMap::default(),
+        pending: vec![],
+        last: false,
+    };
+    s.start();
+    for i in 0..rounds {
+        s.last = i + 1 == rounds;
+        s.round();
+    }
+}
+
+impl Simp<'_, '_> {
+    fn h(&self) -> &Hir {
+        self.c.h
+    }
+
+    /// Gives every binder of the program its own identity.
+    fn start(&mut self) {
+        for i in 0..self.c.tops.len() {
+            let (v, e) = self.c.tops[i];
+            let e = self.copy(e, vec![]);
+            self.c.tops[i] = (v, e);
+        }
+        self.unf.resize(self.c.vars.len(), None);
+    }
+
+    fn round(&mut self) {
+        let mut a = occur::analyse(self.c, &mut self.t);
+        self.sizes();
+        // Nothing dead comes back.
+        let tops: Vec<(V, E)> = a.live.iter().map(|i| self.c.tops[*i as usize]).collect();
+        self.unf.fill(None);
+        let costs: Vec<u32> = tops
+            .iter()
+            .map(|(_, e)| {
+                // Dictionaries and their builders should stay transparent.
+                let (_, _, b) = self.peel(*e);
+                let n = self.size(*e, 500);
+                if self.is_dict(b) { 0 } else { n + 1 }
+            })
+            .collect();
+        for r in &mut a.refs {
+            r.sort_unstable();
+            r.dedup();
+        }
+        let (order, breaker) = occur::order(&a.refs, |i| costs[i as usize]);
+        self.c.tops.clear();
+        for i in order {
+            let (v, e) = tops[i as usize];
+            self.top(v, e, breaker[i as usize]);
+            while let Some((v, e)) = self.pending.pop() {
+                self.top(v, e, false);
+            }
+        }
+    }
+    fn sizes(&mut self) {
+        let n = self.c.vars.len();
+        self.t.grow(n);
+        self.sub.resize(n, Sub::None);
+        self.def.resize(n, Def::None);
+        self.unf.resize(n, None);
+        self.ren.resize(n, (0, V::NONE));
+    }
+
+    /// Splits off type and value parameters.
+    fn peel(&self, mut e: E) -> (u32, List<V>, E) {
+        let mut tys = 0;
+        if let CE::TyLam(vs, b) = self.c.at(e) {
+            tys = vs.len;
+            e = b;
+        }
+        match self.c.at(e) {
+            CE::Lam(vs, b) => (tys, vs, b),
+            _ => (tys, List::new(0, 0), e),
+        }
+    }
+    /// A dictionary, possibly one that refers to itself.
+    fn is_dict(&self, e: E) -> bool {
+        match self.c.at(e) {
+            CE::Con(k, ..) => self.c.con_of(k).dict,
+            CE::Rec(_, rs, b) => rs.len == 1 && matches!(self.c.at(b), CE::Var(_)) && self.is_dict(self.c.nth(rs, 0)),
+            _ => false,
+        }
+    }
+
+    fn top(&mut self, v: V, e: E, breaker: bool) {
+        self.ks.truncate(1);
+        let mut e = self.rhs(e, true);
+        // Bindings at the front of a constant become constants themselves.
+        loop {
+            match self.c.at(e) {
+                CE::Let(x, r, b) => {
+                    self.c.vars[x.0 as usize].global = true;
+                    self.add_top(x, r, false);
+                    e = b;
+                }
+                CE::Rec(xs, rs, b) => {
+                    for (x, r) in self.c.vec(xs).into_iter().zip(self.c.vec(rs)) {
+                        self.c.vars[x.0 as usize].global = true;
+                        self.add_top(x, r, true);
+                    }
+                    e = b;
+                }
+                _ => break,
+            }
+        }
+        self.add_top(v, e, breaker);
+    }
+    fn add_top(&mut self, v: V, e: E, breaker: bool) {
+        let mut e = e;
+        if let CE::Con(k, tys, l) = self.c.at(e) {
+            // Fields become constants of their own, so that they can be shared.
+            let name = self.c.vars[v.0 as usize].name;
+            let mut args = self.c.vec(l);
+            for a in &mut args {
+                if !self.trivial(*a) && self.lifted(*a) {
+                    let t = self.c.type_of(*a);
+                    let x = self.nv(name, t);
+                    self.c.vars[x.0 as usize].global = true;
+                    self.add_top(x, *a, false);
+                    *a = self.c.var(x);
+                }
+            }
+            let l = self.c.mk(&args);
+            e = self.c.e(CE::Con(k, tys, l));
+            if args.iter().all(|a| self.trivial(*a)) {
+                self.def[v.0 as usize] = Def::Value(e);
+            }
+        } else if let CE::Lit(..) = self.c.at(e) {
+            self.def[v.0 as usize] = Def::Value(e);
+        }
+        self.c.tops.push((v, e));
+        let size = self.size(e, 200);
+        let (_, vs, b) = self.peel(e);
+        let mut unf = Unf {
+            rhs: e,
+            size,
+            arity: vs.len,
+            breaker,
+            dict_fun: vs.len > 0 && self.is_dict(b),
+            keen: 0,
+            bottom: 0,
+        };
+        if self.diverges(b) {
+            unf.bottom = vs.len.max(1);
+        }
+        if size < 200 && !breaker {
+            unf.keen = self.keen(vs, b);
+        }
+        // Copies of it need occurrence counts that are right.
+        self.t.local(self.c, e);
+        self.unf[v.0 as usize] = Some(unf);
+    }
+    fn lifted(&mut self, e: E) -> bool {
+        let t = self.c.type_of(e);
+        !matches!(self.c.rep(t), Rep::Int | Rep::Double | Rep::Ptr | Rep::Ret)
+    }
+    /// Never returns, as far as a glance can tell.
+    fn diverges(&self, e: E) -> bool {
+        match self.c.at(e) {
+            CE::Prim(p, ..) => self.c.prims[p.0 as usize].op == Op::Raise,
+            CE::App(f, l) => {
+                let f = if let CE::TyApp(g, _) = self.c.at(f) { g } else { f };
+                match self.c.at(f) {
+                    CE::Var(v) => self.unf[v.0 as usize].is_some_and(|u| u.bottom > 0 && u.bottom <= l.len),
+                    _ => false,
+                }
+            }
+            CE::Let(_, _, b) | CE::Rec(_, _, b) => self.diverges(b),
+            _ => false,
+        }
+    }
+    /// Which parameters are scrutinised or called, as a bit set.
+    fn keen(&self, vs: List<V>, b: E) -> u64 {
+        let vs = self.c.vec(vs);
+        let mut set = 0;
+        self.keen_in(&vs, b, &mut set, 40);
+        set
+    }
+    fn keen_in(&self, vs: &[V], e: E, set: &mut u64, fuel: u32) {
+        if fuel == 0 {
+            return;
+        }
+        let head = match self.c.at(e) {
+            CE::Case(s, ..) => s,
+            CE::App(f, _) => match self.c.at(f) {
+                CE::TyApp(g, _) => g,
+                _ => f,
+            },
+            _ => e,
+        };
+        if head != e {
+            if let CE::Var(v) = self.c.at(head) {
+                if let Some(i) = vs.iter().position(|w| *w == v) {
+                    *set |= 1 << i.min(63);
+                }
+            }
+        }
+        self.c.children(e, &mut |x| self.keen_in(vs, x, set, fuel - 1));
+    }
+
+    // ----- small helpers -----
+
+    /// Fresh variable, assumed to be used many times.
+    fn nv(&mut self, name: syntax::intern::Sym, ty: Ty) -> V {
+        let v = self.c.new_var(name, ty);
+        self.sizes();
+        self.t.occ[v.0 as usize] = occur::Occ { n: 2, in_lam: true, tail: u32::MAX };
+        v
+    }
+    fn k(&mut self, k: K) -> KId {
+        self.ks.push(k);
+        KId(self.ks.len() as u32 - 1)
+    }
+    fn st(&mut self, t: Ty) -> Ty {
+        if self.tvs.is_empty() || !self.c.tys.has_var(t) {
+            return t;
+        }
+        let mut free = Vec::new();
+        self.c.tys.free_vars(t, &mut free);
+        let s: Vec<(TvId, Ty)> = free.iter().filter_map(|v| self.tvs.get(v).map(|t| (*v, *t))).collect();
+        self.c.tys.subst(t, &s)
+    }
+    fn st_list(&mut self, l: List<Ty>) -> List<Ty> {
+        if self.tvs.is_empty() || !self.c.list(l).any(|t| self.c.tys.has_var(t)) {
+            return l;
+        }
+        let v: Vec<Ty> = self.c.vec(l).into_iter().map(|t| self.st(t)).collect();
+        self.c.mk_tys(&v)
+    }
+    /// Moves a binder to the output.
+    fn out(&mut self, v: V) {
+        let t = self.c.vars[v.0 as usize].ty;
+        self.c.vars[v.0 as usize].ty = self.st(t);
+        self.sub[v.0 as usize] = Sub::None;
+        self.def[v.0 as usize] = Def::None;
+    }
+    fn occ(&self, v: V) -> occur::Occ {
+        self.t.occ[v.0 as usize]
+    }
+    fn trivial(&self, e: E) -> bool {
+        match self.c.at(e) {
+            CE::Var(_) | CE::Lit(..) => true,
+            CE::TyApp(f, _) => matches!(self.c.at(f), CE::Var(_)),
+            CE::Con(_, _, l) => l.len == 0,
+            _ => false,
+        }
+    }
+    fn size(&self, e: E, limit: u32) -> u32 {
+        fn go(c: &Core, e: E, n: &mut u32, limit: u32) {
+            if *n > limit {
+                return;
+            }
+            *n += match c.at(e) {
+                CE::Var(_) | CE::Lit(..) | CE::TyApp(..) | CE::TyLam(..) | CE::Lam(..) => 0,
+                CE::App(_, l) => 1 + l.len,
+                CE::Con(_, _, l) | CE::Prim(_, _, l) | CE::Jump(_, l, _) => (l.len > 0) as u32 + l.len / 3,
+                CE::Let(..) | CE::Rec(..) => 2,
+                CE::Join(..) => 1,
+                CE::Case(_, _, _, a) => 1 + a.len,
+            };
+            c.children(e, &mut |x| go(c, x, n, limit));
+        }
+        let mut n = 0;
+        go(self.c, e, &mut n, limit);
+        n
+    }
+    /// Can be evaluated early without cost, failure or effect.
+    fn speculative(&self, e: E) -> bool {
+        match self.c.at(e) {
+            CE::Lit(..) => true,
+            CE::Var(v) => self.c.var_rep(v) != Rep::Lifted,
+            CE::Prim(p, _, l) => {
+                self.c.prims[p.0 as usize].op.effect() == Effect::Pure && self.c.list(l).all(|a| self.speculative(a))
+            }
+            _ => false,
+        }
+    }
+
+    // ----- copying -----
+
+    fn copy(&mut self, e: E, mut tvs: Vec<(TvId, Ty)>) -> E {
+        self.epoch += 1;
+        self.sizes();
+        self.copy_in(e, &mut tvs)
+    }
+    fn cv(&self, v: V) -> V {
+        let (e, w) = self.ren[v.0 as usize];
+        if e == self.epoch { w } else { v }
+    }
+    fn bind_copy(&mut self, v: V, tvs: &[(TvId, Ty)]) -> V {
+        let var = self.c.vars[v.0 as usize];
+        let t = self.c.tys.subst(var.ty, tvs);
+        let w = self.c.new_var(var.name, t);
+        self.sizes();
+        self.t.occ[w.0 as usize] = self.t.occ[v.0 as usize];
+        self.ren[v.0 as usize] = (self.epoch, w);
+        w
+    }
+    fn bind_all(&mut self, l: List<V>, tvs: &[(TvId, Ty)]) -> List<V> {
+        let v: Vec<V> = self.c.vec(l).into_iter().map(|v| self.bind_copy(v, tvs)).collect();
+        self.c.mk(&v)
+    }
+    fn bind_tvs(&mut self, l: List<TvId>, tvs: &mut Vec<(TvId, Ty)>) -> List<TvId> {
+        let mut out = Vec::new();
+        for v in self.c.vec(l) {
+            let w = self.c.tys.new_tv(self.c.tys.tv_names[v.0 as usize]);
+            out.push(w);
+            let t = self.c.tys.var(w);
+            // The innermost binding of a variable counts.
+            tvs.insert(0, (v, t));
+        }
+        self.c.mk_tvs(&out)
+    }
+    fn copy_tys(&mut self, l: List<Ty>, tvs: &[(TvId, Ty)]) -> List<Ty> {
+        if tvs.is_empty() || l.len == 0 {
+            return l;
+        }
+        let v: Vec<Ty> = self.c.vec(l).into_iter().map(|t| self.c.tys.subst(t, tvs)).collect();
+        self.c.mk_tys(&v)
+    }
+    fn copy_list(&mut self, l: List<E>, tvs: &mut Vec<(TvId, Ty)>) -> List<E> {
+        let v: Vec<E> = self.c.vec(l).into_iter().map(|e| self.copy_in(e, tvs)).collect();
+        self.c.mk(&v)
+    }
+    fn copy_in(&mut self, e: E, tvs: &mut Vec<(TvId, Ty)>) -> E {
+        let n = match self.c.at(e) {
+            CE::Var(v) => CE::Var(self.cv(v)),
+            CE::Lit(..) => return e,
+            CE::App(f, l) => CE::App(self.copy_in(f, tvs), self.copy_list(l, tvs)),
+            CE::TyApp(f, l) => CE::TyApp(self.copy_in(f, tvs), self.copy_tys(l, tvs)),
+            CE::Lam(vs, b) => {
+                let vs = self.bind_all(vs, tvs);
+                CE::Lam(vs, self.copy_in(b, tvs))
+            }
+            CE::TyLam(vs, b) => {
+                let n = tvs.len();
+                let vs = self.bind_tvs(vs, tvs);
+                let b = self.copy_in(b, tvs);
+                tvs.drain(..tvs.len() - n);
+                CE::TyLam(vs, b)
+            }
+            CE::Con(k, t, l) => CE::Con(k, self.copy_tys(t, tvs), self.copy_list(l, tvs)),
+            CE::Prim(k, t, l) => CE::Prim(k, self.copy_tys(t, tvs), self.copy_list(l, tvs)),
+            CE::Let(v, r, b) => {
+                let r = self.copy_in(r, tvs);
+                let v = self.bind_copy(v, tvs);
+                CE::Let(v, r, self.copy_in(b, tvs))
+            }
+            CE::Rec(vs, rs, b) => {
+                let vs = self.bind_all(vs, tvs);
+                CE::Rec(vs, self.copy_list(rs, tvs), self.copy_in(b, tvs))
+            }
+            CE::Case(s, b, t, alts) => {
+                let s = self.copy_in(s, tvs);
+                let b = self.bind_copy(b, tvs);
+                let t = self.c.tys.subst(t, tvs);
+                CE::Case(s, b, t, self.copy_alts(alts, tvs))
+            }
+            CE::Join(j, vs, r, b, rec) => {
+                let j = self.bind_copy(j, tvs);
+                let vs = self.bind_all(vs, tvs);
+                CE::Join(j, vs, self.copy_in(r, tvs), self.copy_in(b, tvs), rec)
+            }
+            CE::Jump(j, l, t) => {
+                let t = self.c.tys.subst(t, tvs);
+                CE::Jump(self.cv(j), self.copy_list(l, tvs), t)
+            }
+        };
+        self.c.e(n)
+    }
+    fn copy_alts(&mut self, alts: List<Alt>, tvs: &mut Vec<(TvId, Ty)>) -> List<Alt> {
+        let mut out = Vec::new();
+        for a in self.c.alts(alts).to_vec() {
+            let n = tvs.len();
+            let atvs = self.bind_tvs(a.tvs, tvs);
+            let vars = self.bind_all(a.vars, tvs);
+            let body = self.copy_in(a.body, tvs);
+            tvs.drain(..tvs.len() - n);
+            out.push(Alt { con: a.con, tvs: atvs, vars, body });
+        }
+        self.c.mk_alts(&out)
+    }
+
+    // ----- expressions -----
+
+    /// Type of the result when an expression of type `t` goes into `k`.
+    fn result(&mut self, mut t: Ty, mut k: KId) -> Ty {
+        loop {
+            match self.ks[k.0 as usize] {
+                K::Stop => return t,
+                K::App(_, _, n) => {
+                    t = self.c.as_fun(t).map_or(t, |x| x.1);
+                    k = n;
+                }
+                K::Ty(l, n) => {
+                    let tys = self.c.vec(l);
+                    t = self.c.inst_ty(t, &tys);
+                    k = n;
+                }
+                K::Sel(_, r, _, _, n) => {
+                    t = r;
+                    k = n;
+                }
+            }
+        }
+    }
+
+    /// Simplifies a right-hand side, making actions explicit functions.
+    fn rhs(&mut self, e: E, under: bool) -> E {
+        let e = self.simp(e, STOP);
+        self.eta(e, under)
+    }
+    /// `e` as `\w -> e w` when it is an action and that repeats no work.
+    fn eta(&mut self, e: E, under: bool) -> E {
+        if let CE::Lam(..) | CE::Var(_) | CE::Lit(..) | CE::Con(..) = self.c.at(e) {
+            return e;
+        }
+        if let CE::TyLam(vs, b) = self.c.at(e) {
+            let b = self.eta(b, under);
+            return self.c.e(CE::TyLam(vs, b));
+        }
+        let t = self.c.type_of(e);
+        let Some((a, _)) = self.c.as_fun(t) else { return e };
+        let action = matches!(self.c.tys.node(a), TyNode::Con(c, _) if c == self.world());
+        if !action {
+            return e;
+        }
+        let mut wraps = Vec::new();
+        let e = if under { e } else {
+            let x = self.share(e, &mut wraps);
+            if x == e && !self.cheap(e) {
+                return e;
+            }
+            x
+        };
+        let name = self.c.names.intern("w");
+        let w = self.nv(name, a);
+        let we = self.c.var(w);
+        self.t.local(self.c, e);
+        let k = self.k(K::App(we, true, STOP));
+        let b = self.simp(e, k);
+        let e = self.c.lam(&[w], b);
+        self.wrap(wraps, e)
+    }
+    fn arity(&self, v: V) -> u32 {
+        match self.def[v.0 as usize] {
+            Def::Arity(n) => n,
+            Def::Fun(e) => self.peel(e).1.len,
+            _ => self.unf[v.0 as usize].map_or(0, |u| u.arity),
+        }
+    }
+    /// Names the arguments of a partial application that take work, so that
+    /// the application itself can be repeated freely.
+    fn share(&mut self, e: E, wraps: &mut Vec<Wrap>) -> E {
+        let CE::App(f, l) = self.c.at(e) else { return e };
+        let g = if let CE::TyApp(g, _) = self.c.at(f) { g } else { f };
+        let CE::Var(v) = self.c.at(g) else { return e };
+        if self.arity(v) <= l.len {
+            return e;
+        }
+        let mut args = self.c.vec(l);
+        for a in &mut args {
+            if self.trivial(*a) || matches!(self.c.at(*a), CE::Lam(..)) {
+                continue;
+            }
+            let b = self.share(*a, wraps);
+            if b != *a || self.cheap(b) {
+                *a = b;
+                continue;
+            }
+            let t = self.c.type_of(*a);
+            let name = self.c.names.intern("a");
+            let x = self.nv(name, t);
+            if self.c.strict_ty(t) {
+                self.def[x.0 as usize] = Def::Evaluated;
+                wraps.push(Wrap::Eval(x, *a));
+            } else {
+                self.bind_out(x, *a, wraps);
+            }
+            *a = match self.sub[x.0 as usize] {
+                Sub::Done(d) => d,
+                _ => self.c.var(x),
+            };
+        }
+        let l = self.c.mk(&args);
+        self.c.e(CE::App(f, l))
+    }
+    fn world(&self) -> front::hir::TyConId {
+        self.h().known.world
+    }
+    /// Costs next to nothing to evaluate again.
+    fn cheap(&self, e: E) -> bool {
+        match self.c.at(e) {
+            CE::Var(_) | CE::Lit(..) | CE::Lam(..) | CE::Con(..) => true,
+            CE::TyApp(f, _) => self.cheap(f),
+            CE::App(f, l) => {
+                let f = if let CE::TyApp(g, _) = self.c.at(f) { g } else { f };
+                let CE::Var(v) = self.c.at(f) else { return false };
+                // A partial application.
+                self.arity(v) > l.len && self.c.list(l).all(|a| self.trivial(a) || self.cheap(a))
+            }
+            CE::Case(s, _, _, alts) => {
+                matches!(self.c.at(s), CE::Var(v) if !matches!(self.def[v.0 as usize], Def::None))
+                    && self.c.alts(alts).iter().all(|a| self.cheap(a.body))
+            }
+            _ => false,
+        }
+    }
+
+    fn simp(&mut self, e: E, k: KId) -> E {
+        match self.c.at(e) {
+            CE::Var(v) => match self.sub[v.0 as usize] {
+                Sub::Done(x) => match self.c.at(x) {
+                    CE::Var(w) => self.call(w, k),
+                    CE::TyApp(f, l) => {
+                        let CE::Var(w) = self.c.at(f) else { unreachable!() };
+                        let k = self.k(K::Ty(l, k));
+                        self.call(w, k)
+                    }
+                    _ => self.rebuild(x, k),
+                },
+                Sub::Susp(x) => {
+                    self.sub[v.0 as usize] = Sub::None;
+                    self.simp(x, k)
+                }
+                _ => self.call(v, k),
+            },
+            CE::Lit(..) => self.rebuild(e, k),
+            CE::App(f, l) => {
+                if let CE::Var(v) = self.c.at(f) {
+                    if !matches!(self.sub[v.0 as usize], Sub::None | Sub::Done(_) | Sub::Susp(_)) {
+                        let t = self.c.type_of(e);
+                        let t = self.st(t);
+                        return self.jump(v, l, t, k);
+                    }
+                }
+                let mut k = k;
+                for a in self.c.vec(l).into_iter().rev() {
+                    k = self.k(K::App(a, false, k));
+                }
+                self.simp(f, k)
+            }
+            CE::TyApp(f, l) => {
+                let l = self.st_list(l);
+                let k = self.k(K::Ty(l, k));
+                self.simp(f, k)
+            }
+            CE::Lam(vs, b) => self.beta(self.c.vec(vs), b, k),
+            CE::TyLam(vs, b) => {
+                if let K::Ty(l, n) = self.ks[k.0 as usize] {
+                    for (v, t) in self.c.vec(vs).into_iter().zip(self.c.vec(l)) {
+                        self.tvs.insert(v, t);
+                    }
+                    return self.simp(b, n);
+                }
+                for v in self.c.vec(vs) {
+                    self.tvs.remove(&v);
+                }
+                let b = self.simp(b, STOP);
+                let e = self.c.e(CE::TyLam(vs, b));
+                self.rebuild(e, k)
+            }
+            CE::Con(c, tys, l) => {
+                let tys = self.st_list(tys);
+                if let K::Sel(b, _, alts, dup, n) = self.ks[k.0 as usize] {
+                    let args = self.c.vec(l);
+                    return self.known_con(c, tys, args, b, alts, dup, n);
+                }
+                let args: Vec<E> = self.c.vec(l).into_iter().map(|a| self.arg(a)).collect();
+                let l = self.c.mk(&args);
+                self.c.e(CE::Con(c, tys, l))
+            }
+            CE::Prim(p, tys, l) => {
+                let tys = self.st_list(tys);
+                let args: Vec<E> = self.c.vec(l).into_iter().map(|a| self.arg(a)).collect();
+                self.prim(p, tys, args, k)
+            }
+            CE::Let(v, r, b) => self.let_(v, r, b, k),
+            CE::Rec(vs, rs, b) => self.rec(vs, rs, b, k),
+            CE::Case(s, b, t, alts) => {
+                let t = self.st(t);
+                let k = self.k(K::Sel(b, t, alts, false, k));
+                self.simp(s, k)
+            }
+            CE::Join(j, vs, r, b, rec) => self.join(j, vs, r, b, rec, k),
+            CE::Jump(j, l, t) => {
+                let t = self.st(t);
+                self.jump(j, l, t, k)
+            }
+        }
+    }
+    /// An argument on its own.
+    fn arg(&mut self, a: E) -> E {
+        let x = self.simp(a, STOP);
+        if self.trivial(x) { x } else { self.eta(x, false) }
+    }
+
+    fn wrap(&mut self, ws: Vec<Wrap>, mut e: E) -> E {
+        for w in ws.into_iter().rev() {
+            e = match w {
+                Wrap::Let(v, r) => self.c.e(CE::Let(v, r, e)),
+                Wrap::Eval(v, r) => {
+                    let t = self.c.type_of(e);
+                    self.c.eval(r, v, t, e)
+                }
+                Wrap::Rec(vs, rs) => {
+                    let (vs, rs) = (self.c.mk(&vs), self.c.mk(&rs));
+                    self.c.e(CE::Rec(vs, rs, e))
+                }
+                Wrap::Join(j, vs, r) => self.c.e(CE::Join(j, vs, r, e, false)),
+            };
+        }
+        e
+    }
+
+    /// Function meets arguments.
+    fn beta(&mut self, vs: Vec<V>, b: E, mut k: KId) -> E {
+        let mut wraps = Vec::new();
+        let mut i = 0;
+        while i < vs.len() {
+            let K::App(a, done, n) = self.ks[k.0 as usize] else { break };
+            let v = vs[i];
+            i += 1;
+            k = n;
+            if done {
+                self.sub[v.0 as usize] = Sub::Done(a);
+                continue;
+            }
+            if self.c.var_rep(v) != Rep::Lifted && !self.is_atom(a) {
+                // Evaluated before the call; the rest happens inside.
+                let rest = if i == vs.len() {
+                    b
+                } else {
+                    let l = self.c.mk(&vs[i..]);
+                    self.c.e(CE::Lam(l, b))
+                };
+                let t = self.c.type_of(rest);
+                let t = self.st(t);
+                let e = self.c.eval(a, v, t, rest);
+                let CE::Case(s, bnd, t, alts) = self.c.at(e) else { unreachable!() };
+                let k = self.k(K::Sel(bnd, t, alts, false, k));
+                let e = self.simp(s, k);
+                return self.wrap(wraps, e);
+            }
+            self.bind_lazy(v, a, &mut wraps);
+        }
+        let e = if i == vs.len() {
+            self.simp(b, k)
+        } else {
+            for v in &vs[i..] {
+                self.out(*v);
+                if self.c.var_rep(*v) != Rep::Lifted {
+                    self.def[v.0 as usize] = Def::Evaluated;
+                }
+            }
+            let body = self.simp(b, STOP);
+            let body = self.eta(body, true);
+            let e = self.c.lam(&vs[i..], body);
+            self.rebuild(e, k)
+        };
+        self.wrap(wraps, e)
+    }
+    fn is_atom(&self, a: E) -> bool {
+        matches!(self.c.at(a), CE::Var(_) | CE::Lit(..))
+    }
+
+    /// `v = a` without evaluating `a`; `a` has not been simplified.
+    fn bind_lazy(&mut self, v: V, a: E, wraps: &mut Vec<Wrap>) {
+        let o = self.occ(v);
+        if o.n == 0 {
+            return;
+        }
+        if o.n == 1 && !self.is_atom(a) && (!o.in_lam || matches!(self.c.at(a), CE::Lam(..))) {
+            self.sub[v.0 as usize] = Sub::Susp(a);
+            return;
+        }
+        let r = self.rhs(a, false);
+        self.bind_out(v, r, wraps);
+    }
+    /// `v = r` for a finished `r`.
+    fn bind_out(&mut self, v: V, mut r: E, wraps: &mut Vec<Wrap>) {
+        // let v = (let y = e in K y) in b: the inner binding goes first.
+        while self.exposes_value(r) {
+            match self.c.at(r) {
+                CE::Let(y, s, b) => {
+                    wraps.push(Wrap::Let(y, s));
+                    r = b;
+                }
+                CE::Rec(ys, ss, b) => {
+                    wraps.push(Wrap::Rec(self.c.vec(ys), self.c.vec(ss)));
+                    r = b;
+                }
+                CE::Case(s, y, _, alts) => {
+                    wraps.push(Wrap::Eval(y, s));
+                    r = self.c.alts(alts)[0].body;
+                }
+                CE::Con(k, tys, l) => {
+                    // Name the arguments, so that uses of `v` can share them.
+                    let mut args = self.c.vec(l);
+                    for a in &mut args {
+                        if self.trivial(*a) {
+                            continue;
+                        }
+                        let t = self.c.type_of(*a);
+                        let name = self.c.names.intern("x");
+                        let x = self.nv(name, t);
+                        if self.c.rep(t) == Rep::Lifted || self.c.rep(t) == Rep::Dict && !self.speculative(*a) {
+                            if self.c.rep(t) == Rep::Dict {
+                                continue;
+                            }
+                            self.bind_out(x, *a, wraps);
+                        } else if self.speculative(*a) {
+                            wraps.push(Wrap::Eval(x, *a));
+                        } else {
+                            continue;
+                        }
+                        *a = match self.sub[x.0 as usize] {
+                            Sub::Done(d) => d,
+                            _ => self.c.var(x),
+                        };
+                    }
+                    let l = self.c.mk(&args);
+                    r = self.c.e(CE::Con(k, tys, l));
+                    break;
+                }
+                _ => break,
+            }
+        }
+        if self.trivial(r) {
+            self.sub[v.0 as usize] = Sub::Done(r);
+            return;
+        }
+        self.out(v);
+        self.define(v, r);
+        wraps.push(Wrap::Let(v, r));
+    }
+    fn exposes_value(&self, e: E) -> bool {
+        match self.c.at(e) {
+            CE::Con(..) => true,
+            CE::Lam(..) => false,
+            CE::Let(_, _, b) | CE::Rec(_, _, b) => self.exposes_value(b),
+            CE::Case(s, _, _, alts) => {
+                let a = self.c.alts(alts)[0];
+                a.con == AltCon::Default && self.speculative(s) && self.exposes_value(a.body)
+            }
+            _ => false,
+        }
+    }
+    /// Remembers what a new binding looks like.
+    fn define(&mut self, v: V, r: E) {
+        self.def[v.0 as usize] = match self.c.at(r) {
+            CE::Con(_, _, l) if self.c.list(l).all(|a| self.trivial(a)) => Def::Value(r),
+            CE::Con(..) => Def::Evaluated,
+            CE::Lam(..) | CE::TyLam(..) if self.size(r, SMALL + 1) <= SMALL => {
+                self.t.local(self.c, r);
+                Def::Fun(r)
+            }
+            CE::Lam(vs, _) => Def::Arity(vs.len),
+            _ => Def::None,
+        };
+    }
+
+    fn let_(&mut self, v: V, r: E, b: E, k: KId) -> E {
+        let o = self.occ(v);
+        if let CE::Lam(vs, rb) = self.c.at(r) {
+            if o.n > 0 && o.tail == vs.len + 1 {
+                self.sub[v.0 as usize] = Sub::Jumps;
+                return self.join(v, vs, rb, b, false, k);
+            }
+        }
+        let mut wraps = Vec::new();
+        self.bind_lazy(v, r, &mut wraps);
+        let e = self.simp(b, k);
+        self.wrap(wraps, e)
+    }
+
+    fn rec(&mut self, vs: List<V>, rs: List<E>, b: E, k: KId) -> E {
+        let vs = self.c.vec(vs);
+        let rs = self.c.vec(rs);
+        let live: Vec<usize> = (0..vs.len()).filter(|i| self.occ(vs[*i]).n > 0).collect();
+        if live.is_empty() {
+            return self.simp(b, k);
+        }
+        let mut rs = rs;
+        let mut b = b;
+        let mut extra = Vec::new();
+        if let [i] = live[..] {
+            let v = vs[i];
+            if let CE::Lam(ps, rb) = self.c.at(rs[i]) {
+                if self.occ(v).tail == ps.len + 1 {
+                    self.sub[v.0 as usize] = Sub::Jumps;
+                    return self.join(v, ps, rb, b, true, k);
+                }
+                // letrec f in case f x of alts: the loop moves inwards, where
+                // it can become a join point.
+                if let CE::Case(s, w, t, alts) = self.c.at(b) {
+                    if !self.c.alts(alts).iter().any(|a| self.mentions(a.body, v)) {
+                        let (vl, rl) = (self.c.mk(&[v]), self.c.mk(&[rs[i]]));
+                        let s = self.c.e(CE::Rec(vl, rl, s));
+                        let t = self.st(t);
+                        // Its calls may be tail calls from here.
+                        self.t.local(self.c, s);
+                        let k = self.k(K::Sel(w, t, alts, false, k));
+                        return self.simp(s, k);
+                    }
+                }
+            }
+            if let Some((r2, b2, dicts)) = self.monomorphic(v, rs[i], b) {
+                rs[i] = r2;
+                b = b2;
+                for (d, x) in dicts {
+                    let x = self.arg(x);
+                    if self.trivial(x) {
+                        self.sub[d.0 as usize] = Sub::Done(x);
+                    } else {
+                        self.out(d);
+                        self.def[d.0 as usize] = Def::Evaluated;
+                        extra.push(Wrap::Eval(d, x));
+                    }
+                }
+            }
+        }
+        for i in &live {
+            self.out(vs[*i]);
+            if self.c.var_rep(vs[*i]) == Rep::Dict {
+                self.def[vs[*i].0 as usize] = Def::Evaluated;
+            }
+        }
+        let mut wraps = extra;
+        let mut out = Vec::new();
+        for i in &live {
+            if let CE::Lam(ps, _) = self.c.at(rs[*i]) {
+                self.def[vs[*i].0 as usize] = Def::Arity(ps.len);
+            }
+        }
+        for i in &live {
+            let r = self.rhs(rs[*i], false);
+            out.push(r);
+            if let CE::Con(_, _, l) = self.c.at(r) {
+                if self.c.list(l).all(|a| self.trivial(a)) {
+                    self.def[vs[*i].0 as usize] = Def::Value(r);
+                }
+            }
+        }
+        let names: Vec<V> = live.iter().map(|i| vs[*i]).collect();
+        wraps.push(Wrap::Rec(names, out));
+        let e = self.simp(b, k);
+        self.wrap(wraps, e)
+    }
+
+    fn mentions(&self, e: E, v: V) -> bool {
+        if matches!(self.c.at(e), CE::Var(w) | CE::Jump(w, ..) if w == v) {
+            return true;
+        }
+        let mut found = false;
+        self.c.children(e, &mut |x| found = found || self.mentions(x, v));
+        found
+    }
+    /// A local recursive function that passes its type and dictionary
+    /// parameters on unchanged, and gets them from a single place outside, is
+    /// not really overloaded. Returns the function without them, the scope with
+    /// its calls adapted, and what the dictionaries are.
+    fn monomorphic(&mut self, v: V, r: E, b: E) -> Option<(E, E, Vec<(V, E)>)> {
+        let (tvs, inner) = match self.c.at(r) {
+            CE::TyLam(vs, b) => (self.c.vec(vs), b),
+            _ => (vec![], r),
+        };
+        let ps = match self.c.at(inner) {
+            CE::Lam(ps, _) => self.c.vec(ps),
+            _ => vec![],
+        };
+        let nd = ps.iter().take_while(|p| self.c.var_rep(**p) == Rep::Dict).count();
+        if tvs.is_empty() && nd == 0 {
+            return None;
+        }
+        // Calls: type arguments and dictionaries.
+        let mut outside = Uses::default();
+        let mut inside = Uses { inner: true, ..Uses::default() };
+        if !self.uses(b, v, tvs.len(), nd, &mut outside) || !self.uses(inner, v, tvs.len(), nd, &mut inside) {
+            return None;
+        }
+        let same = inside.calls.iter().all(|(ts, ds)| {
+            ts.iter().zip(&tvs).all(|(t, v)| matches!(self.c.tys.node(*t), TyNode::Var(w) if w == *v))
+                && ds.iter().zip(&ps).all(|(d, p)| matches!(self.c.at(*d), CE::Var(w) if w == *p))
+        });
+        if !same || outside.calls.len() != 1 {
+            return None;
+        }
+        let (tys, ds) = outside.calls.pop().unwrap();
+        for (v, t) in tvs.iter().zip(tys) {
+            let t = self.st(t);
+            self.tvs.insert(*v, t);
+        }
+        let body = match self.c.at(inner) {
+            CE::Lam(_, b) if nd == ps.len() => b,
+            CE::Lam(_, b) => {
+                let l = self.c.mk(&ps[nd..]);
+                self.c.e(CE::Lam(l, b))
+            }
+            _ => inner,
+        };
+        let t = self.c.type_of(body);
+        self.c.vars[v.0 as usize].ty = t;
+        let body = self.strip(body, v, nd);
+        let b = self.strip(b, v, nd);
+        Some((body, b, ps.into_iter().zip(ds).collect()))
+    }
+    /// Collects the leading arguments of every call of `v`; false when some use
+    /// is not such a call, or needs something bound inside `e`.
+    fn uses(&self, e: E, v: V, nt: usize, nd: usize, out: &mut Uses) -> bool {
+        let (mut f, mut tys, mut args) = (e, vec![], vec![]);
+        if let CE::App(g, l) = self.c.at(f) {
+            args = self.c.vec(l);
+            f = g;
+        }
+        if nt > 0 {
+            if let CE::TyApp(g, l) = self.c.at(f) {
+                tys = self.c.vec(l);
+                f = g;
+            }
+        }
+        if matches!(self.c.at(f), CE::Var(w) if w == v) {
+            if tys.len() != nt || args.len() < nd {
+                return false;
+            }
+            let mut free = Vec::new();
+            tys.iter().for_each(|t| self.c.tys.free_vars(*t, &mut free));
+            if !out.inner
+                && (free.iter().any(|v| out.tvs.contains(v))
+                    || args[..nd].iter().any(|a| out.vars.iter().any(|b| self.mentions(*a, *b))))
+            {
+                return false;
+            }
+            let ok = args.iter().all(|a| self.uses(*a, v, nt, nd, out));
+            args.truncate(nd);
+            out.calls.push((tys, args));
+            return ok;
+        }
+        let (nv, nt0) = (out.vars.len(), out.tvs.len());
+        match self.c.at(e) {
+            CE::Lam(vs, _) | CE::Rec(vs, ..) | CE::Join(_, vs, ..) => out.vars.extend(self.c.list(vs)),
+            CE::TyLam(vs, _) => out.tvs.extend(self.c.list(vs)),
+            CE::Let(x, ..) => out.vars.push(x),
+            CE::Case(_, b, _, alts) => {
+                out.vars.push(b);
+                for a in self.c.alts(alts) {
+                    out.vars.extend(self.c.list(a.vars));
+                    out.tvs.extend(self.c.list(a.tvs));
+                }
+            }
+            _ => {}
+        }
+        let mut ok = true;
+        self.c.children(e, &mut |x| ok = ok && self.uses(x, v, nt, nd, out));
+        out.vars.truncate(nv);
+        out.tvs.truncate(nt0);
+        ok
+    }
+    /// Drops type arguments and `nd` dictionaries from the calls of `v`.
+    fn strip(&mut self, e: E, v: V, nd: usize) -> E {
+        if !self.mentions(e, v) {
+            return e;
+        }
+        let (mut f, mut args) = (e, vec![]);
+        if let CE::App(g, l) = self.c.at(f) {
+            args = self.c.vec(l);
+            f = g;
+        }
+        if let CE::TyApp(g, _) = self.c.at(f) {
+            f = g;
+        }
+        if matches!(self.c.at(f), CE::Var(w) if w == v) {
+            let args: Vec<E> = args.into_iter().skip(nd).map(|a| self.strip(a, v, nd)).collect();
+            return self.c.app(f, &args);
+        }
+        let list = |s: &mut Self, l: List<E>| {
+            let v: Vec<E> = s.c.vec(l).into_iter().map(|x| s.strip(x, v, nd)).collect();
+            s.c.mk(&v)
+        };
+        let n = match self.c.at(e) {
+            CE::Var(_) | CE::Lit(..) => return e,
+            CE::App(f, l) => CE::App(self.strip(f, v, nd), list(self, l)),
+            CE::TyApp(f, l) => CE::TyApp(self.strip(f, v, nd), l),
+            CE::Lam(vs, b) => CE::Lam(vs, self.strip(b, v, nd)),
+            CE::TyLam(vs, b) => CE::TyLam(vs, self.strip(b, v, nd)),
+            CE::Con(k, t, l) => CE::Con(k, t, list(self, l)),
+            CE::Prim(k, t, l) => CE::Prim(k, t, list(self, l)),
+            CE::Let(x, r, b) => CE::Let(x, self.strip(r, v, nd), self.strip(b, v, nd)),
+            CE::Rec(vs, rs, b) => CE::Rec(vs, list(self, rs), self.strip(b, v, nd)),
+            CE::Case(s, b, t, alts) => {
+                let s = self.strip(s, v, nd);
+                let mut out = self.c.alts(alts).to_vec();
+                for a in &mut out {
+                    a.body = self.strip(a.body, v, nd);
+                }
+                CE::Case(s, b, t, self.c.mk_alts(&out))
+            }
+            CE::Join(j, vs, r, b, rec) => CE::Join(j, vs, self.strip(r, v, nd), self.strip(b, v, nd), rec),
+            CE::Jump(j, l, t) => CE::Jump(j, list(self, l), t),
+        };
+        self.c.e(n)
+    }
+
+    // ----- join points -----
+
+    fn join(&mut self, j: V, vs: List<V>, r: E, b: E, rec: bool, k: KId) -> E {
+        let o = self.occ(j);
+        if o.n == 0 {
+            return self.simp(b, k);
+        }
+        let (k, wraps) = self.dup(k);
+        let mark = self.ks.len();
+        if o.n == 1 && !rec {
+            self.sub[j.0 as usize] = Sub::Join(vs, r, k);
+            let e = self.simp(b, k);
+            return self.wrap(wraps, e);
+        }
+        self.sub[j.0 as usize] = Sub::Jumps;
+        for v in self.c.vec(vs) {
+            self.out(v);
+            if self.c.var_rep(v) != Rep::Lifted {
+                self.def[v.0 as usize] = Def::Evaluated;
+            }
+        }
+        let r = self.simp(r, k);
+        if !rec && (self.size(r, SMALL + 1) <= SMALL / 2 || self.diverges(r)) {
+            let l = self.c.e(CE::Lam(vs, r));
+            self.t.local(self.c, l);
+            self.sub[j.0 as usize] = Sub::JoinCopy(vs, r);
+            let e = self.simp(b, k);
+            return self.wrap(wraps, e);
+        }
+        let b = self.simp(b, k);
+        self.ks.truncate(mark);
+        let e = self.c.e(CE::Join(j, vs, r, b, rec));
+        self.wrap(wraps, e)
+    }
+
+    fn jump(&mut self, j: V, l: List<E>, t: Ty, k: KId) -> E {
+        match self.sub[j.0 as usize] {
+            Sub::Join(vs, r, k) => {
+                self.sub[j.0 as usize] = Sub::Jumps;
+                let mut k = k;
+                for a in self.c.vec(l).into_iter().rev() {
+                    k = self.k(K::App(a, false, k));
+                }
+                self.beta(self.c.vec(vs), r, k)
+            }
+            Sub::JoinCopy(vs, r) => {
+                // The body is finished, context included.
+                let mut k = STOP;
+                for a in self.c.vec(l).into_iter().rev() {
+                    k = self.k(K::App(a, false, k));
+                }
+                if vs.len == 0 {
+                    let e = self.copy(r, vec![]);
+                    return self.simp(e, k);
+                }
+                let e = self.c.e(CE::Lam(vs, r));
+                let e = self.copy(e, vec![]);
+                self.simp(e, k)
+            }
+            _ => {
+                let args: Vec<E> = self.c.vec(l).into_iter().map(|a| self.arg(a)).collect();
+                let l = self.c.mk(&args);
+                let t = self.result(t, k);
+                self.c.e(CE::Jump(j, l, t))
+            }
+        }
+    }
+
+    /// Makes a context that can be used more than once.
+    fn dup(&mut self, k: KId) -> (KId, Vec<Wrap>) {
+        match self.ks[k.0 as usize] {
+            K::Stop => (k, vec![]),
+            K::Ty(l, n) => {
+                let (n, w) = self.dup(n);
+                (self.k(K::Ty(l, n)), w)
+            }
+            K::App(_, true, n) if matches!(self.ks[n.0 as usize], K::Stop) => (k, vec![]),
+            K::App(a, done, n) => {
+                let (n, mut w) = self.dup(n);
+                let a = if done { a } else { self.arg(a) };
+                if self.trivial(a) {
+                    return (self.k(K::App(a, true, n)), w);
+                }
+                let t = self.c.type_of(a);
+                let name = self.c.names.intern("a");
+                let x = self.nv(name, t);
+                if self.c.strict_ty(t) {
+                    self.def[x.0 as usize] = Def::Evaluated;
+                    // Evaluated before the function, which the order of
+                    // evaluation leaves open.
+                    w.push(Wrap::Eval(x, a));
+                } else {
+                    self.bind_out(x, a, &mut w);
+                }
+                let xe = match self.sub[x.0 as usize] {
+                    Sub::Done(d) => d,
+                    _ => self.c.var(x),
+                };
+                (self.k(K::App(xe, true, n)), w)
+            }
+            K::Sel(_, _, _, true, _) => (k, vec![]),
+            K::Sel(b, t, alts, false, n) => {
+                let rt = self.result(t, n);
+                let (n, mut w) = self.dup(n);
+                self.out(b);
+                let bt = self.c.vars[b.0 as usize].ty;
+                let bocc = self.occ(b).n > 0;
+                let mut out = Vec::new();
+                let nb = self.nv(self.c.vars[b.0 as usize].name, bt);
+                for a in self.c.alts(alts).to_vec() {
+                    let vs = self.c.vec(a.vars);
+                    self.alt_def(&a, b, bt, None);
+                    let body = self.simp(a.body, n);
+                    if self.size(body, 6) <= 3 && !bocc {
+                        out.push(Alt { body, ..a });
+                        continue;
+                    }
+                    let mut params: Vec<V> = vs.iter().copied().filter(|v| self.occ(*v).n > 0).collect();
+                    if bocc {
+                        params.push(b);
+                    }
+                    // Copies of the variables for the alternative itself.
+                    let mut nvs = Vec::new();
+                    for v in &vs {
+                        let var = self.c.vars[v.0 as usize];
+                        nvs.push(self.nv(var.name, var.ty));
+                    }
+                    let mut args = Vec::new();
+                    for p in &params {
+                        let w = match vs.iter().position(|v| v == p) {
+                            Some(i) => nvs[i],
+                            None => nb,
+                        };
+                        args.push(self.c.var(w));
+                    }
+                    if bocc {
+                        // Each alternative needs its own name for the scrutinee.
+                        let last = params.len() - 1;
+                        params[last] = self.nv(self.c.vars[b.0 as usize].name, bt);
+                        let clone = self.rename(body, b, params[last]);
+                        let j = self.new_join(rt);
+                        let ps = self.c.mk(&params);
+                        w.push(Wrap::Join(j, ps, clone));
+                        let l = self.c.mk(&args);
+                        let body = self.c.e(CE::Jump(j, l, rt));
+                        let vars = self.c.mk(&nvs);
+                        out.push(Alt { vars, body, ..a });
+                        continue;
+                    }
+                    let j = self.new_join(rt);
+                    let ps = self.c.mk(&params);
+                    w.push(Wrap::Join(j, ps, body));
+                    let l = self.c.mk(&args);
+                    let body = self.c.e(CE::Jump(j, l, rt));
+                    let vars = self.c.mk(&nvs);
+                    out.push(Alt { vars, body, ..a });
+                }
+                self.def[b.0 as usize] = Def::None;
+                let alts = self.c.mk_alts(&out);
+                // Counts for the new alternatives.
+                let dummy = self.c.int(0, bt);
+                let e = self.c.e(CE::Case(dummy, nb, rt, alts));
+                self.t.local(self.c, e);
+                (self.k(K::Sel(nb, rt, alts, true, STOP)), w)
+            }
+        }
+    }
+    fn new_join(&mut self, t: Ty) -> V {
+        let name = self.c.names.intern("j");
+        let j = self.nv(name, t);
+        self.sub[j.0 as usize] = Sub::Jumps;
+        j
+    }
+    /// `e` with the free variable `v` replaced, everything else as it was.
+    fn rename(&mut self, e: E, v: V, w: V) -> E {
+        self.epoch += 1;
+        self.sizes();
+        self.ren[v.0 as usize] = (self.epoch, w);
+        let e = self.copy_in(e, &mut vec![]);
+        self.t.local(self.c, e);
+        e
+    }
+
+    // ----- case -----
+
+    /// Records what an alternative says about the scrutinee.
+    fn alt_def(&mut self, a: &Alt, b: V, bt: Ty, scrut: Option<V>) {
+        for v in self.c.vec(a.tvs) {
+            self.tvs.remove(&v);
+        }
+        let vs = self.c.vec(a.vars);
+        for v in &vs {
+            self.out(*v);
+        }
+        let d = match a.con {
+            AltCon::Default => Def::Evaluated,
+            AltCon::Lit(l) => Def::Value(self.c.e(CE::Lit(l, bt))),
+            AltCon::Con(k) => {
+                let con = self.c.con_of(k);
+                let strict = con.strict.clone();
+                for (v, s) in vs.iter().zip(strict) {
+                    if s || self.c.var_rep(*v) != Rep::Lifted && self.c.var_rep(*v) != Rep::Dict {
+                        self.def[v.0 as usize] = Def::Evaluated;
+                    }
+                }
+                let t = self.c.expose(bt);
+                let mut tys = match self.c.tys.node(t) {
+                    TyNode::Con(_, l) | TyNode::Dict(_, l) => self.c.tys.vec(l),
+                    _ => vec![],
+                };
+                if tys.len() == self.c.con_of(k).univ.len() {
+                    tys.extend(self.c.vec(a.tvs).into_iter().map(|v| self.c.tys.var(v)));
+                    let args: Vec<E> = vs.iter().map(|v| self.c.var(*v)).collect();
+                    let (tys, args) = (self.c.mk_tys(&tys), self.c.mk(&args));
+                    Def::Value(self.c.e(CE::Con(k, tys, args)))
+                } else {
+                    Def::Evaluated
+                }
+            }
+        };
+        self.def[b.0 as usize] = d;
+        if let Some(s) = scrut {
+            self.def[s.0 as usize] = d;
+        }
+    }
+
+    /// Case of a constructor whose arguments have not been simplified.
+    #[allow(clippy::too_many_arguments)]
+    fn known_con(&mut self, c: ConId, tys: List<Ty>, args: Vec<E>, b: V, alts: List<Alt>, dup: bool, k: KId) -> E {
+        let (b, alts) = self.own_alts(b, alts, dup);
+        let alts = self.c.alts(alts).to_vec();
+        let a = alts.iter().find(|a| a.con == AltCon::Con(c) || a.con == AltCon::Default).copied();
+        let Some(a) = a else {
+            // Types rule this out; only unreachable GADT code gets here.
+            return self.simp(alts[0].body, k);
+        };
+        // The fields as variables, then the constructor itself if it is used.
+        let mut wraps = Vec::new();
+        let mut fields = self.c.vec(a.vars);
+        if a.con == AltCon::Default {
+            if self.occ(b).n == 0 {
+                return self.simp(a.body, k);
+            }
+            let ts = self.c.vec(tys);
+            let s = self.c.con_subst(c, &ts);
+            fields.clear();
+            for t in self.c.con_of(c).fields.clone() {
+                let t = self.c.tys.subst(t, &s);
+                let name = self.c.names.intern("x");
+                fields.push(self.nv(name, t));
+            }
+        } else {
+            let n = self.c.con_of(c).univ.len();
+            let ex: Vec<Ty> = self.c.list(tys).skip(n).collect();
+            for (v, t) in self.c.vec(a.tvs).into_iter().zip(ex) {
+                self.tvs.insert(v, t);
+            }
+            if self.occ(b).n > 0 {
+                for v in &fields {
+                    // Used by the rebuilt constructor as well.
+                    self.t.occ[v.0 as usize] = occur::Occ { n: 2, in_lam: true, tail: u32::MAX };
+                }
+            }
+        }
+        let mut body = a.body;
+        if self.occ(b).n > 0 {
+            let vs: Vec<E> = fields.iter().map(|v| self.c.var(*v)).collect();
+            let l = self.c.mk(&vs);
+            let con = self.c.e(CE::Con(c, tys, l));
+            body = self.c.e(CE::Let(b, con, body));
+        }
+        // Lazy fields first; evaluated ones nest around the body.
+        let mut strict = Vec::new();
+        for (v, x) in fields.iter().zip(args) {
+            let r = self.c.rep(self.c.vars[v.0 as usize].ty);
+            let once = self.occ(*v).n <= 1 && !self.occ(*v).in_lam;
+            if r == Rep::Lifted || r == Rep::Dict && once || self.is_atom(x) {
+                self.bind_lazy(*v, x, &mut wraps);
+            } else {
+                strict.push((*v, x));
+            }
+        }
+        if strict.is_empty() {
+            let e = self.simp(body, k);
+            return self.wrap(wraps, e);
+        }
+        let t = self.c.type_of(body);
+        let t = self.st(t);
+        for (v, x) in strict.into_iter().rev() {
+            body = self.c.eval(x, v, t, body);
+        }
+        let e = self.simp(body, k);
+        self.wrap(wraps, e)
+    }
+    /// Alternatives to consume: a shared context keeps its own.
+    fn own_alts(&mut self, b: V, alts: List<Alt>, dup: bool) -> (V, List<Alt>) {
+        if !dup {
+            return (b, alts);
+        }
+        self.epoch += 1;
+        self.sizes();
+        let b = self.bind_copy(b, &[]);
+        (b, self.copy_alts(alts, &mut vec![]))
+    }
+    fn known_lit(&mut self, l: Lit, e: E, b: V, alts: List<Alt>, dup: bool, k: KId) -> E {
+        let (b, alts) = self.own_alts(b, alts, dup);
+        let alts = self.c.alts(alts).to_vec();
+        let a = alts.iter().find(|a| a.con == AltCon::Lit(l) || a.con == AltCon::Default).unwrap();
+        self.sub[b.0 as usize] = Sub::Done(e);
+        self.simp(a.body, k)
+    }
+
+    /// Puts a finished expression into its context.
+    fn rebuild(&mut self, e: E, k: KId) -> E {
+        match self.ks[k.0 as usize] {
+            K::Stop => e,
+            K::App(..) => {
+                let mut args = Vec::new();
+                let mut k = k;
+                while let K::App(a, done, n) = self.ks[k.0 as usize] {
+                    args.push(if done { a } else { self.arg(a) });
+                    k = n;
+                }
+                let e = self.c.app(e, &args);
+                if self.diverges(e) {
+                    return self.stop_here(e, k);
+                }
+                self.rebuild(e, k)
+            }
+            K::Ty(l, n) => {
+                let e = self.c.e(CE::TyApp(e, l));
+                self.rebuild(e, n)
+            }
+            K::Sel(b, t, alts, dup, n) => self.build_case(e, b, t, alts, dup, n),
+        }
+    }
+    /// `e` never returns, so its context does not matter.
+    fn stop_here(&mut self, e: E, k: KId) -> E {
+        if k == STOP {
+            return e;
+        }
+        let t = self.c.type_of(e);
+        let r = self.result(t, k);
+        if r == t {
+            return e;
+        }
+        // `error @t s` becomes `error @r s`.
+        match self.c.at(e) {
+            CE::App(f, l) => {
+                if let CE::TyApp(g, ts) = self.c.at(f) {
+                    let ft = self.c.type_of(g);
+                    if let TyNode::Forall(vs, _, b) = self.c.tys.node(ft) {
+                        let mut b = b;
+                        for _ in 0..l.len {
+                            b = self.c.as_fun(b).map_or(b, |x| x.1);
+                        }
+                        let pos = self.c.tys.list(vs).position(|v| matches!(self.c.tys.node(b), TyNode::Var(w) if v == w));
+                        if let Some(i) = pos {
+                            let mut ts = self.c.vec(ts);
+                            ts[i] = r;
+                            let ts = self.c.mk_tys(&ts);
+                            let f = self.c.e(CE::TyApp(g, ts));
+                            return self.c.e(CE::App(f, l));
+                        }
+                    }
+                }
+            }
+            CE::Prim(p, ts, l) if self.c.prims[p.0 as usize].op == Op::Raise => {
+                let mut ts = self.c.vec(ts);
+                *ts.last_mut().unwrap() = r;
+                let ts = self.c.mk_tys(&ts);
+                return self.c.e(CE::Prim(p, ts, l));
+            }
+            _ => {}
+        }
+        self.rebuild(e, k)
+    }
+
+    fn build_case(&mut self, s: E, b: V, t: Ty, alts: List<Alt>, dup: bool, k: KId) -> E {
+        if let CE::Lit(l, _) = self.c.at(s) {
+            return self.known_lit(l, s, b, alts, dup, k);
+        }
+        let (b, alts) = self.own_alts(b, alts, dup);
+        let mut alts = self.c.alts(alts).to_vec();
+        let scrut = match self.c.at(s) {
+            CE::Var(v) => Some(v),
+            _ => None,
+        };
+        let known = scrut.is_some_and(|v| self.evaluated(v));
+        if alts[0].con == AltCon::Default {
+            if known {
+                self.sub[b.0 as usize] = Sub::Done(s);
+                return self.simp(alts[0].body, k);
+            }
+            if self.occ(b).n == 0 && self.speculative(s) {
+                return self.simp(alts[0].body, k);
+            }
+        }
+        // case v of b { K -> x; _ -> case v of w { L -> y; .. } } is one case.
+        while let Some(d) = alts.last().filter(|a| a.con == AltCon::Default) {
+            let CE::Case(s2, w, _, inner) = self.c.at(d.body) else { break };
+            let CE::Var(x) = self.c.at(s2) else { break };
+            let x = match self.sub[x.0 as usize] {
+                Sub::Done(e) => match self.c.at(e) {
+                    CE::Var(y) => y,
+                    _ => break,
+                },
+                Sub::None => x,
+                _ => break,
+            };
+            let inner = self.c.alts(inner).to_vec();
+            if x != b && Some(x) != scrut || inner[0].con == AltCon::Default {
+                break;
+            }
+            let be = self.c.var(b);
+            self.sub[w.0 as usize] = Sub::Done(be);
+            self.t.occ[b.0 as usize].n += self.occ(w).n;
+            alts.pop();
+            let seen: Vec<AltCon> = alts.iter().map(|a| a.con).collect();
+            alts.extend(inner.into_iter().filter(|a| !seen.contains(&a.con)));
+        }
+        if let AltCon::Con(c) = alts[0].con {
+            // Nothing is left for the default.
+            if alts.len() as u32 > self.c.con_of(c).family {
+                alts.pop();
+            }
+        }
+        let rt = self.result(t, k);
+        let (k, wraps) = if alts.len() > 1 { self.dup(k) } else { (k, vec![]) };
+        self.out(b);
+        let bt = self.c.vars[b.0 as usize].ty;
+        let saved = scrut.map(|v| self.def[v.0 as usize]);
+        let mark = self.ks.len();
+        let mut out = Vec::new();
+        for a in alts {
+            self.alt_def(&a, b, bt, scrut);
+            let body = self.simp(a.body, k);
+            out.push(Alt { body, ..a });
+        }
+        self.ks.truncate(mark.max(1));
+        if let (Some(v), Some(d)) = (scrut, saved) {
+            self.def[v.0 as usize] = d;
+        }
+        // case e of b { _ -> b }
+        if out.len() == 1 && out[0].con == AltCon::Default && matches!(self.c.at(out[0].body), CE::Var(v) if v == b) {
+            return self.wrap(wraps, s);
+        }
+        let e = self.c.case(s, b, rt, &out);
+        self.wrap(wraps, e)
+    }
+    fn evaluated(&self, v: V) -> bool {
+        match self.def[v.0 as usize] {
+            Def::None => !matches!(self.c.var_rep(v), Rep::Lifted | Rep::Dict),
+            _ => true,
+        }
+    }
+
+    // ----- calls and inlining -----
+
+    /// A variable of the output, in function position.
+    fn call(&mut self, v: V, k: KId) -> E {
+        match (self.def[v.0 as usize], self.ks[k.0 as usize]) {
+            (Def::Value(x), K::Sel(b, _, alts, dup, n)) => match self.c.at(x) {
+                CE::Lit(l, _) => return self.known_lit(l, x, b, alts, dup, n),
+                CE::Con(c, tys, l) => {
+                    let args = self.c.vec(l);
+                    if self.occ(b).n > 0 && !dup {
+                        // Use the variable itself instead of building anew.
+                        let ve = self.c.var(v);
+                        self.sub[b.0 as usize] = Sub::Done(ve);
+                        self.t.occ[b.0 as usize].n = 0;
+                    }
+                    return self.known_con(c, tys, args, b, alts, dup, n);
+                }
+                _ => {}
+            },
+            (Def::Value(x), _) if matches!(self.c.at(x), CE::Lit(..)) => return self.rebuild(x, k),
+            (Def::Fun(r), _) => {
+                let (_, vs, _) = self.peel(r);
+                if vs.len > 0 && self.args_in(k).0 >= vs.len && self.depth < 12 {
+                    let r = self.copy(r, vec![]);
+                    self.depth += 1;
+                    let e = self.simp(r, k);
+                    self.depth -= 1;
+                    return e;
+                }
+            }
+            _ => {}
+        }
+        if let Some(u) = self.unf[v.0 as usize] {
+            if self.wants_inline(v, &u, k) {
+                self.depth += 1;
+                let r = self.copy(u.rhs, vec![]);
+                let e = self.simp(r, k);
+                self.depth -= 1;
+                return e;
+            }
+            if let Some((w, k)) = self.specialise(v, &u, k) {
+                return self.call(w, k);
+            }
+        }
+        let e = self.c.var(v);
+        self.rebuild(e, k)
+    }
+    /// Number of value arguments waiting, and the context after them.
+    fn args_in(&self, mut k: KId) -> (u32, KId) {
+        let mut n = 0;
+        loop {
+            match self.ks[k.0 as usize] {
+                K::App(_, _, r) => {
+                    n += 1;
+                    k = r;
+                }
+                K::Ty(_, r) => k = r,
+                _ => return (n, k),
+            }
+        }
+    }
+    fn wants_inline(&mut self, v: V, u: &Unf, k: KId) -> bool {
+        if u.breaker || self.depth > 20 || u.bottom > 0 {
+            return false;
+        }
+        let (n, after) = self.args_in(k);
+        if u.arity == 0 {
+            // Constants keep their identity; aliases do not.
+            return self.trivial(u.rhs) && !matches!(self.c.at(u.rhs), CE::Con(..))
+                || matches!(self.c.at(u.rhs), CE::TyLam(_, b) if self.trivial(b));
+        }
+        if n < u.arity {
+            return false;
+        }
+        let sel = matches!(self.ks[after.0 as usize], K::Sel(_, _, alts, ..) if self.c.alts(alts)[0].con != AltCon::Default);
+        if u.dict_fun {
+            return sel;
+        }
+        if u.size <= SMALL {
+            return true;
+        }
+        if self.occ(v).n == 1 && !self.last && u.size < 200 && self.depth < 6 {
+            return true;
+        }
+        if self.depth > 6 {
+            return false;
+        }
+        let mut gain = if sel { 6 } else { 0 };
+        let mut i = 0;
+        let mut k = k;
+        while i < u.arity {
+            match self.ks[k.0 as usize] {
+                K::App(a, _, r) => {
+                    if u.keen >> i.min(63) & 1 == 1 && self.informative(a) {
+                        gain += 16;
+                    }
+                    i += 1;
+                    k = r;
+                }
+                K::Ty(_, r) => k = r,
+                _ => break,
+            }
+        }
+        u.size <= SMALL + gain
+    }
+    /// Knowing this argument could simplify a function's body.
+    fn informative(&self, a: E) -> bool {
+        match self.c.at(a) {
+            CE::Lit(..) | CE::Con(..) | CE::Lam(..) => true,
+            CE::TyApp(f, _) => self.informative(f),
+            CE::Var(v) => match self.sub[v.0 as usize] {
+                Sub::Done(x) => self.informative(x),
+                Sub::Susp(x) => matches!(self.c.at(x), CE::Con(..) | CE::Lam(..)),
+                _ => {
+                    matches!(self.def[v.0 as usize], Def::Value(_) | Def::Fun(_))
+                        || self.unf[v.0 as usize].is_some_and(|u| u.arity > 0)
+                }
+            },
+            _ => false,
+        }
+    }
+
+    /// `f @t dict` with closed types and known dictionaries becomes a copy of
+    /// `f` made for them.
+    fn specialise(&mut self, v: V, u: &Unf, k: KId) -> Option<(V, KId)> {
+        if self.last {
+            return None;
+        }
+        let (tvs, ps, _) = self.peel(u.rhs);
+        let ps = self.c.vec(ps);
+        let nd = ps.iter().take_while(|p| self.c.var_rep(**p) == Rep::Dict).count();
+        if nd == 0 {
+            return None;
+        }
+        let mut key = vec![v.0];
+        let mut tys = Vec::new();
+        let mut k = k;
+        if tvs > 0 {
+            let K::Ty(l, n) = self.ks[k.0 as usize] else { return None };
+            for t in self.c.vec(l) {
+                if self.c.tys.has_var(t) || self.ty_depth(t) > 6 {
+                    return None;
+                }
+                key.push(t.0);
+                tys.push(t);
+            }
+            k = n;
+        }
+        // Dictionaries evaluate to themselves whenever they are asked for.
+        let mut dicts = Vec::new();
+        for _ in 0..nd {
+            let K::App(a, done, n) = self.ks[k.0 as usize] else { return None };
+            dicts.push((a, done));
+            k = n;
+        }
+        let mut args = Vec::new();
+        for (a, done) in &dicts {
+            let a = if *done { *a } else { self.closed_dict(*a)? };
+            let CE::Var(d) = self.c.at(a) else { return None };
+            if !self.c.vars[d.0 as usize].global {
+                return None;
+            }
+            key.push(d.0);
+            args.push(a);
+        }
+        if let Some(w) = self.specs.get(&key[..]) {
+            return Some((*w, k));
+        }
+        let ve = self.c.var(v);
+        let e = self.c.ty_app(ve, &tys);
+        let e = self.c.app(e, &args);
+        let t = self.c.type_of(e);
+        let w = self.nv(self.c.vars[v.0 as usize].name, t);
+        self.c.vars[w.0 as usize].global = true;
+        self.c.vars[w.0 as usize].own = self.c.vars[v.0 as usize].own;
+        self.specs.insert(key.into_boxed_slice(), w);
+        // The body: parameters replaced, not yet simplified.
+        let mut body = self.copy(u.rhs, vec![]);
+        if let CE::TyLam(vs, b) = self.c.at(body) {
+            for (v, t) in self.c.vec(vs).into_iter().zip(&tys) {
+                self.tvs.insert(v, *t);
+            }
+            body = b;
+        }
+        if let CE::Lam(vs, b) = self.c.at(body) {
+            let vs = self.c.vec(vs);
+            for (v, a) in vs.iter().zip(&args) {
+                self.sub[v.0 as usize] = Sub::Done(*a);
+            }
+            body = if vs.len() == nd {
+                b
+            } else {
+                let l = self.c.mk(&vs[nd..]);
+                self.c.e(CE::Lam(l, b))
+            };
+        }
+        self.pending.push((w, body));
+        Some((w, k))
+    }
+    /// A dictionary argument that needs nothing from its surroundings, as a
+    /// global variable. Builders applied to such dictionaries are specialised.
+    fn closed_dict(&mut self, a: E) -> Option<E> {
+        match self.c.at(a) {
+            CE::Var(v) => match self.sub[v.0 as usize] {
+                Sub::Done(x) => {
+                    if matches!(self.c.at(x), CE::Var(w) if self.c.vars[w.0 as usize].global) {
+                        Some(x)
+                    } else {
+                        None
+                    }
+                }
+                Sub::None if self.c.vars[v.0 as usize].global => Some(a),
+                _ => None,
+            },
+            CE::App(f, l) => {
+                let (g, tys) = match self.c.at(f) {
+                    CE::TyApp(g, t) => (g, t),
+                    _ => (f, List::new(0, 0)),
+                };
+                let CE::Var(v) = self.c.at(g) else { return None };
+                if !self.c.vars[v.0 as usize].global {
+                    return None;
+                }
+                let u = self.unf[v.0 as usize]?;
+                if u.arity != l.len {
+                    return None;
+                }
+                let tys = self.st_list(tys);
+                let mut k = STOP;
+                for x in self.c.vec(l).into_iter().rev() {
+                    let x = self.closed_dict(x)?;
+                    k = self.k(K::App(x, true, k));
+                }
+                if tys.len > 0 {
+                    k = self.k(K::Ty(tys, k));
+                }
+                let (w, _) = self.specialise(v, &u, k)?;
+                Some(self.c.var(w))
+            }
+            CE::Case(s, _, _, alts) => {
+                // A superclass of a known dictionary.
+                let s = self.closed_dict(s)?;
+                let CE::Var(d) = self.c.at(s) else { return None };
+                let Def::Value(x) = self.def[d.0 as usize] else { return None };
+                let CE::Con(_, _, fields) = self.c.at(x) else { return None };
+                let a = self.c.alts(alts)[0];
+                let CE::Var(w) = self.c.at(a.body) else { return None };
+                let i = self.c.list(a.vars).position(|x| x == w)?;
+                let f = self.c.nth(fields, i);
+                matches!(self.c.at(f), CE::Var(_)).then_some(f)
+            }
+            _ => None,
+        }
+    }
+    fn ty_depth(&self, t: Ty) -> u32 {
+        match self.c.tys.node(t) {
+            TyNode::Con(_, l) | TyNode::Dict(_, l) => {
+                1 + self.c.tys.list(l).map(|t| self.ty_depth(t)).max().unwrap_or(0)
+            }
+            TyNode::App(a, b) => 1 + self.ty_depth(a).max(self.ty_depth(b)),
+            _ => 1,
+        }
+    }
+
+    // ----- primitives -----
+
+    fn prim(&mut self, p: PrimId, tys: List<Ty>, args: Vec<E>, k: KId) -> E {
+        let op = self.c.prims[p.0 as usize].op;
+        if op == Op::DataToTag {
+            if let CE::Var(v) = self.c.at(args[0]) {
+                if let Def::Value(x) = self.def[v.0 as usize] {
+                    if let CE::Con(c, ..) = self.c.at(x) {
+                        let t = self.c.con_of(c).tag as i64;
+                        let ty = self.c.tys.con(self.h().known.int_h, &[]);
+                        let e = self.c.int(t, ty);
+                        return self.rebuild(e, k);
+                    }
+                }
+            }
+        }
+        if let Some(l) = self.fold(op, &args) {
+            let l0 = self.c.mk(&args);
+            let e = self.c.e(CE::Prim(p, tys, l0));
+            let t = self.c.type_of(e);
+            let e = self.c.e(CE::Lit(l, t));
+            return self.rebuild(e, k);
+        }
+        let l = self.c.mk(&args);
+        let e = self.c.e(CE::Prim(p, tys, l));
+        if op == Op::Raise {
+            return self.stop_here(e, k);
+        }
+        self.rebuild(e, k)
+    }
+    fn fold(&self, op: Op, args: &[E]) -> Option<Lit> {
+        let lit = |i: usize| match self.c.at(*args.get(i)?) {
+            CE::Lit(l, _) => Some(l),
+            _ => None,
+        };
+        let int = |i| match lit(i) {
+            Some(Lit::Int(n)) => Some(n),
+            _ => None,
+        };
+        let dbl = |i| match lit(i) {
+            Some(Lit::Double(b)) => Some(f64::from_bits(b)),
+            _ => None,
+        };
+        let b = |x: bool| Some(Lit::Int(x as i64));
+        let d = |x: f64| Some(Lit::Double(x.to_bits()));
+        match op {
+            Op::IntAdd => Some(Lit::Int(int(0)?.wrapping_add(int(1)?))),
+            Op::IntSub => Some(Lit::Int(int(0)?.wrapping_sub(int(1)?))),
+            Op::IntMul => Some(Lit::Int(int(0)?.wrapping_mul(int(1)?))),
+            Op::IntQuot if int(1)? != 0 => Some(Lit::Int(int(0)?.wrapping_div(int(1)?))),
+            Op::IntRem if int(1)? != 0 => Some(Lit::Int(int(0)?.wrapping_rem(int(1)?))),
+            Op::IntNeg => Some(Lit::Int(int(0)?.wrapping_neg())),
+            Op::IntAnd => Some(Lit::Int(int(0)? & int(1)?)),
+            Op::IntOr => Some(Lit::Int(int(0)? | int(1)?)),
+            Op::IntXor => Some(Lit::Int(int(0)? ^ int(1)?)),
+            Op::IntAddOv => b(int(0)?.checked_add(int(1)?).is_none()),
+            Op::IntSubOv => b(int(0)?.checked_sub(int(1)?).is_none()),
+            Op::IntMulOv => b(int(0)?.checked_mul(int(1)?).is_none()),
+            Op::IntEq => b(int(0)? == int(1)?),
+            Op::IntNe => b(int(0)? != int(1)?),
+            Op::IntLt => b(int(0)? < int(1)?),
+            Op::IntLe => b(int(0)? <= int(1)?),
+            Op::IntGt => b(int(0)? > int(1)?),
+            Op::IntGe => b(int(0)? >= int(1)?),
+            Op::WordLt => b((int(0)? as u64) < int(1)? as u64),
+            Op::WordLe => b(int(0)? as u64 <= int(1)? as u64),
+            Op::Cast => Some(Lit::Int(int(0)?)),
+            Op::IntToDouble => d(int(0)? as f64),
+            Op::DoubleToFloat => d(dbl(0)? as f32 as f64),
+            Op::FloatToDouble => d(dbl(0)?),
+            Op::DoubleNeg => d(-dbl(0)?),
+            Op::DoubleAdd => d(dbl(0)? + dbl(1)?),
+            Op::DoubleSub => d(dbl(0)? - dbl(1)?),
+            Op::DoubleMul => d(dbl(0)? * dbl(1)?),
+            Op::DoubleDiv => d(dbl(0)? / dbl(1)?),
+            _ => None,
+        }
+    }
+}

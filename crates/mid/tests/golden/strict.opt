@@ -1,0 +1,85 @@
+total :: Int
+total = case $wcollatz 27# 0# of r
+    _ -> 
+      case +# 3# r of a
+        _ -> 
+          join j (b :: Int#) =
+            case +# a b of a_1
+              _ -> 
+                case $wcollatz 5# 1# of r_1
+                  _ -> I# (+# a_1 r_1)
+          joinrec go (a_2 :: String) (n :: Int#) =
+            case a_2 of w
+              [] -> 
+                joinrec go_1 (a_3 :: String) (n_1 :: Int#) =
+                  case a_3 of w_1
+                    [] -> 
+                      case ># n_1 3# of a_4
+                        0# -> 
+                          case +# n 16# of b_1
+                            _ -> jump j b_1
+                        _ -> 
+                          case +# n 0# of b_2
+                            _ -> jump j b_2
+                    : (f :: Char) (ys :: String) -> jump go_1 ys (+# n_1 1#)
+                case unpackCString# "False"# of s
+                  _ -> 
+                    case ++ @Char s ([] @Char) of s_1
+                      _ -> jump go_1 s_1 0#
+              : (f_1 :: Char) (ys_1 :: String) -> jump go ys_1 (+# n 1#)
+          case unpackCString# "False"# of s_2
+            _ -> 
+              case ++ @Char s_2 ([] @Char) of s_3
+                _ -> jump go s_3 0#
+
+$wnfib :: Int# -> Int#
+$wnfib = \ (n_2 :: Int#) ->
+  case <# n_2 2# of a_5
+    0# -> 
+      case -# n_2 1# of u
+        _ -> 
+          case $wnfib u of r_2
+            _ -> 
+              case -# n_2 2# of u_1
+                _ -> 
+                  case $wnfib u_1 of r_3
+                    _ -> 
+                      case +# r_2 r_3 of a_6
+                        _ -> +# a_6 1#
+    _ -> 1#
+
+$wcollatz :: Int# -> Int# -> Int#
+$wcollatz = \ (n_3 :: Int#) (acc :: Int#) ->
+  case ==# n_3 1# of a_7
+    0# -> 
+      case remInt# n_3 2# of a_8
+        _ -> 
+          case ==# a_8 0# of a_9
+            0# -> 
+              case *# 3# n_3 of a_10
+                _ -> 
+                  case +# a_10 1# of x
+                    _ -> 
+                      case +# acc 1# of x_1
+                        _ -> $wcollatz x x_1
+            _ -> 
+              case +# acc 1# of x_2
+                _ -> 
+                  case remInt# n_3 2# of s_4
+                    0# -> 
+                      case quotInt# n_3 2# of u_2
+                        _ -> $wcollatz u_2 x_2
+                    _ -> 
+                      case xorI# s_4 2# of a_11
+                        _ -> 
+                          case <# a_11 0# of s_5
+                            0# -> 
+                              case quotInt# n_3 2# of u_3
+                                _ -> $wcollatz u_3 x_2
+                            _ -> 
+                              case quotInt# n_3 2# of a_12
+                                _ -> 
+                                  case -# a_12 1# of u_4
+                                    _ -> $wcollatz u_4 x_2
+    _ -> acc
+

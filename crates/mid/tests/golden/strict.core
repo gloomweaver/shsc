@@ -1,0 +1,42 @@
+main :: IO ()
+main = >> @IO $fMonadIO @() @() (print @Int $fShowInt (nfib (I# 27#))) (>> @IO $fMonadIO @() @() (print @Int $fShowInt total) (print @Double $fShowDouble (mean (: @Double (D# 1.0##) (: @Double (D# 2.0##) (: @Double (D# 3.0##) ([] @Double)))))))
+
+mean :: [Double] -> Double
+mean = \ (xs :: [Double]) ->
+  letrec (go :: forall a. Fractional a -> a -> Int -> [a] -> a) = /\ a -> \ ($dFractional :: Fractional a) (s :: a) (n :: Int) (a :: [a]) ->
+    case a of w
+      [] -> / @a $dFractional s (fromIntegral @Int @a $fIntegralInt (case $dFractional of d
+          D:Fractional (m :: Num a) (m_1 :: a -> a -> a) (m_2 :: a -> a) (m_3 :: Ratio Integer -> a) -> m) n)
+      : (y :: a) (ys :: [a]) -> go @a $dFractional (+ @a (case $dFractional of d_1
+          D:Fractional (m_4 :: Num a) (m_5 :: a -> a -> a) (m_6 :: a -> a) (m_7 :: Ratio Integer -> a) -> m_4) s y) (+ @Int $fNumInt n (I# 1#)) ys
+  go @Double $fFractionalDouble (D# 0.0##) (I# 0#) xs
+
+total :: Int
+total = + @Int $fNumInt (+ @Int $fNumInt (+ @Int $fNumInt (lazy True (I# 3#)) (collatz (I# 27#) (I# 0#))) (lazy False (I# 4#))) (collatz (I# 5#) (I# 1#))
+
+collatz :: Int -> Int -> Int
+collatz = \ (n_1 :: Int) (acc :: Int) ->
+  join next =
+    join next_1 =
+      collatz (+ @Int $fNumInt (* @Int $fNumInt (I# 3#) n_1) (I# 1#)) (+ @Int $fNumInt acc (I# 1#))
+    case even @Int $fIntegralInt n_1 of c
+      False -> jump next_1
+      True -> collatz (div @Int $fIntegralInt n_1 (I# 2#)) (+ @Int $fNumInt acc (I# 1#))
+  case == @Int $fEqInt n_1 (I# 1#) of c_1
+    False -> jump next
+    True -> acc
+
+lazy :: Bool -> Int -> Int
+lazy = \ (c_2 :: Bool) (n_2 :: Int) ->
+  case c_2 of c_3
+    False -> + @Int $fNumInt (length @[] $fFoldable[] @Char (show @Bool $fShowBool c_2)) (case > @Int $fOrdInt (length @[] $fFoldable[] @Char (show @Bool $fShowBool c_2)) (I# 3#) of c_4
+        False -> * @Int $fNumInt n_2 n_2
+        True -> I# 0#)
+    True -> n_2
+
+nfib :: Int -> Int
+nfib = \ (n_3 :: Int) ->
+  case < @Int $fOrdInt n_3 (I# 2#) of c_5
+    False -> + @Int $fNumInt (+ @Int $fNumInt (nfib (- @Int $fNumInt n_3 (I# 1#))) (nfib (- @Int $fNumInt n_3 (I# 2#)))) (I# 1#)
+    True -> I# 1#
+

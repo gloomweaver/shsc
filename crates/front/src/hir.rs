@@ -335,7 +335,7 @@ known! {
         list "[]", t_unit "()", fun "->", bool "Bool", char "Char", int "Int", integer "Integer",
         double "Double", float "Float", word "Word", io "IO",
         int_h "Int#", word_h "Word#", char_h "Char#", double_h "Double#", float_h "Float#",
-        addr_h "Addr#",
+        addr_h "Addr#", world "World#",
     }
     classes {
         c_eq "Eq", c_ord "Ord", c_show "Show", c_num "Num", c_integral "Integral",
