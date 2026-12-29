@@ -38,7 +38,13 @@ impl World {
         c.args(["build", "Main.hs", "-o", out]).current_dir(&self.dir);
         c.env("SHSC_HOME", self.dir.join("home")).env("SHSC_LIB", self.dir.join("lib")).env("SHSC_TIME", "1");
         if saved { c.env_remove("SHSC_SAVED") } else { c.env("SHSC_SAVED", "0") };
-        c.output().unwrap()
+        loop {
+            match c.output() {
+                // Another thread started a program while this one was being copied.
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => std::thread::sleep(std::time::Duration::from_millis(20)),
+                r => return r.unwrap(),
+            }
+        }
     }
     /// Builds both ways, and says whether saved results were used, and what the program
     /// prints or what is wrong with it.

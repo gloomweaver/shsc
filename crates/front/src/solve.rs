@@ -525,8 +525,8 @@ impl Checker<'_> {
                 self.determine(to, &l, args, span);
             }
         }
-        if any {
-            return true;
+        if any || !args.iter().any(|a| self.t.tys.has_meta(*a)) {
+            return any;
         }
         for (from, to) in &h.class(c).deps {
             let mut found: Option<Vec<Ty>> = None;
@@ -913,7 +913,7 @@ impl Checker<'_> {
                 None => Outcome::Impossible,
             };
         }
-        if !self.h.class(c).deps.is_empty() && self.t.tys.has_meta(p) && self.improve(c, &args, w.span) {
+        if !self.h.class(c).deps.is_empty() && self.improve(c, &args, w.span) {
             p = self.norm(p);
             let TyNode::Dict(_, l) = self.t.tys.node(p) else { unreachable!() };
             args = self.t.tys.vec(l);
