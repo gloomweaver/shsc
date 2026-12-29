@@ -10,6 +10,7 @@ pub mod patterns;
 pub mod prim;
 pub mod simplify;
 pub mod strict;
+pub mod unpack;
 
 use crate::core::Core;
 
@@ -18,6 +19,7 @@ use crate::core::Core;
 /// it saves in a program that is built often.
 pub fn optimise(c: &mut Core, release: bool, check: bool) -> Vec<String> {
     let mut passes: Vec<(&str, fn(&mut Core))> = vec![
+        ("unpack", unpack::unpack),
         ("simplify", |c| simplify::simplify(c, 3)),
         ("fusion", |c| {
             fusion::fuse(c);
