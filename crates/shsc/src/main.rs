@@ -1,4 +1,5 @@
 mod fmt;
+mod init;
 mod lint;
 mod packages;
 

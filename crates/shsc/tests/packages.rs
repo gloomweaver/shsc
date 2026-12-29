@@ -365,3 +365,60 @@ fn c_projects() {
     let e = text(&w.shsc(&["run", "--locked"]));
     assert!(e.contains("the C library geo is not in shsc.yaml any more"), "{e}");
 }
+
+#[test]
+fn new_projects() {
+    let w = World::new();
+    let ok = |args: &[&str]| {
+        let o = w.shsc(args);
+        assert!(o.status.success(), "{args:?}: {}", text(&o));
+        text(&o)
+    };
+    // In a new folder, here, and somewhere else; the folder's own name counts.
+    assert_eq!(ok(&["init", "my_app"]), "Made my_app/shsc.yaml\nMade my_app/src/Main.hs\nMade my_app/.gitignore\nNext: cd my_app && shsc run\n");
+    assert_eq!(ok(&["init", "."]), "Made shsc.yaml\nMade src/Main.hs\nMade .gitignore\nNext: shsc run\n");
+    ok(&["init", "../other"]);
+    let read = |f: &str| fs::read_to_string(w.dir.join(f)).unwrap();
+    for (f, name) in [("p/my_app", "my-app"), ("p", "p"), ("other", "other")] {
+        assert!(read(&format!("{f}/shsc.yaml")).contains(&format!("\nname: {name}\n")));
+        assert!(read(&format!("{f}/.gitignore")).ends_with(&format!("\n/{name}\n")));
+    }
+    assert_eq!(w.run(), "Hello, world!\n");
+    ok(&["fmt", "--check"]);
+    ok(&["lint"]);
+    ok(&["build"]);
+    assert!(w.dir.join("p/p").is_file());
+    for (args, why) in [(["init", "."], "exists already"), (["init", "my_app"], "exists already"), (["init", "--lib"], "unknown option"), (["init", ""], "write the name")] {
+        let o = w.shsc(&args);
+        assert!(!o.status.success() && text(&o).contains(why), "{}", text(&o));
+    }
+}
+
+/// `shsc init` around files that are there already.
+#[test]
+fn projects_with_code() {
+    let w = World::new();
+    let main = "import Data.Thing\nimport Util\nmain = print (thing + util)\n";
+    w.write("p/app/Main.hs", main);
+    w.write("p/app/tool.hs", "import Data.Thing\n\nmain :: IO ()\nmain = print thing\n");
+    w.write("p/app/Util.hs", "module Util where\nutil :: Int\nutil = 1\n");
+    w.write("p/src/Data/Thing.hs", "module Data.Thing where\nthing :: Int\nthing = 2\n");
+    w.write("p/Setup.hs", "import Distribution.Simple\nmain = defaultMain\n");
+    w.write("p/p.cabal", "name: p\n");
+    w.write("p/.gitignore", "mine\n");
+    // A program cannot be written where a folder is.
+    w.write("p/tool/x", "");
+    let o = text(&w.shsc(&["init"]));
+    assert_eq!(o, "Made shsc.yaml\nnote: p.cabal is not read; add the packages that it lists with `shsc install PACKAGE'\nNext: shsc run --bin p\n");
+    let read = |f: &str| fs::read_to_string(w.dir.join(f)).unwrap();
+    assert_eq!((read("p/.gitignore").as_str(), read("p/app/Main.hs").as_str(), w.dir.join("p/src/Main.hs").exists()), ("mine\n", main, false));
+    assert_eq!(text(&w.shsc(&["run", "--bin", "p"])), "3\n");
+    assert_eq!(text(&w.shsc(&["run", "--bin", "tool-bin"])), "2\n");
+    let o = w.shsc(&["build"]);
+    assert!(o.status.success(), "{}", text(&o));
+
+    // Only modules.
+    w.write("p/lib/src/A.hs", "module A where\n");
+    assert!(text(&w.shsc(&["init", "lib"])).contains("There is no program"));
+    assert!(!w.dir.join("p/lib/src/Main.hs").exists() && !w.dir.join("p/lib/.gitignore").exists());
+}

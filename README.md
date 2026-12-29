@@ -120,7 +120,13 @@ This puts `shsc` and `shsci` into `~/.local/bin`. Without installing,
 
 ## Projects
 
-A project has a `shsc.yaml`, and `shsc.lock` records the exact versions:
+```bash
+shsc init hello && cd hello && shsc run
+```
+
+This makes `src/Main.hs`, a `.gitignore` and a `shsc.yaml` with comments on what else can be
+set. `shsc init .` does the same in the current folder. `shsc install split` adds a package,
+and `shsc.lock` records the exact versions:
 
 ```yaml
 name: hello

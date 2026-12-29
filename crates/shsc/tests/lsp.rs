@@ -947,3 +947,15 @@ fn completion_replaces_the_started_name() {
         assert_eq!(i["textEdit"]["range"].to_string(), range.to_string(), "{label}");
     }
 }
+
+#[test]
+fn new_projects() {
+    let mut e = Editor::new("init", &[("x", "")]);
+    let o = Command::new(env!("CARGO_BIN_EXE_shsc")).args(["init", "."]).current_dir(&e.dir).output().unwrap();
+    assert!(o.status.success(), "{o:?}");
+    e.open("src/Main.hs");
+    assert_eq!(e.problems("src/Main.hs"), [""; 0]);
+    assert_eq!(e.advice("src/Main.hs"), [""; 0]);
+    e.edit("src/Main.hs", "\"Hello, world!\"", "'x'");
+    assert_eq!(e.problems("src/Main.hs").len(), 1);
+}

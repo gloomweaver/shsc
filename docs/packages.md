@@ -1,7 +1,7 @@
 # Projects and packages
 
 ```
-shsc init [NAME]                       start a project here
+shsc init [FOLDER]                     start a project here, or in a new folder
 shsc install                           fetch the packages in shsc.lock
 shsc install --locked                  the same, but fail if shsc.lock would have to change
 shsc install --update    or  -u        ignore shsc.lock, take the newest that shsc.yaml allows
@@ -16,7 +16,27 @@ shsc build        shsc run [ARGS]      see "Programs and profiles"
 shsc pkg list | why P | modules P | verify | update | clean
 ```
 
-`shsc install PACKAGE` in a directory without a project starts one.
+## Starting a project
+
+`shsc init hello` makes a folder with a project that runs at once:
+
+```
+hello/
+  shsc.yaml        the settings, with the less common ones as comments
+  src/Main.hs      a program that says hello
+  .gitignore       for what `shsc build` writes
+```
+
+`shsc init` and `shsc init .` do this in the current folder, and `shsc init ../hello`
+works too. The project gets the name of the folder, with `-` for characters that a
+package cannot have.
+
+Files that exist are never changed. If there is Haskell code already, `shsc.yaml` lists the
+programs and module folders that shsc finds in the folder itself, `src`, `app`, `exe` and
+`lib`, and no `Main.hs` is added. A `.cabal` file is not read, so its dependencies have to
+be installed by hand.
+
+`shsc install PACKAGE` in a directory without a project writes only `shsc.yaml`.
 
 ## shsc.yaml
 

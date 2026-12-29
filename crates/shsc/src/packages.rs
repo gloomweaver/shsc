@@ -1,5 +1,6 @@
 //! The commands for packages, and what they change about compiling: with a
 //! `shsc.yaml` around, a program sees the packages that it lists.
+use crate::init;
 use front::load;
 use pkg::cbuild;
 use pkg::clib::{self, CLib, How, Origin};
@@ -14,7 +15,7 @@ use std::rc::Rc;
 
 pub const USAGE: &str = "
 projects (shsc.yaml says what a project is and needs, shsc.lock the exact versions):
-       shsc init [NAME]                 start a project here
+       shsc init [FOLDER]               start a project here, or in a new folder
        shsc install                     fetch the packages in shsc.lock; without one, or if it
                                         does not fit shsc.yaml, choose versions and write it
        shsc install --locked            only what is in shsc.lock, or fail
@@ -34,8 +35,8 @@ type Res<T> = Result<T, String>;
 
 pub fn command(args: &[&str]) -> Option<Res<()>> {
     Some(match args {
-        ["init"] => init(None),
-        ["init", name] => init(Some(name)),
+        ["init"] => init::command(None),
+        ["init", folder] => init::command(Some(folder)),
         ["install", rest @ ..] => install(rest),
         ["get", ..] => Err("`shsc get' is now `shsc install', with the same packages behind it".into()),
         ["link", rest @ ..] => link(rest),
@@ -56,34 +57,6 @@ fn here() -> Res<PathBuf> {
 
 fn manifest() -> Res<Manifest> {
     Manifest::find(&here()?)?.ok_or_else(|| format!("there is no {} here or above; `shsc init' makes one", project::FILE))
-}
-
-fn init(name: Option<&str>) -> Res<()> {
-    let dir = here()?;
-    let file = dir.join(project::FILE);
-    if file.exists() {
-        return Err(format!("{} exists already", file.display()));
-    }
-    let base = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let name = match name {
-        Some(n) if !project::package_name(n) => return Err(format!("`{n}' cannot be the name of a package")),
-        Some(n) => n.to_string(),
-        // Words of only digits are not allowed, so they join the word before.
-        None => {
-            let t: String = base.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-            let mut out = String::new();
-            for w in t.split('-').filter(|w| !w.is_empty()) {
-                if w.bytes().any(|c| c.is_ascii_alphabetic()) && !out.is_empty() {
-                    out.push('-');
-                }
-                out.push_str(w);
-            }
-            if project::package_name(&out) { out } else { "main".into() }
-        }
-    };
-    store::write_file(&file, format!("name: {name}\nversion: 0.1.0\n").as_bytes())?;
-    eprintln!("Made {}", file.display());
-    Ok(())
 }
 
 /// The packages of a project, fetched. Says when the lockfile had to change.
@@ -150,8 +123,10 @@ fn install(args: &[&str]) -> Res<()> {
         Some(m) => m,
         None if names.is_empty() => return manifest().map(|_| ()),
         None => {
-            init(None)?;
-            manifest()?
+            init::make(&here()?, false)?;
+            let m = manifest()?;
+            eprintln!("Made {}", m.dir.join(project::FILE).display());
+            m
         }
     };
     let old = Lock::read(&m.dir)?;
@@ -376,8 +351,10 @@ fn link(args: &[&str]) -> Res<()> {
     let mut m = match old {
         Some(m) => m,
         None => {
-            init(None)?;
-            manifest()?
+            init::make(&here()?, false)?;
+            let m = manifest()?;
+            eprintln!("Made {}", m.dir.join(project::FILE).display());
+            m
         }
     };
     for (l, f) in libs.into_iter().zip(found) {

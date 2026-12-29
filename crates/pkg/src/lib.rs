@@ -12,5 +12,5 @@ pub mod github;
 pub mod project;
 mod lock;
 mod manifest;
-mod old;
+pub mod old;
 pub mod yaml;

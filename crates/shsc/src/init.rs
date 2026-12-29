@@ -1,0 +1,260 @@
+//! `shsc init`: a project that builds and runs at once. Around Haskell files that are
+//! there already, only `shsc.yaml` and `.gitignore` are new. Nothing is overwritten.
+use pkg::{project, store::io, yaml::quote};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+type Res<T> = Result<T, String>;
+
+const MAIN: &str = "module Main (main) where\n\nmain :: IO ()\nmain = putStrLn \"Hello, world!\"\n";
+
+/// Where programs are looked for, and modules.
+const PROGRAMS: [&str; 4] = [".", "app", "exe", "src"];
+const MODULES: [&str; 5] = ["src", "lib", "app", "exe", "."];
+
+pub fn command(folder: Option<&str>) -> Res<()> {
+    match folder {
+        Some("") => return Err("write the name of the new project".into()),
+        Some(f) if f.starts_with('-') => return Err(format!("unknown option `{f}'")),
+        _ => {}
+    }
+    let dir = Path::new(folder.unwrap_or("."));
+    // Without a needless `./' in front.
+    let shown: PathBuf = dir.components().filter(|c| *c != std::path::Component::CurDir).collect();
+    std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
+    let made = make(dir, true)?;
+    made.files.iter().for_each(|f| eprintln!("Made {}", shown.join(f).display()));
+    if let Some(c) = made.cabal {
+        eprintln!("note: {c} is not read; add the packages that it lists with `shsc install PACKAGE'");
+    }
+    let cd = match shown.to_string_lossy() {
+        p if p.is_empty() => String::new(),
+        p if p.contains(|c: char| !c.is_alphanumeric() && !"/._-".contains(c)) => format!("cd '{}' && ", p.replace('\'', "'\\''")),
+        p => format!("cd {p} && "),
+    };
+    match &made.bins[..] {
+        [] => eprintln!("There is no program among the files here, so add one to `bins' in {} to run it", project::FILE),
+        [_] => eprintln!("Next: {cd}shsc run"),
+        [(b, _), ..] => eprintln!("Next: {cd}shsc run --bin {b}"),
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+pub struct Made {
+    files: Vec<&'static str>,
+    /// Names and files of the programs.
+    bins: Vec<(String, String)>,
+    cabal: Option<String>,
+}
+
+/// Writes the files of a project. Without `whole`, only `shsc.yaml`.
+pub fn make(dir: &Path, whole: bool) -> Res<Made> {
+    let dir = &std::fs::canonicalize(dir).map_err(|e| io(dir, e))?;
+    let has = |f: &str| dir.join(f).symlink_metadata().is_ok();
+    if has(project::FILE) {
+        return Err(format!("{} exists already", dir.join(project::FILE).display()));
+    }
+    if has(pkg::old::FILE) {
+        return Err(format!("there is a {} here; `shsc install' makes a {} from it", pkg::old::FILE, project::FILE));
+    }
+    let name = package(&dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    let mut made = Made::default();
+    let mut sources: Vec<&str> = Vec::new();
+    for d in PROGRAMS {
+        for f in haskell(&dir.join(d)).iter().filter(|f| is_program(f)) {
+            let (file, stem) = (f.file_name().unwrap().to_string_lossy(), f.file_stem().unwrap().to_string_lossy());
+            let first = made.bins.is_empty();
+            let bin = match &*stem {
+                "Main" if first => name.clone(),
+                "Main" => format!("{name}-{}", if d == "." { "main" } else { d }),
+                s => s.chars().map(|c| if c.is_ascii_alphanumeric() || "-_".contains(c) { c } else { '-' }).collect(),
+            };
+            let bin = free(dir, &made.bins, bin);
+            made.bins.push((bin, if d == "." { file.into() } else { format!("{d}/{file}") }));
+        }
+    }
+    sources.extend(MODULES.iter().filter(|d| has_modules(&dir.join(d), 0)));
+    let new = whole && made.bins.is_empty() && sources.is_empty();
+    if new {
+        made.bins.push((free(dir, &[], name.clone()), "src/Main.hs".into()));
+        std::fs::create_dir_all(dir.join("src")).map_err(|e| io(&dir.join("src"), e))?;
+        write(&dir.join("src/Main.hs"), MAIN)?;
+        made.files.push("src/Main.hs");
+    }
+    if whole && !has(".gitignore") && !made.bins.is_empty() {
+        let l: String = made.bins.iter().map(|(b, _)| format!("/{b}\n")).collect();
+        write(&dir.join(".gitignore"), &format!("# Programs, from `shsc build'\n{l}"))?;
+        made.files.push(".gitignore");
+    }
+    write(&dir.join(project::FILE), &manifest(&name, &sources, &made.bins))?;
+    made.files.insert(0, project::FILE);
+    let there = std::fs::read_dir(dir).map_err(|e| io(dir, e))?.flatten().map(|e| e.file_name().to_string_lossy().into_owned());
+    made.cabal = there.filter(|f| f.len() > 6 && f.ends_with(".cabal")).min();
+    Ok(made)
+}
+
+fn write(p: &Path, text: &str) -> Res<()> {
+    let f = std::fs::OpenOptions::new().write(true).create_new(true).open(p);
+    f.and_then(|mut f| f.write_all(text.as_bytes())).map_err(|e| io(p, e))
+}
+
+/// The name of a folder as that of a package.
+fn package(folder: &str) -> String {
+    let t: String = folder.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let mut out = String::new();
+    // Words of only digits are not allowed, so they join the word before.
+    for w in t.split('-').filter(|w| !w.is_empty()) {
+        if w.bytes().any(|c| c.is_ascii_alphabetic()) && !out.is_empty() {
+            out.push('-');
+        }
+        out.push_str(w);
+    }
+    if project::package_name(&out) { out } else { "main".into() }
+}
+
+/// `shsc build` writes a program next to `shsc.yaml`, so no folder can have its name.
+fn free(dir: &Path, bins: &[(String, String)], name: String) -> String {
+    let mut n = name.trim_start_matches(['-', '_']).to_string();
+    if n.is_empty() {
+        n = "main".into();
+    }
+    while n.eq_ignore_ascii_case("src") || dir.join(&n).is_dir() || bins.iter().any(|b| b.0.eq_ignore_ascii_case(&n)) {
+        n.push_str("-bin");
+    }
+    n
+}
+
+fn haskell(dir: &Path) -> Vec<PathBuf> {
+    let files = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
+    let mut l: Vec<PathBuf> = files.filter(|p| p.extension().is_some_and(|e| e == "hs" || e == "lhs") && p.is_file()).collect();
+    // `Main.hs` gets the name of the project.
+    l.sort_by_key(|p| (p.file_stem().is_none_or(|s| s != "Main"), p.clone()));
+    l
+}
+
+fn is_program(p: &Path) -> bool {
+    match p.file_stem().and_then(|s| s.to_str()) {
+        Some("Main") => return true,
+        // Of cabal.
+        Some("Setup") | None => return false,
+        _ => {}
+    }
+    let text = std::fs::read(p).unwrap_or_default();
+    let text = String::from_utf8_lossy(&text);
+    let mut lines = text.lines().map(|l| l.strip_prefix("> ").unwrap_or(l));
+    let word = |l: &str| l.split(|c: char| !c.is_alphanumeric() && !"_'.".contains(c)).next() == Some("main");
+    match lines.clone().find_map(|l| l.strip_prefix("module ")) {
+        Some(m) => m.trim_start().split(|c: char| !c.is_alphanumeric() && c != '.').next() == Some("Main"),
+        None => lines.any(word),
+    }
+}
+
+/// Whether there are modules to import in a source folder.
+fn has_modules(dir: &Path, depth: u32) -> bool {
+    let upper = |p: &Path| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(char::is_uppercase));
+    haskell(dir).iter().any(|f| upper(f) && f.file_stem().is_some_and(|s| s != "Setup") && !is_program(f))
+        || depth < 3 && std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).any(|p| upper(&p) && p.is_dir() && has_modules(&p, depth + 1))
+}
+
+/// The text of `shsc.yaml`. What is commented out would be right without the `#`.
+fn manifest(name: &str, sources: &[&str], bins: &[(String, String)]) -> String {
+    let source = match sources {
+        [] => "src".into(),
+        [one] => one.to_string(),
+        l => format!("[{}]", l.join(", ")),
+    };
+    let programs = match bins {
+        [] => format!("# bins:                      # the programs\n#   - name: {}\n#     main: src/Main.hs\n", quote(name)),
+        l => {
+            let l: String = l.iter().map(|(n, f)| format!("  - name: {}\n    main: {}\n", quote(n), quote(f))).collect();
+            format!("bins:                        # the programs; with several, `shsc run --bin NAME`\n{l}  # - name: tool\n  #   main: app/Tool.hs\n")
+        }
+    };
+    let source = format!("source: {source}");
+    format!(
+        "# All settings: https://github.com/gloomweaver/shsc/blob/main/docs/packages.md
+name: {}
+version: 0.1.0
+{source:<28} # the folder with modules, or a list
+# extensions: [LambdaCase]   # on in every module
+
+{programs}
+dependencies:                # `shsc install split` adds a package
+  # split: ^>=0.2.5
+  # github.com/user/repo: v1.2
+
+# flags:                     # cabal flags of packages
+#   hashable: {{random-initial-seed: true}}
+
+c-libs:                      # `shsc link sqlite3` adds a C library
+  # sqlite3: \">=3.40\"
+
+profiles:
+  dev:                       # quick to compile
+    optimize: false
+  release:                   # with --release; needs clang
+    optimize: true
+",
+        quote(name)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pkg::project::Manifest;
+
+    #[test]
+    fn names() {
+        for (folder, name) in [("hello", "hello"), ("my_app", "my-app"), ("haskell-2.0", "haskell20"), ("2024", "main"), ("é", "main"), ("", "main")] {
+            assert_eq!(package(folder), name);
+        }
+    }
+
+    #[test]
+    fn text() {
+        for bins in [vec![], vec![("a".to_string(), "a b.hs".to_string()), ("true".into(), "app/Main.hs".into())]] {
+            for sources in [&[][..], &["src", "."]] {
+                let t = manifest("true", sources, &bins);
+                let m = Manifest::parse(Path::new("/p"), t.clone()).unwrap();
+                assert_eq!((m.name.as_str(), m.optimize(false), m.optimize(true)), ("true", false, true));
+                assert!(m.requires.is_empty() && m.links.is_empty());
+                assert_eq!(m.sources, if sources.is_empty() { &["src"][..] } else { sources });
+                // The examples in comments are right.
+                // Those start their line; what is behind a setting explains it.
+                let bare = |l: &str| if l.trim_start().starts_with("# ") { l.replacen("# ", "", 1) } else { l.to_string() };
+                let all: String = t.lines().skip(1).map(|l| bare(l) + "\n").collect();
+                let m = Manifest::parse(Path::new("/p"), all.clone()).unwrap_or_else(|e| panic!("{e}\n{all}"));
+                assert_eq!((m.requires.len(), m.links.len(), m.extensions.len(), m.flags.len()), (2, 1, 1, 1));
+                assert_eq!(m.bins().unwrap().len(), bins.len() + 1);
+            }
+        }
+    }
+
+    /// Commands put entries where the examples are, and leave those alone.
+    #[test]
+    fn edits() {
+        use pkg::{clib::CLib, project::Require, version::Range};
+        let t = manifest("a", &[], &[("a".into(), "src/Main.hs".into())]);
+        let mut m = Manifest::parse(Path::new("/p"), t.clone()).unwrap();
+        let split = Require::Hackage { name: "split".into(), libs: vec![String::new()], range: Range::Any };
+        m.set(&split, Some(split.clone())).unwrap();
+        m.set_link("m", Some(CLib { name: "m".into(), ..CLib::default() })).unwrap();
+        let dir = pkg::store::temp(&std::env::temp_dir(), "init");
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = |m: &mut Manifest| {
+            m.dir = dir.clone();
+            m.save().unwrap();
+            std::fs::read_to_string(dir.join(project::FILE)).unwrap()
+        };
+        let with = text(&mut m);
+        let new: Vec<&str> = with.lines().filter(|l| !t.lines().any(|x| x == *l)).collect();
+        assert_eq!((new.len(), with.lines().count()), (2, t.lines().count() + 2), "{with}");
+        assert!(with.contains("adds a package\n  split: ") && with.contains("adds a C library\n  m: "), "{with}");
+        m.set(&split, None).unwrap();
+        m.set_link("m", None).unwrap();
+        assert_eq!(text(&mut m), t);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
