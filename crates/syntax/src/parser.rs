@@ -2358,7 +2358,15 @@ impl<'a> Parser<'a> {
         let mut upto: Vec<usize> = Vec::new();
         for (i, (a, b)) in from.iter().enumerate() {
             let nodes = &self.a.expr.nodes;
-            let uses: Vec<Sym> = nodes[*a..*b].iter().filter_map(|e| if let Expr::Var(Name { q: Sym(0), n }) = *e { Some(n) } else { None }).collect();
+            let mut uses: Vec<Sym> = Vec::new();
+            for e in &nodes[*a..*b] {
+                match *e {
+                    Expr::Var(Name { q: Sym(0), n }) => uses.push(n),
+                    // `C { x }` uses the variable.
+                    Expr::RecCon(_, l) | Expr::RecUpd(_, l) => uses.extend(self.a.list(l).map(|f| self.a[f]).filter(|f| f.val == NONE).map(|f| f.name.n)),
+                    _ => {}
+                }
+            }
             let own = usize::from(matches!(self.a[ss[i]], Stmt::Let(_)));
             upto.push((i + own..ss.len()).rev().find(|j| defs[*j].iter().any(|d| uses.contains(d))).map_or(0, |j| j + 1));
         }

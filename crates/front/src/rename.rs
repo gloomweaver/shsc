@@ -1141,15 +1141,15 @@ impl<'a> Renamer<'a> {
                         ex.types.insert(it.name.n, t);
                         let subs = self.children(t);
                         if matches!(it.subs, Subs::All | Subs::Both(..)) {
+                            // Only what is itself in scope here, under any qualifier.
+                            let quals: Vec<Sym> = [it.name.q, Sym(0)].into_iter().chain(src.ast.imports.iter().map(|i| i.alias.unwrap_or(i.module))).collect();
                             for (s, v) in &subs {
-                                // Only what is itself in scope here.
-                                let n = Name { q: it.name.q, n: *s };
-                                if self.find_val(n).contains(v) {
+                                if quals.iter().any(|q| self.find_val(Name { q: *q, n: *s }).contains(v)) {
                                     add(&self.h.vars, &mut ex, *s, *v, it.span);
                                 }
                             }
                             for (s, t) in self.assoc_types(t) {
-                                if self.find_ty(Name { q: it.name.q, n: s }).contains(&t) {
+                                if quals.iter().any(|q| self.find_ty(Name { q: *q, n: s }).contains(&t)) {
                                     ex.types.insert(s, t);
                                 }
                             }

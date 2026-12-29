@@ -115,8 +115,18 @@ isSymbolChar c = case generalCategory c of
   ConnectorPunctuation -> c /= '_'
   _ -> False
 
-lexChar :: ReadP Lexeme
-lexChar = do (c, _) <- charE; return (Char c)
+-- | A character of a string literal, with the @\\&@ after it.
+lexChar :: ReadP Char
+lexChar = do
+  (c, _) <- charE
+  empties
+  return c
+  where
+    empties = do
+      s <- look
+      case s of
+        '\\' : '&' : _ -> string "\\&" >> empties
+        _ -> return ()
 
 -- | A character, and whether it was escaped.
 charE :: ReadP (Char, Bool)

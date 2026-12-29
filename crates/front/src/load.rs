@@ -315,7 +315,9 @@ pub fn quoted(s: &str) -> String {
 
 fn parts(units: &[Unit], unit: u32) -> cimport::parts::Parts {
     let mut p = units.get(unit as usize).map(|u| u.parts.clone()).unwrap_or_default();
-    p.flags.extend(units.first().into_iter().flat_map(|u| u.cflags.iter().cloned()));
+    // The standard that the program's own C is written in says nothing about packages.
+    let own = |f: &&String| unit == 0 || !f.starts_with("-std=");
+    p.flags.extend(units.first().into_iter().flat_map(|u| u.cflags.iter().filter(own).cloned()));
     p
 }
 

@@ -156,6 +156,22 @@ typedef uint32_t StgWord32;
 typedef uint64_t StgWord64;
 typedef double StgDouble;
 typedef float StgFloat;
+typedef uint32_t StgHalfWord;
+typedef int32_t StgHalfInt;
+typedef void (*StgFunPtr)(void);
+typedef struct StgInfoTable_ {
+    StgFunPtr entry;
+#ifdef PROFILING
+    struct { char *closure_type, *closure_desc; } prof;
+#endif
+    union {
+        struct { StgHalfWord ptrs, nptrs; } payload;
+        StgWord bitmap, selector_offset;
+    } layout;
+    StgHalfWord type;
+    StgHalfInt srt;
+    StgWord8 code[];
+} StgInfoTable;
 #ifdef __cplusplus
 extern \"C\" {
 #endif
