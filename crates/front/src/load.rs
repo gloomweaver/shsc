@@ -333,6 +333,11 @@ pub fn archives(units: &[Unit], mods: &[Source]) -> Result<Vec<String>, String> 
     }
     let (mut seen, mut order) = (vec![false; units.len()], Vec::new());
     (0..units.len()).for_each(|i| visit(units, i, &mut seen, &mut order));
+    // A package without modules is there for its C.
+    let mut used = used;
+    for i in order.iter().rev().filter(|i| used[**i]).copied().collect::<Vec<_>>() {
+        units[i].deps.iter().filter(|d| units[**d as usize].exposed.as_ref().is_some_and(|e| e.is_empty())).for_each(|d| used[*d as usize] = true);
+    }
     let (mut out, mut cxx) = (Vec::new(), false);
     for i in order.into_iter().rev().filter(|i| used[*i]) {
         let parts = parts(units, i as u32);
@@ -974,7 +979,7 @@ impl<'a> Loader<'a> {
             ast.inst.clear();
         }
         self.open += 1;
-        let no_prelude = ast.exts.iter().any(|e| self.names.str(*e) == "NoImplicitPrelude");
+        let no_prelude = ast.exts.iter().any(|e| matches!(self.names.str(*e), "NoImplicitPrelude" | "RebindableSyntax"));
         let implicit_prelude = !no_prelude && !ast.imports.iter().any(|i| i.module == self.prelude);
         let mut also = Vec::new();
         let mut deps = Vec::with_capacity(ast.imports.len() + 1);
@@ -1026,6 +1031,10 @@ impl<'a> Loader<'a> {
         }
         if implicit_prelude {
             deps.push(self.module(self.prelude, &file)?);
+        }
+        if ast.exts.iter().any(|e| self.names.str(*e) == "Arrows") {
+            let m = self.names.intern("Control.Arrow");
+            also.push(self.library(m)?);
         }
         // The program text that splices give takes their place.
         if !self.recover && !boot && splice::used(&ast) {

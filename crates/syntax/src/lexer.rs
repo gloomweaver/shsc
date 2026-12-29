@@ -132,11 +132,14 @@ struct Lexer<'a> {
     magic_hash: bool,
     decimals: bool,
     recursive: bool,
+    arrows: bool,
     record_dot: bool,
     labels: bool,
     implicit: bool,
     /// `1#Word8`
     sized: bool,
+    /// `⊸` is an arrow; linearity is not checked.
+    linear: bool,
     /// Column of an SCC pragma, and whether it begins a line: the token after it
     /// stands there for the layout.
     scc: Option<(u32, bool)>,
@@ -193,10 +196,12 @@ pub fn lex_with(src: &str, names: &mut Interner, reserved: &Reserved, exts: &[St
         magic_hash: false,
         decimals: false,
         recursive: false,
+        arrows: false,
         record_dot: false,
         labels: false,
         implicit: false,
         sized: false,
+        linear: false,
         scc: None,
         unboxed: false,
         lambda_case: false,
@@ -544,6 +549,8 @@ impl<'a> Lexer<'a> {
             "ImplicitParams" => self.implicit = true,
             "ExtendedLiterals" => (self.magic_hash, self.sized) = (true, true),
             "RecursiveDo" => self.recursive = true,
+            "Arrows" => self.arrows = true,
+            "LinearTypes" => self.linear = true,
             "NumDecimals" => self.decimals = true,
             "LambdaCase" | "GHC2024" => self.lambda_case = true,
             _ => {}
@@ -602,7 +609,7 @@ impl<'a> Lexer<'a> {
                     self.seek(end);
                     // `mdo` and `rec` are kinds of `do`.
                     let sort = if text == "mdo" { 1 } else { u32::from(text == "rec") * 2 };
-                    if self.recursive && sort > 0 {
+                    if self.recursive && sort > 0 || self.arrows && sort == 2 {
                         return self.push(Tok::Do, lo, col, sort);
                     }
                     return match word {
@@ -661,7 +668,7 @@ impl<'a> Lexer<'a> {
         if text == "∀" && qual.is_none() {
             return self.push(Tok::VarId, lo, col, self.forall.0);
         }
-        let sym = self.names.intern(text);
+        let sym = self.names.intern(if text == "⊸" && self.linear { "->" } else { text });
         let word = self.reserved.ops.get(&sym).copied();
         let con = text.starts_with(':');
         match (qual, word) {

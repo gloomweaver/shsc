@@ -10,8 +10,8 @@ use syntax::span::Diag;
 
 pub const BASE_QUAL: &str = "B'";
 /// The modules that `Generic`, `Data` and `Lift` need, with their qualifiers.
-pub const QUALS: [(&str, &str); 5] =
-    [(crate::splice::QUAL, crate::splice::RUN), ("T'", "Data.Typeable"), ("G'", "GHC.Generics"), ("D'", "Data.Data"), ("L'", "Language.Haskell.TH.Syntax")];
+pub const QUALS: [(&str, &str); 6] =
+    [(crate::splice::QUAL, crate::splice::RUN), ("T'", "Data.Typeable"), ("G'", "GHC.Generics"), ("D'", "Data.Data"), ("L'", "Language.Haskell.TH.Syntax"), ("A'", "Control.Arrow")];
 
 struct C {
     /// As an expression or pattern head: `Foo` or `(:+:)`.

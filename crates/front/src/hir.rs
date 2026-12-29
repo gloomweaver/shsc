@@ -462,7 +462,7 @@ known! {
         no_method "noMethodError", unpack "unpackCString#", unpack_utf8 "unpackCStringUtf8#",
         eq_string "eqString", mk_ratio "mkRationalLit", big_lit "integerFromWords#",
         main_wrapper "runMainIO", mk_tr_con "mkTrCon#", mk_tr_app "mkTrApp#", callback "callback#", otherwise "otherwise",
-        tag_to_enum "tagToEnum#",
+        tag_to_enum "tagToEnum#", as_integer "asInteger", as_rational "asRational", as_string "asString",
     }
     cons {
         nil "[]", cons ":", unit "()", true_ "True", false_ "False", i_hash "I#", c_hash "C#",

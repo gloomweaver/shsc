@@ -9,6 +9,9 @@ use crate::layout::Layout;
 use crate::lexer::{Lexed, Lit, Tok, Token};
 use crate::span::{Diag, Span};
 
+#[path = "arrows.rs"]
+mod arrows;
+
 type P<T> = Result<T, Box<Diag>>;
 
 /// Names with a special meaning only in some places.
@@ -36,6 +39,13 @@ struct Known {
     quotes: bool,
     export: Sym,
     c: Sym,
+    /// `proc`, `-<` and `-<<`; those two with `tail` as a qualifier are commands, as
+    /// is `rec`.
+    arrows: bool,
+    proc: Sym,
+    tail: Sym,
+    tail2: Sym,
+    rec: Sym,
 }
 
 pub struct Parser<'a> {
@@ -58,6 +68,10 @@ pub struct Parser<'a> {
     in_quote: bool,
     /// The implicit parameters that a `let` binds, with their variables.
     params: Vec<(Sym, Token)>,
+    /// Inside `proc`.
+    in_proc: bool,
+    /// The qualifier in the last head of a declaration.
+    head_qual: Sym,
 }
 
 fn put<T>(in_quote: bool, own: &mut Vec<T>, quoted: &mut Vec<T>, x: T) -> u32 {
@@ -112,9 +126,15 @@ fn run(lexed: &mut Lexed, names: &mut Interner, recover: bool, trace: bool) -> P
         quotes: false,
         export: i("export"),
         c: i("C"),
+        arrows: false,
+        proc: i("proc"),
+        tail: i("-<"),
+        tail2: i("-<<"),
+        rec: i("rec"),
     };
     let mut known = known;
     for e in &lexed.exts {
+        known.arrows |= names.str(*e) == "Arrows";
         known.no_star |= names.str(*e) == "NoStarIsType";
         known.synonyms |= names.str(*e) == "PatternSynonyms";
         known.quotes |= matches!(names.str(*e), "TemplateHaskell" | "TemplateHaskellQuotes" | "QuasiQuotes");
@@ -135,6 +155,8 @@ fn run(lexed: &mut Lexed, names: &mut Interner, recover: bool, trace: bool) -> P
         brackets: 0,
         in_quote: false,
         params: Vec::new(),
+        in_proc: false,
+        head_qual: Sym(0),
     };
     if trace {
         // The first token may have opened the module's block already.
@@ -789,6 +811,7 @@ impl<'a> Parser<'a> {
             _ => (List::empty(), t),
         };
         let (name, args) = self.applied(t)?;
+        self.head_qual = name.q;
         Ok((ctx, name.n, args))
     }
     /// Head and arguments of `T a b`, `a :+: b` or `(a :+: b) c`.
@@ -1079,6 +1102,7 @@ impl<'a> Parser<'a> {
 
     fn data(&mut self, newtype: bool, inst: bool) -> P<Decl> {
         let (ctx, name, vars) = self.type_head()?;
+        let qual = std::mem::replace(&mut self.head_qual, Sym(0));
         let mut more = 0;
         if self.eat(Tok::DColon) {
             let k = self.ty_sig()?;
@@ -1137,7 +1161,7 @@ impl<'a> Parser<'a> {
             }
         }
         let deriv = self.list(m);
-        let i = put(self.in_quote, &mut self.a.data, &mut self.a.quoted.data, DataDecl { newtype, ctx, name, vars, more, cons, deriv });
+        let i = put(self.in_quote, &mut self.a.data, &mut self.a.quoted.data, DataDecl { newtype, ctx, qual, name, vars, more, cons, deriv });
         Ok(if inst { Decl::DataInst(i) } else { Decl::Data(i) })
     }
 
@@ -2029,6 +2053,9 @@ impl<'a> Parser<'a> {
     /// The current token as an infix operator, consumed.
     fn operator(&mut self) -> P<Option<ExprId>> {
         let t = self.cur();
+        if self.at_tail() {
+            return Ok(None);
+        }
         let node = match t.kind {
             Tok::VarSym | Tok::QVarSym => Expr::Var(self.qual(t)),
             Tok::ConSym | Tok::QConSym => Expr::Con(self.qual(t)),
@@ -2060,8 +2087,24 @@ impl<'a> Parser<'a> {
             Some(op) => self.fail(self.a.expr_span(op), "parse error: operator without right operand"),
         }
     }
+    fn at_tail(&self) -> bool {
+        self.known.arrows && self.cur().kind == Tok::VarSym && [self.known.tail, self.known.tail2].contains(&Sym(self.cur().val))
+    }
     /// Also returns a final operator when `)` follows it, for left sections.
     fn op_chain(&mut self) -> P<(ExprId, Option<ExprId>)> {
+        let lo = self.lo();
+        let (e, trailing) = self.op_items()?;
+        if !self.at_tail() {
+            return Ok((e, trailing));
+        }
+        // The command `f -< x`.
+        let t = self.next();
+        let x = self.exp()?;
+        let f = self.expr(Expr::Var(Name { q: self.known.tail, n: Sym(t.val) }), t.span);
+        let l = self.pair(e, x);
+        Ok((self.expr(Expr::App(f, l), self.since(lo)), None))
+    }
+    fn op_items(&mut self) -> P<(ExprId, Option<ExprId>)> {
         let lo = self.lo();
         let m = self.mark();
         let mut trailing = None;
@@ -2091,6 +2134,16 @@ impl<'a> Parser<'a> {
 
     fn operand(&mut self) -> P<ExprId> {
         let lo = self.lo();
+        if self.known.arrows && self.cur().kind == Tok::VarId && Sym(self.cur().val) == self.known.proc {
+            self.next();
+            let e = self.aexp()?;
+            let p = self.to_pat(e)?;
+            self.expect(Tok::RArrow, "`->'")?;
+            let outer = std::mem::replace(&mut self.in_proc, true);
+            let c = self.exp();
+            self.in_proc = outer;
+            return self.proc(p, c?, self.since(lo));
+        }
         let node = match self.cur().kind {
             Tok::Backslash => {
                 self.next();
@@ -2344,6 +2397,14 @@ impl<'a> Parser<'a> {
                 Ok(())
             })?;
             let l = self.list(m);
+            if self.in_proc {
+                let span = self.since(lo);
+                let f = self.expr(Expr::Var(Name { q: self.known.tail, n: self.known.rec }), span);
+                let e = self.expr(Expr::Do(l), span);
+                let l = self.one(e);
+                let e = self.expr(Expr::App(f, l), span);
+                return Ok(self.stmt(Stmt::Expr(e), span));
+            }
             return Ok(self.recursive(l, self.since(lo)));
         }
         let e = self.exp()?;
@@ -2814,7 +2875,23 @@ impl<'a> Parser<'a> {
                         break;
                     }
                 }
-                Expr::ListComp(first, self.list(m))
+                let mut l = self.list(m);
+                if self.at(Tok::Bar) {
+                    let mut groups = vec![l];
+                    while self.eat(Tok::Bar) {
+                        let m = self.mark();
+                        loop {
+                            let s = self.stmt_item()?;
+                            self.save(s);
+                            if !self.eat(Tok::Comma) {
+                                break;
+                            }
+                        }
+                        groups.push(self.list(m));
+                    }
+                    l = self.parallel(groups, self.since(lo));
+                }
+                Expr::ListComp(first, l)
             }
             _ => {
                 self.save(first);

@@ -49,6 +49,9 @@ fn run(src: &str, runs: u32) -> Result<String, Box<Diag>> {
         "ExtendedLiterals", "HexFloatLiterals", "NondecreasingIndentation", "RecursiveDo", "ImplicitParams"].iter().find(|e| a.on(e)) {
         return refuse(e);
     }
+    if a.on("LinearTypes") && src.contains('⊸') {
+        return refuse("LinearTypes");
+    }
     if (a.on("TemplateHaskell") || a.on("TemplateHaskellQuotes")) && a.splices() {
         return refuse("splices");
     }

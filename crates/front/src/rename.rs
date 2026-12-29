@@ -245,9 +245,11 @@ pub struct Renamer<'a> {
     /// Every variable use so far, for dependency analysis.
     uses: Vec<VarId>,
     base_qual: Sym,
-    quals: [(Sym, Sym); 5],
+    quals: [(Sym, Sym); 6],
     /// `fromListN`, `fromList` and `toList` with `OverloadedLists`.
     lists: Option<[VarId; 3]>,
+    /// With `RebindableSyntax`, syntax means the names in scope.
+    rebind: bool,
     /// Selectors of fields whose type has a hidden type variable: only for patterns.
     hidden: FxSet<VarId>,
     pub q: crate::quote::State,
@@ -329,6 +331,7 @@ pub fn resume(
         base_qual,
         quals,
         lists: None,
+        rebind: false,
         hidden,
         q: Default::default(),
         empty: Sym(0),
@@ -440,6 +443,56 @@ impl<'a> Renamer<'a> {
         let f = self.evar(f, span);
         self.app(f, args, span)
     }
+    /// A function that syntax stands for.
+    fn meant(&mut self, f: VarId, args: &[EId], span: Span) -> EId {
+        if !self.rebind {
+            return self.call(f, args, span);
+        }
+        let n = self.h.var(f).name;
+        let f = self.var(Name::unqual(n), span);
+        let f = self.e(f, span);
+        self.app(f, args, span)
+    }
+    /// A literal, which is made by the function in scope with `RebindableSyntax`.
+    fn lit_expr(&mut self, l: LitId, span: Span) -> EId {
+        let l = self.lit_base + l.0;
+        let k = self.h.known;
+        let (typed, made) = match self.h.lits[l as usize] {
+            _ if !self.rebind => return self.e(HExpr::Lit(l), span),
+            Lit::Int(_) | Lit::BigInt(_) => (k.as_integer, k.from_integer),
+            Lit::Frac(_) => (k.as_rational, k.from_rational),
+            Lit::Str(_) if self.h.over_strs.contains(&l) => (k.as_string, k.from_string),
+            _ => return self.e(HExpr::Lit(l), span),
+        };
+        let plain = self.h.lits[l as usize].clone();
+        self.h.lits.push(plain);
+        let x = self.e(HExpr::Lit(self.h.lits.len() as u32 - 1), span);
+        let x = self.call(typed, &[x], span);
+        self.meant(made, &[x], span)
+    }
+    fn literal_pat(&mut self, l: LitId, neg: bool, span: Span) -> HPat {
+        let i = self.lit_base + l.0;
+        let plain = match self.h.lits[i as usize] {
+            Lit::Int(_) | Lit::BigInt(_) | Lit::Frac(_) => false,
+            Lit::Str(_) => !self.h.over_strs.contains(&i),
+            _ => true,
+        };
+        if !self.rebind || plain {
+            return HPat::Lit(i, neg);
+        }
+        // `((== l) -> True)`
+        let mut x = self.lit_expr(l, span);
+        if neg {
+            x = self.meant(self.h.known.negate, &[x], span);
+        }
+        let v = self.fresh(self.s_v, span);
+        let (y, p) = (self.evar(v, span), self.p(HPat::Var(v), span));
+        let e = self.meant(self.h.known.eq, &[y, x], span);
+        let ps = self.mk([p]);
+        let f = self.e(HExpr::Lam(ps, e), span);
+        let yes = self.p(HPat::Con(self.h.known.true_, List::empty()), span);
+        HPat::View(f, yes)
+    }
     pub fn con_app(&mut self, c: DConId, args: &[EId], span: Span) -> EId {
         let f = self.e(HExpr::Con(c), span);
         if args.is_empty() { f } else { self.app(f, args, span) }
@@ -533,7 +586,8 @@ impl<'a> Renamer<'a> {
     }
     pub fn find_val(&self, n: Name) -> Vec<Val> {
         if let Some(m) = self.derived_qual(n.q) {
-            return self.scopes[m].tops.vals.get(&n.n).copied().into_iter().collect();
+            let s = &self.scopes[m];
+            return s.tops.vals.get(&n.n).or_else(|| s.exports.vals.get(&n.n)).copied().into_iter().collect();
         }
         if let Some(q) = crate::splice::parts(self.names.str(n.q)) {
             return crate::splice::placed(&self.scopes, self.mods, self.names, q, &|s| s.vals.get(&n.n).copied()).into_iter().collect();
@@ -714,6 +768,7 @@ impl<'a> Renamer<'a> {
         let decls = &src.ast.decls;
         let on = src.ast.exts.iter().any(|e| self.names.str(*e) == "OverloadedLists");
         self.lists = on.then(|| self.list_functions()).flatten();
+        self.rebind = src.ast.exts.iter().any(|e| self.names.str(*e) == "RebindableSyntax");
         self.bindings(decls, true);
         for d in decls {
             if let Decl::Splice(e) = src.ast[*d] {
@@ -730,6 +785,7 @@ impl<'a> Renamer<'a> {
             self.a = d;
             self.in_derived = true;
             self.lists = None;
+            self.rebind = false;
             self.lit_base = self.h.lits.len() as u32;
             self.h.lits.extend(d.lits.iter().cloned());
             self.classes_and_instances();
@@ -1389,7 +1445,7 @@ impl<'a> Renamer<'a> {
     fn inst_cons(&mut self, d: DeclId, i: u32) {
         let (tc, data) = (self.data_insts[&d], self.a.data[i as usize]);
         self.data_cons(data, tc);
-        if let Some(Ty::Con(f)) = self.tyname(Name::unqual(data.name), self.a.decl_span(d)) {
+        if let Some(Ty::Con(f)) = self.tyname(Name { q: data.qual, n: data.name }, self.a.decl_span(d)) {
             self.fam_reps.push((f, tc));
         }
     }
@@ -2131,7 +2187,7 @@ impl<'a> Renamer<'a> {
             Decl::DataInst(i) => {
                 let (data, tc) = (self.a.data[i as usize], self.data_insts[&d]);
                 self.con_bodies(data, tc, span);
-                (Name::unqual(data.name), self.a.list(data.vars).collect(), EqnRhs::Data(tc))
+                (Name { q: data.qual, n: data.name }, self.a.list(data.vars).collect(), EqnRhs::Data(tc))
             }
             _ => return,
         };
@@ -3089,8 +3145,8 @@ impl<'a> Renamer<'a> {
             Pat::Wild => HPat::Wild,
             Pat::Var(s) if self.apart.contains(&s) => HPat::Wild,
             Pat::Var(s) => HPat::Var(self.binder(s)),
-            Pat::Lit(l) => HPat::Lit(self.lit_base + l.0, false),
-            Pat::NegLit(l) => HPat::Lit(self.lit_base + l.0, true),
+            Pat::Lit(l) => self.literal_pat(l, false, span),
+            Pat::NegLit(l) => self.literal_pat(l, true, span),
             Pat::Con(n, l) => {
                 let (types, l): (Vec<PatId>, Vec<PatId>) = self.a.list(l).partition(|p| matches!(self.a[*p], Pat::TyArg(_)));
                 let args: Vec<PId> = l.into_iter().map(|p| self.pat(p)).collect();
@@ -3331,7 +3387,7 @@ impl<'a> Renamer<'a> {
         if let Some(e) = self.q_negated(e, span) {
             return e;
         }
-        self.call(self.h.known.negate, &[e], span)
+        self.meant(self.h.known.negate, &[e], span)
     }
 
     fn binary(&mut self, op: EId, a: EId, b: EId) -> EId {
@@ -3402,7 +3458,7 @@ impl<'a> Renamer<'a> {
                 }
                 None => HExpr::Var(VarId::NONE),
             },
-            Expr::Lit(l) => HExpr::Lit(self.lit_base + l.0),
+            Expr::Lit(l) => return self.lit_expr(l, span),
             Expr::Paren(e) => return self.expr(e),
             Expr::App(f, args) => {
                 let mut f = self.expr(f);
@@ -3463,7 +3519,14 @@ impl<'a> Renamer<'a> {
             Expr::If(c, t, f) => {
                 let c = self.expr(c);
                 let t = self.expr(t);
-                HExpr::If(c, t, self.expr(f))
+                let f = self.expr(f);
+                let own = Name::unqual(self.names.intern("ifThenElse"));
+                if self.rebind && (self.local.contains_key(&own.n) || !self.find_val(own).is_empty()) {
+                    let g = self.var(own, span);
+                    let g = self.e(g, span);
+                    return self.app(g, &[c, t, f], span);
+                }
+                HExpr::If(c, t, f)
             }
             Expr::MultiIf(r) => HExpr::Guarded(self.rhs(r)),
             Expr::Case(s, alts) => {
@@ -3562,7 +3625,7 @@ impl<'a> Renamer<'a> {
                 };
                 let args: Vec<EId> =
                     [a, b, c].into_iter().filter(|e| e.0 != NONE).map(|e| self.expr(e)).collect();
-                let e = self.call(f, &args, span);
+                let e = self.meant(f, &args, span);
                 return match self.lists {
                     Some([_, from_list, _]) => self.call(from_list, &[e], span),
                     None => e,
@@ -3671,7 +3734,7 @@ impl<'a> Renamer<'a> {
             Stmt::Expr(e) => {
                 let e = self.expr(e);
                 let r = self.do_stmts(rest, span);
-                self.call(self.h.known.then, &[e, r], sp)
+                self.meant(self.h.known.then, &[e, r], sp)
             }
             Stmt::Let(ds) => {
                 let g = self.local_binds(ds);
@@ -3693,7 +3756,7 @@ impl<'a> Renamer<'a> {
                     let loc = self.location(pspan);
                     let what = if self.at_prompt(rest) { "interactive SHSCi command" } else { "do expression" };
                     let s = self.string(&format!("Pattern match failure in {what} at {loc}"), sp);
-                    let fail = self.call(self.h.known.fail, &[s], sp);
+                    let fail = self.meant(self.h.known.fail, &[s], sp);
                     let w = self.p(HPat::Wild, sp);
                     let arms = [self.arm(&[p], r, sp), self.arm(&[w], fail, sp)];
                     let arms = self.mk(arms);
@@ -3702,7 +3765,7 @@ impl<'a> Renamer<'a> {
                     let ps = self.mk([q]);
                     self.e(HExpr::Lam(ps, c), sp)
                 };
-                self.call(self.h.known.bind, &[e, f], sp)
+                self.meant(self.h.known.bind, &[e, f], sp)
             }
         }
     }

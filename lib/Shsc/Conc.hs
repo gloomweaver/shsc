@@ -79,8 +79,7 @@ childHandler e = catchAny (real e) childHandler
       | Just BlockedIndefinitelyOnSTM <- fromException se = return ()
       | Just ThreadKilled <- fromException se = return ()
       | otherwise =
-          done# threadDied# >> hFlush stdout >> getProgName >>= \p ->
-            hPutStrLn stderr (p ++ ": " ++ displayException se) >> hFlush stderr
+          done# threadDied# >> hFlush stdout >> readIORef uncaughtHandler >>= \h -> h se >> hFlush stderr
 
 -- | Starts a thread that holds back exceptions from others, and gives it a way to allow them.
 forkIOWithUnmask :: ((forall a. IO a -> IO a) -> IO ()) -> IO ThreadId

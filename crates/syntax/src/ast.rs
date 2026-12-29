@@ -330,6 +330,8 @@ pub struct PatSyn {
 pub struct DataDecl {
     pub newtype: bool,
     pub ctx: List<TypeId>,
+    /// Of the family, in a `data instance`.
+    pub qual: Sym,
     pub name: Sym,
     /// Any types in a `data instance`.
     pub vars: List<TypeId>,

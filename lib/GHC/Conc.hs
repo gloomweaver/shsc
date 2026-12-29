@@ -30,6 +30,8 @@ module GHC.Conc
     getAllocationCounter,
     setAllocationCounter,
     withMVar,
+    getUncaughtExceptionHandler,
+    setUncaughtExceptionHandler,
   )
 where
 
@@ -38,6 +40,7 @@ import Control.Exception (SomeException)
 import Data.Int (Int64)
 import GHC.Conc.IO
 import GHC.Conc.Signal
+import GHC.Conc.Sync (getUncaughtExceptionHandler, setUncaughtExceptionHandler)
 import Shsc.Conc (BlockReason (..), STM (..), TVar (..), ThreadId (..), ThreadStatus (..), atomically, catchSTM, childHandler, forkIO, forkIOWithUnmask, killThread, myThreadId, newTVar, newTVarIO, orElse, readTVar, readTVarIO, retry, threadDelay, threadStatus, throwSTM, throwTo, unsafeIOToSTM, writeTVar, yield)
 
 numCapabilities :: Int

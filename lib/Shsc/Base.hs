@@ -4195,6 +4195,16 @@ class IsLabel (x :: Symbol) a where
 class IP (x :: Symbol) a | x -> a where
   ip :: a
 
+-- | Give literals their types with @RebindableSyntax@.
+asInteger :: Integer -> Integer
+asInteger n = n
+
+asRational :: Rational -> Rational
+asRational n = n
+
+asString :: String -> String
+asString s = s
+
 -- | What @let ?x = a in r@ becomes.
 bindIP :: forall x a r. a -> ((IP x a) => r) -> r
 bindIP a r = withDict @(IP x a) a r
@@ -5104,6 +5114,12 @@ runMainIO m =
 quietly :: IO () -> IO ()
 quietly a = catchAny a (\_ -> return ())
 
+-- | What happens to an exception that nobody handles, before the program or thread ends.
+uncaughtHandler :: IORef (SomeException -> IO ())
+uncaughtHandler =
+  unsafePerformIO (newIORef (\e -> getProgName >>= \p -> hPutStrLn stderr (p ++ ": " ++ displayException e)))
+{-# NOINLINE uncaughtHandler #-}
+
 -- | Reports an exception that nobody handles and ends the program.
 topHandler :: SomeException -> IO ()
 topHandler e =
@@ -5112,7 +5128,7 @@ topHandler e =
            Just ExitSuccess -> quietly (hFlush stderr) >> exit 0
            Just (ExitFailure n) -> quietly (hFlush stderr) >> exit n
            Nothing ->
-             catchAny (getProgName >>= \p -> hPutStrLn stderr (p ++ ": " ++ displayException e)) topHandler
+             catchAny (readIORef uncaughtHandler >>= \h -> h e) topHandler
                >> quietly (hFlush stderr)
                >> exit 1
        )
