@@ -920,6 +920,17 @@ fn unknown_names() {
     let io = "module Main where\n\nforeign import ccall \"wrapper\" mk :: (Int -> Int) -> IO\n\nmain :: IO ()\nmain = print 1\n";
     let mut e = Editor::new("unknown5", &[("Main.hs", io)]);
     assert!(e.problems("Main.hs")[0].starts_with("3:C cannot take or return"));
+    // An equality that has to wait is reported where it comes from.
+    let late = "{-# LANGUAGE TypeFamilies #-}\nmodule Main where\n\ntype family Swap a\n\ninner :: a -> Swap a\ninner x y = \"abc\"\n\nmain :: IO ()\nmain = print 1\n";
+    let mut e = Editor::new("unknown8", &[("Main.hs", late)]);
+    assert!(e.problems("Main.hs")[0].starts_with("7:couldn't match type `Swap a'"));
+    // Two constraints that contradict each other kept the checker busy without end.
+    let two = "module Main where\n\nclass Monad m => Has s m | m -> s where\n  put :: s -> m ()\n\nboth = \\() -> put 'x' >> put True\n\nmain :: IO ()\nmain = print 1\n";
+    let mut e = Editor::new("unknown7", &[("Main.hs", two)]);
+    assert!(e.problems("Main.hs")[0].contains("which a functional dependency asks for"));
+    let own = "module Main where\n\nclass Monad m => Has s m | m -> s where\n  got :: m s\n\ninstance Has s m => Has s (Wrap m) where\n  got = Wrap got\n\nmain :: IO ()\nmain = print 1\n";
+    let mut e = Editor::new("unknown6", &[("Main.hs", own)]);
+    assert_eq!(e.problems("Main.hs"), ["6:type constructor or class not in scope: `Wrap'", "7:data constructor not in scope: `Wrap'"]);
     // A wrong instance is no reason to find fault with the library.
     let text = |of: &str| format!("{{-# LANGUAGE TypeFamilies #-}}\nmodule Main where\nimport GHC.IsList (IsList (..))\n\ntype instance Item {of} = Int\n\nmain :: IO ()\nmain = print (toList [1 :: Int, 2])\n");
     for (of, want) in [("Bag", "5:type constructor or class not in scope: `Bag'"), ("[a]", "5:conflicting instances of the family `Item'")] {

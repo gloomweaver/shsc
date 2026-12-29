@@ -1691,7 +1691,7 @@ impl<'a> Checker<'a> {
     // ----- functions and alternatives -----
 
     /// Splits a function type, inventing parts that are not known yet.
-    fn split_fun(&mut self, t: Ty) -> Option<(Ty, Ty)> {
+    fn split_fun(&mut self, t: Ty, span: Span) -> Option<(Ty, Ty)> {
         let t = self.head(t);
         if let Some(r) = self.t.tys.as_fun(t) {
             return Some(r);
@@ -1704,6 +1704,7 @@ impl<'a> Checker<'a> {
             TyNode::Meta(_) | TyNode::App(..) | TyNode::Fam(..) => {
                 let (a, b) = (self.fresh(), self.fresh());
                 let f = self.t.tys.func(a, b);
+                self.span = span;
                 self.unify(t, f).then_some((a, b))
             }
         }
@@ -1715,7 +1716,7 @@ impl<'a> Checker<'a> {
         let mut t = want.unwrap_or_else(|| self.fresh());
         let mut args = Vec::new();
         for _ in 0..n {
-            match self.split_fun(t) {
+            match self.split_fun(t, span) {
                 Some((a, r)) => {
                     args.push(a);
                     t = r;
@@ -1801,7 +1802,7 @@ impl<'a> Checker<'a> {
             }
             HPat::View(e, p) => {
                 let f = self.expr(e, None);
-                match self.split_fun(f) {
+                match self.split_fun(f, span) {
                     Some((a, r)) => {
                         self.expect(t, a, span);
                         self.pat(p, r);
@@ -2022,7 +2023,7 @@ impl<'a> Checker<'a> {
                 let args: Vec<EId> = self.h.list(args).collect();
                 let mut tys = Vec::with_capacity(args.len());
                 for i in 0..args.len() {
-                    match self.split_fun(ft) {
+                    match self.split_fun(ft, span) {
                         Some((a, r)) => {
                             tys.push(a);
                             ft = r;
@@ -2071,7 +2072,7 @@ impl<'a> Checker<'a> {
                 let (scope, level) = (self.scope, self.level);
                 let mark = self.tvs.len();
                 for p in self.h.list(ps) {
-                    match self.split_fun(t) {
+                    match self.split_fun(t, span) {
                         Some((a, r)) => {
                             self.pat(p, a);
                             t = r;

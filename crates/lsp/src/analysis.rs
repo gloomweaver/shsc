@@ -484,6 +484,8 @@ impl Engine {
         let lines = self.text(file).map_or(0, |t| t.lines().count());
         let (units, unit) = self.project(file);
         let ((libs, built, bad), own) = (units.first().map(|u| (u.libs.clone(), u.c_dirs.clone(), !u.c_errors.is_empty())).unwrap_or_default(), unit != front::load::LIB);
+        let lib = self.lib.clone();
+        let of_lib = file.starts_with(&lib) || self.open.keys().any(|p| p.starts_with(&lib));
         let (r, first, tail) = self.with(file, if file.starts_with(OFFERS) { None } else { Some(true) }, |mods, m, mut errors, names, known| {
             let out = known.rename(mods, names, at.map(|o| (m, o)));
             let c = typecheck::resume(known.checked.clone(), &out.hir, names, out.main, mods.len());
@@ -506,6 +508,10 @@ impl Engine {
                 .collect();
             let follows = ["ambiguous type variable", "internal error: no type for", "conflicting instances of the family"];
             errors.retain(|(f, d)| !follows.iter().any(|m| d.msg.starts_with(m)) || !gaps.contains(f));
+            // What is left of a broken instance may fit types of the library.
+            if !gaps.is_empty() && !of_lib {
+                errors.retain(|(f, _)| gaps.contains(f) || !Path::new(f).starts_with(&lib));
+            }
             if own && !bad {
                 let of = &mods[m].file;
                 let named = front::load::remotes(mods);

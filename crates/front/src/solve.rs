@@ -563,8 +563,16 @@ impl Checker<'_> {
                     let (l, m) = (self.t.tys.vec(l), self.t.tys.vec(m));
                     let same = |k: &[u32]| k.iter().all(|i| l[*i as usize] == m[*i as usize]);
                     if same(from) && !same(to) {
-                        any = true;
+                        let n = self.wanted.len();
                         self.determine(to, &l, &m, self.wanted[j].span);
+                        // Two that contradict each other stay as they are, and what
+                        // has to wait is asked for once. Neither is progress.
+                        for w in self.wanted.split_off(n) {
+                            if !self.wanted.iter().any(|v| v.pred == w.pred && v.scope == w.scope) {
+                                self.wanted.push(w);
+                            }
+                        }
+                        any |= self.wanted.len() > n || self.zonk(p) != p || self.zonk(q) != q;
                     }
                 }
             }

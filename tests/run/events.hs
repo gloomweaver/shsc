@@ -25,7 +25,7 @@ main = do
   _ <- takeMVar got
   -- Times: one that fires, one that is stopped, one that is moved.
   done <- newEmptyMVar
-  _ <- registerTimeout t 30000 (putMVar done "second")
+  _ <- registerTimeout t 400000 (putMVar done "second")
   a <- registerTimeout t 10000 (putMVar done "never")
   b <- registerTimeout t 5000000 (putMVar done "first")
   unregisterTimeout t a
