@@ -200,8 +200,8 @@ static void roots(void) {
   // Only for this once: finalizers may run Haskell code before `alloc` is done.
   char *from = scan_from ? scan_from : &here;
   void *frame = scan_from ? scan_from : __builtin_frame_address(0);
-#ifndef __aarch64__
-  if (scan_from) from -= 128;  // registers are saved below the frame pointer
+#if !defined __aarch64__ || defined __clang__
+  if (scan_from) from -= 160;  // registers are saved below the frame pointer
 #endif
   scan_from = 0;
   for (Thread *t = all; t; t = t->all_next)
