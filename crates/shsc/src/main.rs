@@ -74,7 +74,34 @@ impl Options {
     }
 }
 
+/// Ends the compiler when it takes most of the machine's memory: better than
+/// everything else on the machine ending with it. `SHSC_MAX_MEMORY` is another
+/// limit in GB, or 0 for none. Programs that it starts are not concerned.
+#[cfg(target_os = "linux")]
+fn watch_memory() {
+    let read = |f: &str, at: usize| -> Option<u64> { std::fs::read_to_string(f).ok()?.split_whitespace().nth(at)?.parse().ok() };
+    let limit = match std::env::var("SHSC_MAX_MEMORY").ok().and_then(|v| v.parse::<f64>().ok()) {
+        Some(gb) => (gb * 1e9) as u64,
+        // `MemTotal: 123 kB`
+        None => read("/proc/meminfo", 1).unwrap_or(0) * 1024 / 4 * 3,
+    };
+    if limit == 0 {
+        return;
+    }
+    // Resident pages; they have 4 kB nearly everywhere, and more would only end it later.
+    let _ = std::thread::Builder::new().stack_size(1 << 16).spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        if read("/proc/self/statm", 1).is_some_and(|n| n * 4096 > limit) {
+            eprintln!("error: the compiler stopped itself because it needed more than {:.1} GB of memory (SHSC_MAX_MEMORY=N allows N GB)", limit as f64 / 1e9);
+            std::process::exit(1);
+        }
+    });
+}
+#[cfg(not(target_os = "linux"))]
+fn watch_memory() {}
+
 fn main() -> ExitCode {
+    watch_memory();
     // Passes recurse over source nesting, so give them room.
     let t = std::thread::Builder::new().stack_size(1 << 30).spawn(run).unwrap();
     let code = t.join().unwrap_or(ExitCode::from(101));

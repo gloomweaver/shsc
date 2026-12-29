@@ -13,6 +13,7 @@ import Data.Ord (Down (..))
 import Data.Semigroup (Dual (..), First (..), Last (..), Max (..), Min (..), Product (..), Semigroup (..), Sum (..))
 import Data.Tree (Tree (..))
 import Data.Tuple (Solo (..))
+import GHC.Generics (M1 (..), Par1 (..), Rec1 (..), V1, (:*:) (..), (:+:) (..), (:.:) (..))
 import Prelude hiding (foldl1, foldr1, head, last, maximum, minimum)
 
 class (Foldable t) => Foldable1 t where
@@ -134,3 +135,19 @@ instance (Foldable1 f, Foldable1 g) => Foldable1 (F.Sum f g) where
   foldMap1 f (F.InR y) = foldMap1 f y
 
 instance (Foldable1 f, Foldable1 g) => Foldable1 (Compose f g) where foldMap1 f (Compose x) = foldMap1 (foldMap1 f) x
+
+instance Foldable1 V1 where foldMap1 _ x = x `seq` error "foldMap1 @V1"
+
+instance Foldable1 Par1 where foldMap1 f (Par1 x) = f x
+
+instance (Foldable1 f) => Foldable1 (Rec1 f) where foldMap1 f (Rec1 x) = foldMap1 f x
+
+instance (Foldable1 f) => Foldable1 (M1 i c f) where foldMap1 f (M1 x) = foldMap1 f x
+
+instance (Foldable1 f, Foldable1 g) => Foldable1 (f :+: g) where
+  foldMap1 f (L1 x) = foldMap1 f x
+  foldMap1 f (R1 y) = foldMap1 f y
+
+instance (Foldable1 f, Foldable1 g) => Foldable1 (f :*: g) where foldMap1 f (x :*: y) = foldMap1 f x <> foldMap1 f y
+
+instance (Foldable1 f, Foldable1 g) => Foldable1 (f :.: g) where foldMap1 f (Comp1 x) = foldMap1 (foldMap1 f) x

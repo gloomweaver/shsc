@@ -874,11 +874,11 @@ impl Checker<'_> {
                     return Outcome::Impossible;
                 }
                 // Waiting for the same thing is no progress.
-                if self.wanted.len() == n + 1 {
-                    let q = self.norm(self.wanted[n].pred);
+                if self.wanted.len() > n {
                     let r = self.t.tys.eq(b, a);
-                    if q == p || q == r {
-                        self.wanted.pop();
+                    let new: Vec<Ty> = self.wanted[n..].iter().map(|w| w.pred).collect();
+                    if new.into_iter().any(|q| [p, r].contains(&self.norm(q))) {
+                        self.wanted.truncate(n);
                         return Outcome::Stuck;
                     }
                 }
@@ -1175,6 +1175,11 @@ impl Checker<'_> {
         let h = self.h;
         for (from, to) in &h.class(c).deps {
             for j in self.by_class[c.0 as usize].clone() {
+                let head = |i: InstId| &self.t.inst_tys[i.0 as usize].args;
+                let differ = |a: Ty, b: Ty| matches!(self.t.tys.node(a), TyNode::Var(v) if self.t.tys.unlike(v, b));
+                if from.iter().any(|k| differ(head(i)[*k as usize], head(j)[*k as usize]) || differ(head(j)[*k as usize], head(i)[*k as usize])) {
+                    continue;
+                }
                 let [a, b] = [i, j].map(|i| {
                     let it = &self.t.inst_tys[i.0 as usize];
                     let (tvs, args) = (it.tvs.clone(), it.args.clone());
@@ -1517,7 +1522,18 @@ impl Checker<'_> {
                     head = Some(self.t.tys.con(k, rest));
                 }
             }
-            TyNode::Forall(_, _, b) => self.around(c, b, v, out),
+            TyNode::Forall(vs, _, b) => {
+                let from = out.len();
+                self.around(c, b, v, out);
+                // What is about its own variables has to follow from its own context.
+                let vs = self.t.tys.vec(vs);
+                let new = out.split_off(from);
+                out.extend(new.into_iter().filter(|p| {
+                    free.clear();
+                    self.t.tys.free_vars(*p, &mut free);
+                    !free.iter().any(|v| vs.contains(v))
+                }));
+            }
             _ => {}
         }
         if let Some(h) = head.filter(|h| self.t.tys.has_var(*h)) {

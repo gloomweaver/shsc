@@ -794,8 +794,11 @@ impl<'a> Checker<'a> {
                 self.t.tys.dict(self.h.known.c_equal, &[a, b])
             }
             HTy::Star => {
-                self.err(span, "kind `*' used as a type");
-                self.fresh()
+                // As in `Proxy (a * b)`, which is `a` applied to `*` and `b`.
+                let is = |m: ModId| self.names.str(self.h.modules[m.0 as usize].name) == "Data.Kind";
+                let c = self.h.tycons.iter().position(|c| self.names.str(c.name) == "Type" && is(c.module));
+                let c = c.map_or(self.h.known.any, |c| TyConId(c as u32));
+                self.con_ty(c, vec![], span)
             }
             HTy::Hole if self.wild => {
                 let v = self.new_tv(self.s_t);
