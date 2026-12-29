@@ -641,9 +641,21 @@ static P alloc(W n) {
     if (!next_piece()) collect_now(0);
   }
 }
+// SHSC_GC_STATS=3 prints who allocates: the caller of `hs_fill`, seen once in a
+// block of 32 KB. `tools/prof.py -a` puts names to the addresses.
+static struct { U at; size_t n; } *allocators;
+static void count_allocator(void) {
+  W *f = __builtin_frame_address(0);
+  U at = ((W *)((W *)f[0])[0])[1];
+  if (!allocators) allocators = calloc(1 << 16, sizeof *allocators);
+  U i = at >> 2 & 0xffff;
+  while (allocators[i].n && allocators[i].at != at) i = (i + 1) & 0xffff;
+  allocators[i].at = at, allocators[i].n++;
+}
 // The slow way to allocate: no room, or the timer has fired.
 W hs_refill(W n) {
   int e = errno;  // C code may have set it, and Haskell code may ask for it
+  if (gc_stats == 3 && !tick) count_allocator();
   if (tick && !held) preempt();
   hs_heap.limit = real_limit;
   // All registers that may hold something of the caller are saved in this frame.
@@ -672,6 +684,9 @@ static void *table(size_t bytes) {
 static void gc_report(void) {
   fprintf(stderr, "%zu small and %zu full collections, %.3f s; old generation %zu MB, large objects %zu MB, nursery %zu MB; allocated %zu MB\n",
           gc_minor, gc_major, gc_time / 1e9, old_used * BLOCK >> 20, large_bytes >> 20, young_blocks * BLOCK >> 20, (size_t)allocated >> 20);
+  if (allocators)
+    for (size_t i = 0; i < 1 << 16; i++)
+      if (allocators[i].n) fprintf(stderr, "allocates %lx %zu\n", (long)(allocators[i].at - (U)hs_refill), allocators[i].n);
 }
 static void gc_init(void) {
   if (getenv("SHSC_GC_STRESS")) gc_stress = atoi(getenv("SHSC_GC_STRESS"));
