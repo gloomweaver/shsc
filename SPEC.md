@@ -15,6 +15,7 @@ Goal: beat GHC's compile times while growing from Haskell 2010 to `GHC2024`.
 | Garbage collector, early stages | bdwgc (conservative, non-moving), linked into compiled programs only and kept behind a small allocation interface in `rts/`. Pointers must stay visible to it, so no tag bits that hide them | chosen |
 | Garbage collector, later | our own copying, generational collector behind the same interface | goal |
 | Dependencies | none in the compiler apart from a codegen library | rule |
+| Dependencies of the toolchain manager (Stage 3) | exception to the rule: `ureq`, `flate2`, `tar` and `sha2`. HTTP, TLS, tar, gzip and SHA-256 are never hand-written | chosen |
 
 ## Pipeline
 
