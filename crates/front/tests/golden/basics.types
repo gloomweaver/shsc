@@ -1,0 +1,74 @@
+l :: forall a. T a -> T a
+v :: forall a. T a -> a
+r :: forall a. T a -> T a
+main :: IO ()
+  v :: T a
+  v :: a
+  v :: T a
+  t :: T Integer
+  v :: T Integer
+  v :: T Integer
+  xs :: [Integer]
+  even' :: forall a. Num a => Eq a => a -> Bool
+  odd' :: forall a. Num a => Eq a => a -> Bool
+  go :: forall a. Integral a => [a] -> [a]
+  v :: [a]
+  x :: a
+  n :: a
+  n :: a
+  y :: Integer
+  v :: Maybe Integer
+$c== :: forall a. Eq a => T a -> T a -> Bool
+  a0 :: T a
+  a1 :: a
+  a2 :: T a
+  b0 :: T a
+  b1 :: a
+  b2 :: T a
+  a :: T a
+  b :: T a
+$cshowsPrec :: forall a. Show a => Int -> T a -> String -> String
+  d :: Int
+  a0 :: T a
+  a1 :: a
+  a2 :: T a
+$ccompare :: forall a. Ord a => T a -> T a -> Ordering
+  a0 :: T a
+  a1 :: a
+  a2 :: T a
+  b0 :: T a
+  b1 :: a
+  b2 :: T a
+  a :: T a
+  b :: T a
+$creadsPrec :: Int -> String -> [(E, String)]
+  d :: Int
+  r :: String
+  s0 :: String
+  go :: [(E, String)] -> [(E, String)]
+  v :: [(E, String)]
+  a0 :: E
+  s1 :: String
+  go :: [(String, String)] -> [(E, String)]
+  v :: [(String, String)]
+  s2 :: String
+  go :: [(E, String)] -> [(E, String)]
+  v :: [(E, String)]
+  a1 :: E
+  s3 :: String
+  v :: [(String, String)]
+  s0 :: String
+  go :: [(String, String)] -> [(E, String)]
+  v :: [(String, String)]
+  s1 :: String
+  go :: [(Int, String)] -> [(E, String)]
+  v :: [(Int, String)]
+  a0 :: Int
+  s2 :: String
+  v :: [(String, String)]
+$cshowsPrec :: Int -> E -> String -> String
+  d :: Int
+  a0 :: E
+  a1 :: E
+  d :: Int
+  a0 :: Int

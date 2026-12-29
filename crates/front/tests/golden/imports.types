@@ -1,0 +1,10 @@
+lookup :: Double
+x :: Int
+f :: forall a. Ord a => Num a => Maybe a -> a
+g :: forall a. Integral a => Shape -> a -> a
+main :: IO ()
+  m :: Maybe a
+  n :: a
+  k :: a
+  r :: Double
+  v :: a

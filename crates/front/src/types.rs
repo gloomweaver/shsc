@@ -1,0 +1,348 @@
+//! Hash-consed types, shared by the type checker and Core. Equal types have
+//! equal ids, so most comparisons are one integer comparison.
+use crate::hir::{ClassId, Hir, TyConId};
+use syntax::ast::List;
+use syntax::intern::{FxMap, Interner, Sym};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub struct Ty(pub u32);
+/// Type variable: quantified or skolem. Every binding site has its own.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub struct TvId(pub u32);
+
+impl From<u32> for Ty {
+    fn from(i: u32) -> Ty {
+        Ty(i)
+    }
+}
+impl From<u32> for TvId {
+    fn from(i: u32) -> TvId {
+        TvId(i)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum TyNode {
+    Con(TyConId, List<Ty>),
+    /// Type of a class dictionary, which is also the constraint itself.
+    Dict(ClassId, List<Ty>),
+    /// Application of something that is not a known constructor.
+    App(Ty, Ty),
+    Var(TvId),
+    Meta(u32),
+    /// Binders, constraints, body.
+    Forall(List<TvId>, List<Ty>, Ty),
+    /// Equality constraint.
+    Eq(Ty, Ty),
+}
+
+
+const META: u8 = 1;
+const VAR: u8 = 2;
+const FORALL: u8 = 4;
+
+#[derive(Default)]
+pub struct Types {
+    nodes: Vec<TyNode>,
+    flags: Vec<u8>,
+    args: Vec<u32>,
+    map: FxMap<Box<[u32]>, Ty>,
+    key: Vec<u32>,
+    pub tv_names: Vec<Sym>,
+    /// `->`, set once at the start.
+    pub fun: u32,
+}
+
+impl Types {
+    #[inline]
+    pub fn node(&self, t: Ty) -> TyNode {
+        self.nodes[t.0 as usize]
+    }
+    #[inline]
+    pub fn list<T: From<u32>>(
+        &self,
+        l: List<T>,
+    ) -> impl DoubleEndedIterator<Item = T> + ExactSizeIterator + '_ {
+        self.args[l.start as usize..(l.start + l.len) as usize].iter().map(|i| T::from(*i))
+    }
+    pub fn vec<T: From<u32>>(&self, l: List<T>) -> Vec<T> {
+        self.list(l).collect()
+    }
+    pub fn has_meta(&self, t: Ty) -> bool {
+        self.flags[t.0 as usize] & META != 0
+    }
+    pub fn has_var(&self, t: Ty) -> bool {
+        self.flags[t.0 as usize] & VAR != 0
+    }
+    pub fn has_forall(&self, t: Ty) -> bool {
+        self.flags[t.0 as usize] & FORALL != 0
+    }
+    pub fn count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub fn new_tv(&mut self, name: Sym) -> TvId {
+        self.tv_names.push(name);
+        TvId(self.tv_names.len() as u32 - 1)
+    }
+
+    /// Interns the type spelled by `self.key`; children start at `kids`.
+    fn intern(&mut self, own: u8, build: impl FnOnce(&mut Self) -> TyNode, kids: std::ops::Range<usize>) -> Ty {
+        if let Some(t) = self.map.get(&self.key[..]) {
+            return *t;
+        }
+        let mut f = own;
+        for k in &self.key[kids] {
+            f |= self.flags[*k as usize];
+        }
+        let n = build(self);
+        self.nodes.push(n);
+        self.flags.push(f);
+        let t = Ty(self.nodes.len() as u32 - 1);
+        self.map.insert(self.key.clone().into_boxed_slice(), t);
+        t
+    }
+    fn store<T>(&mut self, r: std::ops::Range<usize>) -> List<T> {
+        let start = self.args.len() as u32;
+        self.args.extend_from_slice(&self.key[r]);
+        List::new(start, self.args.len() as u32 - start)
+    }
+
+    pub fn con(&mut self, c: TyConId, args: &[Ty]) -> Ty {
+        self.key.clear();
+        self.key.extend([0, c.0]);
+        self.key.extend(args.iter().map(|t| t.0));
+        let n = self.key.len();
+        self.intern(0, |s| TyNode::Con(c, s.store(2..n)), 2..n)
+    }
+    pub fn dict(&mut self, c: ClassId, args: &[Ty]) -> Ty {
+        self.key.clear();
+        self.key.extend([1, c.0]);
+        self.key.extend(args.iter().map(|t| t.0));
+        let n = self.key.len();
+        self.intern(0, |s| TyNode::Dict(c, s.store(2..n)), 2..n)
+    }
+    /// Application, kept in the `Con` form when the head is a constructor.
+    pub fn app(&mut self, f: Ty, a: Ty) -> Ty {
+        if let TyNode::Con(c, l) = self.node(f) {
+            let mut v = self.vec(l);
+            v.push(a);
+            return self.con(c, &v);
+        }
+        self.key.clear();
+        self.key.extend([2, f.0, a.0]);
+        self.intern(0, |_| TyNode::App(f, a), 1..3)
+    }
+    pub fn apps(&mut self, f: Ty, args: &[Ty]) -> Ty {
+        match self.node(f) {
+            TyNode::Con(c, l) => {
+                let mut v = self.vec(l);
+                v.extend_from_slice(args);
+                self.con(c, &v)
+            }
+            _ => args.iter().fold(f, |f, a| self.app(f, *a)),
+        }
+    }
+    pub fn func(&mut self, a: Ty, b: Ty) -> Ty {
+        self.con(TyConId(self.fun), &[a, b])
+    }
+    pub fn funcs(&mut self, args: &[Ty], r: Ty) -> Ty {
+        args.iter().rev().fold(r, |r, a| self.func(*a, r))
+    }
+    pub fn var(&mut self, v: TvId) -> Ty {
+        self.key.clear();
+        self.key.extend([3, v.0]);
+        self.intern(VAR, |_| TyNode::Var(v), 0..0)
+    }
+    pub fn meta(&mut self, m: u32) -> Ty {
+        self.key.clear();
+        self.key.extend([4, m]);
+        self.intern(META, |_| TyNode::Meta(m), 0..0)
+    }
+    pub fn eq(&mut self, a: Ty, b: Ty) -> Ty {
+        self.key.clear();
+        self.key.extend([5, a.0, b.0]);
+        self.intern(0, |_| TyNode::Eq(a, b), 1..3)
+    }
+    pub fn forall(&mut self, tvs: &[TvId], preds: &[Ty], body: Ty) -> Ty {
+        if tvs.is_empty() && preds.is_empty() {
+            return body;
+        }
+        self.key.clear();
+        self.key.extend([6, tvs.len() as u32]);
+        self.key.extend(tvs.iter().map(|t| t.0));
+        let p = self.key.len();
+        self.key.extend(preds.iter().map(|t| t.0));
+        let q = self.key.len();
+        self.key.push(body.0);
+        self.intern(FORALL, |s| TyNode::Forall(s.store(2..p), s.store(p..q), body), p..q + 1)
+    }
+
+    /// Argument and result when `t` is a function type.
+    #[inline]
+    pub fn as_fun(&self, t: Ty) -> Option<(Ty, Ty)> {
+        match self.node(t) {
+            TyNode::Con(c, l) if c.0 == self.fun && l.len == 2 => {
+                let s = l.start as usize;
+                Some((Ty(self.args[s]), Ty(self.args[s + 1])))
+            }
+            _ => None,
+        }
+    }
+
+    /// Rebuilds `t` with `f` applied to each child.
+    pub fn map_children(&mut self, t: Ty, f: &mut impl FnMut(&mut Self, Ty) -> Ty) -> Ty {
+        match self.node(t) {
+            TyNode::Con(c, l) => {
+                let v: Vec<Ty> = self.vec(l);
+                let w: Vec<Ty> = v.iter().map(|x| f(self, *x)).collect();
+                if v == w { t } else { self.con(c, &w) }
+            }
+            TyNode::Dict(c, l) => {
+                let v: Vec<Ty> = self.vec(l);
+                let w: Vec<Ty> = v.iter().map(|x| f(self, *x)).collect();
+                if v == w { t } else { self.dict(c, &w) }
+            }
+            TyNode::App(a, b) => {
+                let (a, b) = (f(self, a), f(self, b));
+                self.app(a, b)
+            }
+            TyNode::Eq(a, b) => {
+                let (a, b) = (f(self, a), f(self, b));
+                self.eq(a, b)
+            }
+            TyNode::Forall(vs, ps, b) => {
+                let vs = self.vec(vs);
+                let ps: Vec<Ty> = self.vec(ps).into_iter().map(|p| f(self, p)).collect();
+                let b = f(self, b);
+                self.forall(&vs, &ps, b)
+            }
+            TyNode::Var(_) | TyNode::Meta(_) => t,
+        }
+    }
+
+    pub fn subst(&mut self, t: Ty, s: &[(TvId, Ty)]) -> Ty {
+        if s.is_empty() || !self.has_var(t) {
+            return t;
+        }
+        if let TyNode::Var(v) = self.node(t) {
+            return s.iter().find(|(w, _)| *w == v).map_or(t, |(_, u)| *u);
+        }
+        self.map_children(t, &mut |ts, c| ts.subst(c, s))
+    }
+
+    /// Free type variables in order of first appearance.
+    pub fn free_vars(&self, t: Ty, out: &mut Vec<TvId>) {
+        if !self.has_var(t) {
+            return;
+        }
+        match self.node(t) {
+            TyNode::Var(v) => {
+                if !out.contains(&v) {
+                    out.push(v);
+                }
+            }
+            TyNode::Con(_, l) | TyNode::Dict(_, l) => self.list(l).for_each(|t| self.free_vars(t, out)),
+            TyNode::App(a, b) | TyNode::Eq(a, b) => {
+                self.free_vars(a, out);
+                self.free_vars(b, out);
+            }
+            TyNode::Forall(vs, ps, b) => {
+                let mut inner = Vec::new();
+                self.list(ps).for_each(|t| self.free_vars(t, &mut inner));
+                self.free_vars(b, &mut inner);
+                let bound: Vec<TvId> = self.vec(vs);
+                for v in inner {
+                    if !bound.contains(&v) && !out.contains(&v) {
+                        out.push(v);
+                    }
+                }
+            }
+            TyNode::Meta(_) => {}
+        }
+    }
+}
+
+/// Prints types the way Haskell writes them. Quantified variables that share a
+/// name are told apart by a number.
+pub struct TyPrinter<'a> {
+    pub tys: &'a Types,
+    pub hir: &'a Hir,
+    pub names: &'a Interner,
+    seen: Vec<TvId>,
+}
+
+impl<'a> TyPrinter<'a> {
+    pub fn new(tys: &'a Types, hir: &'a Hir, names: &'a Interner) -> TyPrinter<'a> {
+        TyPrinter { tys, hir, names, seen: Vec::new() }
+    }
+    pub fn show(&mut self, t: Ty) -> String {
+        self.go(t, 0)
+    }
+    pub fn tv(&mut self, v: TvId) -> String {
+        if !self.seen.contains(&v) {
+            self.seen.push(v);
+        }
+        let name = self.tys.tv_names[v.0 as usize];
+        let same = self.seen.iter().take_while(|w| **w != v);
+        let n = same.filter(|w| self.tys.tv_names[w.0 as usize] == name).count();
+        let s = self.names.str(name);
+        if n == 0 { s.to_string() } else { format!("{s}{n}") }
+    }
+    pub fn go(&mut self, t: Ty, prec: u32) -> String {
+        let par = |s: String, p: u32| if prec > p { format!("({s})") } else { s };
+        match self.tys.node(t) {
+            TyNode::Var(v) => self.tv(v),
+            TyNode::Meta(m) => format!("?{m}"),
+            TyNode::App(f, a) => {
+                let s = format!("{} {}", self.go(f, 1), self.go(a, 2));
+                par(s, 1)
+            }
+            TyNode::Eq(a, b) => format!("{} ~ {}", self.go(a, 1), self.go(b, 1)),
+            TyNode::Con(c, l) => {
+                let args: Vec<Ty> = self.tys.vec(l);
+                let name = self.names.str(self.hir.tycon(c).name);
+                match (name, &args[..]) {
+                    ("->", [a, b]) => {
+                        let s = format!("{} -> {}", self.go(*a, 1), self.go(*b, 0));
+                        par(s, 0)
+                    }
+                    ("->", _) => self.head("(->)", &args, prec),
+                    ("[]", [a]) => match self.tys.node(*a) {
+                        TyNode::Con(c, _) if self.names.str(self.hir.tycon(c).name) == "Char" => "String".into(),
+                        _ => format!("[{}]", self.go(*a, 0)),
+                    },
+                    (n, _) if n.starts_with("(,") && n.len() == args.len() + 1 => {
+                        let v: Vec<String> = args.iter().map(|a| self.go(*a, 0)).collect();
+                        format!("({})", v.join(", "))
+                    }
+                    _ => self.head(name, &args, prec),
+                }
+            }
+            TyNode::Dict(c, l) => {
+                let args: Vec<Ty> = self.tys.vec(l);
+                self.head(self.names.str(self.hir.class(c).name), &args, prec)
+            }
+            TyNode::Forall(vs, ps, b) => {
+                let mut s = String::new();
+                if !vs.is_empty() {
+                    let vs: Vec<String> = self.tys.vec(vs).into_iter().map(|v| self.tv(v)).collect();
+                    s = format!("forall {}. ", vs.join(" "));
+                }
+                for p in self.tys.vec(ps) {
+                    s += &(self.go(p, 1) + " => ");
+                }
+                s += &self.go(b, 0);
+                par(s, 0)
+            }
+        }
+    }
+    fn head(&mut self, name: &str, args: &[Ty], prec: u32) -> String {
+        if args.is_empty() {
+            return name.to_string();
+        }
+        let v: Vec<String> = args.iter().map(|a| self.go(*a, 2)).collect();
+        let s = format!("{name} {}", v.join(" "));
+        if prec > 1 { format!("({s})") } else { s }
+    }
+}

@@ -1,10 +1,12 @@
-use front::{hir_dump, load, rename};
+use front::hir::{Hir, ModId};
+use front::{hir_dump, load, rename, typecheck};
+use syntax::span::Diag;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use syntax::intern::Interner;
 use syntax::{layout, lexer, parser};
 
-const USAGE: &str = "usage: hs2 dump <tokens|layout|ast|hir> FILE.hs";
+const USAGE: &str = "usage: hs2 dump <tokens|layout|ast|hir|types> FILE.hs";
 
 fn main() -> ExitCode {
     // Passes recurse over source nesting, so give them room.
@@ -17,7 +19,7 @@ fn run() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let r = match args[..] {
         ["dump", what @ ("tokens" | "layout" | "ast"), file] => dump_file(what, file),
-        ["dump", what @ "hir", file] => dump_program(what, file),
+        ["dump", what @ ("hir" | "types"), file] => dump_program(what, file),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -57,22 +59,54 @@ fn dump_file(what: &str, file: &str) -> Result<(), String> {
     if errs.is_empty() { Ok(()) } else { Err(errs.join("\n")) }
 }
 
-fn dump_program(_what: &str, file: &str) -> Result<(), String> {
+fn report(h: &Hir, errors: &[(ModId, Diag)]) -> Result<(), String> {
+    if errors.is_empty() {
+        return Ok(());
+    }
+    let show = |(m, d): &(ModId, Diag)| {
+        let m = &h.modules[m.0 as usize];
+        d.render(&m.file, &m.src)
+    };
+    Err(errors.iter().map(show).collect::<Vec<_>>().join("\n"))
+}
+
+fn dump_program(what: &str, file: &str) -> Result<(), String> {
     let mut names = Interner::new();
     let path = Path::new(file);
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let mut time = Timer::new();
     let mut l = load::Loader::new(&mut names, vec![dir, lib_dir()]);
     l.program(path)?;
     let mods = l.mods;
+    time.lap("parse");
     let r = rename::rename(&mods, &mut names, false);
-    if !r.errors.is_empty() {
-        let show = |(m, d): &(front::hir::ModId, syntax::span::Diag)| {
-            let m = &r.hir.modules[m.0 as usize];
-            d.render(&m.file, &m.src)
-        };
-        return Err(r.errors.iter().map(show).collect::<Vec<_>>().join("\n"));
+    report(&r.hir, &r.errors)?;
+    time.lap("rename");
+    let last = ModId(mods.len() as u32 - 1);
+    if what == "hir" {
+        print!("{}", hir_dump::dump(&r.hir, &names, last));
+        return Ok(());
     }
-    let last = front::hir::ModId(mods.len() as u32 - 1);
-    print!("{}", hir_dump::dump(&r.hir, &names, last));
+    let (mut t, errors) = typecheck::check(&r.hir, &mut names, r.main);
+    report(&r.hir, &errors)?;
+    time.lap("typecheck");
+    print!("{}", typecheck::dump(&r.hir, &mut t, &names, last));
     Ok(())
+}
+
+/// Pass timings on stderr when `HS2_TIME` is set.
+struct Timer {
+    on: bool,
+    last: std::time::Instant,
+}
+impl Timer {
+    fn new() -> Timer {
+        Timer { on: std::env::var_os("HS2_TIME").is_some(), last: std::time::Instant::now() }
+    }
+    fn lap(&mut self, name: &str) {
+        if self.on {
+            eprintln!("{name:>10} {:7.2} ms", self.last.elapsed().as_secs_f64() * 1e3);
+        }
+        self.last = std::time::Instant::now();
+    }
 }

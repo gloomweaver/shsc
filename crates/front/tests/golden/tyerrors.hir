@@ -1,0 +1,26 @@
+data Any
+  Any @t t
+data F
+  F (Int -> Int)
+a :: Int
+a = 'x'
+b x_13 = (x_13 x_13)
+c = (+ "s" 1)
+d :: a -> b
+d x_14 = x_14
+e = (length 1 2)
+f = (. show read)
+g (Any t_15) = t_15
+h :: Eq a => a -> a -> Bool
+h x_16 y_17 = (< x_16 y_17)
+i True = 1
+i 'c' = 2
+j :: (forall a. a -> a) -> Int
+j f_18 = (f_18 1)
+k = (j (\v_19 -> (+ v_19 1)))
+l :: Maybe
+l = Nothing
+main = (return ())
+instance Show (Maybe a)
+derived instance Eq F
+  $c== (F a0_21) (F b0_22) = (== a0_21 b0_22)

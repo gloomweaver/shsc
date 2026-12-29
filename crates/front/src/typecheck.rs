@@ -1,0 +1,1573 @@
+//! Type inference and elaboration tables.
+//!
+//! Bidirectional inference with levels for generalisation. The HIR is not
+//! changed: what the desugarer needs (instantiations, dictionary evidence,
+//! abstractions, types) goes into the tables of `Typed`.
+use crate::hir::*;
+use crate::solve::{InstTy, Scope, Wanted};
+use crate::types::*;
+use syntax::ast::List;
+use syntax::intern::{FxMap, Interner, Sym};
+use syntax::lexer::{Lit, Tok};
+use syntax::span::{Diag, Span};
+
+macro_rules! ids {
+    ($($n:ident),*) => {$(
+        #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+        pub struct $n(pub u32);
+    )*};
+}
+ids!(EvId, DictVar, ScopeId);
+
+/// Evidence for a class constraint.
+#[derive(Clone, Debug)]
+pub enum Ev {
+    Unsolved,
+    /// A dictionary parameter.
+    Given(DictVar),
+    /// The n-th superclass of another dictionary.
+    Super(EvId, u32),
+    Inst(InstId, Vec<Ty>, Vec<EvId>),
+    /// `Typeable` of a constructor applied to arguments with their evidence.
+    Typeable(TyConId, Vec<EvId>),
+    Same(EvId),
+}
+
+/// Type and dictionary parameters.
+#[derive(Clone, Debug, Default)]
+pub struct Abs {
+    pub tvs: Vec<TvId>,
+    pub dicts: Vec<DictVar>,
+}
+
+/// One instantiation step: type arguments, then dictionary arguments.
+#[derive(Clone, Debug)]
+pub struct Step {
+    pub tys: Vec<Ty>,
+    pub evs: Vec<EvId>,
+}
+
+pub struct ConTy {
+    /// Parameters of the data type.
+    pub univ: Vec<TvId>,
+    pub ex: Vec<TvId>,
+    pub ctx: Vec<Ty>,
+    pub fields: Vec<Ty>,
+    pub result: Ty,
+    /// Type of the constructor as a function.
+    pub sigma: Ty,
+}
+
+pub struct ClassTy {
+    pub tvs: Vec<TvId>,
+    pub supers: Vec<Ty>,
+    /// Method types without the class's own quantifier.
+    pub methods: Vec<Ty>,
+}
+
+pub struct Typed {
+    pub tys: Types,
+    /// Type scheme of each variable.
+    pub var_ty: Vec<Ty>,
+    /// Type of each expression after instantiation.
+    pub expr_ty: Vec<Ty>,
+    pub pat_ty: Vec<Ty>,
+    /// Instantiation of an expression's polymorphic type.
+    pub insts: FxMap<EId, Vec<Step>>,
+    /// Abstraction around an expression checked against a polymorphic type.
+    pub gens: FxMap<EId, Abs>,
+    /// Abstractions of a binding, outermost first.
+    pub abs: FxMap<BindId, Vec<Abs>>,
+    /// Types a constructor pattern's parameters were instantiated at, its
+    /// existential variables and its dictionaries.
+    pub con_pats: FxMap<PId, (Vec<Ty>, Abs)>,
+    /// Evidence of overloaded literals: (Num, Fractional or IsString; Eq).
+    pub lit_ev: FxMap<EId, EvId>,
+    pub pat_ev: FxMap<PId, (EvId, EvId)>,
+    pub evs: Vec<Ev>,
+    pub dict_ty: Vec<Ty>,
+    pub cons: Vec<ConTy>,
+    pub classes: Vec<ClassTy>,
+    pub inst_tys: Vec<InstTy>,
+    pub metas: Vec<Meta>,
+}
+
+pub struct Meta {
+    pub sol: Option<Ty>,
+    pub level: u32,
+}
+
+pub struct Checker<'a> {
+    pub h: &'a Hir,
+    pub names: &'a mut Interner,
+    pub t: Typed,
+    pub level: u32,
+    pub tv_level: Vec<u32>,
+    /// What a skolem equals in the current scope, from a given equality.
+    pub tv_is: Vec<Option<Ty>>,
+    pub active: Vec<TvId>,
+    pub scope: ScopeId,
+    pub scopes: Vec<Scope>,
+    pub wanted: Vec<Wanted>,
+    pub closed: FxMap<Ty, EvId>,
+    pub by_class: Vec<Vec<InstId>>,
+    /// Type variables in scope by name, innermost last.
+    tvs: Vec<(Sym, TvId)>,
+    synonyms: FxMap<TyConId, (Vec<TvId>, Ty)>,
+    pub module: ModId,
+    pub errors: Vec<(ModId, Diag)>,
+    pub k: Tcs,
+    s_t: Sym,
+}
+
+/// Types that come up all the time.
+#[derive(Clone, Copy)]
+pub struct Tcs {
+    pub int: Ty,
+    pub integer: Ty,
+    pub char: Ty,
+    pub double: Ty,
+    pub float: Ty,
+    pub word: Ty,
+    pub bool: Ty,
+    pub string: Ty,
+    pub unit: Ty,
+    pub int_h: Ty,
+    pub word_h: Ty,
+    pub double_h: Ty,
+    pub float_h: Ty,
+    pub char_h: Ty,
+    pub addr_h: Ty,
+}
+
+pub fn check(h: &Hir, names: &mut Interner, main: Option<VarId>) -> (Typed, Vec<(ModId, Diag)>) {
+    let mut tys = Types::default();
+    tys.fun = h.known.fun.0;
+    let kn = &h.known;
+    let mut c = |t: TyConId| tys.con(t, &[]);
+    let mut k = Tcs {
+        int: c(kn.int),
+        integer: c(kn.integer),
+        char: c(kn.char),
+        double: c(kn.double),
+        float: c(kn.float),
+        word: c(kn.word),
+        bool: c(kn.bool),
+        unit: c(kn.t_unit),
+        int_h: c(kn.int_h),
+        word_h: c(kn.word_h),
+        double_h: c(kn.double_h),
+        float_h: c(kn.float_h),
+        char_h: c(kn.char_h),
+        addr_h: c(kn.addr_h),
+        string: Ty(0),
+    };
+    k.string = tys.con(kn.list, &[k.char]);
+    let none = Ty(NO_TY);
+    let s_t = names.intern("t");
+    let mut c = Checker {
+        h,
+        names,
+        t: Typed {
+            tys,
+            var_ty: vec![none; h.vars.len()],
+            expr_ty: vec![none; h.exprs.len()],
+            pat_ty: vec![none; h.pats.len()],
+            insts: FxMap::default(),
+            gens: FxMap::default(),
+            abs: FxMap::default(),
+            con_pats: FxMap::default(),
+            lit_ev: FxMap::default(),
+            pat_ev: FxMap::default(),
+            evs: Vec::new(),
+            dict_ty: Vec::new(),
+            cons: Vec::new(),
+            classes: Vec::new(),
+            inst_tys: Vec::new(),
+            metas: Vec::new(),
+        },
+        level: 0,
+        tv_level: Vec::new(),
+        tv_is: Vec::new(),
+        active: Vec::new(),
+        scope: ScopeId(0),
+        scopes: vec![Scope { parent: ScopeId(0), givens: Vec::new(), eqs: Vec::new(), any_eq: false }],
+        wanted: Vec::new(),
+        closed: FxMap::default(),
+        by_class: vec![Vec::new(); h.classes.len()],
+        tvs: Vec::new(),
+        synonyms: FxMap::default(),
+        module: ModId(0),
+        errors: Vec::new(),
+        k,
+        s_t,
+    };
+    c.program(main);
+    (c.t, c.errors)
+}
+
+pub const NO_TY: u32 = u32::MAX;
+
+impl<'a> Checker<'a> {
+    pub fn err(&mut self, span: Span, msg: impl Into<String>) {
+        // One error per place; the first is the useful one.
+        let m = self.module;
+        if !self.errors.iter().any(|(n, d)| *n == m && d.span == span) {
+            self.errors.push((m, Diag::new(span, msg)));
+        }
+    }
+    pub fn show(&mut self, t: Ty) -> String {
+        let t = self.zonk(t);
+        TyPrinter::new(&self.t.tys, self.h, self.names).show(t)
+    }
+
+    // ----- metavariables -----
+
+    pub fn fresh(&mut self) -> Ty {
+        self.t.metas.push(Meta { sol: None, level: self.level });
+        self.t.tys.meta(self.t.metas.len() as u32 - 1)
+    }
+    pub fn new_tv(&mut self, name: Sym) -> TvId {
+        self.tv_level.push(self.level);
+        self.tv_is.push(None);
+        self.t.tys.new_tv(name)
+    }
+    /// Follows solved metavariables and given equalities at the root.
+    #[inline]
+    pub fn head(&self, mut t: Ty) -> Ty {
+        loop {
+            t = match self.t.tys.node(t) {
+                TyNode::Meta(m) => match self.t.metas[m as usize].sol {
+                    Some(s) => s,
+                    None => return t,
+                },
+                TyNode::Var(v) => match self.tv_is[v.0 as usize] {
+                    Some(s) => s,
+                    None => return t,
+                },
+                _ => return t,
+            }
+        }
+    }
+    /// `zonk`, and given equalities applied everywhere.
+    pub fn norm(&mut self, t: Ty) -> Ty {
+        let mut t = self.zonk(t);
+        if self.active.is_empty() {
+            return t;
+        }
+        let s: Vec<(TvId, Ty)> = self.active.iter().map(|v| (*v, self.tv_is[v.0 as usize].unwrap())).collect();
+        for _ in 0..s.len() {
+            t = self.t.tys.subst(t, &s);
+        }
+        self.zonk(t)
+    }
+    pub fn zonk(&mut self, t: Ty) -> Ty {
+        if !self.t.tys.has_meta(t) {
+            return t;
+        }
+        zonk(&mut self.t.tys, &mut self.t.metas, t)
+    }
+    /// Resolved node: a solved head inside an application is normalised.
+    fn shape(&mut self, t: Ty) -> (Ty, TyNode) {
+        let t = self.head(t);
+        match self.t.tys.node(t) {
+            TyNode::App(f, a) if self.t.tys.has_meta(f) || !self.active.is_empty() => {
+                let f2 = self.shape(f).0;
+                if f2 == f {
+                    return (t, TyNode::App(f, a));
+                }
+                let t = self.t.tys.app(f2, a);
+                (t, self.t.tys.node(t))
+            }
+            n => (t, n),
+        }
+    }
+
+    // ----- unification -----
+
+    pub fn unify(&mut self, a: Ty, b: Ty) -> bool {
+        if a == b {
+            return true;
+        }
+        let (a0, b0) = (a, b);
+        let ((a, na), (b, nb)) = (self.shape(a), self.shape(b));
+        if a == b {
+            return true;
+        }
+        match (na, nb) {
+            // The unreduced side: a given equality ends with its scope.
+            (TyNode::Meta(m), TyNode::Meta(_)) => self.solve_meta(m, b),
+            (TyNode::Meta(m), _) => self.solve_meta(m, if self.active.is_empty() { b } else { b0 }),
+            (_, TyNode::Meta(m)) => self.solve_meta(m, if self.active.is_empty() { a } else { a0 }),
+            (TyNode::Con(c, xs), TyNode::Con(d, ys)) => {
+                c == d && xs.len == ys.len && {
+                    let (xs, ys) = (self.t.tys.vec(xs), self.t.tys.vec(ys));
+                    xs.into_iter().zip(ys).all(|(x, y)| self.unify(x, y))
+                }
+            }
+            (TyNode::App(f, x), TyNode::App(g, y)) => self.unify(f, g) && self.unify(x, y),
+            (TyNode::App(f, x), TyNode::Con(c, ys)) | (TyNode::Con(c, ys), TyNode::App(f, x)) => {
+                let ys = self.t.tys.vec(ys);
+                let Some((last, init)) = ys.split_last() else { return false };
+                let g = self.t.tys.con(c, init);
+                self.unify(f, g) && self.unify(x, *last)
+            }
+            (TyNode::Dict(c, xs), TyNode::Dict(d, ys)) => {
+                c == d && {
+                    let (xs, ys) = (self.t.tys.vec(xs), self.t.tys.vec(ys));
+                    xs.into_iter().zip(ys).all(|(x, y)| self.unify(x, y))
+                }
+            }
+            (TyNode::Forall(vs, ps, x), TyNode::Forall(ws, qs, y)) => {
+                if vs.len != ws.len || ps.len != qs.len {
+                    return false;
+                }
+                let (vs, ws): (Vec<TvId>, Vec<TvId>) = (self.t.tys.vec(vs), self.t.tys.vec(ws));
+                self.level += 1;
+                let mut s1 = Vec::new();
+                let mut s2 = Vec::new();
+                for (v, w) in vs.iter().zip(&ws) {
+                    let sk = self.new_tv(self.t.tys.tv_names[v.0 as usize]);
+                    let sk = self.t.tys.var(sk);
+                    s1.push((*v, sk));
+                    s2.push((*w, sk));
+                }
+                let mut ok = true;
+                let (ps, qs) = (self.t.tys.vec(ps), self.t.tys.vec(qs));
+                for (p, q) in ps.into_iter().chain([x]).zip(qs.into_iter().chain([y])) {
+                    let (p, q) = (self.t.tys.subst(p, &s1), self.t.tys.subst(q, &s2));
+                    ok = ok && self.unify(p, q);
+                }
+                self.level -= 1;
+                ok
+            }
+            _ => false,
+        }
+    }
+
+    fn solve_meta(&mut self, m: u32, t: Ty) -> bool {
+        let level = self.t.metas[m as usize].level;
+        if !self.adjust(m, level, t) {
+            return false;
+        }
+        self.t.metas[m as usize].sol = Some(t);
+        true
+    }
+    /// Occurs check, skolem escape check and level update in one walk.
+    fn adjust(&mut self, m: u32, level: u32, t: Ty) -> bool {
+        if !self.t.tys.has_meta(t) && !self.t.tys.has_var(t) {
+            return true;
+        }
+        match self.t.tys.node(t) {
+            TyNode::Meta(n) => {
+                if let Some(s) = self.t.metas[n as usize].sol {
+                    return self.adjust(m, level, s);
+                }
+                let l = &mut self.t.metas[n as usize].level;
+                *l = (*l).min(level);
+                n != m
+            }
+            TyNode::Var(v) => {
+                self.tv_level[v.0 as usize] <= level
+                    || self.tv_is[v.0 as usize].is_some_and(|s| self.adjust(m, level, s))
+            }
+            TyNode::Con(_, l) | TyNode::Dict(_, l) => {
+                (0..l.len).all(|i| {
+                    let c = self.t.tys.list(l).nth(i as usize).unwrap();
+                    self.adjust(m, level, c)
+                })
+            }
+            TyNode::App(a, b) | TyNode::Eq(a, b) => self.adjust(m, level, a) && self.adjust(m, level, b),
+            TyNode::Forall(vs, ps, b) => {
+                // Bound variables are not skolems.
+                for v in self.t.tys.vec(vs) {
+                    self.tv_level[v.0 as usize] = 0;
+                }
+                self.t.tys.vec(ps).into_iter().chain([b]).all(|p| self.adjust(m, level, p))
+            }
+        }
+    }
+
+    fn expect(&mut self, got: Ty, want: Ty, span: Span) {
+        if !self.unify(got, want) {
+            let (g, w) = (self.show(got), self.show(want));
+            self.err(span, format!("couldn't match expected type `{w}' with actual type `{g}'"));
+        }
+    }
+
+    // ----- converting declared types -----
+
+    fn tv_named(&self, s: Sym) -> Option<TvId> {
+        self.tvs.iter().rev().find(|(n, _)| *n == s).map(|(_, v)| *v)
+    }
+    fn free_names(&self, t: TId, bound: &mut Vec<Sym>, out: &mut Vec<Sym>) {
+        match self.h.tys[t.0 as usize] {
+            HTy::Var(s) => {
+                if !bound.contains(&s) && !out.contains(&s) && self.tv_named(s).is_none() {
+                    out.push(s);
+                }
+            }
+            HTy::App(f, l) => {
+                self.free_names(f, bound, out);
+                self.h.list(l).for_each(|t| self.free_names(t, bound, out));
+            }
+            HTy::Fun(a, b) | HTy::Equal(a, b) => {
+                self.free_names(a, bound, out);
+                self.free_names(b, bound, out);
+            }
+            HTy::Forall(vs, t) => {
+                let n = bound.len();
+                bound.extend(self.h.list(vs));
+                self.free_names(t, bound, out);
+                bound.truncate(n);
+            }
+            HTy::Qual(ps, t) => {
+                self.h.list(ps).for_each(|t| self.free_names(t, bound, out));
+                self.free_names(t, bound, out);
+            }
+            HTy::Con(_) | HTy::Class(_) | HTy::Star | HTy::Hole => {}
+        }
+    }
+
+    /// A signature: free variables are quantified. The second result says
+    /// whether the outer variables scope over the binding.
+    fn sigma(&mut self, t: TId) -> (Ty, bool) {
+        let mut free = Vec::new();
+        self.free_names(t, &mut Vec::new(), &mut free);
+        let mark = self.tvs.len();
+        let tvs: Vec<TvId> = free
+            .into_iter()
+            .map(|s| {
+                let v = self.new_tv(s);
+                self.tvs.push((s, v));
+                v
+            })
+            .collect();
+        let r = self.ty(t);
+        self.tvs.truncate(mark);
+        let explicit = matches!(self.h.tys[t.0 as usize], HTy::Forall(..));
+        let r = self.quantify(tvs, vec![], r);
+        (r, explicit)
+    }
+    /// Joins directly nested quantifiers.
+    fn quantify(&mut self, mut tvs: Vec<TvId>, mut preds: Vec<Ty>, body: Ty) -> Ty {
+        if tvs.is_empty() && preds.is_empty() {
+            return body;
+        }
+        let mut b = body;
+        if let TyNode::Forall(vs, ps, inner) = self.t.tys.node(body) {
+            tvs.extend(self.t.tys.list(vs));
+            preds.extend(self.t.tys.list(ps));
+            b = inner;
+        }
+        self.t.tys.forall(&tvs, &preds, b)
+    }
+
+    fn ty(&mut self, t: TId) -> Ty {
+        let span = self.h.tspans[t.0 as usize];
+        match self.h.tys[t.0 as usize] {
+            HTy::Var(s) => match self.tv_named(s) {
+                Some(v) => self.t.tys.var(v),
+                None => {
+                    let m = format!("type variable not in scope: `{}'", self.names.str(s));
+                    self.err(span, m);
+                    self.fresh()
+                }
+            },
+            HTy::Con(c) => self.con_ty(c, vec![], span),
+            HTy::App(f, l) => {
+                let args: Vec<Ty> = self.h.list(l).map(|a| self.ty(a)).collect();
+                match self.h.tys[f.0 as usize] {
+                    HTy::Con(c) => self.con_ty(c, args, span),
+                    HTy::Class(c) => self.dict_ty(c, args, span),
+                    _ => {
+                        let f = self.ty(f);
+                        self.t.tys.apps(f, &args)
+                    }
+                }
+            }
+            HTy::Fun(a, b) => {
+                let a = self.ty(a);
+                let b = self.ty(b);
+                self.t.tys.func(a, b)
+            }
+            HTy::Forall(vs, b) => {
+                let mark = self.tvs.len();
+                let mut tvs = Vec::new();
+                for s in self.h.list(vs) {
+                    let v = self.new_tv(s);
+                    self.tvs.push((s, v));
+                    tvs.push(v);
+                }
+                let b = self.ty(b);
+                self.tvs.truncate(mark);
+                self.quantify(tvs, vec![], b)
+            }
+            HTy::Qual(ps, b) => {
+                let ps: Vec<Ty> = self.h.list(ps).map(|p| self.ty(p)).collect();
+                let b = self.ty(b);
+                self.quantify(vec![], ps, b)
+            }
+            HTy::Class(c) => self.dict_ty(c, vec![], span),
+            HTy::Equal(a, b) => {
+                let a = self.ty(a);
+                let b = self.ty(b);
+                self.t.tys.eq(a, b)
+            }
+            HTy::Star => {
+                self.err(span, "kind `*' used as a type");
+                self.fresh()
+            }
+            HTy::Hole => self.fresh(),
+        }
+    }
+    fn dict_ty(&mut self, c: ClassId, args: Vec<Ty>, span: Span) -> Ty {
+        if self.h.class(c).vars.len() != args.len() {
+            let m = format!("wrong number of arguments for class `{}'", self.names.str(self.h.class(c).name));
+            self.err(span, m);
+        }
+        self.t.tys.dict(c, &args)
+    }
+    fn con_ty(&mut self, c: TyConId, args: Vec<Ty>, span: Span) -> Ty {
+        let tc = self.h.tycon(c);
+        let n = tc.vars.len();
+        let Some(body) = tc.synonym else {
+            // Primitive types may take fewer parameters than declared.
+            if args.len() > n && !tc.cons.is_empty() {
+                let last = self.h.con(tc.cons[0]).result.is_some();
+                if !last {
+                    let m = format!("type `{}' is applied to too many arguments", self.names.str(tc.name));
+                    self.err(span, m);
+                }
+            }
+            return self.t.tys.con(c, &args);
+        };
+        if !self.synonyms.contains_key(&c) {
+            // Its own scope: only the parameters are visible.
+            let saved = std::mem::take(&mut self.tvs);
+            let mut tvs = Vec::new();
+            for s in &self.h.tycon(c).vars {
+                let v = self.new_tv(*s);
+                self.tvs.push((*s, v));
+                tvs.push(v);
+            }
+            // A cyclic synonym finds this placeholder.
+            let hole = self.k.unit;
+            self.synonyms.insert(c, (tvs.clone(), hole));
+            let b = self.ty(body);
+            self.tvs = saved;
+            self.synonyms.insert(c, (tvs, b));
+        }
+        if args.len() < n {
+            let m = format!("type synonym `{}' should have {n} arguments", self.names.str(self.h.tycon(c).name));
+            self.err(span, m);
+            return self.fresh();
+        }
+        let (tvs, b) = &self.synonyms[&c];
+        let s: Vec<(TvId, Ty)> = tvs.iter().copied().zip(args.iter().copied()).collect();
+        let b = *b;
+        let r = self.t.tys.subst(b, &s);
+        self.t.tys.apps(r, &args[n..])
+    }
+
+    // ----- declarations -----
+
+    fn program(&mut self, main: Option<VarId>) {
+        self.data_types();
+        self.class_types();
+        self.instance_heads();
+        let mut order: Vec<_> = self.h.sigs.iter().map(|(v, t)| (*v, *t)).collect();
+        order.sort_unstable_by_key(|(v, _)| *v);
+        for (v, t) in order {
+            // Local signatures may mention scoped variables; see `group`.
+            if self.h.var(v).kind != VarKind::Local {
+                self.module = self.h.var(v).module;
+                let (s, _) = self.sigma(t);
+                self.t.var_ty[v.0 as usize] = s;
+            }
+        }
+        self.derived_contexts();
+        let mut by_mod: Vec<Vec<GroupId>> = vec![Vec::new(); self.h.modules.len()];
+        for g in &self.h.top {
+            let b = self.h.parts(*g)[0][0];
+            by_mod[self.h.bind(b).module.0 as usize].push(*g);
+        }
+        let mut insts: Vec<Vec<InstId>> = vec![Vec::new(); self.h.modules.len()];
+        for (i, inst) in self.h.insts.iter().enumerate() {
+            if inst.class != ClassId::NONE {
+                insts[inst.module.0 as usize].push(InstId(i as u32));
+            }
+        }
+        for m in 0..self.h.modules.len() {
+            self.module = ModId(m as u32);
+            for g in &by_mod[m] {
+                self.group(*g);
+            }
+            for c in 0..self.h.classes.len() {
+                if self.h.classes[c].module == self.module {
+                    self.default_methods(ClassId(c as u32));
+                }
+            }
+            for i in &insts[m] {
+                self.instance(*i);
+            }
+            if m + 1 == self.h.modules.len() {
+                if let Some(v) = main {
+                    // `main :: IO t`
+                    let a = self.fresh();
+                    let io = self.t.tys.con(self.h.known.io, &[a]);
+                    let ty = self.t.var_ty[v.0 as usize];
+                    let span = self.h.var(v).span;
+                    if !matches!(self.t.tys.node(ty), TyNode::Forall(..)) {
+                        self.expect(ty, io, span);
+                    }
+                }
+            }
+            self.finish_module();
+        }
+    }
+
+    fn data_types(&mut self) {
+        for i in 0..self.h.cons.len() {
+            let c = &self.h.cons[i];
+            self.module = c.module;
+            let tc = self.h.tycon(c.tycon);
+            let mark = self.tvs.len();
+            let mut univ = Vec::new();
+            for s in &tc.vars {
+                let v = self.new_tv(*s);
+                self.tvs.push((*s, v));
+                univ.push(v);
+            }
+            let mut ex_names = c.ex_vars.clone();
+            if c.result.is_some() {
+                // GADT signatures have variables of their own.
+                self.tvs.truncate(mark);
+                if ex_names.is_empty() {
+                    for t in c.args.iter().chain(&c.ctx).chain(&c.result) {
+                        self.free_names(*t, &mut Vec::new(), &mut ex_names);
+                    }
+                }
+            }
+            let mut ex = Vec::new();
+            for s in ex_names {
+                let v = self.new_tv(s);
+                self.tvs.push((s, v));
+                ex.push(v);
+            }
+            let fields: Vec<Ty> = c
+                .args
+                .iter()
+                .map(|t| {
+                    // `C :: (forall a. ...)` fields keep their quantifier.
+                    self.ty(*t)
+                })
+                .collect();
+            let mut ctx: Vec<Ty> = c.ctx.iter().map(|t| self.ty(*t)).collect();
+            let result = match c.result {
+                None => {
+                    let vs: Vec<Ty> = univ.iter().map(|v| self.t.tys.var(*v)).collect();
+                    self.t.tys.con(c.tycon, &vs)
+                }
+                Some(r) => self.ty(r),
+            };
+            let mut fields = fields;
+            let mut result = result;
+            if c.result.is_some() {
+                // Results that only use distinct variables are ordinary
+                // constructors; rename those variables to the parameters.
+                let args = match self.t.tys.node(result) {
+                    TyNode::Con(_, l) => self.t.tys.vec(l),
+                    _ => vec![],
+                };
+                while univ.len() < args.len() {
+                    let v = self.new_tv(self.s_t);
+                    univ.push(v);
+                }
+                let mut s = Vec::new();
+                for (a, u) in args.iter().zip(&univ) {
+                    let uv = self.t.tys.var(*u);
+                    match self.t.tys.node(*a) {
+                        TyNode::Var(v) if ex.contains(&v) && !s.iter().any(|(w, _)| *w == v) => {
+                            s.push((v, uv));
+                        }
+                        _ => ctx.push(self.t.tys.eq(uv, *a)),
+                    }
+                }
+                ex.retain(|v| !s.iter().any(|(w, _)| w == v));
+                for f in fields.iter_mut().chain(&mut ctx) {
+                    *f = self.t.tys.subst(*f, &s);
+                }
+                let vs: Vec<Ty> = univ.iter().map(|v| self.t.tys.var(*v)).collect();
+                result = self.t.tys.con(c.tycon, &vs);
+            }
+            self.tvs.truncate(mark);
+            let f = self.t.tys.funcs(&fields, result);
+            let all: Vec<TvId> = univ.iter().chain(&ex).copied().collect();
+            let sigma = self.t.tys.forall(&all, &ctx, f);
+            self.t.cons.push(ConTy { univ, ex, ctx, fields, result, sigma });
+        }
+    }
+
+    fn class_types(&mut self) {
+        for i in 0..self.h.classes.len() {
+            let c = &self.h.classes[i];
+            self.module = c.module;
+            let mut tvs = Vec::new();
+            for s in &c.vars {
+                let v = self.new_tv(*s);
+                self.tvs.push((*s, v));
+                tvs.push(v);
+            }
+            let supers: Vec<Ty> = c.supers.iter().map(|t| self.ty(*t)).collect();
+            let methods: Vec<Ty> = c.sigs.iter().map(|t| self.sigma(*t).0).collect();
+            self.tvs.clear();
+            let vs: Vec<Ty> = tvs.iter().map(|v| self.t.tys.var(*v)).collect();
+            let pred = self.t.tys.dict(ClassId(i as u32), &vs);
+            for (m, t) in c.methods.iter().zip(&methods) {
+                // Not joined with the method's own quantifier: the dictionary
+                // argument comes between the two.
+                let s = self.t.tys.forall(&tvs, &[pred], *t);
+                self.t.var_ty[m.0 as usize] = s;
+            }
+            self.t.classes.push(ClassTy { tvs, supers, methods });
+        }
+    }
+
+    fn instance_heads(&mut self) {
+        for i in 0..self.h.insts.len() {
+            let inst = &self.h.insts[i];
+            self.module = inst.module;
+            let mut free = Vec::new();
+            for t in inst.args.iter().chain(&inst.ctx) {
+                self.free_names(*t, &mut Vec::new(), &mut free);
+            }
+            let mut tvs = Vec::new();
+            for s in free {
+                let v = self.new_tv(s);
+                self.tvs.push((s, v));
+                tvs.push(v);
+            }
+            let args: Vec<Ty> = inst.args.iter().map(|t| self.ty(*t)).collect();
+            let ctx: Vec<Ty> = inst.ctx.iter().map(|t| self.ty(*t)).collect();
+            self.tvs.clear();
+            let dicts = self.dict_vars(&ctx);
+            self.t.inst_tys.push(InstTy { tvs, ctx, args, dicts, supers: vec![], rep: None });
+            if inst.class != ClassId::NONE {
+                let want = self.h.class(inst.class).vars.len();
+                if want != inst.args.len() {
+                    self.err(inst.span, "wrong number of arguments in instance head");
+                } else {
+                    self.add_instance(InstId(i as u32));
+                }
+            }
+        }
+    }
+
+    /// Dictionary parameters for the constraints that have evidence.
+    pub fn dict_vars(&mut self, preds: &[Ty]) -> Vec<DictVar> {
+        let mut out = Vec::new();
+        for p in preds {
+            if let TyNode::Dict(..) = self.t.tys.node(*p) {
+                self.t.dict_ty.push(*p);
+                out.push(DictVar(self.t.dict_ty.len() as u32 - 1));
+            }
+        }
+        out
+    }
+
+    /// Class variables replaced by the instance's types.
+    pub fn class_subst(&self, i: InstId) -> Vec<(TvId, Ty)> {
+        let tvs = &self.t.classes[self.h.insts[i.0 as usize].class.0 as usize].tvs;
+        tvs.iter().copied().zip(self.t.inst_tys[i.0 as usize].args.iter().copied()).collect()
+    }
+
+    fn named(&self, tvs: &[TvId]) -> Vec<(Sym, TvId)> {
+        tvs.iter().map(|v| (self.t.tys.tv_names[v.0 as usize], *v)).collect()
+    }
+
+    fn default_methods(&mut self, c: ClassId) {
+        for (i, b) in self.h.class(c).defaults.iter().enumerate() {
+            let Some(b) = b else { continue };
+            let ct = &self.t.classes[c.0 as usize];
+            let (tvs, m) = (ct.tvs.clone(), ct.methods[i]);
+            let pred = self.class_pred(c);
+            let dicts = self.dict_vars(&[pred]);
+            self.method(*b, Abs { tvs, dicts }, &[pred], m);
+        }
+    }
+    pub fn class_pred(&mut self, c: ClassId) -> Ty {
+        let vs: Vec<Ty> =
+            self.t.classes[c.0 as usize].tvs.clone().iter().map(|v| self.t.tys.var(*v)).collect();
+        self.t.tys.dict(c, &vs)
+    }
+
+    fn instance(&mut self, i: InstId) {
+        let inst = &self.h.insts[i.0 as usize];
+        let it = &self.t.inst_tys[i.0 as usize];
+        let (tvs, dicts, ctx) = (it.tvs.clone(), it.dicts.clone(), it.ctx.clone());
+        // Superclasses, and the represented type's dictionary.
+        let s = self.class_subst(i);
+        let saved = self.enter(&tvs, &dicts, &ctx);
+        let supers = self.t.classes[inst.class.0 as usize].supers.clone();
+        let mut evs = Vec::new();
+        for p in supers {
+            let p = self.t.tys.subst(p, &s);
+            evs.push(self.want(p, inst.span));
+        }
+        self.t.inst_tys[i.0 as usize].supers = evs;
+        if inst.via_newtype {
+            if let Some(p) = self.rep_pred(i) {
+                let ev = self.want(p, inst.span);
+                self.t.inst_tys[i.0 as usize].rep = Some((p, ev));
+            }
+        }
+        self.leave(saved);
+        for (k, b) in inst.methods.iter().enumerate() {
+            let Some(b) = b else { continue };
+            let m = self.t.classes[inst.class.0 as usize].methods[k];
+            let m = self.t.tys.subst(m, &s);
+            let abs = Abs { tvs: tvs.clone(), dicts: dicts.clone() };
+            self.method(*b, abs, &ctx, m);
+        }
+    }
+
+    /// Checks a method body: `outer` is the class or instance abstraction.
+    fn method(&mut self, b: BindId, outer: Abs, preds: &[Ty], sigma: Ty) {
+        let BindKind::Fun(v, ms) = self.h.bind(b).kind else { unreachable!() };
+        let saved = self.enter(&outer.tvs, &outer.dicts, preds);
+        let mark = self.tvs.len();
+        self.tvs.extend(self.named(&outer.tvs));
+        // The same method type is checked once for each instance, so its
+        // variables have to be fresh.
+        let sigma = self.freshen(sigma);
+        let inner = self.fun_sigma(ms, sigma, false, self.h.var(v).span);
+        self.tvs.truncate(mark);
+        self.leave(saved);
+        self.t.abs.insert(b, vec![outer, inner]);
+        let tvs = self.t.abs[&b][0].tvs.clone();
+        self.t.var_ty[v.0 as usize] = self.t.tys.forall(&tvs, preds, sigma);
+    }
+    fn freshen(&mut self, sigma: Ty) -> Ty {
+        let TyNode::Forall(vs, ps, b) = self.t.tys.node(sigma) else { return sigma };
+        let vs = self.t.tys.vec(vs);
+        let mut s = Vec::new();
+        let mut ws = Vec::new();
+        for v in vs {
+            let w = self.new_tv(self.t.tys.tv_names[v.0 as usize]);
+            s.push((v, self.t.tys.var(w)));
+            ws.push(w);
+        }
+        let ps: Vec<Ty> = self.t.tys.vec(ps).into_iter().map(|p| self.t.tys.subst(p, &s)).collect();
+        let b = self.t.tys.subst(b, &s);
+        self.t.tys.forall(&ws, &ps, b)
+    }
+
+    /// Makes `tvs` skolems of a new level with `preds` as givens.
+    fn enter(&mut self, tvs: &[TvId], dicts: &[DictVar], preds: &[Ty]) -> ScopeId {
+        self.level += 1;
+        for v in tvs {
+            self.tv_level[v.0 as usize] = self.level;
+        }
+        let saved = self.scope;
+        self.push_givens(dicts, preds);
+        saved
+    }
+    fn leave(&mut self, saved: ScopeId) {
+        self.level -= 1;
+        self.set_scope(saved);
+    }
+
+    /// Checks equations against a polymorphic type, whose own variables become
+    /// the skolems.
+    fn fun_sigma(&mut self, ms: List<MatchId>, sigma: Ty, scoped: bool, span: Span) -> Abs {
+        let (tvs, preds, body) = match self.t.tys.node(sigma) {
+            TyNode::Forall(vs, ps, b) => (self.t.tys.vec(vs), self.t.tys.vec(ps), b),
+            _ => (vec![], vec![], sigma),
+        };
+        let dicts = self.dict_vars(&preds);
+        let mark = self.wanted.len();
+        let saved = self.enter(&tvs, &dicts, &preds);
+        let names = self.tvs.len();
+        if scoped {
+            self.tvs.extend(self.named(&tvs));
+        }
+        self.fun(ms, Some(body), span);
+        self.tvs.truncate(names);
+        self.leave(saved);
+        self.solve_from(mark);
+        Abs { tvs, dicts }
+    }
+
+    // ----- bindings -----
+
+    fn group(&mut self, g: GroupId) {
+        let parts = self.h.parts(g);
+        let mut scoped = Vec::new();
+        for b in parts.iter().flatten() {
+            let mut vs = Vec::new();
+            match self.h.bind(*b).kind {
+                BindKind::Fun(v, _) => vs.push(v),
+                BindKind::Pat(p, _) => self.pat_vars(p, &mut vs),
+            }
+            for v in vs {
+                let Some(t) = self.h.sigs.get(&v) else { continue };
+                if self.t.var_ty[v.0 as usize].0 == NO_TY {
+                    let (s, _) = self.sigma(*t);
+                    self.t.var_ty[v.0 as usize] = s;
+                }
+                if matches!(self.h.tys[t.0 as usize], HTy::Forall(..)) {
+                    scoped.push(v);
+                }
+            }
+        }
+        for part in &parts {
+            if let [b] = part[..] {
+                if let BindKind::Fun(v, ms) = self.h.bind(b).kind {
+                    let s = self.t.var_ty[v.0 as usize];
+                    if s.0 != NO_TY {
+                        let abs = self.fun_sigma(ms, s, scoped.contains(&v), self.h.var(v).span);
+                        self.t.abs.insert(b, vec![abs]);
+                        continue;
+                    }
+                }
+            }
+            self.infer_part(part);
+        }
+    }
+
+    fn pat_vars(&self, p: PId, out: &mut Vec<VarId>) {
+        match self.h.pats[p.0 as usize] {
+            HPat::Var(v) => out.push(v),
+            HPat::As(v, p) => {
+                out.push(v);
+                self.pat_vars(p, out);
+            }
+            HPat::Con(_, l) => self.h.list(l).for_each(|p| self.pat_vars(p, out)),
+            HPat::Lazy(p) | HPat::Bang(p) | HPat::Sig(p, _) | HPat::View(_, p) => self.pat_vars(p, out),
+            HPat::Wild | HPat::Lit(..) => {}
+        }
+    }
+
+    fn infer_part(&mut self, part: &[BindId]) {
+        let mark = self.wanted.len();
+        self.level += 1;
+        let mut binders = Vec::new();
+        let mut restricted = false;
+        for b in part {
+            match self.h.bind(*b).kind {
+                BindKind::Fun(v, ms) => {
+                    if self.t.var_ty[v.0 as usize].0 == NO_TY {
+                        self.t.var_ty[v.0 as usize] = self.fresh();
+                        binders.push(v);
+                    }
+                    restricted |= self.h.matches[self.h.nth(ms, 0).0 as usize].pats.is_empty();
+                }
+                BindKind::Pat(p, _) => {
+                    let mut vs = Vec::new();
+                    self.pat_vars(p, &mut vs);
+                    for v in vs {
+                        if self.t.var_ty[v.0 as usize].0 == NO_TY {
+                            self.t.var_ty[v.0 as usize] = self.fresh();
+                        }
+                    }
+                }
+            }
+        }
+        let has_pat = part.iter().any(|b| matches!(self.h.bind(*b).kind, BindKind::Pat(..)));
+        for b in part {
+            match self.h.bind(*b).kind {
+                BindKind::Fun(v, ms) => {
+                    let t = self.t.var_ty[v.0 as usize];
+                    self.fun(ms, Some(t), self.h.var(v).span);
+                }
+                BindKind::Pat(p, r) => {
+                    let t = self.fresh();
+                    self.pat(p, t);
+                    self.rhs(r, t);
+                }
+            }
+        }
+        self.level -= 1;
+        self.solve_from(mark);
+        if has_pat {
+            // Pattern bindings stay monomorphic.
+            for b in part {
+                let mut vs = Vec::new();
+                match self.h.bind(*b).kind {
+                    BindKind::Fun(v, _) => vs.push(v),
+                    BindKind::Pat(p, _) => self.pat_vars(p, &mut vs),
+                }
+                for v in vs {
+                    self.demote(self.t.var_ty[v.0 as usize]);
+                }
+            }
+            for i in mark..self.wanted.len() {
+                self.demote(self.wanted[i].pred);
+            }
+            return;
+        }
+        if restricted {
+            for i in mark..self.wanted.len() {
+                self.demote(self.wanted[i].pred);
+            }
+        }
+        // Generalise over what is only reachable from here.
+        let mut metas = Vec::new();
+        for v in &binders {
+            let t = self.zonk(self.t.var_ty[v.0 as usize]);
+            self.t.var_ty[v.0 as usize] = t;
+            self.free_metas(t, &mut metas);
+        }
+        metas.retain(|m| self.t.metas[*m as usize].level > self.level);
+        let mut preds = Vec::new();
+        let mut rest = Vec::new();
+        if !restricted {
+            for w in self.wanted.split_off(mark) {
+                let p = self.zonk(w.pred);
+                let mut ms = Vec::new();
+                self.free_metas(p, &mut ms);
+                if ms.iter().any(|m| metas.contains(m)) {
+                    preds.push((p, w));
+                } else {
+                    // Not determined by the type: outer uses or defaulting decide.
+                    self.demote(p);
+                    rest.push(w);
+                }
+            }
+            // A predicate may add variables that the types alone do not show.
+            for (p, _) in &preds {
+                let mut ms = Vec::new();
+                self.free_metas(*p, &mut ms);
+                for m in ms {
+                    if self.t.metas[m as usize].level > self.level && !metas.contains(&m) {
+                        metas.push(m);
+                    }
+                }
+            }
+        }
+        if metas.is_empty() && preds.is_empty() {
+            self.wanted.extend(rest);
+            return;
+        }
+        let mut tvs = Vec::new();
+        for (i, m) in metas.iter().enumerate() {
+            let name = self.letter(i);
+            let v = self.new_tv(name);
+            self.tv_level[v.0 as usize] = self.level + 1;
+            let t = self.t.tys.var(v);
+            self.t.metas[*m as usize].sol = Some(t);
+            tvs.push(v);
+        }
+        for (p, _) in preds.iter_mut() {
+            *p = self.zonk(*p);
+        }
+        let quantified = self.minimal(preds.iter().map(|p| p.0).collect());
+        let dicts = self.dict_vars(&quantified);
+        let saved = self.scope;
+        self.push_givens(&dicts, &quantified);
+        for (p, w) in preds {
+            match self.by_given(p) {
+                Some(ev) => self.t.evs[w.ev.0 as usize] = Ev::Same(ev),
+                None => rest.push(w),
+            }
+        }
+        self.set_scope(saved);
+        for v in &binders {
+            let t = self.zonk(self.t.var_ty[v.0 as usize]);
+            self.t.var_ty[v.0 as usize] = self.t.tys.forall(&tvs, &quantified, t);
+        }
+        for b in part {
+            self.t.abs.insert(*b, vec![Abs { tvs: tvs.clone(), dicts: dicts.clone() }]);
+        }
+        self.wanted.extend(rest);
+    }
+
+    fn letter(&mut self, i: usize) -> Sym {
+        let c = (b'a' + (i % 26) as u8) as char;
+        let s = if i < 26 { c.to_string() } else { format!("{c}{}", i / 26) };
+        self.names.intern(&s)
+    }
+    /// Moves a type's metavariables to the current level, so that they are not
+    /// generalised here.
+    fn demote(&mut self, t: Ty) {
+        let mut ms = Vec::new();
+        self.free_metas(t, &mut ms);
+        for m in ms {
+            let l = &mut self.t.metas[m as usize].level;
+            *l = (*l).min(self.level);
+        }
+    }
+    pub fn free_metas(&self, t: Ty, out: &mut Vec<u32>) {
+        if !self.t.tys.has_meta(t) {
+            return;
+        }
+        match self.t.tys.node(t) {
+            TyNode::Meta(m) => match self.t.metas[m as usize].sol {
+                Some(s) => self.free_metas(s, out),
+                None if !out.contains(&m) => out.push(m),
+                None => {}
+            },
+            TyNode::Con(_, l) | TyNode::Dict(_, l) => self.t.tys.list(l).for_each(|t| self.free_metas(t, out)),
+            TyNode::App(a, b) | TyNode::Eq(a, b) => {
+                self.free_metas(a, out);
+                self.free_metas(b, out);
+            }
+            TyNode::Forall(_, ps, b) => {
+                self.t.tys.list(ps).for_each(|t| self.free_metas(t, out));
+                self.free_metas(b, out);
+            }
+            TyNode::Var(_) => {}
+        }
+    }
+
+    // ----- functions and alternatives -----
+
+    /// Splits a function type, inventing parts that are not known yet.
+    fn split_fun(&mut self, t: Ty) -> Option<(Ty, Ty)> {
+        let t = self.head(t);
+        if let Some(r) = self.t.tys.as_fun(t) {
+            return Some(r);
+        }
+        match self.shape(t).1 {
+            TyNode::Con(..) | TyNode::Var(_) | TyNode::Forall(..) | TyNode::Dict(..) | TyNode::Eq(..) => {
+                let t = self.shape(t).0;
+                self.t.tys.as_fun(t)
+            }
+            TyNode::Meta(_) | TyNode::App(..) => {
+                let (a, b) = (self.fresh(), self.fresh());
+                let f = self.t.tys.func(a, b);
+                self.unify(t, f).then_some((a, b))
+            }
+        }
+    }
+
+    fn fun(&mut self, ms: List<MatchId>, want: Option<Ty>, span: Span) {
+        let Some(first) = self.h.list(ms).next() else { return };
+        let n = self.h.matches[first.0 as usize].pats.len;
+        let mut t = want.unwrap_or_else(|| self.fresh());
+        let mut args = Vec::new();
+        for _ in 0..n {
+            match self.split_fun(t) {
+                Some((a, r)) => {
+                    args.push(a);
+                    t = r;
+                }
+                None => {
+                    let s = self.show(t);
+                    let m = format!("the equations have {n} arguments, but the type `{s}' has only {}", args.len());
+                    return self.err(span, m);
+                }
+            }
+        }
+        for m in self.h.list(ms) {
+            self.match_(m, &args, t);
+        }
+    }
+
+    fn match_(&mut self, m: MatchId, args: &[Ty], res: Ty) {
+        let m = self.h.matches[m.0 as usize];
+        let (scope, level) = (self.scope, self.level);
+        for (p, a) in self.h.list(m.pats).zip(args) {
+            self.pat(p, *a);
+        }
+        self.rhs(m.rhs, res);
+        self.set_scope(scope);
+        self.level = level;
+    }
+
+    fn rhs(&mut self, r: RId, res: Ty) {
+        let r = self.h.rhss[r.0 as usize];
+        for g in self.h.list(r.wheres) {
+            self.group(g);
+        }
+        for (g, e) in self.h.guards(r) {
+            let (scope, level) = (self.scope, self.level);
+            for s in self.h.list(g) {
+                match self.h.stmts[s.0 as usize] {
+                    HStmt::Guard(e) => {
+                        self.expr(e, Some(self.k.bool));
+                    }
+                    HStmt::Let(gs) => self.h.list(gs).for_each(|g| self.group(g)),
+                    HStmt::Bind(p, e) => {
+                        let t = self.expr(e, None);
+                        self.pat(p, t);
+                    }
+                }
+            }
+            self.check_sigma(e, res);
+            self.set_scope(scope);
+            self.level = level;
+        }
+    }
+
+    // ----- patterns -----
+
+    fn pat(&mut self, p: PId, t: Ty) {
+        self.t.pat_ty[p.0 as usize] = t;
+        let span = self.h.pspans[p.0 as usize];
+        match self.h.pats[p.0 as usize] {
+            HPat::Wild => {}
+            HPat::Var(v) => self.bind_var(v, t, span),
+            HPat::As(v, p) => {
+                self.bind_var(v, t, span);
+                self.pat(p, t);
+            }
+            HPat::Lazy(p) | HPat::Bang(p) => self.pat(p, t),
+            HPat::Sig(p, s) => {
+                // Unknown variables name whatever they match.
+                let mut free = Vec::new();
+                self.free_names(s, &mut Vec::new(), &mut free);
+                for s in free {
+                    let v = self.new_tv(s);
+                    self.tv_level[v.0 as usize] = 0;
+                    self.tvs.push((s, v));
+                    self.err(span, "pattern signatures cannot bind type variables yet");
+                }
+                let s = self.ty(s);
+                self.expect(t, s, span);
+                self.pat(p, s);
+            }
+            HPat::View(e, p) => {
+                let f = self.expr(e, None);
+                match self.split_fun(f) {
+                    Some((a, r)) => {
+                        self.expect(t, a, span);
+                        self.pat(p, r);
+                    }
+                    None => self.err(span, "a view pattern needs a function"),
+                }
+            }
+            HPat::Lit(l, _) => {
+                let kind = self.lit_kind(l);
+                match kind {
+                    LitKind::Mono(k) => self.expect(k, t, span),
+                    LitKind::Over(cls) => {
+                        let num = self.want_class(cls, t, span);
+                        let eq = self.want_class(self.h.known.c_eq, t, span);
+                        self.t.pat_ev.insert(p, (num, eq));
+                    }
+                }
+            }
+            HPat::Con(c, l) => {
+                let ct = &self.t.cons[c.0 as usize];
+                let (univ, ex, ctx, fields, result) =
+                    (ct.univ.clone(), ct.ex.clone(), ct.ctx.clone(), ct.fields.clone(), ct.result);
+                let mut s: Vec<(TvId, Ty)> = Vec::with_capacity(univ.len() + ex.len());
+                for u in univ {
+                    s.push((u, self.fresh()));
+                }
+                let inst: Vec<Ty> = s.iter().map(|x| x.1).collect();
+                let r = self.t.tys.subst(result, &s);
+                self.expect(r, t, span);
+                let mut abs = Abs::default();
+                if !ex.is_empty() || !ctx.is_empty() {
+                    // The rest of the alternative sees the hidden types.
+                    self.level += 1;
+                    for v in ex {
+                        let w = self.new_tv(self.t.tys.tv_names[v.0 as usize]);
+                        s.push((v, self.t.tys.var(w)));
+                        abs.tvs.push(w);
+                    }
+                    let ctx: Vec<Ty> = ctx.into_iter().map(|p| self.t.tys.subst(p, &s)).collect();
+                    abs.dicts = self.dict_vars(&ctx);
+                    self.push_givens(&abs.dicts, &ctx);
+                }
+                self.t.con_pats.insert(p, (inst, abs));
+                for (q, f) in self.h.list(l).zip(fields) {
+                    let f = self.t.tys.subst(f, &s);
+                    self.pat(q, f);
+                }
+            }
+        }
+    }
+    fn bind_var(&mut self, v: VarId, t: Ty, span: Span) {
+        let old = self.t.var_ty[v.0 as usize];
+        if old.0 == NO_TY {
+            self.t.var_ty[v.0 as usize] = t;
+        } else if !matches!(self.t.tys.node(old), TyNode::Forall(..)) {
+            self.expect(t, old, span);
+        } else {
+            self.err(span, "a pattern-bound variable cannot have a polymorphic signature");
+        }
+    }
+
+    // ----- expressions -----
+
+    fn lit_kind(&self, l: u32) -> LitKind {
+        let k = &self.k;
+        match &self.h.lits[l as usize] {
+            Lit::Int(_) | Lit::BigInt(_) => LitKind::Over(self.h.known.c_num),
+            Lit::Frac(_) => LitKind::Over(self.h.known.c_fractional),
+            Lit::Char(_) => LitKind::Mono(k.char),
+            Lit::Str(_) => LitKind::Mono(k.string),
+            Lit::Prim(t, _) => LitKind::Mono(match t {
+                Tok::IntHash => k.int_h,
+                Tok::WordHash => k.word_h,
+                Tok::DoubleHash => k.double_h,
+                Tok::FloatHash => k.float_h,
+                Tok::CharHash => k.char_h,
+                _ => k.addr_h,
+            }),
+        }
+    }
+
+    pub fn want_class(&mut self, c: ClassId, t: Ty, span: Span) -> EvId {
+        let p = self.t.tys.dict(c, &[t]);
+        self.want(p, span)
+    }
+
+    /// Replaces outer quantifiers by fresh metavariables and records it on `e`.
+    fn instantiate(&mut self, e: EId, mut t: Ty, span: Span) -> Ty {
+        while let TyNode::Forall(vs, ps, b) = {
+            t = self.head(t);
+            self.t.tys.node(t)
+        } {
+            let vs = self.t.tys.vec(vs);
+            let ps = self.t.tys.vec(ps);
+            let s: Vec<(TvId, Ty)> = vs.into_iter().map(|v| (v, self.fresh())).collect();
+            let mut evs = Vec::new();
+            for p in ps {
+                let p = self.t.tys.subst(p, &s);
+                if let TyNode::Eq(a, b) = self.t.tys.node(p) {
+                    self.expect(a, b, span);
+                } else {
+                    evs.push(self.want(p, span));
+                }
+            }
+            let tys = s.iter().map(|x| x.1).collect();
+            self.t.insts.entry(e).or_default().push(Step { tys, evs });
+            t = self.t.tys.subst(b, &s);
+        }
+        t
+    }
+
+    /// Checks against a possibly polymorphic type.
+    fn check_sigma(&mut self, e: EId, t: Ty) {
+        let t = self.head(t);
+        let TyNode::Forall(vs, ps, b) = self.t.tys.node(t) else {
+            self.expr(e, Some(t));
+            return;
+        };
+        let vs = self.t.tys.vec(vs);
+        let ps = self.t.tys.vec(ps);
+        self.level += 1;
+        let mut s = Vec::new();
+        let mut tvs = Vec::new();
+        for v in vs {
+            let w = self.new_tv(self.t.tys.tv_names[v.0 as usize]);
+            s.push((v, self.t.tys.var(w)));
+            tvs.push(w);
+        }
+        let ps: Vec<Ty> = ps.into_iter().map(|p| self.t.tys.subst(p, &s)).collect();
+        let b = self.t.tys.subst(b, &s);
+        let dicts = self.dict_vars(&ps);
+        let saved = self.scope;
+        self.push_givens(&dicts, &ps);
+        let mark = self.wanted.len();
+        self.expr(e, Some(b));
+        self.level -= 1;
+        self.set_scope(saved);
+        self.solve_from(mark);
+        self.t.gens.insert(e, Abs { tvs, dicts });
+    }
+
+    /// Infers, or checks when `want` is given. The result is never a `forall`.
+    fn expr(&mut self, e: EId, want: Option<Ty>) -> Ty {
+        let span = self.h.espans[e.0 as usize];
+        let t = match self.h.exprs[e.0 as usize] {
+            HExpr::Var(v) => {
+                let s = self.t.var_ty[v.0 as usize];
+                if s.0 == NO_TY {
+                    self.err(span, format!("internal error: no type for `{}'", self.names.str(self.h.var(v).name)));
+                    return self.fresh();
+                }
+                self.instantiate(e, s, span)
+            }
+            HExpr::Con(c) => {
+                let s = self.t.cons[c.0 as usize].sigma;
+                self.instantiate(e, s, span)
+            }
+            HExpr::Lit(l) => match self.lit_kind(l) {
+                LitKind::Mono(t) => t,
+                LitKind::Over(cls) => {
+                    let t = want.unwrap_or_else(|| self.fresh());
+                    let t = self.head(t);
+                    let k = self.k;
+                    let whole = cls == self.h.known.c_num;
+                    let known = t == k.double || t == k.float || whole && (t == k.int || t == k.integer || t == k.word);
+                    if !known {
+                        let ev = self.want_class(cls, t, span);
+                        self.t.lit_ev.insert(e, ev);
+                    }
+                    self.t.expr_ty[e.0 as usize] = t;
+                    return t;
+                }
+            },
+            HExpr::App(f, args) => {
+                let mut ft = self.expr(f, None);
+                let args: Vec<EId> = self.h.list(args).collect();
+                let mut tys = Vec::with_capacity(args.len());
+                for i in 0..args.len() {
+                    match self.split_fun(ft) {
+                        Some((a, r)) => {
+                            tys.push(a);
+                            ft = r;
+                        }
+                        None => {
+                            let r = self.head(ft);
+                            if matches!(self.t.tys.node(r), TyNode::Forall(..)) {
+                                self.err(span, "a function result with its own quantifier is not supported yet");
+                                return self.fresh();
+                            }
+                            let s = self.show(ft);
+                            let m = if i == 0 {
+                                format!("type `{s}' is not a function, but it is applied to {} arguments", args.len())
+                            } else {
+                                format!("too many arguments: the function takes {i}, then gives `{s}'")
+                            };
+                            self.err(span, m);
+                            for a in &args[i..] {
+                                self.expr(*a, None);
+                            }
+                            return want.unwrap_or_else(|| self.fresh());
+                        }
+                    }
+                }
+                let r = self.instantiate(e, ft, span);
+                // The result first: it often fixes the types of the arguments.
+                if let Some(w) = want {
+                    self.expect(r, w, span);
+                }
+                for (a, t) in args.into_iter().zip(tys) {
+                    self.check_sigma(a, t);
+                }
+                self.t.expr_ty[e.0 as usize] = r;
+                return r;
+            }
+            HExpr::Lam(ps, b) => {
+                let mut t = want.unwrap_or_else(|| self.fresh());
+                let whole = t;
+                let (scope, level) = (self.scope, self.level);
+                for p in self.h.list(ps) {
+                    match self.split_fun(t) {
+                        Some((a, r)) => {
+                            self.pat(p, a);
+                            t = r;
+                        }
+                        None => {
+                            let s = self.show(whole);
+                            self.err(span, format!("couldn't match expected type `{s}' with a function"));
+                            return whole;
+                        }
+                    }
+                }
+                self.check_sigma(b, t);
+                self.set_scope(scope);
+                self.level = level;
+                whole
+            }
+            HExpr::Let(gs, b) => {
+                for g in self.h.list(gs) {
+                    self.group(g);
+                }
+                let t = self.expr(b, want);
+                self.t.expr_ty[e.0 as usize] = t;
+                return t;
+            }
+            HExpr::If(c, a, b) => {
+                self.expr(c, Some(self.k.bool));
+                let t = self.expr(a, want);
+                self.expr(b, Some(t));
+                self.t.expr_ty[e.0 as usize] = t;
+                return t;
+            }
+            HExpr::Case(s, ms) => {
+                let st = self.expr(s, None);
+                let t = want.unwrap_or_else(|| self.fresh());
+                for m in self.h.list(ms) {
+                    self.match_(m, &[st], t);
+                }
+                self.t.expr_ty[e.0 as usize] = t;
+                return t;
+            }
+            HExpr::Guarded(r) => {
+                let t = want.unwrap_or_else(|| self.fresh());
+                self.rhs(r, t);
+                self.t.expr_ty[e.0 as usize] = t;
+                return t;
+            }
+            HExpr::Sig(x, s) => {
+                let (s, scoped) = self.sigma(s);
+                let mark = self.tvs.len();
+                if scoped {
+                    if let TyNode::Forall(vs, ..) = self.t.tys.node(s) {
+                        let vs = self.t.tys.vec(vs);
+                        self.tvs.extend(self.named(&vs));
+                    }
+                }
+                self.check_sigma(x, s);
+                self.tvs.truncate(mark);
+                self.instantiate(e, s, span)
+            }
+            HExpr::TyApp(f, s) => self.type_app(e, f, s, span),
+        };
+        self.t.expr_ty[e.0 as usize] = t;
+        if let Some(w) = want {
+            self.expect(t, w, span);
+        }
+        t
+    }
+
+    /// `f @t`: fixes the first variable that is still open.
+    fn type_app(&mut self, _e: EId, f: EId, s: TId, span: Span) -> Ty {
+        let arg = self.ty(s);
+        let t = self.expr(f, None);
+        let mut head = f;
+        let mut depth = 0;
+        while let HExpr::TyApp(g, _) = self.h.exprs[head.0 as usize] {
+            head = g;
+            depth += 1;
+        }
+        let steps = self.t.insts.get(&head).map(|v| v.iter().flat_map(|s| s.tys.clone()).collect::<Vec<_>>());
+        match steps.and_then(|v| v.get(depth).copied()) {
+            Some(m) => self.expect(m, arg, span),
+            None => self.err(span, "cannot apply this expression to a type argument"),
+        }
+        t
+    }
+}
+
+enum LitKind {
+    Mono(Ty),
+    Over(ClassId),
+}
+
+/// Replaces solved metavariables everywhere in `t`.
+pub fn zonk(tys: &mut Types, metas: &mut Vec<Meta>, t: Ty) -> Ty {
+    if !tys.has_meta(t) {
+        return t;
+    }
+    if let TyNode::Meta(m) = tys.node(t) {
+        let Some(s) = metas[m as usize].sol else { return t };
+        let z = zonk(tys, metas, s);
+        metas[m as usize].sol = Some(z);
+        return z;
+    }
+    tys.map_children(t, &mut |tys, c| zonk(tys, metas, c))
+}
+
+/// `name :: type` for every variable of a module, in source order.
+pub fn dump(h: &Hir, t: &mut Typed, names: &Interner, m: ModId) -> String {
+    let mut out = String::new();
+    for (i, v) in h.vars.iter().enumerate().filter(|(_, v)| v.module == m) {
+        if t.var_ty[i].0 == NO_TY {
+            continue;
+        }
+        let ty = zonk(&mut t.tys, &mut t.metas, t.var_ty[i]);
+        let pad = if v.kind == VarKind::Local { "  " } else { "" };
+        let shown = TyPrinter::new(&t.tys, h, names).show(ty);
+        out += &format!("{pad}{} :: {shown}\n", names.str(v.name));
+    }
+    out
+}

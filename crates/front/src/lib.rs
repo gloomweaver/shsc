@@ -4,3 +4,6 @@ pub mod hir;
 pub mod hir_dump;
 pub mod load;
 pub mod rename;
+pub mod solve;
+pub mod typecheck;
+pub mod types;

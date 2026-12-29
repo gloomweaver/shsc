@@ -1,0 +1,89 @@
+data Nested a
+  Flat a
+  Nest (Nested ([] a))
+data Showable
+  MkShowable @aShow a =>  a
+data Expr a
+  IntE Int -> Expr Int
+  BoolE Bool -> Expr Bool
+  If (Expr Bool) (Expr a) (Expr a) -> Expr a
+  EqEq b =>  (Expr b) (Expr b) -> Expr Bool
+newtype Age
+  Age Int
+data Rose f a
+  Rose a (f (Rose f a))
+data P a b
+  P a ([] b)
+class Show a => Pretty a
+  pretty :: a -> String
+  prettyL :: Show b => b -> [] a -> String
+  $dmpretty x_48 = (++ "<" (++ (show x_48) ">"))
+  $dmprettyL b_50 xs_51 = (++ (show b_50) (concatMap pretty xs_51))
+class Container f
+  empty :: f a
+  insert :: a -> f a -> f a
+pair = (let
+    i_18 x_19 = x_19
+  in ((,) (i_18 'a') (i_18 True)))
+total = (foldl + 0 (: 1.5 (: 2 [])))
+twice f_20 = (. f_20 f_20)
+sumSq xs_21 = (sum (let
+    rec 
+      go_22 [] = []
+      go_22 (: x_24 v_23) = (: (* x_24 x_24) (go_22 v_23))
+  in (go_22 xs_21)))
+plus = +
+rec 
+  isEven :: Int -> Bool
+  isEven 0 = True
+  isEven n_25 = (isOdd' (- n_25 1))
+  isOdd' :: Int -> Bool
+  isOdd' n_26 = (&& (/= n_26 0) (isEven (- n_26 1)))
+rec 
+  depth :: Nested a -> Int
+  depth (Flat _) = 0
+  depth (Nest n_27) = (+ 1 (depth n_27))
+showAll :: [] Showable -> [] String
+showAll xs_28 = (let
+    rec 
+      go_29 [] = []
+      go_29 (: (MkShowable x_31) v_30) = (: (show x_31) (go_29 v_30))
+  in (go_29 xs_28))
+applyAll :: (forall a. [] a -> Int) -> (,) ([] Int) String -> Int
+applyAll f_32 ((,) a_33 b_34) = (+ (f_32 a_33) (f_32 b_34))
+rec 
+  eval :: Expr a -> a
+  eval (IntE n_35) = n_35
+  eval (BoolE b_36) = b_36
+  eval (If c_37 a_38 b_39) = (if (eval c_37) (eval a_38) (eval b_39))
+  eval (Eq a_40 b_41) = (== (eval a_40) (eval b_41))
+pairUp :: forall a b. Show a => Show b => a -> b -> String
+pairUp a_42 b_43 = (++ (go_44 a_42) (go_44 b_43))
+  where
+    a'_45 :: a
+    a'_45 = a_42
+    go_44 :: Show c => c -> String
+    go_44 c_46 = (show ((,) c_46 a'_45))
+five = ((read @Int) "5")
+main = (>> (print (pretty ((,) (3 :: Int) (4 :: Int)))) (print (/ (^ 2 10) 4)))
+instance Pretty Int
+instance Pretty a => Pretty b => Pretty ((,) a b)
+  $cpretty ((,) a_53 b_54) = (++ (pretty a_53) (pretty b_54))
+instance Container []
+  $cempty = []
+  $cinsert = :
+derived instance Eq Age
+  $c== (Age a0_58) (Age b0_59) = (== a0_58 b0_59)
+derived instance Ord Age
+  $ccompare (Age a0_61) (Age b0_62) = (compare a0_61 b0_62)
+  $c< (Age a0_64) (Age b0_65) = (< a0_64 b0_65)
+  $c<= (Age a0_67) (Age b0_68) = (<= a0_67 b0_68)
+  $c> (Age a0_70) (Age b0_71) = (> a0_70 b0_71)
+  $c>= (Age a0_73) (Age b0_74) = (>= a0_73 b0_74)
+derived instance Show Age
+  $cshowsPrec d_76 (Age a0_77) = (showParen (>= d_76 11) (. (showString "Age ") (showsPrec 11 a0_77)))
+derived instance Num Age
+derived instance Eq (P a b)
+  $c== (P a0_79 a1_80) (P b0_81 b1_82) = (&& (== a0_79 b0_81) (== a1_80 b1_82))
+derived instance Show (P a b)
+  $cshowsPrec d_84 (P a0_85 a1_86) = (showParen (>= d_84 11) (. (showString "P ") (. (showsPrec 11 a0_85) (. (showChar ' ') (showsPrec 11 a1_86)))))

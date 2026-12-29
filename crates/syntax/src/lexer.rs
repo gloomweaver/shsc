@@ -226,6 +226,7 @@ impl<'a> Lexer<'a> {
                 b'\'' => self.char_lit(),
                 b'{' if self.at(1) == b'-' => self.block_comment(),
                 b'-' if self.line_comment() => {}
+                b'-' if self.negative_prim() => {}
                 b'(' => self.special(Tok::LParen),
                 b')' => self.special(Tok::RParen),
                 b'[' => self.special(Tok::LBracket),
@@ -441,6 +442,36 @@ impl<'a> Lexer<'a> {
                 self.push(k, lo, col, self.out.quals.len() as u32 - 1);
             }
         }
+    }
+
+    /// With MagicHash, `-1#` is one literal.
+    fn negative_prim(&mut self) -> bool {
+        let (lo, col, bol) = (self.pos, self.col(), self.bol);
+        let glued = lo > 0 && (self.b[lo - 1].is_ascii_alphanumeric() || b"_')]}\"#".contains(&self.b[lo - 1]));
+        let op = lo > 0 && is_ascii_symbol(self.b[lo - 1]) && self.b[lo - 1] != b'#';
+        if !self.magic_hash || glued || op || !self.at(1).is_ascii_digit() {
+            return false;
+        }
+        self.pos += 1;
+        self.number();
+        let t = self.out.toks.pop().unwrap();
+        let lit = self.out.lits.pop().unwrap();
+        let Lit::Prim(k, inner) = lit else {
+            (self.pos, self.bol) = (lo, bol);
+            return false;
+        };
+        let inner = match *inner {
+            Lit::Int(n) => Lit::Int(n.wrapping_neg()),
+            Lit::Frac(s) => {
+                let s = format!("-{}", self.names.str(s));
+                Lit::Frac(self.names.intern(&s))
+            }
+            other => other,
+        };
+        self.bol = bol;
+        self.push_lit(t.kind, lo, col, inner);
+        debug_assert_eq!(k, t.kind);
+        true
     }
 
     fn digits(&mut self, radix: u32) {

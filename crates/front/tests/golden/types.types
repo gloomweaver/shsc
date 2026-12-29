@@ -1,0 +1,87 @@
+pair :: (Char, Bool)
+total :: Double
+twice :: forall a. (a -> a) -> a -> a
+sumSq :: forall a. Num a => [a] -> a
+plus :: Integer -> Integer -> Integer
+isEven :: Int -> Bool
+isOdd' :: Int -> Bool
+depth :: forall a. Nested a -> Int
+pretty :: forall a. Pretty a => a -> String
+prettyL :: forall a. Pretty a => forall b. Show b => b -> [a] -> String
+empty :: forall f. Container f => forall a. f a
+insert :: forall f. Container f => forall a. a -> f a -> f a
+showAll :: [Showable] -> [String]
+applyAll :: (forall a. [a] -> Int) -> ([Int], String) -> Int
+eval :: forall a. Expr a -> a
+pairUp :: forall a b. Show a => Show b => a -> b -> String
+five :: Int
+main :: IO ()
+  i :: forall a. a -> a
+  x :: a
+  f :: a -> a
+  xs :: [a]
+  go :: forall a. Num a => [a] -> [a]
+  v :: [a]
+  x :: a
+  n :: Int
+  n :: Int
+  n :: Nested [a]
+  xs :: [Showable]
+  go :: [Showable] -> [String]
+  v :: [Showable]
+  x :: a
+  f :: forall a. [a] -> Int
+  a :: [Int]
+  b :: String
+  n :: Int
+  b :: Bool
+  c :: Expr Bool
+  a :: Expr a
+  b :: Expr a
+  a :: Expr b
+  b :: Expr b
+  a :: a
+  b :: b
+  go :: forall c. Show c => c -> String
+  a' :: a
+  c :: c
+$dmpretty :: forall a. Pretty a => a -> String
+  x :: a
+$dmprettyL :: forall a. Pretty a => forall b. Show b => b -> [a] -> String
+  b :: b
+  xs :: [a]
+$cpretty :: forall a b. Pretty a => Pretty b => (a, b) -> String
+  a :: a
+  b :: b
+$cempty :: forall a. [a]
+$cinsert :: forall a. a -> [a] -> [a]
+$c== :: Age -> Age -> Bool
+  a0 :: Int
+  b0 :: Int
+$ccompare :: Age -> Age -> Ordering
+  a0 :: Int
+  b0 :: Int
+$c< :: Age -> Age -> Bool
+  a0 :: Int
+  b0 :: Int
+$c<= :: Age -> Age -> Bool
+  a0 :: Int
+  b0 :: Int
+$c> :: Age -> Age -> Bool
+  a0 :: Int
+  b0 :: Int
+$c>= :: Age -> Age -> Bool
+  a0 :: Int
+  b0 :: Int
+$cshowsPrec :: Int -> Age -> String -> String
+  d :: Int
+  a0 :: Int
+$c== :: forall a b. Eq a => Eq b => P a b -> P a b -> Bool
+  a0 :: a
+  a1 :: [b]
+  b0 :: a
+  b1 :: [b]
+$cshowsPrec :: forall a b. Show a => Show b => Int -> P a b -> String -> String
+  d :: Int
+  a0 :: a
+  a1 :: [b]
