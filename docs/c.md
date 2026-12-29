@@ -40,6 +40,58 @@ What is part of every system, such as `math.h`, needs no `shsc link`.
 
 `shsc.yaml` and `shsc.lock` are described in [packages.md](packages.md).
 
+## C files of your own
+
+`import C` also takes a C file. It becomes part of the program and there is nothing to
+link:
+
+```haskell
+import C "cbits/vec.c" as V
+```
+
+Everything in the file is in scope except `static` functions and variables.
+
+With a header, or with several files, import the header and link the C:
+
+```bash
+shsc link ./cbits/vec.c
+```
+
+That writes `vec: {sources: [cbits/vec.c]}` under `c-libs`. Files given together make one
+library. `shsc link ./cbits` takes a folder: all C files in it and in its `src`, also
+those added later, without files that have a `main`. `shsc build`, `shsc run` and
+`shsci` compile what changed, headers included, with `cc -O2`. Files that end in `.cpp`,
+`.cc` or `.cxx` work too, if a C header describes them.
+
+## C projects from source
+
+```bash
+shsc link github.com/raysan5/raylib@5.5
+```
+
+This fetches the repository at a tag, branch or commit, builds a static library with cmake
+and links with that, so nothing has to be installed and the finished program does not
+need the library. Without `@REF` it is the highest version tag. A folder with a
+`CMakeLists.txt` works the same: `shsc link ./vendor/geo`.
+
+`shsc.lock` holds the commit and a hash of all files. On another machine `shsc install`,
+`build` or `run` fetches and builds exactly that. Each library is built once per machine,
+in `~/.shsc/c`, and all projects with the same version and options share it. A folder is
+built again, only as far as needed, when a file in it changes.
+
+| | |
+| --- | --- |
+| `-DGLFW_BUILD_WAYLAND=OFF` | an option for cmake |
+| `--sources "sds.c"` | compile these files and leave out what else the project has |
+| `--cflags`, `--libs` | more flags, for compiling it and for linking with it |
+
+A folder without any build system is treated like C files of your own; if it only has
+headers, there is nothing to build. shsc does not run make, autotools, meson and others.
+It says so, and how to go on: build the library yourself and link it with `--cflags` and
+`--libs`, or name the files with `--sources`. cmake itself and what the library needs
+from the system have to be there; the error quotes what cmake missed. Repositories with
+git submodules do not work if they need those, as GitHub's archives leave them out.
+
 ## Names
 
 | C | Haskell |
@@ -107,7 +159,8 @@ works as well, with the type you give it.
 
 The language server completes after `X.`, shows the Haskell type with the C declaration
 and its comment, and goes to the definition in the header. If the header or the library
-is missing, the import says so. After `shsc link` the open files are checked again.
+is missing, the import says so. A library from source shows up there once `shsc install`,
+`build` or `run` has built it. After `shsc link` the open files are checked again.
 
 `import C` works in `shsci` too, with the libraries of the project it is started in.
 
@@ -116,6 +169,8 @@ is missing, the import says so. After `shsc link` the open files are checked aga
 - Only the project's own `shsc.yaml` gives flags to the compiler and the linker. If a
   package needs a C library, `shsc install` says so and names it, and you decide:
   `foo needs the C library bar; add it with 'shsc link bar'`.
+- cmake runs scripts of the project it builds. So only what your own `shsc.yaml` lists is
+  built, never what a package asks for, and an editor never builds or fetches anything.
 - Flags that could load code into the compiler or write files, such as `-fplugin` or
   `-o`, are refused, also when they come from `shsc.yaml`. An editor uses them too.
 - clang, pkg-config and the linker are started without a shell.

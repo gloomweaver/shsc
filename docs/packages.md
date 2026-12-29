@@ -49,6 +49,11 @@ c-libs:                          # C libraries of the system, for `import C`
   mine:                          # not looked for, but where this says
     cflags: -I/opt/mine/include
     libs: -L/opt/mine/lib -lmine
+  vec: {sources: [cbits/vec.c]}  # built from source, see c.md
+  geo: {path: vendor/geo}
+  github.com/raysan5/raylib:     # or only `github.com/raysan5/raylib: "5.5"`
+    ref: "5.5"
+    cmake: {PLATFORM: Desktop}
 
 profiles:                        # these are the defaults
   dev:
@@ -108,8 +113,9 @@ its lockfile is written again with the same versions.
 
 ### C libraries
 
-shsc cannot install these, so machines differ. The lockfile only records what the
-project was linked with:
+shsc cannot install libraries of the system, so machines differ. The lockfile only
+records what the project was linked with. Those built from GitHub are pinned like
+packages, and those in the project itself are not listed.
 
 ```yaml
 c-libs:
@@ -119,6 +125,11 @@ c-libs:
   - name: sqlite3
     version: 3.45.1
     source: pkg-config           # or `linker', or `flags' for those given by hand
+  - name: raymath
+    source: github.com/user/raymath
+    ref: v1.2
+    commit: c1ab645c…
+    checksum: 9d1bbce5…          # of all files
 ```
 
 - If this machine has another version, that is a note, also with `--locked`, and the

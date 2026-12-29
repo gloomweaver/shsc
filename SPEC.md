@@ -171,6 +171,14 @@ pragmas for linking: a source file never says where a library is.
 - **What cannot be translated is left out**, not guessed (`CModule::skipped`).
 - **Resolution**: flags given by hand, else pkg-config, else `-lNAME` in the usual places,
   else an error. It happens on each machine; no path is stored.
+- **From source** (`pkg::cbuild`): `import C "x.c"` puts the file itself into the helpers.
+  Files and folders in `c-libs` are compiled one by one, with the headers that `cc -MMD`
+  names as inputs. Anything with a `CMakeLists.txt` goes through cmake as a static library;
+  its `.pc` files say how to use it, and cmake's graph of targets which libraries of the
+  system it needs, since an archive does not. Results are in `~/.shsc/c`, keyed by source,
+  options and compiler. Other build systems are refused with a way out.
+- **The editor builds nothing.** It uses what is there and does not report functions
+  of C files in the project as missing.
 - **Packages get no say.** Flags come only from the project's own file. What a package
   needs is reported by name for the user to link.
 - Test: `import C "sqlite3.h"` in a small `Main.hs`, `shsc link sqlite3`, `shsc run` runs
