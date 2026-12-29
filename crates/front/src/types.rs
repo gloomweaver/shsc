@@ -57,6 +57,10 @@ pub struct Types {
     any: Option<Ty>,
     /// `->`, set once at the start.
     pub fun: u32,
+    /// `World#`, `Ret#` and `(#,#)`, set once at the start.
+    pub world: u32,
+    pub ret: u32,
+    pub pair: u32,
     pub fams: crate::families::Families,
 }
 
@@ -131,7 +135,14 @@ impl Types {
         List::new(start, self.args.len() as u32 - start)
     }
 
+    /// `(# World#, a #)` is `Ret# a`: the state of the world has no value.
+    pub fn is_world(&self, t: Ty) -> bool {
+        matches!(self.node(t), TyNode::Con(c, _) if c.0 == self.world)
+    }
     pub fn con(&mut self, c: TyConId, args: &[Ty]) -> Ty {
+        if c.0 == self.pair && args.len() == 2 && self.is_world(args[0]) {
+            return self.con(TyConId(self.ret), &args[1..]);
+        }
         self.key.clear();
         self.key.extend([0, c.0]);
         self.key.extend(args.iter().map(|t| t.0));

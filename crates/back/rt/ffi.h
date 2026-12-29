@@ -169,7 +169,6 @@ typedef struct Fin {
 } Fin;
 static struct { W key; Fin *first; size_t next; } *finals;
 static size_t final_cap, final_top, final_free;
-static size_t c_bytes, c_limit = 64ul << 20;  // memory that finalizers will free
 
 static int any_finals(void) { return final_top > 0; }
 static void run_finals_at_exit(void);
@@ -219,21 +218,6 @@ static void run_finals_at_exit(void) {
       if (f->fn) run_c(f);
     }
 }
-static void free_c(void *p) { free(p); }
-W hs_malloc_for(P key, W n) {
-  c_bytes += n + 16;
-  if (c_bytes > c_limit) {
-    c_bytes = 0;
-    collect_now(1);
-    // What is still in use was not counted again, so wait longer.
-    if (c_limit < 1ul << 32) c_limit += c_limit / 2;
-  }
-  void *p = aligned_alloc(16, ((size_t)n + 31) & ~15ul);
-  if (!p) return 0;
-  hs_add_finalizer(key, (void (*)())free_c, 0, p, 0, 0);
-  return (W)p;
-}
-
 // ----- for the collector -----
 
 static void ffi_roots(void) {
@@ -264,7 +248,6 @@ static void run_dead_finals(void) {
     free(f);
   }
 }
-W hs_touch(W x) { return x; }
 W hs_set_errno(W n) {
   errno = n;
   return 0;

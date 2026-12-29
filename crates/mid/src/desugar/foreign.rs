@@ -254,7 +254,7 @@ impl Ds<'_> {
     fn ret(&mut self, x: E, t: Ty) -> E {
         self.con_with(DConId(self.c.ret_con.0), &[t], x)
     }
-    fn con_with(&mut self, k: DConId, tys: &[Ty], x: impl Into<Option<E>>) -> E {
+    pub(super) fn con_with(&mut self, k: DConId, tys: &[Ty], x: impl Into<Option<E>>) -> E {
         let x: Option<E> = x.into();
         let (tys, args) = (self.c.mk_tys(tys), self.c.mk(x.as_slice()));
         self.c.e(CE::Con(Core::dcon(k), tys, args))

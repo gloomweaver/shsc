@@ -49,9 +49,9 @@ instance Enum Int8 where
     | otherwise = errorWithoutStackTrace ("Enum.toEnum{Int8}: tag (" ++ show i ++ ") is outside of bounds " ++ show (minBound :: Int8, maxBound :: Int8))
   fromEnum (I8# a) = I# a
   enumFrom x = enumFromTo x maxBound
-  enumFromTo a b = map fromInteger (enumFromTo (toInteger a) (toInteger b))
+  enumFromTo a b = map fromIntegral [fromEnum a .. fromEnum b]
   enumFromThen a b = enumFromThenTo a b (if b >= a then maxBound else minBound)
-  enumFromThenTo a b c = map fromInteger (enumFromThenTo (toInteger a) (toInteger b) (toInteger c))
+  enumFromThenTo a b c = map fromIntegral [fromEnum a, fromEnum b .. fromEnum c]
 
 instance Integral Int8 where
   quot x@(I8# a) (I8# b) = case b of 0# -> divZeroError; -1# -> if x == minBound then overflowError else negate x; _ -> I8# (quotInt# a b)
@@ -135,9 +135,9 @@ instance Enum Int16 where
     | otherwise = errorWithoutStackTrace ("Enum.toEnum{Int16}: tag (" ++ show i ++ ") is outside of bounds " ++ show (minBound :: Int16, maxBound :: Int16))
   fromEnum (I16# a) = I# a
   enumFrom x = enumFromTo x maxBound
-  enumFromTo a b = map fromInteger (enumFromTo (toInteger a) (toInteger b))
+  enumFromTo a b = map fromIntegral [fromEnum a .. fromEnum b]
   enumFromThen a b = enumFromThenTo a b (if b >= a then maxBound else minBound)
-  enumFromThenTo a b c = map fromInteger (enumFromThenTo (toInteger a) (toInteger b) (toInteger c))
+  enumFromThenTo a b c = map fromIntegral [fromEnum a, fromEnum b .. fromEnum c]
 
 instance Integral Int16 where
   quot x@(I16# a) (I16# b) = case b of 0# -> divZeroError; -1# -> if x == minBound then overflowError else negate x; _ -> I16# (quotInt# a b)
@@ -221,9 +221,9 @@ instance Enum Int32 where
     | otherwise = errorWithoutStackTrace ("Enum.toEnum{Int32}: tag (" ++ show i ++ ") is outside of bounds " ++ show (minBound :: Int32, maxBound :: Int32))
   fromEnum (I32# a) = I# a
   enumFrom x = enumFromTo x maxBound
-  enumFromTo a b = map fromInteger (enumFromTo (toInteger a) (toInteger b))
+  enumFromTo a b = map fromIntegral [fromEnum a .. fromEnum b]
   enumFromThen a b = enumFromThenTo a b (if b >= a then maxBound else minBound)
-  enumFromThenTo a b c = map fromInteger (enumFromThenTo (toInteger a) (toInteger b) (toInteger c))
+  enumFromThenTo a b c = map fromIntegral [fromEnum a, fromEnum b .. fromEnum c]
 
 instance Integral Int32 where
   quot x@(I32# a) (I32# b) = case b of 0# -> divZeroError; -1# -> if x == minBound then overflowError else negate x; _ -> I32# (quotInt# a b)
@@ -307,9 +307,9 @@ instance Enum Int64 where
     | otherwise = errorWithoutStackTrace ("Enum.toEnum{Int64}: tag (" ++ show i ++ ") is outside of bounds " ++ show (minBound :: Int64, maxBound :: Int64))
   fromEnum (I64# a) = I# a
   enumFrom x = enumFromTo x maxBound
-  enumFromTo a b = map fromInteger (enumFromTo (toInteger a) (toInteger b))
+  enumFromTo a b = map fromIntegral [fromEnum a .. fromEnum b]
   enumFromThen a b = enumFromThenTo a b (if b >= a then maxBound else minBound)
-  enumFromThenTo a b c = map fromInteger (enumFromThenTo (toInteger a) (toInteger b) (toInteger c))
+  enumFromThenTo a b c = map fromIntegral [fromEnum a, fromEnum b .. fromEnum c]
 
 instance Integral Int64 where
   quot x@(I64# a) (I64# b) = case b of 0# -> divZeroError; -1# -> if x == minBound then overflowError else negate x; _ -> I64# (quotInt# a b)
@@ -351,33 +351,33 @@ instance FiniteBits Int64 where
   countLeadingZeros (I64# a) = I# (clz# a -# 0#)
   countTrailingZeros x@(I64# a) = if x == 0 then 64 else I# (ctz# a)
 
-data Word8 = W8# Int#
+data Word8 = W8# Word#
 
 instance Eq Word8 where
-  W8# a == W8# b = isTrue# (a ==# b)
-  W8# a /= W8# b = isTrue# (a /=# b)
+  W8# a == W8# b = isTrue# (eqWord# a b)
+  W8# a /= W8# b = isTrue# (word2Int# a /=# word2Int# b)
 
 instance Ord Word8 where
-  compare (W8# a) (W8# b) = case (<#) a b of 0# -> case a ==# b of { 0# -> GT; _ -> EQ }; _ -> LT
-  W8# a < W8# b = isTrue# ((<#) a b)
-  W8# a <= W8# b = isTrue# ((<=#) a b)
-  W8# a > W8# b = isTrue# ((<#) b a)
-  W8# a >= W8# b = isTrue# ((<=#) b a)
+  compare (W8# a) (W8# b) = case ltWord# a b of 0# -> case eqWord# a b of { 0# -> GT; _ -> EQ }; _ -> LT
+  W8# a < W8# b = isTrue# (ltWord# a b)
+  W8# a <= W8# b = isTrue# (leWord# a b)
+  W8# a > W8# b = isTrue# (ltWord# b a)
+  W8# a >= W8# b = isTrue# (leWord# b a)
 
-instance Show Word8 where showsPrec p x = showsPrec p (case x of W8# a -> I# a)
+instance Show Word8 where showsPrec p (W8# a) = showsPrec p (W# a)
 
 instance Read Word8 where readsPrec p s = [(fromInteger x, r) | (x, r) <- readsPrec p s]
 
-instance Bounded Word8 where minBound = W8# 0#; maxBound = W8# 255#
+instance Bounded Word8 where minBound = W8# 0##; maxBound = W8# 255##
 
 instance Num Word8 where
-  W8# a + W8# b = W8# (nar8# (a +# b))
-  W8# a - W8# b = W8# (nar8# (a -# b))
-  W8# a * W8# b = W8# (nar8# (a *# b))
-  negate (W8# a) = W8# (nar8# (negateInt# a))
+  W8# a + W8# b = W8# (narrowU8# (plusWord# a b))
+  W8# a - W8# b = W8# (narrowU8# (minusWord# a b))
+  W8# a * W8# b = W8# (narrowU8# (timesWord# a b))
+  negate (W8# a) = W8# (narrowU8# (int2Word# (negateInt# (word2Int# a))))
   abs x = x
   signum x = if x == 0 then 0 else 1
-  fromInteger n = case integerToInt n of I# a -> W8# (nar8# a)
+  fromInteger n = case integerToInt n of I# a -> W8# (narrowU8# (int2Word# a))
 
 instance Real Word8 where toRational x = toInteger x :% 1
 
@@ -389,22 +389,22 @@ instance Enum Word8 where
     | x /= minBound = x - 1
     | otherwise = predError "Word8"
   toEnum i@(I# a)
-    | toInteger i >= 0 && toInteger i <= 255 = W8# a
+    | i >= 0 && i <= 255 = W8# (int2Word# a)
     | otherwise = errorWithoutStackTrace ("Enum.toEnum{Word8}: tag (" ++ show i ++ ") is outside of bounds " ++ show (minBound :: Word8, maxBound :: Word8))
-  fromEnum (W8# a) = I# a
+  fromEnum (W8# a) = I# (word2Int# a)
   enumFrom x = enumFromTo x maxBound
-  enumFromTo a b = map fromInteger (enumFromTo (toInteger a) (toInteger b))
+  enumFromTo a b = map fromIntegral [fromEnum a .. fromEnum b]
+  enumFromThenTo a b c = map fromIntegral [fromEnum a, fromEnum b .. fromEnum c]
   enumFromThen a b = enumFromThenTo a b (if b >= a then maxBound else minBound)
-  enumFromThenTo a b c = map fromInteger (enumFromThenTo (toInteger a) (toInteger b) (toInteger c))
 
 instance Integral Word8 where
-  quot x@(W8# a) (W8# b) = case b of 0# -> divZeroError; _ -> W8# (quotInt# a b)
-  rem (W8# a) (W8# b) = case b of 0# -> divZeroError; _ -> W8# (remInt# a b)
-  quotRem x y = if y == 0 then divZeroError else (quot x y, rem x y)
+  quot (W8# a) (W8# b) = case word2Int# b of 0# -> divZeroError; _ -> W8# (quotWord# a b)
+  rem (W8# a) (W8# b) = case word2Int# b of 0# -> divZeroError; _ -> W8# (remWord# a b)
+  quotRem (W8# a) (W8# b) = case word2Int# b of 0# -> divZeroError; _ -> (W8# (quotWord# a b), W8# (remWord# a b))
   div = quot
   mod = rem
-  divMod x y = if y == 0 then divZeroError else (div x y, mod x y)
-  toInteger (W8# a) = IS a
+  divMod = quotRem
+  toInteger (W8# a) = IS (word2Int# a)
 
 instance Ix Word8 where
   range (m, n) = enumFromTo m n
@@ -412,58 +412,60 @@ instance Ix Word8 where
   inRange (m, n) i = m <= i && i <= n
 
 instance Bits Word8 where
-  W8# a .&. W8# b = W8# (andI# a b)
-  W8# a .|. W8# b = W8# (orI# a b)
-  xor (W8# a) (W8# b) = W8# (xorI# a b)
-  complement (W8# a) = W8# (nar8# (notI# a))
+  W8# a .&. W8# b = W8# (int2Word# (andI# (word2Int# a) (word2Int# b)))
+  W8# a .|. W8# b = W8# (int2Word# (orI# (word2Int# a) (word2Int# b)))
+  xor (W8# a) (W8# b) = W8# (int2Word# (xorI# (word2Int# a) (word2Int# b)))
+  complement (W8# a) = W8# (narrowU8# (int2Word# (notI# (word2Int# a))))
   zeroBits = 0
   bit i = shiftL 1 i
   testBit x i = (x .&. bit i) /= 0
   bitSizeMaybe _ = Just 8
   isSigned _ = False
   shiftL (W8# a) (I# k) = case k <# 0# of
-    0# -> case k >=# 8# of 0# -> W8# (nar8# (shlI# a k)); _ -> 0
+    0# -> case k >=# 8# of 0# -> W8# (narrowU8# (int2Word# (shlI# (word2Int# a) k))); _ -> 0
     _ -> throw Overflow
   shiftR (W8# a) (I# k) = case k <# 0# of
-    0# -> case k >=# 8# of 0# -> W8# (srlI# a k); _ -> 0
+    0# -> case k >=# 8# of 0# -> W8# (int2Word# (srlI# (word2Int# a) k)); _ -> 0
     _ -> throw Overflow
+  unsafeShiftL (W8# a) (I# k) = W8# (narrowU8# (int2Word# (shlI# (word2Int# a) k)))
+  unsafeShiftR (W8# a) (I# k) = W8# (int2Word# (srlI# (word2Int# a) k))
   rotate x@(W8# a) (I# k0) = case andI# k0 7# of
     0# -> x
-    k -> let m = andI# a 255# in W8# (nar8# (orI# (shlI# m k) (srlI# m (8# -# k))))
-  popCount (W8# a) = I# (popCnt# (andI# a 255#))
+    k -> let m = word2Int# a in W8# (narrowU8# (int2Word# (orI# (shlI# m k) (srlI# m (8# -# k)))))
+  popCount (W8# a) = I# (popCnt# (word2Int# a))
 
 instance FiniteBits Word8 where
   finiteBitSize _ = 8
-  countLeadingZeros (W8# a) = I# (clz# (andI# a 255#) -# 56#)
-  countTrailingZeros x@(W8# a) = if x == 0 then 8 else I# (ctz# a)
+  countLeadingZeros (W8# a) = I# (clz# (word2Int# a) -# 56#)
+  countTrailingZeros x@(W8# a) = if x == 0 then 8 else I# (ctz# (word2Int# a))
 
-data Word16 = W16# Int#
+data Word16 = W16# Word#
 
 instance Eq Word16 where
-  W16# a == W16# b = isTrue# (a ==# b)
-  W16# a /= W16# b = isTrue# (a /=# b)
+  W16# a == W16# b = isTrue# (eqWord# a b)
+  W16# a /= W16# b = isTrue# (word2Int# a /=# word2Int# b)
 
 instance Ord Word16 where
-  compare (W16# a) (W16# b) = case (<#) a b of 0# -> case a ==# b of { 0# -> GT; _ -> EQ }; _ -> LT
-  W16# a < W16# b = isTrue# ((<#) a b)
-  W16# a <= W16# b = isTrue# ((<=#) a b)
-  W16# a > W16# b = isTrue# ((<#) b a)
-  W16# a >= W16# b = isTrue# ((<=#) b a)
+  compare (W16# a) (W16# b) = case ltWord# a b of 0# -> case eqWord# a b of { 0# -> GT; _ -> EQ }; _ -> LT
+  W16# a < W16# b = isTrue# (ltWord# a b)
+  W16# a <= W16# b = isTrue# (leWord# a b)
+  W16# a > W16# b = isTrue# (ltWord# b a)
+  W16# a >= W16# b = isTrue# (leWord# b a)
 
-instance Show Word16 where showsPrec p x = showsPrec p (case x of W16# a -> I# a)
+instance Show Word16 where showsPrec p (W16# a) = showsPrec p (W# a)
 
 instance Read Word16 where readsPrec p s = [(fromInteger x, r) | (x, r) <- readsPrec p s]
 
-instance Bounded Word16 where minBound = W16# 0#; maxBound = W16# 65535#
+instance Bounded Word16 where minBound = W16# 0##; maxBound = W16# 65535##
 
 instance Num Word16 where
-  W16# a + W16# b = W16# (nar16# (a +# b))
-  W16# a - W16# b = W16# (nar16# (a -# b))
-  W16# a * W16# b = W16# (nar16# (a *# b))
-  negate (W16# a) = W16# (nar16# (negateInt# a))
+  W16# a + W16# b = W16# (narrowU16# (plusWord# a b))
+  W16# a - W16# b = W16# (narrowU16# (minusWord# a b))
+  W16# a * W16# b = W16# (narrowU16# (timesWord# a b))
+  negate (W16# a) = W16# (narrowU16# (int2Word# (negateInt# (word2Int# a))))
   abs x = x
   signum x = if x == 0 then 0 else 1
-  fromInteger n = case integerToInt n of I# a -> W16# (nar16# a)
+  fromInteger n = case integerToInt n of I# a -> W16# (narrowU16# (int2Word# a))
 
 instance Real Word16 where toRational x = toInteger x :% 1
 
@@ -475,22 +477,22 @@ instance Enum Word16 where
     | x /= minBound = x - 1
     | otherwise = predError "Word16"
   toEnum i@(I# a)
-    | toInteger i >= 0 && toInteger i <= 65535 = W16# a
+    | i >= 0 && i <= 65535 = W16# (int2Word# a)
     | otherwise = errorWithoutStackTrace ("Enum.toEnum{Word16}: tag (" ++ show i ++ ") is outside of bounds " ++ show (minBound :: Word16, maxBound :: Word16))
-  fromEnum (W16# a) = I# a
+  fromEnum (W16# a) = I# (word2Int# a)
   enumFrom x = enumFromTo x maxBound
-  enumFromTo a b = map fromInteger (enumFromTo (toInteger a) (toInteger b))
+  enumFromTo a b = map fromIntegral [fromEnum a .. fromEnum b]
+  enumFromThenTo a b c = map fromIntegral [fromEnum a, fromEnum b .. fromEnum c]
   enumFromThen a b = enumFromThenTo a b (if b >= a then maxBound else minBound)
-  enumFromThenTo a b c = map fromInteger (enumFromThenTo (toInteger a) (toInteger b) (toInteger c))
 
 instance Integral Word16 where
-  quot x@(W16# a) (W16# b) = case b of 0# -> divZeroError; _ -> W16# (quotInt# a b)
-  rem (W16# a) (W16# b) = case b of 0# -> divZeroError; _ -> W16# (remInt# a b)
-  quotRem x y = if y == 0 then divZeroError else (quot x y, rem x y)
+  quot (W16# a) (W16# b) = case word2Int# b of 0# -> divZeroError; _ -> W16# (quotWord# a b)
+  rem (W16# a) (W16# b) = case word2Int# b of 0# -> divZeroError; _ -> W16# (remWord# a b)
+  quotRem (W16# a) (W16# b) = case word2Int# b of 0# -> divZeroError; _ -> (W16# (quotWord# a b), W16# (remWord# a b))
   div = quot
   mod = rem
-  divMod x y = if y == 0 then divZeroError else (div x y, mod x y)
-  toInteger (W16# a) = IS a
+  divMod = quotRem
+  toInteger (W16# a) = IS (word2Int# a)
 
 instance Ix Word16 where
   range (m, n) = enumFromTo m n
@@ -498,58 +500,60 @@ instance Ix Word16 where
   inRange (m, n) i = m <= i && i <= n
 
 instance Bits Word16 where
-  W16# a .&. W16# b = W16# (andI# a b)
-  W16# a .|. W16# b = W16# (orI# a b)
-  xor (W16# a) (W16# b) = W16# (xorI# a b)
-  complement (W16# a) = W16# (nar16# (notI# a))
+  W16# a .&. W16# b = W16# (int2Word# (andI# (word2Int# a) (word2Int# b)))
+  W16# a .|. W16# b = W16# (int2Word# (orI# (word2Int# a) (word2Int# b)))
+  xor (W16# a) (W16# b) = W16# (int2Word# (xorI# (word2Int# a) (word2Int# b)))
+  complement (W16# a) = W16# (narrowU16# (int2Word# (notI# (word2Int# a))))
   zeroBits = 0
   bit i = shiftL 1 i
   testBit x i = (x .&. bit i) /= 0
   bitSizeMaybe _ = Just 16
   isSigned _ = False
   shiftL (W16# a) (I# k) = case k <# 0# of
-    0# -> case k >=# 16# of 0# -> W16# (nar16# (shlI# a k)); _ -> 0
+    0# -> case k >=# 16# of 0# -> W16# (narrowU16# (int2Word# (shlI# (word2Int# a) k))); _ -> 0
     _ -> throw Overflow
   shiftR (W16# a) (I# k) = case k <# 0# of
-    0# -> case k >=# 16# of 0# -> W16# (srlI# a k); _ -> 0
+    0# -> case k >=# 16# of 0# -> W16# (int2Word# (srlI# (word2Int# a) k)); _ -> 0
     _ -> throw Overflow
+  unsafeShiftL (W16# a) (I# k) = W16# (narrowU16# (int2Word# (shlI# (word2Int# a) k)))
+  unsafeShiftR (W16# a) (I# k) = W16# (int2Word# (srlI# (word2Int# a) k))
   rotate x@(W16# a) (I# k0) = case andI# k0 15# of
     0# -> x
-    k -> let m = andI# a 65535# in W16# (nar16# (orI# (shlI# m k) (srlI# m (16# -# k))))
-  popCount (W16# a) = I# (popCnt# (andI# a 65535#))
+    k -> let m = word2Int# a in W16# (narrowU16# (int2Word# (orI# (shlI# m k) (srlI# m (16# -# k)))))
+  popCount (W16# a) = I# (popCnt# (word2Int# a))
 
 instance FiniteBits Word16 where
   finiteBitSize _ = 16
-  countLeadingZeros (W16# a) = I# (clz# (andI# a 65535#) -# 48#)
-  countTrailingZeros x@(W16# a) = if x == 0 then 16 else I# (ctz# a)
+  countLeadingZeros (W16# a) = I# (clz# (word2Int# a) -# 48#)
+  countTrailingZeros x@(W16# a) = if x == 0 then 16 else I# (ctz# (word2Int# a))
 
-data Word32 = W32# Int#
+data Word32 = W32# Word#
 
 instance Eq Word32 where
-  W32# a == W32# b = isTrue# (a ==# b)
-  W32# a /= W32# b = isTrue# (a /=# b)
+  W32# a == W32# b = isTrue# (eqWord# a b)
+  W32# a /= W32# b = isTrue# (word2Int# a /=# word2Int# b)
 
 instance Ord Word32 where
-  compare (W32# a) (W32# b) = case (<#) a b of 0# -> case a ==# b of { 0# -> GT; _ -> EQ }; _ -> LT
-  W32# a < W32# b = isTrue# ((<#) a b)
-  W32# a <= W32# b = isTrue# ((<=#) a b)
-  W32# a > W32# b = isTrue# ((<#) b a)
-  W32# a >= W32# b = isTrue# ((<=#) b a)
+  compare (W32# a) (W32# b) = case ltWord# a b of 0# -> case eqWord# a b of { 0# -> GT; _ -> EQ }; _ -> LT
+  W32# a < W32# b = isTrue# (ltWord# a b)
+  W32# a <= W32# b = isTrue# (leWord# a b)
+  W32# a > W32# b = isTrue# (ltWord# b a)
+  W32# a >= W32# b = isTrue# (leWord# b a)
 
-instance Show Word32 where showsPrec p x = showsPrec p (case x of W32# a -> I# a)
+instance Show Word32 where showsPrec p (W32# a) = showsPrec p (W# a)
 
 instance Read Word32 where readsPrec p s = [(fromInteger x, r) | (x, r) <- readsPrec p s]
 
-instance Bounded Word32 where minBound = W32# 0#; maxBound = W32# 4294967295#
+instance Bounded Word32 where minBound = W32# 0##; maxBound = W32# 4294967295##
 
 instance Num Word32 where
-  W32# a + W32# b = W32# (nar32# (a +# b))
-  W32# a - W32# b = W32# (nar32# (a -# b))
-  W32# a * W32# b = W32# (nar32# (a *# b))
-  negate (W32# a) = W32# (nar32# (negateInt# a))
+  W32# a + W32# b = W32# (narrowU32# (plusWord# a b))
+  W32# a - W32# b = W32# (narrowU32# (minusWord# a b))
+  W32# a * W32# b = W32# (narrowU32# (timesWord# a b))
+  negate (W32# a) = W32# (narrowU32# (int2Word# (negateInt# (word2Int# a))))
   abs x = x
   signum x = if x == 0 then 0 else 1
-  fromInteger n = case integerToInt n of I# a -> W32# (nar32# a)
+  fromInteger n = case integerToInt n of I# a -> W32# (narrowU32# (int2Word# a))
 
 instance Real Word32 where toRational x = toInteger x :% 1
 
@@ -561,22 +565,22 @@ instance Enum Word32 where
     | x /= minBound = x - 1
     | otherwise = predError "Word32"
   toEnum i@(I# a)
-    | toInteger i >= 0 && toInteger i <= 4294967295 = W32# a
+    | i >= 0 && i <= 4294967295 = W32# (int2Word# a)
     | otherwise = errorWithoutStackTrace ("Enum.toEnum{Word32}: tag (" ++ show i ++ ") is outside of bounds " ++ show (minBound :: Word32, maxBound :: Word32))
-  fromEnum (W32# a) = I# a
+  fromEnum (W32# a) = I# (word2Int# a)
   enumFrom x = enumFromTo x maxBound
-  enumFromTo a b = map fromInteger (enumFromTo (toInteger a) (toInteger b))
+  enumFromTo a b = map fromIntegral [fromEnum a .. fromEnum b]
+  enumFromThenTo a b c = map fromIntegral [fromEnum a, fromEnum b .. fromEnum c]
   enumFromThen a b = enumFromThenTo a b (if b >= a then maxBound else minBound)
-  enumFromThenTo a b c = map fromInteger (enumFromThenTo (toInteger a) (toInteger b) (toInteger c))
 
 instance Integral Word32 where
-  quot x@(W32# a) (W32# b) = case b of 0# -> divZeroError; _ -> W32# (quotInt# a b)
-  rem (W32# a) (W32# b) = case b of 0# -> divZeroError; _ -> W32# (remInt# a b)
-  quotRem x y = if y == 0 then divZeroError else (quot x y, rem x y)
+  quot (W32# a) (W32# b) = case word2Int# b of 0# -> divZeroError; _ -> W32# (quotWord# a b)
+  rem (W32# a) (W32# b) = case word2Int# b of 0# -> divZeroError; _ -> W32# (remWord# a b)
+  quotRem (W32# a) (W32# b) = case word2Int# b of 0# -> divZeroError; _ -> (W32# (quotWord# a b), W32# (remWord# a b))
   div = quot
   mod = rem
-  divMod x y = if y == 0 then divZeroError else (div x y, mod x y)
-  toInteger (W32# a) = IS a
+  divMod = quotRem
+  toInteger (W32# a) = IS (word2Int# a)
 
 instance Ix Word32 where
   range (m, n) = enumFromTo m n
@@ -584,58 +588,60 @@ instance Ix Word32 where
   inRange (m, n) i = m <= i && i <= n
 
 instance Bits Word32 where
-  W32# a .&. W32# b = W32# (andI# a b)
-  W32# a .|. W32# b = W32# (orI# a b)
-  xor (W32# a) (W32# b) = W32# (xorI# a b)
-  complement (W32# a) = W32# (nar32# (notI# a))
+  W32# a .&. W32# b = W32# (int2Word# (andI# (word2Int# a) (word2Int# b)))
+  W32# a .|. W32# b = W32# (int2Word# (orI# (word2Int# a) (word2Int# b)))
+  xor (W32# a) (W32# b) = W32# (int2Word# (xorI# (word2Int# a) (word2Int# b)))
+  complement (W32# a) = W32# (narrowU32# (int2Word# (notI# (word2Int# a))))
   zeroBits = 0
   bit i = shiftL 1 i
   testBit x i = (x .&. bit i) /= 0
   bitSizeMaybe _ = Just 32
   isSigned _ = False
   shiftL (W32# a) (I# k) = case k <# 0# of
-    0# -> case k >=# 32# of 0# -> W32# (nar32# (shlI# a k)); _ -> 0
+    0# -> case k >=# 32# of 0# -> W32# (narrowU32# (int2Word# (shlI# (word2Int# a) k))); _ -> 0
     _ -> throw Overflow
   shiftR (W32# a) (I# k) = case k <# 0# of
-    0# -> case k >=# 32# of 0# -> W32# (srlI# a k); _ -> 0
+    0# -> case k >=# 32# of 0# -> W32# (int2Word# (srlI# (word2Int# a) k)); _ -> 0
     _ -> throw Overflow
+  unsafeShiftL (W32# a) (I# k) = W32# (narrowU32# (int2Word# (shlI# (word2Int# a) k)))
+  unsafeShiftR (W32# a) (I# k) = W32# (int2Word# (srlI# (word2Int# a) k))
   rotate x@(W32# a) (I# k0) = case andI# k0 31# of
     0# -> x
-    k -> let m = andI# a 4294967295# in W32# (nar32# (orI# (shlI# m k) (srlI# m (32# -# k))))
-  popCount (W32# a) = I# (popCnt# (andI# a 4294967295#))
+    k -> let m = word2Int# a in W32# (narrowU32# (int2Word# (orI# (shlI# m k) (srlI# m (32# -# k)))))
+  popCount (W32# a) = I# (popCnt# (word2Int# a))
 
 instance FiniteBits Word32 where
   finiteBitSize _ = 32
-  countLeadingZeros (W32# a) = I# (clz# (andI# a 4294967295#) -# 32#)
-  countTrailingZeros x@(W32# a) = if x == 0 then 32 else I# (ctz# a)
+  countLeadingZeros (W32# a) = I# (clz# (word2Int# a) -# 32#)
+  countTrailingZeros x@(W32# a) = if x == 0 then 32 else I# (ctz# (word2Int# a))
 
-data Word64 = W64# Int#
+data Word64 = W64# Word#
 
 instance Eq Word64 where
-  W64# a == W64# b = isTrue# (a ==# b)
-  W64# a /= W64# b = isTrue# (a /=# b)
+  W64# a == W64# b = isTrue# (eqWord# a b)
+  W64# a /= W64# b = isTrue# (word2Int# a /=# word2Int# b)
 
 instance Ord Word64 where
-  compare (W64# a) (W64# b) = case ltW# a b of 0# -> case a ==# b of { 0# -> GT; _ -> EQ }; _ -> LT
-  W64# a < W64# b = isTrue# (ltW# a b)
-  W64# a <= W64# b = isTrue# (leW# a b)
-  W64# a > W64# b = isTrue# (ltW# b a)
-  W64# a >= W64# b = isTrue# (leW# b a)
+  compare (W64# a) (W64# b) = case ltWord# a b of 0# -> case eqWord# a b of { 0# -> GT; _ -> EQ }; _ -> LT
+  W64# a < W64# b = isTrue# (ltWord# a b)
+  W64# a <= W64# b = isTrue# (leWord# a b)
+  W64# a > W64# b = isTrue# (ltWord# b a)
+  W64# a >= W64# b = isTrue# (leWord# b a)
 
-instance Show Word64 where showsPrec p x = showsPrec p (toInteger x)
+instance Show Word64 where showsPrec p (W64# a) = showsPrec p (W# a)
 
 instance Read Word64 where readsPrec p s = [(fromInteger x, r) | (x, r) <- readsPrec p s]
 
-instance Bounded Word64 where minBound = W64# 0#; maxBound = W64# -1#
+instance Bounded Word64 where minBound = W64# 0##; maxBound = W64# 18446744073709551615##
 
 instance Num Word64 where
-  W64# a + W64# b = W64# (a +# b)
-  W64# a - W64# b = W64# (a -# b)
-  W64# a * W64# b = W64# (a *# b)
-  negate (W64# a) = W64# (negateInt# a)
+  W64# a + W64# b = W64# (plusWord# a b)
+  W64# a - W64# b = W64# (minusWord# a b)
+  W64# a * W64# b = W64# (timesWord# a b)
+  negate (W64# a) = W64# (int2Word# (negateInt# (word2Int# a)))
   abs x = x
   signum x = if x == 0 then 0 else 1
-  fromInteger n = case integerToInt n of I# a -> W64# a
+  fromInteger n = case integerToInt n of I# a -> W64# (int2Word# a)
 
 instance Real Word64 where toRational x = toInteger x :% 1
 
@@ -647,22 +653,22 @@ instance Enum Word64 where
     | x /= minBound = x - 1
     | otherwise = predError "Word64"
   toEnum i@(I# a)
-    | toInteger i >= 0 && toInteger i <= 18446744073709551615 = W64# a
+    | i >= 0 = W64# (int2Word# a)
     | otherwise = errorWithoutStackTrace ("Enum.toEnum{Word64}: tag (" ++ show i ++ ") is outside of bounds " ++ show (minBound :: Word64, maxBound :: Word64))
-  fromEnum (W64# a) = I# a
+  fromEnum (W64# a) = I# (word2Int# a)
   enumFrom x = enumFromTo x maxBound
-  enumFromTo a b = map fromInteger (enumFromTo (toInteger a) (toInteger b))
-  enumFromThen a b = enumFromThenTo a b (if b >= a then maxBound else minBound)
+  enumFromTo a b = if a > b then [] else go a where go x = x : (if x == b then [] else go (x + 1))
   enumFromThenTo a b c = map fromInteger (enumFromThenTo (toInteger a) (toInteger b) (toInteger c))
+  enumFromThen a b = enumFromThenTo a b (if b >= a then maxBound else minBound)
 
 instance Integral Word64 where
-  quot x@(W64# a) (W64# b) = case b of 0# -> divZeroError; _ -> W64# (quotW# a b)
-  rem (W64# a) (W64# b) = case b of 0# -> divZeroError; _ -> W64# (remW# a b)
-  quotRem x y = if y == 0 then divZeroError else (quot x y, rem x y)
+  quot (W64# a) (W64# b) = case word2Int# b of 0# -> divZeroError; _ -> W64# (quotWord# a b)
+  rem (W64# a) (W64# b) = case word2Int# b of 0# -> divZeroError; _ -> W64# (remWord# a b)
+  quotRem (W64# a) (W64# b) = case word2Int# b of 0# -> divZeroError; _ -> (W64# (quotWord# a b), W64# (remWord# a b))
   div = quot
   mod = rem
-  divMod x y = if y == 0 then divZeroError else (div x y, mod x y)
-  toInteger (W64# a) = integerFromWord (W# (int2Word# a))
+  divMod = quotRem
+  toInteger (W64# a) = integerFromWord (W# a)
 
 instance Ix Word64 where
   range (m, n) = enumFromTo m n
@@ -670,69 +676,57 @@ instance Ix Word64 where
   inRange (m, n) i = m <= i && i <= n
 
 instance Bits Word64 where
-  W64# a .&. W64# b = W64# (andI# a b)
-  W64# a .|. W64# b = W64# (orI# a b)
-  xor (W64# a) (W64# b) = W64# (xorI# a b)
-  complement (W64# a) = W64# (notI# a)
+  W64# a .&. W64# b = W64# (int2Word# (andI# (word2Int# a) (word2Int# b)))
+  W64# a .|. W64# b = W64# (int2Word# (orI# (word2Int# a) (word2Int# b)))
+  xor (W64# a) (W64# b) = W64# (int2Word# (xorI# (word2Int# a) (word2Int# b)))
+  complement (W64# a) = W64# (int2Word# (notI# (word2Int# a)))
   zeroBits = 0
   bit i = shiftL 1 i
   testBit x i = (x .&. bit i) /= 0
   bitSizeMaybe _ = Just 64
   isSigned _ = False
   shiftL (W64# a) (I# k) = case k <# 0# of
-    0# -> case k >=# 64# of 0# -> W64# (shlI# a k); _ -> 0
+    0# -> case k >=# 64# of 0# -> W64# (int2Word# (shlI# (word2Int# a) k)); _ -> 0
     _ -> throw Overflow
   shiftR (W64# a) (I# k) = case k <# 0# of
-    0# -> case k >=# 64# of 0# -> W64# (srlI# a k); _ -> 0
+    0# -> case k >=# 64# of 0# -> W64# (int2Word# (srlI# (word2Int# a) k)); _ -> 0
     _ -> throw Overflow
+  unsafeShiftL (W64# a) (I# k) = W64# (int2Word# (shlI# (word2Int# a) k))
+  unsafeShiftR (W64# a) (I# k) = W64# (int2Word# (srlI# (word2Int# a) k))
   rotate x@(W64# a) (I# k0) = case andI# k0 63# of
     0# -> x
-    k -> let m = a in W64# (orI# (shlI# m k) (srlI# m (64# -# k)))
-  popCount (W64# a) = I# (popCnt# a)
+    k -> let m = word2Int# a in W64# (int2Word# (orI# (shlI# m k) (srlI# m (64# -# k))))
+  popCount (W64# a) = I# (popCnt# (word2Int# a))
 
 instance FiniteBits Word64 where
   finiteBitSize _ = 64
-  countLeadingZeros (W64# a) = I# (clz# a -# 0#)
-  countTrailingZeros x@(W64# a) = if x == 0 then 64 else I# (ctz# a)
-
-ltW#, leW#, quotW#, remW# :: Int# -> Int# -> Int#
-ltW# a b = ltWord# (int2Word# a) (int2Word# b)
-leW# a b = leWord# (int2Word# a) (int2Word# b)
-quotW# a b = word2Int# (quotWord# (int2Word# a) (int2Word# b))
-remW# a b = word2Int# (remWord# (int2Word# a) (int2Word# b))
+  countLeadingZeros (W64# a) = I# (clz# (word2Int# a) -# 0#)
+  countTrailingZeros x@(W64# a) = if x == 0 then 64 else I# (ctz# (word2Int# a))
 
 byteSwap16 :: Word16 -> Word16
-byteSwap16 w = (w `shiftL` 8) .|. (w `shiftR` 8)
+byteSwap16 (W16# w) = W16# (srl# (bswap# w) 48#)
 
 byteSwap32 :: Word32 -> Word32
-byteSwap32 w = (w `shiftL` 24) .|. ((w .&. 0xff00) `shiftL` 8) .|. ((w `shiftR` 8) .&. 0xff00) .|. (w `shiftR` 24)
+byteSwap32 (W32# w) = W32# (srl# (bswap# w) 32#)
 
 byteSwap64 :: Word64 -> Word64
-byteSwap64 w = go 0 w (8 :: Int)
-  where
-    go r _ 0 = r
-    go r x n = go ((r `shiftL` 8) .|. (x .&. 0xff)) (x `shiftR` 8) (n - 1)
-
-nar8#, nar16#, nar32# :: Int# -> Int#
-nar8# a = andI# a 0xff#
-nar16# a = andI# a 0xffff#
-nar32# a = andI# a 0xffffffff#
-
-reverseBits :: (Bits a, Num a) => Int -> a -> a
-reverseBits n0 x0 = go n0 x0 0
-  where
-    go n x r
-      | n == 0 = r
-      | True = go (n - 1) (x `shiftR` 1) ((r `shiftL` 1) .|. (x .&. 1))
+byteSwap64 (W64# w) = W64# (bswap# w)
 
 bitReverse8 :: Word8 -> Word8
-bitReverse8 = reverseBits 8
+bitReverse8 (W8# w) = W8# (srl# (bitrev# w) 56#)
 
 bitReverse16 :: Word16 -> Word16
-bitReverse16 = reverseBits 16
+bitReverse16 (W16# w) = W16# (srl# (bitrev# w) 48#)
 
 bitReverse32 :: Word32 -> Word32
-bitReverse32 = reverseBits 32
+bitReverse32 (W32# w) = W32# (srl# (bitrev# w) 32#)
 
 bitReverse64 :: Word64 -> Word64
-bitReverse64 = reverseBits 64
+bitReverse64 (W64# w) = W64# (bitrev# w)
+
+srl# :: Word# -> Int# -> Word#
+srl# w n = int2Word# (srlI# (word2Int# w) n)
+
+foreign import prim "int_bswap" bswap# :: Word# -> Word#
+
+foreign import prim "int_bitrev" bitrev# :: Word# -> Word#

@@ -83,6 +83,72 @@ W hs_new_bytes(W n) {
   memset(p + 2, 0, (n + 7) / 8 * 8);
   return (W)p;
 }
+// Not cleared, unlike the above.
+W hs_new_raw(W n) {
+  P p = alloc_bytes((n + 7) / 8 + 2);
+  p[1] = n;
+  return (W)p;
+}
+// Never moves.
+W hs_new_pinned(W n, W align) {
+  W size = (n + 7) / 8 + 2;
+  P p = pinned_alloc(size, align < 16 ? 16 : align);
+  p[0] = BYTES | (size <= BIGGEST ? size << 8 : 0);
+  p[1] = n;
+  return (W)p;
+}
+W hs_is_pinned(P p) { return region(p) - 1 > 2; }  // nursery and old blocks
+W hs_move(void *to, void *from, W n) { return memmove(to, from, n), 0; }
+W hs_set_bytes(void *p, W c, W n) { return memset(p, c, n), 0; }
+W hs_compare(void *a, void *b, W n) { return memcmp(a, b, n); }
+W hs_c_length(char *s) { return strlen(s); }
+// Arrays of pointers and of bytes both have their size there.
+W hs_shrink(P p, W n) { return p[1] = n, 0; }
+W hs_copy_array(P from, W i, P to, W k, W n) {
+  memmove(to + 2 + k, from + 2 + i, n * 8);
+  if (!young(to))
+    for (W j = 0; j < n; j++) hs_write(&to[2 + k + j]);
+  return 0;
+}
+W hs_clone_array(P from, W i, W n) {
+  P p = (P)hs_new_array(n, 0);
+  memcpy(p + 2, from + 2 + i, n * 8);
+  if (!young(p))
+    for (W j = 0; j < n; j++) hs_write(&p[2 + j]);
+  __asm__ volatile("" : : "r"(from));
+  return (W)p;
+}
+static W past_ind(W x) {
+  while (region(x) - 1 < 6 && (*(P)x & 0xff) == IND) x = ((P)x)[1];
+  return x;
+}
+W hs_same(W a, W b) { return a == b || past_ind(a) == past_ind(b); }
+W hs_wide_quot(U hi, U lo, U d) { return ((unsigned __int128)hi << 64 | lo) / d; }
+W hs_wide_rem(U hi, U lo, U d) { return ((unsigned __int128)hi << 64 | lo) % d; }
+W hs_float_bits(double x) {
+  float f = x;
+  unsigned n;
+  memcpy(&n, &f, 4);
+  return n;
+}
+double hs_float_from_bits(W x) {
+  unsigned n = x;
+  float f;
+  memcpy(&f, &n, 4);
+  return f;
+}
+W hs_pdep(U x, U m) {
+  U r = 0;
+  for (U b = 1; m; m &= m - 1, b <<= 1)
+    if (x & b) r |= m & -m;
+  return r;
+}
+W hs_pext(U x, U m) {
+  U r = 0;
+  for (U b = 1; m; m &= m - 1, b <<= 1)
+    if (x & m & -m) r |= b;
+  return r;
+}
 
 // ----- exceptions -----
 
@@ -644,6 +710,20 @@ static W done(Big *b, int neg) {
   b->len = neg ? -n : n;
   return (W)b;
 }
+// The words of the size of a number as a byte array, and back.
+W hs_big_limbs(Big *b) {
+  W n = size(b);
+  P p = (P)hs_new_raw(8 * n);
+  memcpy(p + 2, b->d, 8 * n);
+  return (W)p;
+}
+W hs_big_from_limbs(P p, W neg) {
+  W n = p[1] / 8;
+  Big *b = big_new(n);
+  memcpy(b->d, p + 2, 8 * n);
+  return done(b, neg);
+}
+W hs_big_negative(Big *b) { return b->len < 0; }
 W hs_big_from_int(W x) {
   Big *b = big_new(1);
   b->d[0] = x < 0 ? -(U)x : (U)x;
@@ -1415,6 +1495,11 @@ W hs_stable_name(P p) {
   W *id = name_of((W)p);
   if (!*id) *id = ++name_ids, name_count++;
   return *id;
+}
+W hs_monotonic(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000000000l + t.tv_nsec;
 }
 W hs_gc(void) {
   collect_now(1);

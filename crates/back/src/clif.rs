@@ -1376,7 +1376,11 @@ impl Gen<'_> {
                     _ => i.urem(a, b),
                 }
             }
-            Op::IntNeg | Op::IntNot | Op::IntPopcnt | Op::IntClz | Op::IntCtz => {
+            Op::IntMulHi | Op::WordMulHi => {
+                let (a, b) = (self.atom(l[0]), self.atom(l[1]));
+                if op == Op::IntMulHi { self.b.ins().smulhi(a, b) } else { self.b.ins().umulhi(a, b) }
+            }
+            Op::IntNeg | Op::IntNot | Op::IntPopcnt | Op::IntClz | Op::IntCtz | Op::IntBswap | Op::IntBitrev => {
                 let a = self.atom(l[0]);
                 let i = self.b.ins();
                 match op {
@@ -1384,6 +1388,8 @@ impl Gen<'_> {
                     Op::IntNot => i.bnot(a),
                     Op::IntPopcnt => i.popcnt(a),
                     Op::IntClz => i.clz(a),
+                    Op::IntBswap => i.bswap(a),
+                    Op::IntBitrev => i.bitrev(a),
                     _ => i.ctz(a),
                 }
             }
@@ -1439,6 +1445,11 @@ impl Gen<'_> {
             Op::IntToDouble => {
                 let a = self.atom(l[0]);
                 let r = self.b.ins().fcvt_from_sint(F64, a);
+                self.bits(r)
+            }
+            Op::WordToDouble => {
+                let a = self.atom(l[0]);
+                let r = self.b.ins().fcvt_from_uint(F64, a);
                 self.bits(r)
             }
             Op::DoubleToInt => {
@@ -1557,6 +1568,12 @@ impl Gen<'_> {
                         _ => self.b.ins().store(ANY, x, p, 0),
                     };
                 }
+                self.atom(Atom::Nullary(self.p.unit))
+            }
+            Op::Touch => {
+                // Any use will do that is not removed.
+                let p = self.atom(l[0]);
+                self.b.ins().trapz(p, TrapCode::unwrap_user(1));
                 self.atom(Atom::Nullary(self.p.unit))
             }
             Op::Raise => {

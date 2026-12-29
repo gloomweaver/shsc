@@ -1,5 +1,6 @@
 module Control.Concurrent.MVar
-  ( MVar,
+  ( mkWeakMVar,
+    MVar,
     newEmptyMVar,
     newMVar,
     takeMVar,
@@ -19,4 +20,8 @@ module Control.Concurrent.MVar
   )
 where
 
+import GHC.Weak (Weak, mkWeak)
 import Shsc.Conc
+
+mkWeakMVar :: MVar a -> IO () -> IO (Weak (MVar a))
+mkWeakMVar m f = mkWeak m m (Just f)

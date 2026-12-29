@@ -1005,6 +1005,10 @@ impl Gen<'_> {
             Op::IntNot => format!("~{}", x[0]),
             Op::IntPopcnt => format!("__builtin_popcountl({})", x[0]),
             Op::IntClz => format!("({0} ? __builtin_clzl({0}) : 64)", x[0]),
+            Op::IntBswap => format!("(W)__builtin_bswap64({})", x[0]),
+            Op::IntBitrev => format!("(W)__builtin_bitreverse64({})", x[0]),
+            Op::IntMulHi => format!("(W)((__int128){} * {} >> 64)", x[0], x[1]),
+            Op::WordMulHi => format!("(W)((unsigned __int128)(U){} * (U){} >> 64)", x[0], x[1]),
             Op::IntCtz => format!("({0} ? __builtin_ctzl({0}) : 64)", x[0]),
             Op::IntAddOv => format!("({{ W r; __builtin_add_overflow({}, {}, &r); }})", x[0], x[1]),
             Op::IntSubOv => format!("({{ W r; __builtin_sub_overflow({}, {}, &r); }})", x[0], x[1]),
@@ -1023,6 +1027,7 @@ impl Gen<'_> {
             Op::DoubleAbs => format!("B(__builtin_fabs(D({})))", x[0]),
             Op::DoubleSqrt => format!("B(__builtin_sqrt(D({})))", x[0]),
             Op::IntToDouble => format!("B((double){})", x[0]),
+            Op::WordToDouble => format!("B((double)(U){})", x[0]),
             Op::DoubleToInt => format!("to_int(D({}))", x[0]),
             Op::DoubleToFloat => format!("B((double)(float)D({}))", x[0]),
             // Doubles already travel as their bits.
@@ -1083,6 +1088,10 @@ impl Gen<'_> {
                 };
                 let v = if op == Op::AddrWriteF32 { self.double(l[2]) } else { x[2].clone() };
                 put!(self, "*(any_{t} *)({} + {}) = {v};", x[0], x[1]);
+                self.unit()
+            }
+            Op::Touch => {
+                put!(self, "KEEP({});", x[0]);
                 self.unit()
             }
             Op::Raise => {

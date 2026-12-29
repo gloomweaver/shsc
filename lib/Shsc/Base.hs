@@ -307,6 +307,10 @@ foreign import prim "data_to_tag" dataToTag# :: a -> Int#
 
 foreign import prim "raise" raise# :: a -> b
 
+-- | Uses at a known type become a choice between its constructors.
+tagToEnum# :: Int# -> a
+tagToEnum# _ = errorWithoutStackTrace "tagToEnum# needs a known type"
+
 foreign import prim "catch" catch# :: (World# -> Ret# a) -> (SomeException -> World# -> Ret# a) -> World# -> Ret# a
 
 foreign import prim "world" world# :: World#
@@ -3042,26 +3046,29 @@ unsafePerformIO (IO m) = case m world# of Ret# a -> a
 unsafeInterleaveIO :: IO a -> IO a
 unsafeInterleaveIO m = IO (\_ -> Ret# (unsafePerformIO m))
 
-data IORef a = IORef (MutVar# a)
+-- | The type of the state of `IO`, when it is told from the states of `ST`.
+data RealWorld
+
+newtype IORef a = IORef (STRef RealWorld a)
 
 instance Eq (IORef a) where
-  IORef a == IORef b = isTrue# (sameMutVar# a b)
+  IORef (STRef a) == IORef (STRef b) = isTrue# (sameMutVar# a b)
 
 newIORef :: a -> IO (IORef a)
-newIORef x = IO (\w -> case newMutVar# x w of Ret# r -> Ret# (IORef r))
+newIORef x = IO (\w -> case newMutVar# x w of Ret# r -> Ret# (IORef (STRef r)))
 
 readIORef :: IORef a -> IO a
-readIORef (IORef r) = IO (\w -> readMutVar# r w)
+readIORef (IORef (STRef r)) = IO (\w -> readMutVar# r w)
 
 writeIORef :: IORef a -> a -> IO ()
-writeIORef (IORef r) x = IO (\w -> writeMutVar# r x w)
+writeIORef (IORef (STRef r)) x = IO (\w -> writeMutVar# r x w)
 
 modifyIORef, modifyIORef' :: IORef a -> (a -> a) -> IO ()
 modifyIORef r f = readIORef r >>= \x -> writeIORef r (f x)
 modifyIORef' r f = readIORef r >>= \x -> let x' = f x in x' `seq` writeIORef r x'
 
 atomicModifyIORef, atomicModifyIORef' :: IORef a -> (a -> (a, b)) -> IO b
-atomicModifyIORef (IORef r) f =
+atomicModifyIORef (IORef (STRef r)) f =
   IO
     ( \w -> case hold# 1# w of
         Ret# _ -> case readMutVar# r w of

@@ -160,6 +160,7 @@ pub struct Tcs {
 pub fn check(h: &Hir, names: &mut Interner, main: Option<VarId>) -> (Typed, Vec<(ModId, Diag)>) {
     let mut tys = Types::default();
     tys.fun = h.known.fun.0;
+    (tys.world, tys.ret, tys.pair) = (h.known.world.0, h.known.ret.0, h.known.pair_h.0);
     let kn = &h.known;
     let mut c = |t: TyConId| tys.con(t, &[]);
     let mut k = Tcs {
@@ -393,6 +394,14 @@ impl<'a> Checker<'a> {
             }
             (TyNode::Fam(..), _) | (_, TyNode::Fam(..)) => {
                 (self.t.tys.has_meta(a) || self.t.tys.has_meta(b)) && self.defer(a, b)
+            }
+            (TyNode::Con(c, xs), TyNode::Con(d, ys)) if c != d && xs.len + ys.len == 3 => {
+                let (pair, ret, l, r) = if xs.len == 2 { (c, d, xs, ys) } else { (d, c, ys, xs) };
+                let (l, r) = (self.t.tys.vec(l), self.t.tys.vec(r));
+                pair.0 == self.t.tys.pair && ret.0 == self.t.tys.ret && {
+                    let w = self.t.tys.con(TyConId(self.t.tys.world), &[]);
+                    self.unify(l[0], w) && self.unify(l[1], r[0])
+                }
             }
             (TyNode::Con(c, xs), TyNode::Con(d, ys)) => {
                 c == d && xs.len == ys.len && {

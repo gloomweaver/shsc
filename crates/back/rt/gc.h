@@ -200,7 +200,9 @@ static int by_start(const void *a, const void *b) {
   W x = *(const W *)a, y = *(const W *)b;
   return x < y ? -1 : x > y;
 }
+static char *pinned_at, *pinned_end;
 static void large_sweep(void) {
+  if (pinned_end && !large[large_at[(pinned_end - 1 - LARGE) / PAGE] - 1].marked) pinned_at = pinned_end = 0;
   size_t n = 0;
   for (size_t i = 0; i < large_n; i++) {
     size_t at = (large[i].start - LARGE) / PAGE, pages = large[i].pages;
@@ -591,20 +593,44 @@ static void collect_now(int all_of_it) {
   __asm__ volatile("" : : : "memory");
 }
 
+// Small arrays of bytes that must not move share a large object, which lives as
+// long as any of them.
+static P big_alloc(W n);
+// Data begins after two words, at a multiple of `align`.
+static P pinned_alloc(W n, W align) {
+  for (;;) {
+    char *p = (char *)((((U)pinned_at + 16 + align - 1) & -align) - 16);
+    if (pinned_at && p + n * 8 <= pinned_end) {
+      pinned_at = p + n * 8;
+      return (P)p;
+    }
+    W size = n + align / 8 + 4;
+    if (size > BIGGEST) {
+      P q = big_alloc(size);
+      *q = BYTES;
+      return (P)((((U)q + 32 + align - 1) & -align) - 16);
+    }
+    P q = big_alloc(BLOCK / 8);
+    *q = BYTES;
+    pinned_at = (char *)(q + 1), pinned_end = (char *)q + BLOCK;
+  }
+}
+
 volatile sig_atomic_t hs_tick;  // read by loops as well
 #define tick hs_tick
 static void preempt(void);
 static int held;
-static P alloc(W n) {
-  if (n > BIGGEST) {
-    size_t bytes = old_used * BLOCK + large_bytes + n * 8;
-    if (bytes > old_limit) {
-      collect_now(1);
-      bytes = old_used * BLOCK + large_bytes + n * 8;
-      if (bytes > old_limit) old_limit = bytes + KEEP;
-    }
-    return large_alloc(n);
+static P big_alloc(W n) {
+  size_t bytes = old_used * BLOCK + large_bytes + n * 8;
+  if (bytes > old_limit) {
+    collect_now(1);
+    bytes = old_used * BLOCK + large_bytes + n * 8;
+    if (bytes > old_limit) old_limit = bytes + KEEP;
   }
+  return large_alloc(n);
+}
+static P alloc(W n) {
+  if (n > BIGGEST) return big_alloc(n);
   for (;;) {
     char *p = hs_heap.at;
     if (p && p + n * 8 <= real_limit) {

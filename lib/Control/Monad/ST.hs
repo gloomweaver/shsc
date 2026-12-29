@@ -5,8 +5,6 @@ module Control.Monad.ST (ST, runST, fixST, stToIO, RealWorld) where
 import Control.Monad.Fix (mfix)
 import Shsc.Base
 
-data RealWorld
-
 stToIO :: ST RealWorld a -> IO a
 stToIO = unsafeSTToIO
 

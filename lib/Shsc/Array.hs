@@ -18,9 +18,9 @@ data UArray i e = UArray !i !i !Int ByteArray#
 
 data STUArray s i e = STUArray !i !i !Int MutByteArray#
 
-newtype IOArray i e = IOArray (STArray () i e)
+newtype IOArray i e = IOArray (STArray RealWorld i e)
 
-newtype IOUArray i e = IOUArray (STUArray () i e)
+newtype IOUArray i e = IOUArray (STUArray RealWorld i e)
 
 instance Eq (STArray s i e) where STArray _ _ _ a == STArray _ _ _ b = isTrue# (sameMutArray# a b)
 
@@ -197,13 +197,13 @@ instance Unboxed Int32 where uread# m k w = case readInt# m k w of { Ret# x -> R
 
 instance Unboxed Int64 where uread# m k w = case readInt# m k w of { Ret# x -> Ret# (I64# x) }; uwrite# m k (I64# x) w = writeInt# m k x w; uzero = 0
 
-instance Unboxed Word8 where uread# m k w = case readInt# m k w of { Ret# x -> Ret# (W8# x) }; uwrite# m k (W8# x) w = writeInt# m k x w; uzero = 0
+instance Unboxed Word8 where uread# m k w = case readInt# m k w of { Ret# x -> Ret# (W8# (int2Word# x)) }; uwrite# m k (W8# x) w = writeInt# m k (word2Int# x) w; uzero = 0
 
-instance Unboxed Word16 where uread# m k w = case readInt# m k w of { Ret# x -> Ret# (W16# x) }; uwrite# m k (W16# x) w = writeInt# m k x w; uzero = 0
+instance Unboxed Word16 where uread# m k w = case readInt# m k w of { Ret# x -> Ret# (W16# (int2Word# x)) }; uwrite# m k (W16# x) w = writeInt# m k (word2Int# x) w; uzero = 0
 
-instance Unboxed Word32 where uread# m k w = case readInt# m k w of { Ret# x -> Ret# (W32# x) }; uwrite# m k (W32# x) w = writeInt# m k x w; uzero = 0
+instance Unboxed Word32 where uread# m k w = case readInt# m k w of { Ret# x -> Ret# (W32# (int2Word# x)) }; uwrite# m k (W32# x) w = writeInt# m k (word2Int# x) w; uzero = 0
 
-instance Unboxed Word64 where uread# m k w = case readInt# m k w of { Ret# x -> Ret# (W64# x) }; uwrite# m k (W64# x) w = writeInt# m k x w; uzero = 0
+instance Unboxed Word64 where uread# m k w = case readInt# m k w of { Ret# x -> Ret# (W64# (int2Word# x)) }; uwrite# m k (W64# x) w = writeInt# m k (word2Int# x) w; uzero = 0
 
 class IArray a e where
   iaBounds :: (Ix i) => a i e -> (i, i)
@@ -338,7 +338,7 @@ instance (Unboxed e) => MArray (STUArray s) e (ST s) where
   unsafeRead (STUArray _ _ _ m) (I# k) = ST (\w -> uread# m k w)
   unsafeWrite (STUArray _ _ _ m) (I# k) x = ST (\w -> uwrite# m k x w)
 
-stToIO' :: ST () a -> IO a
+stToIO' :: ST RealWorld a -> IO a
 stToIO' = unsafeSTToIO
 
 instance MArray IOArray e IO where

@@ -33,6 +33,8 @@ prims! {
     IntShl "int_shl" Pure, IntSra "int_sra" Pure, IntSrl "int_srl" Pure,
     IntAddOv "int_add_ov" Pure, IntSubOv "int_sub_ov" Pure, IntMulOv "int_mul_ov" Pure,
     IntPopcnt "int_popcnt" Pure, IntClz "int_clz" Pure, IntCtz "int_ctz" Pure,
+    IntBswap "int_bswap" Pure, IntBitrev "int_bitrev" Pure,
+    IntMulHi "int_mulhi" Pure, WordMulHi "word_mulhi" Pure,
     NarrowS8 "narrow_s8" Pure, NarrowS16 "narrow_s16" Pure, NarrowS32 "narrow_s32" Pure,
     NarrowU8 "narrow_u8" Pure, NarrowU16 "narrow_u16" Pure, NarrowU32 "narrow_u32" Pure,
     WordQuot "word_quot" CanFail, WordRem "word_rem" CanFail,
@@ -43,7 +45,7 @@ prims! {
     DoubleSqrt "double_sqrt" Pure,
     DoubleEq "double_eq" Pure, DoubleNe "double_ne" Pure, DoubleLt "double_lt" Pure,
     DoubleLe "double_le" Pure, DoubleGt "double_gt" Pure, DoubleGe "double_ge" Pure,
-    IntToDouble "int_to_double" Pure, DoubleToInt "double_to_int" Pure,
+    IntToDouble "int_to_double" Pure, WordToDouble "word_to_double" Pure, DoubleToInt "double_to_int" Pure,
     FloatToDouble "float_to_double" Pure, DoubleToFloat "double_to_float" Pure,
     DoubleBits "double_bits" Pure, DoubleFromBits "double_from_bits" Pure,
     IndexU8 "index_u8" CanFail, DataToTag "data_to_tag" CanFail,
@@ -62,4 +64,5 @@ prims! {
     AddrWrite8 "addr_write_8" Effect, AddrWrite16 "addr_write_16" Effect,
     AddrWrite32 "addr_write_32" Effect, AddrWrite64 "addr_write_64" Effect,
     AddrWriteF32 "addr_write_f32" Effect,
+    /* Its object stays alive until here. */ Touch "touch" Effect,
 }

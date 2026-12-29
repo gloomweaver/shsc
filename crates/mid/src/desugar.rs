@@ -995,7 +995,36 @@ impl Ds<'_> {
 
     // ----- expressions -----
 
+    /// `tagToEnum#` for one type.
+    fn tag_to_enum(&mut self, t: Ty) -> Option<E> {
+        let TyNode::Con(c, _) = self.c.tys.node(t) else { return None };
+        let cons = self.h.tycon(c).cons.clone();
+        if cons.is_empty() || cons.iter().any(|k| !self.h.con(*k).fields.is_empty()) {
+            return None;
+        }
+        let int = self.c.tys.con(self.h.known.int_h, &[]);
+        let (n, b) = (self.c.fresh("n", int), self.c.fresh("w", int));
+        let TyNode::Con(_, l) = self.c.tys.node(t) else { unreachable!() };
+        let tys = self.c.tys.vec(l);
+        let mut alts = Vec::new();
+        for (i, k) in cons.iter().enumerate() {
+            let body = self.con_with(*k, &tys, None);
+            // The compiler checks nothing here, so the last one takes the rest.
+            let con = if i + 1 < cons.len() { AltCon::Lit(Lit::Int(i as i64)) } else { AltCon::Default };
+            alts.push(Alt { con, tvs: List::new(0, 0), vars: List::new(0, 0), body });
+        }
+        let s = self.c.var(n);
+        let e = self.c.case(s, b, t, &alts);
+        Some(self.c.lam(&[n], e))
+    }
     fn use_var(&mut self, v: VarId, e: EId) -> E {
+        if v == self.h.known.tag_to_enum {
+            let t = self.t.insts.get(&e).and_then(|s| s.first()).and_then(|s| s.tys.first()).copied();
+            let t = t.map(|t| self.ty(t));
+            if let Some(e) = t.and_then(|t| self.tag_to_enum(t)) {
+                return e;
+            }
+        }
         let w = self.global_or_local(v);
         let mut x = self.c.var(w);
         let steps = self.t.insts.get(&e).cloned();
@@ -1050,6 +1079,11 @@ impl Ds<'_> {
 
     /// Constructor applied to `args`, evaluating strict fields and adding
     /// parameters for missing arguments.
+    /// Whether these are the constructor and types of `(# World#, a #)`, which
+    /// is represented as `Ret# a`.
+    fn is_ret(&self, k: ConId, tys: &[Ty]) -> bool {
+        tys.len() == 2 && self.h.cons[k.0 as usize].tycon == self.h.known.pair_h && self.c.tys.is_world(tys[0])
+    }
     fn con_app(&mut self, k: ConId, e: EId, mut args: Vec<E>) -> E {
         let mut tys = Vec::new();
         let mut fields = Vec::new();
@@ -1059,6 +1093,15 @@ impl Ds<'_> {
                 let e = self.ev(e);
                 fields.push(e);
             }
+        }
+        if self.is_ret(k, &tys) && args.len() == 2 {
+            // `(# w, x #)` runs what gives `w`, then returns `x`.
+            let r = self.con_with(DConId(self.c.ret_con.0), &tys[1..], args[1]);
+            if matches!(self.c.at(args[0]), CE::Var(_) | CE::Lit(..)) {
+                return r;
+            }
+            let (w, t) = (self.c.fresh("w", tys[0]), self.c.type_of(r));
+            return self.c.eval(args[0], w, t, r);
         }
         let s = self.c.con_subst(k, &tys);
         let n = self.c.con_of(k).fields.len();
@@ -1622,7 +1665,14 @@ impl Ds<'_> {
             }
             let mut inner = vs[nd..].to_vec();
             inner.extend(rest);
-            let body = self.matching(&inner, sub, res);
+            let mut body = self.matching(&inner, sub, res);
+            let mut k = k;
+            if self.is_ret(k, &tys) {
+                let w = vs.remove(0);
+                let now = self.c.e(CE::Lit(Lit::Int(0), tys[0]));
+                body = self.c.eval(now, w, res, body);
+                k = self.c.ret_con;
+            }
             let vars = self.c.mk(&vs);
             let tvs = self.c.mk_tvs(&abs.tvs);
             alts.push(Alt { con: AltCon::Con(k), tvs, vars, body });
