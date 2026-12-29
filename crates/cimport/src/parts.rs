@@ -180,7 +180,7 @@ const SIGNALS: &str = "\
 #if defined(__STDC__) && !defined(HS_RTS_SIGNALS)
 #define HS_RTS_SIGNALS
 int stg_sig_install(int, int, void *);
-extern int nocldstop;
+extern HsInt nocldstop;
 #endif
 ";
 const MACH: &str = "\

@@ -950,6 +950,22 @@ instance (Bounded a, Bounded b, Bounded c) => Bounded (a, b, c) where
   minBound = (minBound, minBound, minBound)
   maxBound = (maxBound, maxBound, maxBound)
 
+instance (Bounded a, Bounded b, Bounded c, Bounded d) => Bounded (a, b, c, d) where
+  minBound = (minBound, minBound, minBound, minBound)
+  maxBound = (maxBound, maxBound, maxBound, maxBound)
+
+instance (Bounded a, Bounded b, Bounded c, Bounded d, Bounded e) => Bounded (a, b, c, d, e) where
+  minBound = (minBound, minBound, minBound, minBound, minBound)
+  maxBound = (maxBound, maxBound, maxBound, maxBound, maxBound)
+
+instance (Bounded a, Bounded b, Bounded c, Bounded d, Bounded e, Bounded f) => Bounded (a, b, c, d, e, f) where
+  minBound = (minBound, minBound, minBound, minBound, minBound, minBound)
+  maxBound = (maxBound, maxBound, maxBound, maxBound, maxBound, maxBound)
+
+instance (Bounded a, Bounded b, Bounded c, Bounded d, Bounded e, Bounded f, Bounded g) => Bounded (a, b, c, d, e, f, g) where
+  minBound = (minBound, minBound, minBound, minBound, minBound, minBound, minBound)
+  maxBound = (maxBound, maxBound, maxBound, maxBound, maxBound, maxBound, maxBound)
+
 instance Enum Int where
   succ x
     | x == maxBound = succError
@@ -5117,6 +5133,7 @@ class (Ord a) => Ix a where
   unsafeIndex :: (a, a) -> a -> Int
   inRange :: (a, a) -> a -> Bool
   rangeSize :: (a, a) -> Int
+  unsafeRangeSize :: (a, a) -> Int
   index b i
     | inRange b i = unsafeIndex b i
     | otherwise = indexError
@@ -5124,6 +5141,7 @@ class (Ord a) => Ix a where
   rangeSize b@(_, h)
     | inRange b h = unsafeIndex b h + 1
     | otherwise = 0
+  unsafeRangeSize b@(_, h) = unsafeIndex b h + 1
 
 indexError :: a
 indexError = errorWithoutStackTrace "Error in array index"

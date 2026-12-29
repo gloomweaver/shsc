@@ -33,6 +33,8 @@ pub fn wants_cpp(src: &str) -> bool {
         let yes = match words.next() {
             Some(w) if w.eq_ignore_ascii_case("LANGUAGE") => words.any(|w| w == "CPP"),
             Some(w) if w.to_ascii_uppercase().starts_with("OPTIONS") => words.any(|w| w == "-cpp" || w == "-XCPP"),
+            // For other tools.
+            Some(w) if ["HLINT", "ANN"].iter().any(|x| w.eq_ignore_ascii_case(x)) => false,
             // Pragmas further down no longer count.
             _ => return false,
         };

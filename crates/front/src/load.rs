@@ -1031,6 +1031,13 @@ impl<'a> Loader<'a> {
         if !self.recover && !boot && splice::used(&ast) {
             let m = self.names.intern(splice::RUN);
             also.push(self.library(m)?);
+            // A splice may run what is only known by an `.hs-boot` file so far. It does not
+            // when that needs this module.
+            let before = (self.mods.len(), self.state.clone(), self.boots.clone(), self.open);
+            if self.booted().is_err() {
+                self.mods.truncate(before.0);
+                (self.state, self.boots, self.open) = (before.1, before.2, before.3);
+            }
             let m = splice::Module { file: &file, src: &src, name, deps: &deps, also: &also, implicit_prelude, repl: &repl };
             src = self.expand(&m, ast)?;
             ast = self.parse(&file, &src)?;
@@ -1050,15 +1057,20 @@ impl<'a> Loader<'a> {
             self.state.insert((self.unit, name), Some(i));
         }
         if self.open == 0 {
-            // Modules that were only imported by their `.hs-boot` files.
-            let mut left: Vec<(usize, u32, Sym)> = self.boots.iter().filter(|b| !self.state.contains_key(b.0)).map(|(k, i)| (*i, k.0, k.1)).collect();
-            left.sort_unstable();
-            for (b, u, n) in left {
-                let from = self.mods[b].file.clone();
-                self.within(u, |l| l.module(n, &from))?;
-            }
+            self.booted()?;
         }
         Ok(i)
+    }
+
+    /// Loads modules that were only imported by their `.hs-boot` files.
+    fn booted(&mut self) -> Result<(), String> {
+        let mut left: Vec<(usize, u32, Sym)> = self.boots.iter().filter(|b| !self.state.contains_key(b.0)).map(|(k, i)| (*i, k.0, k.1)).collect();
+        left.sort_unstable();
+        for (b, u, n) in left {
+            let from = self.mods[b].file.clone();
+            self.within(u, |l| l.module(n, &from))?;
+        }
+        Ok(())
     }
 
     /// An empty module in place of one that cannot be loaded.

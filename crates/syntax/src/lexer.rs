@@ -135,6 +135,8 @@ struct Lexer<'a> {
     record_dot: bool,
     labels: bool,
     implicit: bool,
+    /// `1#Word8`
+    sized: bool,
     /// Column of an SCC pragma, and whether it begins a line: the token after it
     /// stands there for the layout.
     scc: Option<(u32, bool)>,
@@ -194,6 +196,7 @@ pub fn lex_with(src: &str, names: &mut Interner, reserved: &Reserved, exts: &[St
         record_dot: false,
         labels: false,
         implicit: false,
+        sized: false,
         scc: None,
         unboxed: false,
         lambda_case: false,
@@ -539,6 +542,7 @@ impl<'a> Lexer<'a> {
             "OverloadedRecordDot" => self.record_dot = true,
             "OverloadedLabels" => self.labels = true,
             "ImplicitParams" => self.implicit = true,
+            "ExtendedLiterals" => (self.magic_hash, self.sized) = (true, true),
             "RecursiveDo" => self.recursive = true,
             "NumDecimals" => self.decimals = true,
             "LambdaCase" | "GHC2024" => self.lambda_case = true,
@@ -769,7 +773,11 @@ impl<'a> Lexer<'a> {
     }
     fn finish_int(&mut self, lo: usize, col: u32, lit: Lit) {
         let mut kind = Tok::Int;
-        if self.magic_hash && self.at(0) == b'#' {
+        let sized = if self.sized && self.at(0) == b'#' { sized(&self.src[self.pos + 1..]) } else { None };
+        if let Some((k, n)) = sized {
+            // These types are all held in 64 bits.
+            (kind, self.pos) = (k, self.pos + 1 + n);
+        } else if self.magic_hash && self.at(0) == b'#' {
             kind = if self.at(1) == b'#' { Tok::WordHash } else { Tok::IntHash };
             self.pos += if self.at(1) == b'#' { 2 } else { 1 };
         }
@@ -971,3 +979,13 @@ impl Lexed {
 }
 
 crate::save_enum! { Lit { 0 Int(a), 1 BigInt(a), 2 Frac(a), 3 Char(a), 4 Str(a), 5 Prim(a, b) } }
+
+/// The type after `#` in a literal such as `1#Word8`, and its length.
+fn sized(src: &str) -> Option<(Tok, usize)> {
+    let word: usize = src.bytes().take_while(|b| b.is_ascii_alphanumeric()).count();
+    let (kind, bits) = match src[..word].strip_prefix("Word") {
+        Some(r) => (Tok::WordHash, r),
+        None => (Tok::IntHash, src[..word].strip_prefix("Int")?),
+    };
+    ["", "8", "16", "32", "64"].contains(&bits).then_some((kind, word))
+}

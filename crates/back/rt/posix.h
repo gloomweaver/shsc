@@ -37,7 +37,7 @@ void hs_save_termios(int fd, struct termios *t) {
 // Haskell thread reads it, see `GHC.Conc.Signal`.
 static int signals[2] = {-1, -1};
 static char installed[128];  // STG_SIG_.. of each, as a positive number, or 0
-int nocldstop;
+int64_t nocldstop;
 typedef struct { W sig; siginfo_t info; } Signal;
 static void on_signal(int sig, siginfo_t *info, void *context) {
   int e = errno;

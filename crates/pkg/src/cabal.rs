@@ -444,7 +444,13 @@ fn fill(ns: &[Node], env: &Env, c: &mut Component) -> Result<(), String> {
                 "main-is" => c.main = value.trim().trim_matches('"').to_string(),
                 "default-language" => c.language = value.trim().to_string(),
                 "ghc-options" => c.ghc_options.extend(words(value)),
-                "cc-options" | "cxx-options" => c.cc_options.extend(words(value)),
+                "cc-options" | "cxx-options" => {
+                    // `-D NAME` is `-DNAME`.
+                    let mut l = words(value);
+                    while let Some(w) = l.next() {
+                        c.cc_options.push(if w == "-D" { w + &l.next().unwrap_or_default() } else { w });
+                    }
+                }
                 "frameworks" | "ld-options" | "extra-lib-dirs" | "extra-bundled-libraries" if !value.trim().is_empty() => {
                     if name == "frameworks" {
                         c.frameworks.extend(words(value));
