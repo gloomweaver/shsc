@@ -54,8 +54,10 @@ fn convert(text: &str, dir: &Path) -> Res<(Cabal, Vec<String>)> {
         field("version", word("version", "0.0.0")?),
         field("build-type", word("build-type", if root.get("custom-setup").is_some() { "Custom" } else { "Simple" })?),
     ];
-    if let Some(s) = root.get("synopsis") {
-        out.push(field("synopsis", s.word()?.into()));
+    for k in ["synopsis", "data-dir"] {
+        if let Some(s) = root.get(k) {
+            out.push(field(k, s.word()?.into()));
+        }
     }
     if root.get("defaults").is_some() {
         notes.push("`defaults' in package.yaml, which are in another repository".to_string());

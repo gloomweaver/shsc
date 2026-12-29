@@ -195,6 +195,9 @@ pub fn manifest(m: &Manifest) -> String {
             out += &list(key, l);
         }
     }
+    if !m.data_dir.is_empty() {
+        out += &format!("data-dir: {}\n", quote(&m.data_dir));
+    }
     match &m.bins[..] {
         [] => out += &format!("\n# bins:                      # the programs\n#   - name: {}\n#     main: src/Main.hs\n", quote(&m.name)),
         l => {

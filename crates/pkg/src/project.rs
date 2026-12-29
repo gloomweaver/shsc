@@ -621,16 +621,17 @@ fn language(k: &Component) -> Vec<String> {
     more.iter().map(|e| e.to_string()).chain(k.extensions.iter().cloned()).collect()
 }
 
-/// The modules that Cabal would write.
+/// The modules that Cabal would write. As with Cabal, the variable `NAME_datadir` of the
+/// environment says where the data files are when a program was moved.
 fn generated(name: &str, version: &Version, synopsis: &str, dir: &Path) -> Vec<(String, String)> {
     let id = name.replace('-', "_");
     let ver = version.0.iter().map(u64::to_string).collect::<Vec<_>>().join(", ");
-    let dir = dir.display().to_string();
+    let dir = dir.components().collect::<PathBuf>().display().to_string();
     let paths = format!(
-        "module Paths_{id} (version, getDataDir, getDataFileName) where\nimport Prelude\nimport Data.Version (Version(..))\n\
+        "module Paths_{id} (version, getDataDir, getDataFileName) where\nimport Prelude\nimport Data.Maybe (fromMaybe)\nimport Data.Version (Version(..))\nimport System.Environment (lookupEnv)\n\
          version :: Version\nversion = Version [{ver}] []\n\
-         getDataDir :: IO FilePath\ngetDataDir = return {dir:?}\n\
-         getDataFileName :: FilePath -> IO FilePath\ngetDataFileName n = return ({dir:?} ++ \"/\" ++ n)\n"
+         getDataDir :: IO FilePath\ngetDataDir = fmap (fromMaybe {dir:?}) (lookupEnv \"{id}_datadir\")\n\
+         getDataFileName :: FilePath -> IO FilePath\ngetDataFileName n = fmap (++ \"/\" ++ n) getDataDir\n"
     );
     let info = format!(
         "module PackageInfo_{id} where\nimport Prelude\nimport Data.Version (Version(..))\n\
@@ -700,7 +701,7 @@ pub fn units(home: &Home, m: &Manifest, lock: &Lock) -> Result<Vec<Unit>, String
         extensions: m.extensions.clone(),
         macros,
         includes,
-        generated: generated(&m.name, &version, "", &m.dir),
+        generated: generated(&m.name, &version, "", &m.dir.join(&m.data_dir)),
         // Only programs of their own look at the project from outside.
         exposed: if bins.is_empty() { None } else { Some(m.modules()?) },
         apart: bins.iter().map(apart).collect(),
@@ -819,7 +820,7 @@ impl Builder<'_> {
             extensions: language(&k),
             macros,
             includes,
-            generated: generated(&l.name, &l.version, &c.synopsis, &dir),
+            generated: generated(&l.name, &l.version, &c.synopsis, &within(std::slice::from_ref(&c.data_dir))?[0]),
             hidden: self.hidden.clone(),
             c_libs: k.c_libs.clone(),
             known_as,

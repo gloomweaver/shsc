@@ -340,6 +340,11 @@ fn package(dir: &Path, path: &str, c: &Cabal, local: &BTreeMap<String, String>, 
     m.newer = w.newer.clone();
 
     let mut c_lib = CLib { name: c.name.clone(), origin: Origin::Path(String::new()), ..CLib::default() };
+    match join("", &c.data_dir) {
+        d if d.starts_with("..") || d.starts_with('/') => notes.push(("data folder", format!("{d}, which is outside of the package"))),
+        d if d != "." => m.data_dir = d,
+        _ => {}
+    }
     for (_, _, k) in &parts {
         for o in &k.cpp_options {
             let ok = o.strip_prefix("-D").is_some_and(|d| d.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'));

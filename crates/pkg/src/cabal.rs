@@ -18,6 +18,8 @@ pub struct Cabal {
     pub version: Option<Version>,
     pub build_type: String,
     pub synopsis: String,
+    /// The folder with its data files, if not the package's own.
+    pub data_dir: String,
     pub flags: Vec<Flag>,
     /// The main library first, if there is one, then the named ones.
     pub libs: Vec<Library>,
@@ -289,6 +291,7 @@ impl Cabal {
                             c.version = Some(Version::parse(value.trim()).ok_or_else(|| format!("bad version `{value}'"))?)
                         }
                         "build-type" => c.build_type = value.trim().to_string(),
+                        "data-dir" => c.data_dir = value.trim().trim_matches('"').to_string(),
                         "synopsis" => c.synopsis = value.split_whitespace().collect::<Vec<_>>().join(" "),
                         _ => {}
                     }

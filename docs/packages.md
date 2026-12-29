@@ -76,7 +76,7 @@ work as before.
 
 - **Taken over**: name, version, module folders, programs with their own folders and
   extensions, default extensions, dependencies with their ranges, `cpp-options`,
-  `include-dirs`, flags, C sources, `extra-libraries` and `pkgconfig-depends`, and
+  `include-dirs`, `data-dir`, flags, C sources, `extra-libraries` and `pkgconfig-depends`, and
   `source-repository-package`, `extra-deps`, `allow-newer` and `index-state` of the whole project.
 - **Several packages**: each gets its own `shsc.yaml` and `shsc.lock`, and those that need
   each other do so by `path`. Start `shsc init` in the folder with the project file.
@@ -110,6 +110,7 @@ source: src                      # folder with modules, or a list; if not src an
 extensions: [LambdaCase, CPP]    # on in every module
 cpp-options: [-DDEBUG=1]         # only -D
 include-dirs: [include]          # for #include with CPP
+data-dir: data                   # where `getDataFileName` of Paths_hello looks; if not the top folder
 
 bins:                            # if not Main.hs, app/Main.hs or src/Main.hs
   - name: server

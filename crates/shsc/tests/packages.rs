@@ -98,9 +98,10 @@ fn world() -> World {
     w.package(
         "one",
         "1.2.3",
-        &format!("{LIB}  exposed-modules: One\n  other-modules: Util, Paths_one\n  build-depends: base >=4\n"),
+        &format!("{LIB}  exposed-modules: One\n  other-modules: Util, Paths_one\n  build-depends: base >=4\n").replace("build-type", "data-dir: more/data\nbuild-type"),
         &[
-            ("src/One.hs", "module One (one, version) where\nimport Util\nimport Paths_one (version)\none :: String\none = \"one \" ++ util\n"),
+            ("src/One.hs", "module One (one, version, file) where\nimport Util\nimport Paths_one (getDataFileName, version)\none :: String\none = \"one \" ++ util\nfile :: IO String\nfile = getDataFileName \"one.txt\" >>= readFile\n"),
+            ("more/data/one.txt", "a file of one\n"),
             ("src/Util.hs", "module Util where\nutil :: String\nutil = \"util of one\"\n"),
         ],
     );
@@ -114,7 +115,7 @@ fn world() -> World {
         ],
     );
     w.write("p/shsc.yaml", "name: demo\ndependencies:\n  two: ==2.0\n");
-    w.write("p/Main.hs", "import Two\nimport Again (version)\nimport Data.Version (showVersion)\nimport Util\nmain :: IO ()\nmain = mapM_ putStrLn (mine : showVersion version : two)\n");
+    w.write("p/Main.hs", "import Two\nimport Again (file, version)\nimport Data.Version (showVersion)\nimport Util\nmain :: IO ()\nmain = file >>= putStr >> mapM_ putStrLn (mine : showVersion version : two)\n");
     w.write("p/src/Util.hs", "module Util where\nmine :: String\nmine = \"my own\"\n");
     w.lock();
     w
@@ -123,7 +124,7 @@ fn world() -> World {
 #[test]
 fn builds_with_packages_and_notices_changes() {
     let w = world();
-    let want = |mine: &str| format!("{mine}\n1.2.3\nutil of two\none util of one\ncpp\nright version\n");
+    let want = |mine: &str| format!("a file of one\n{mine}\n1.2.3\nutil of two\none util of one\ncpp\nright version\n");
     assert_eq!(w.run(), want("my own"));
     let builds = || fs::read_dir(w.dir.join("home/build")).unwrap().count();
     assert_eq!(builds(), 2, "a program and the list of what went into it");
@@ -790,13 +791,14 @@ fn imports_with_a_date() {
 fn imports() {
     let w = World::new();
     let read = |f: &str| fs::read_to_string(w.dir.join(f)).unwrap();
-    let cabal = "cabal-version: 2.4\nname: p\nversion: 1.2.3\nflag loud\n  default: True\n  manual: True\ncommon all\n  build-depends: base >=4 && <9\n  default-extensions: LambdaCase\nlibrary\n  import: all\n  hs-source-dirs: lib\n  exposed-modules: Lib\n  if flag(loud)\n    cpp-options: -DLOUD\nexecutable p\n  import: all\n  main-is: Main.hs\n  hs-source-dirs: app\n  build-depends: p\ntest-suite spec\n  type: exitcode-stdio-1.0\n  main-is: Spec.hs\n";
+    let cabal = "cabal-version: 2.4\nname: p\nversion: 1.2.3\ndata-dir: files\nflag loud\n  default: True\n  manual: True\ncommon all\n  build-depends: base >=4 && <9\n  default-extensions: LambdaCase\nlibrary\n  import: all\n  hs-source-dirs: lib\n  exposed-modules: Lib\n  if flag(loud)\n    cpp-options: -DLOUD\nexecutable p\n  import: all\n  main-is: Main.hs\n  hs-source-dirs: app\n  build-depends: p\ntest-suite spec\n  type: exitcode-stdio-1.0\n  main-is: Spec.hs\n";
     w.write("p/p.cabal", cabal);
     w.write("p/lib/Lib.hs", "{-# LANGUAGE CPP #-}\nmodule Lib where\nlib :: Int -> Int\n#ifdef LOUD\nlib = \\case { 1 -> 10; n -> n }\n#else\nlib = id\n#endif\n");
-    w.write("p/app/Main.hs", "import Lib\nimport Paths_p (version)\nimport Data.Version\nmain = print (lib 1) >> putStrLn (showVersion version)\n");
+    w.write("p/app/Main.hs", "import Lib\nimport Paths_p (getDataFileName, version)\nimport Data.Version\nmain = print (lib 1) >> putStrLn (showVersion version) >> getDataFileName \"a.txt\" >>= readFile >>= putStr\n");
+    w.write("p/files/a.txt", "from a file\n");
     let o = text(&w.shsc(&["init"]));
     assert_eq!(o, "From p.cabal:\nMade shsc.yaml (1 program, 0 dependencies)\nNot taken over:\n  test suite spec\nSettled for this system and written down that way:\n  flag loud (taken as on)\nNext: shsc run\n");
-    assert_eq!((read("p/p.cabal").as_str(), w.run().as_str()), (cabal, "10\n1.2.3\n"), "{}", read("p/shsc.yaml"));
+    assert_eq!((read("p/p.cabal").as_str(), w.run().as_str()), (cabal, "10\n1.2.3\nfrom a file\n"), "{}", read("p/shsc.yaml"));
     assert!(text(&w.shsc(&["init"])).contains("shsc.yaml"));
 
     // Several packages, one of them with hpack, which need each other.

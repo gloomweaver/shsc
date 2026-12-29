@@ -78,6 +78,8 @@ pub struct Manifest {
     /// `-DNAME=VALUE`, for modules with CPP.
     pub cpp_options: Vec<String>,
     pub include_dirs: Vec<String>,
+    /// What `getDataDir` gives, if not the project's folder.
+    pub data_dir: String,
     pub bins: Vec<Bin>,
     pub requires: Vec<Require>,
     pub flags: BTreeMap<String, Flags>,
@@ -183,7 +185,7 @@ impl Manifest {
     pub fn parse(dir: &Path, text: String) -> Result<Manifest, String> {
         let mut m = Manifest { dir: dir.to_path_buf(), version: "0".into(), ..Manifest::default() };
         let root = yaml::parse(&text)?;
-        for (k, v) in root.only(&["name", "version", "source", "extensions", "cpp-options", "include-dirs", "bins", "dependencies", "allow-newer", "index-state", "flags", "c-libs", "profiles"])? {
+        for (k, v) in root.only(&["name", "version", "source", "extensions", "cpp-options", "include-dirs", "data-dir", "bins", "dependencies", "allow-newer", "index-state", "flags", "c-libs", "profiles"])? {
             match k.word()? {
                 "name" => m.name = named(v, package_name, "a package")?,
                 "version" => match v.word()? {
@@ -209,6 +211,7 @@ impl Manifest {
                         m.include_dirs.push(inside(v, w)?);
                     }
                 }
+                "data-dir" => m.data_dir = inside(v, v.word()?)?,
                 "bins" => {
                     for b in v.list()? {
                         b.only(&["name", "main", "source", "extensions"])?;
