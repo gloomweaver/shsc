@@ -231,7 +231,10 @@ impl Tree<'_> {
 
 /// Words separated by commas or space.
 fn words(v: &str) -> impl Iterator<Item = String> + '_ {
-    v.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty()).map(|w| w.trim_matches('"').to_string())
+    v.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty()).map(|w| {
+        let inner = w.strip_prefix('"').and_then(|w| w.strip_suffix('"'));
+        inner.unwrap_or(w).to_string()
+    })
 }
 
 impl Cabal {

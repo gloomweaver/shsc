@@ -27,7 +27,8 @@ pub const FILE: &str = "shsc.mod";
 pub const LOCK: &str = "shsc.lock";
 
 /// Packages that come with the compiler, with the versions GHC 9.10.3 has.
-/// Hackage's copies of those marked `true` cannot replace them.
+/// Hackage's copies of those marked `true` cannot replace them. The others are used
+/// when a package needs another version than the one here.
 const BUILTIN: [(&str, &str, bool); 13] = [
     ("base", "4.20.2.0", true),
     ("ghc-prim", "0.12.0", true),
@@ -75,6 +76,8 @@ pub struct Manifest {
     pub extensions: Vec<String>,
     pub requires: Vec<Require>,
     pub flags: HashMap<String, Flags>,
+    /// Packages taken as given like those of the compiler. Only tools set this.
+    pub assume: Vec<(String, Version)>,
 }
 
 impl Require {
@@ -401,8 +404,10 @@ struct Fixed {
     from: Option<(From, String)>,
 }
 
-struct Packages<'a> {
+pub struct Packages<'a> {
     home: &'a Home,
+    /// Of `BUILTIN`, those the project itself wants from Hackage.
+    asked: Vec<String>,
     index: OnceCell<Index>,
     fixed: HashMap<String, Fixed>,
     cache: RefCell<HashMap<String, Option<Rc<Vec<Offer>>>>>,
@@ -425,15 +430,27 @@ impl solve::Source for Packages<'_> {
         if let Some(o) = self.cache.borrow().get(name) {
             return Ok(o.clone());
         }
+        let own = builtin(name).filter(|_| !self.asked.iter().any(|a| a == name));
         let o = self.index()?.package(name)?.map(|p| {
             let mut rs: Vec<_> = p.releases.into_iter().filter(|r| r.archive.is_some()).collect();
             // What the maintainers advise against is the last resort.
             rs.sort_by_key(|r| !p.preferred.has(&r.version));
-            Rc::new(rs.iter().map(|r| Offer { version: r.version.clone(), cabal: r.parse().map(Rc::new) }).collect::<Vec<_>>())
+            let mut os: Vec<Offer> = rs.iter().map(|r| Offer { version: r.version.clone(), cabal: r.parse().map(Rc::new) }).collect();
+            if let Some(v) = own {
+                os.retain(|o| o.version != v);
+                os.insert(0, bare(name, v));
+            }
+            Rc::new(os)
         });
         self.cache.borrow_mut().insert(name.into(), o.clone());
         Ok(o)
     }
+}
+
+/// A package of the compiler: it needs nothing.
+fn bare(name: &str, v: Version) -> Offer {
+    let c = Cabal::parse(&format!("name: {name}\nversion: {v}\nlibrary\n"));
+    Offer { version: v, cabal: c.map(Rc::new) }
 }
 
 fn one_offer(version: Version, c: Cabal) -> Rc<Vec<Offer>> {
@@ -506,14 +523,15 @@ fn age(home: &Home) -> u64 {
     m.ok().and_then(|t| t.elapsed().ok()).map_or(u64::MAX, |t| t.as_secs())
 }
 
-fn resolve_once(home: &Home, m: &Manifest, old: Option<&Lock>, up: Update) -> Result<Lock, String> {
+/// Chooses versions, and fetches only repositories and the index.
+pub fn choose<'a>(home: &'a Home, m: &Manifest, old: Option<&Lock>, up: Update) -> Result<(BTreeMap<String, Pick>, Packages<'a>), String> {
     let keep = |name: &str| match up {
         Update::Keep => true,
         Update::Only(l) => !l.iter().any(|n| n == name),
         Update::All => false,
     };
     let locked: Vec<&Locked> = old.iter().flat_map(|l| &l.packages).filter(|p| keep(&p.name)).collect();
-    let mut src = Packages { home, index: OnceCell::new(), fixed: HashMap::new(), cache: RefCell::default() };
+    let mut src = Packages { home, asked: Vec::new(), index: OnceCell::new(), fixed: HashMap::new(), cache: RefCell::default() };
     let mut wants = Vec::new();
     let any = |name: &str| Want { name: name.into(), libs: vec![String::new()], range: Range::Any };
     // Repositories name other repositories; what the project itself says wins.
@@ -567,15 +585,21 @@ fn resolve_once(home: &Home, m: &Manifest, old: Option<&Lock>, up: Update) -> Re
             }
         }
     }
-    for (name, v, always) in BUILTIN {
-        let asked = wants.iter().any(|w| w.name == name);
-        if always || !(asked || src.fixed.contains_key(name)) {
-            let c = Cabal::parse(&format!("name: {name}\nversion: {v}\nlibrary\n"))?;
-            src.fixed.insert(name.into(), Fixed { offers: one_offer(Version::parse(v).unwrap(), c), from: None });
-        }
+    src.asked = wants.iter().map(|w| w.name.clone()).filter(|n| builtin(n).is_some()).collect();
+    for (name, v, _) in BUILTIN.iter().filter(|b| b.2) {
+        let offers = Rc::new(vec![bare(name, Version::parse(v).unwrap())]);
+        src.fixed.insert(name.to_string(), Fixed { offers, from: None });
+    }
+    for (name, v) in &m.assume {
+        src.fixed.insert(name.clone(), Fixed { offers: Rc::new(vec![bare(name, v.clone())]), from: None });
     }
     let prefer = locked.iter().map(|l| (l.name.clone(), l.version.clone())).collect();
     let picks = solve::solve(&src, &wants, prefer, m.flags.clone())?;
+    Ok((picks, src))
+}
+
+fn resolve_once(home: &Home, m: &Manifest, old: Option<&Lock>, up: Update) -> Result<Lock, String> {
+    let (picks, src) = choose(home, m, old, up)?;
     let mut lock = Lock { key: m.key(), packages: Vec::new() };
     let mut jobs = Vec::new();
     for (name, p) in &picks {
@@ -583,6 +607,7 @@ fn resolve_once(home: &Home, m: &Manifest, old: Option<&Lock>, up: Update) -> Re
         let mut l = Locked { name: name.clone(), version: version.clone(), from: From::Hackage { archive: String::new(), cabal: String::new(), revision: 0 }, tree: String::new(), flags: flags.clone() };
         match src.fixed.get(name) {
             Some(Fixed { from: None, .. }) => continue,
+            None if !src.asked.contains(name) && builtin(name).as_ref() == Some(version) => continue,
             Some(Fixed { from: Some((f, tree)), .. }) => (l.from, l.tree) = (f.clone(), tree.clone()),
             None => {
                 let rs = src.index()?.package(name)?.unwrap().releases;

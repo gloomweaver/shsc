@@ -176,7 +176,7 @@ impl Solver<'_> {
             let Some(offers) = self.source.offers(name)? else {
                 let who: Vec<&str> = wants.iter().map(|w| w.0.as_str()).collect();
                 self.fail(st, format!("  there is no package `{name}', but {} needs it", who.join(", ")));
-                return Ok(Err(wants.iter().map(|w| w.0.clone()).collect()));
+                return Ok(Err([wants[0].0.clone()].into()));
             };
             let n = offers.iter().filter(|o| wants.iter().all(|w| w.1.has(&o.version))).count();
             if best.as_ref().is_none_or(|b| n < b.0) {
@@ -189,7 +189,18 @@ impl Solver<'_> {
         if let Some(v) = self.prefer.get(name) {
             order.sort_by_key(|i| offers[*i].version != *v);
         }
-        let mut blame: Conflict = wants.iter().map(|w| w.0.clone()).collect();
+        // Someone has to rule out every version not tried. Naming few packages makes
+        // for long jumps back, so take the earliest, and only if still needed.
+        let mut blame = Conflict::new();
+        for o in offers.iter() {
+            let out = |w: &&(String, Range)| !w.1.has(&o.version);
+            if wants.iter().any(|w| out(&w)) && !wants.iter().filter(out).any(|w| blame.contains(&w.0)) {
+                blame.insert(wants.iter().find(out).unwrap().0.clone());
+            }
+        }
+        if !wants.iter().any(|w| blame.contains(&w.0)) {
+            blame.insert(wants[0].0.clone());
+        }
         let mut why = String::new();
         for i in order.iter().copied() {
             let o = &offers[i];
