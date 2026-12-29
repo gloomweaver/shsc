@@ -20,7 +20,7 @@ use std::io::{BufRead, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, SystemTime};
 use syntax::span::{Diag, Span};
 use text::*;
@@ -66,7 +66,52 @@ struct Server {
     disk: HashMap<PathBuf, Vec<(PathBuf, Option<SystemTime>)>>,
     requests: u32,
     down: bool,
+    events: (Sender<Event>, Receiver<Event>),
 }
+
+enum Event {
+    Message(Json),
+    /// The editor has gone.
+    End,
+    /// `shsc fetch` or `shsc link` has ended, for this address.
+    Ran(String, Result<(), String>),
+}
+
+/// Gets a C library, because somebody chose that in the editor. The words are arguments
+/// of a process and no shell sees them.
+fn get_library(verb: &str, address: &str, file: &Path, done: Sender<Event>) -> Result<(), String> {
+    if !["fetch", "link"].contains(&verb) || !cimport::is_address(address) {
+        return Err(format!("`{address}' is not the address of a C library"));
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut c = std::process::Command::new(exe);
+    c.args([verb, address]).env_remove("SHSC_OFFLINE").stdin(std::process::Stdio::null());
+    if let Some(d) = file.parent().filter(|d| d.is_dir()) {
+        c.current_dir(d);
+    }
+    let address = address.to_string();
+    std::thread::spawn(move || {
+        // It must not write to the output of the server, which the editor reads.
+        let r = c.output().map_err(|e| e.to_string()).and_then(|o| match o.status.success() {
+            true => Ok(()),
+            false => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+        });
+        let _ = done.send(Event::Ran(address, r));
+    });
+    Ok(())
+}
+/// The command in a message that can be run for the user, such as
+/// `shsc fetch ADDRESS'.
+fn library_command(message: &str) -> Option<(&'static str, &str)> {
+    ["fetch", "link"].into_iter().find_map(|v| {
+        let rest = message.split_once(&format!("`shsc {v} "))?.1;
+        let address = &rest[..rest.find('\'')?];
+        cimport::is_address(address).then_some((v, address))
+    })
+}
+
+/// A command that quick fixes carry.
+const GET_LIBRARY: &str = "shsc.getLibrary";
 
 /// How long typing has to pause before a check.
 const PAUSE: Duration = Duration::from_millis(40);
@@ -127,23 +172,25 @@ pub fn main(lib: PathBuf, dirs: Vec<PathBuf>, units: fn(&Path) -> Result<Vec<Uni
         disk: HashMap::new(),
         requests: 0,
         down: false,
+        events: channel(),
     };
     s.e.units = units;
-    let (tx, rx) = channel();
+    let input = s.events.0.clone();
     std::thread::spawn(move || {
         let mut r = std::io::stdin().lock();
         while let Some(m) = read(&mut r) {
-            if tx.send(m).is_err() {
+            if input.send(Event::Message(m)).is_err() {
                 return;
             }
         }
+        let _ = input.send(Event::End);
     });
     loop {
         let m = if s.dirty.is_empty() {
             // `shsc link` and `shsc get` change what an open file can import.
-            let m = rx.recv_timeout(Duration::from_secs(1));
+            let m = s.events.1.recv_timeout(Duration::from_secs(1));
             if matches!(m, Err(RecvTimeoutError::Timeout)) {
-                if s.e.moved() || s.stale() {
+                if s.e.moved() || s.stale() || s.e.arrived() {
                     s.changed(None);
                 } else if let Some(f) = s.last.clone().filter(|f| s.e.open.contains_key(f)) {
                     // So that the first completion does not have to wait for it.
@@ -155,17 +202,26 @@ pub fn main(lib: PathBuf, dirs: Vec<PathBuf>, units: fn(&Path) -> Result<Vec<Uni
             }
             m
         } else {
-            rx.recv_timeout(PAUSE)
+            s.events.1.recv_timeout(PAUSE)
         };
         match m {
-            Ok(m) => {
+            Ok(Event::Ran(what, r)) => {
+                let (kind, text) = match r {
+                    Ok(()) => (3, format!("{what} is ready")),
+                    Err(e) => (1, e),
+                };
+                notify("window/showMessage", obj! { "type": kind, "message": text });
+                s.e.retry();
+                s.changed(None);
+            }
+            Ok(Event::Message(m)) => {
                 if m["method"].str() == Some("exit") {
                     return ExitCode::from(!s.down as u8);
                 }
                 s.message(&m);
             }
             Err(RecvTimeoutError::Timeout) => s.check_next(),
-            Err(RecvTimeoutError::Disconnected) => return ExitCode::from(!s.down as u8),
+            Ok(Event::End) | Err(RecvTimeoutError::Disconnected) => return ExitCode::from(!s.down as u8),
         }
     }
 }
@@ -406,6 +462,15 @@ impl Server {
                 return Ok(Json::Null);
             }
             "workspace/symbol" => return Ok(self.workspace_symbols(p["query"].str().unwrap_or(""))),
+            "workspace/executeCommand" if p["command"].str() == Some(GET_LIBRARY) => {
+                let a = &p["arguments"];
+                let [verb, address, uri] = [0, 1, 2].map(|i| a[i].str().unwrap_or(""));
+                let file = from_uri(uri).unwrap_or_default();
+                get_library(verb, address, &file, self.events.0.clone()).map_err(|e| (-32602, e))?;
+                let m = format!("Getting {address}. The first time it is built too, which can take a few minutes.");
+                notify("window/showMessage", obj! { "type": 3, "message": m });
+                return Ok(Json::Null);
+            }
             "workspace/executeCommand" => {
                 // Edits that a code lens carries.
                 self.requests += 1;
@@ -582,7 +647,7 @@ impl Server {
             let base = self.roots.first().cloned().unwrap_or_default();
             self.e.dirs.extend(d.str().map(|d| base.join(d)));
         }
-        let command = obj! { "commands": vec!["shsc.applyEdit"] };
+        let command = obj! { "commands": vec!["shsc.applyEdit", GET_LIBRARY] };
         obj! {
             "capabilities": obj! {
                 "positionEncoding": if utf8 { "utf-8" } else { "utf-16" },
@@ -717,6 +782,15 @@ impl Server {
             .map(|x| x.1.clone())
             .collect();
         for d in near {
+            if let Some((verb, address)) = library_command(&d.msg) {
+                let title = if verb == "fetch" { format!("Fetch {address}") } else { format!("Add {address} to shsc.yaml") };
+                let args: Vec<Json> = [verb.to_string(), address.to_string(), to_uri(f)].map(Json::from).into();
+                out.push(obj! {
+                    "title": title.clone(), "kind": "quickfix", "isPreferred": true, "diagnostics": vec![problem(&src, &d, units)],
+                    "command": obj! { "title": title, "command": GET_LIBRARY, "arguments": args },
+                });
+                continue;
+            }
             let Some((what, rest)) = d.msg.split_once(" not in scope: `") else { continue };
             // The name itself may end in a quote.
             let full = rest.strip_suffix('\'').unwrap_or(rest);

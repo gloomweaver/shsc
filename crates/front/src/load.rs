@@ -26,6 +26,8 @@ pub struct Source {
     pub repl: Option<Context>,
     /// For `import C`: the header behind it.
     pub c: Option<Arc<CModule>>,
+    /// The library that the import named together with this header.
+    pub remote: Option<Arc<Remote>>,
     /// Stands for a module that was not found; anything may come from it.
     pub missing: bool,
 }
@@ -103,6 +105,65 @@ pub fn units_for(mut units: Vec<Unit>, file: &Path) -> Vec<Unit> {
     units
 }
 
+/// A C library that an import names itself, as in
+/// `import C "github.com/raysan5/raylib@6.2/raylib.h"`.
+#[derive(Clone, Default, Debug)]
+pub struct Remote {
+    /// `github.com/raysan5/raylib`, the version as it was asked for, and the commit.
+    pub name: String,
+    pub at: String,
+    pub commit: String,
+    pub cflags: Vec<String>,
+    pub libs: Vec<String>,
+    /// Everything that belongs to it is in here.
+    pub home: PathBuf,
+    /// Folders with C that may not be built yet, as for a unit.
+    pub dirs: Vec<PathBuf>,
+    /// Its own files, for headers that it does not install.
+    pub source: Option<PathBuf>,
+    pub code: Vec<cimport::bodies::Code>,
+    /// The first import of it.
+    pub place: String,
+}
+impl Remote {
+    /// Some of the headers that it installs.
+    fn headers(&self) -> Vec<String> {
+        let dirs = self.cflags.iter().filter_map(|f| f.strip_prefix("-I")).map(PathBuf::from).filter(|d| d.starts_with(&self.home));
+        let mut out: Vec<String> = Vec::new();
+        for dir in dirs.chain(self.source.clone()) {
+            let list = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+            let mut all = list(&dir);
+            let more: Vec<PathBuf> = all.iter().filter(|p| p.is_dir()).flat_map(|p| list(p)).collect();
+            all.extend(more);
+            let names = all.iter().filter(|p| p.extension().is_some_and(|e| e == "h")).filter_map(|p| p.strip_prefix(&dir).ok());
+            out.extend(names.map(|n| n.display().to_string()));
+            if !out.is_empty() {
+                break;
+            }
+        }
+        out.sort_by_key(|h| (h.matches('/').count(), h.len(), h.clone()));
+        out.truncate(6);
+        out
+    }
+}
+
+/// Every library that these modules name, once.
+pub fn remotes(mods: &[Source]) -> Vec<Arc<Remote>> {
+    let mut out: Vec<Arc<Remote>> = Vec::new();
+    for r in mods.iter().filter_map(|m| m.remote.as_ref()) {
+        if !out.iter().any(|o| o.name == r.name) {
+            out.push(r.clone());
+        }
+    }
+    out
+}
+
+/// Says for an address and the file that imports it which header is meant, and where
+/// the library is unless the project links it.
+pub type FindRemote = fn(&str, &Path) -> Result<(String, Option<Remote>), String>;
+/// The program sets this, as this crate does not fetch anything.
+pub static REMOTE: std::sync::OnceLock<FindRemote> = std::sync::OnceLock::new();
+
 /// Name, parameters if it takes any, and what replaces it.
 pub type Macro = (String, Option<Vec<String>>, String);
 
@@ -131,6 +192,8 @@ pub struct Loader<'a> {
     pub errors: Vec<(String, Diag)>,
     /// Text to use in place of what is on disk.
     pub overlay: HashMap<PathBuf, String>,
+    /// Libraries that imports have named so far.
+    remotes: Vec<Arc<Remote>>,
 }
 
 pub const BASE: &str = "Shsc.Base";
@@ -161,6 +224,7 @@ impl<'a> Loader<'a> {
             recover: false,
             errors: Vec::new(),
             overlay: HashMap::new(),
+            remotes: Vec::new(),
         }
     }
 
@@ -358,8 +422,17 @@ impl<'a> Loader<'a> {
     }
 
     /// The module for a C header that is imported by `file` at `from`.
-    fn header(&mut self, name: Sym, file: &str, from: &str) -> Result<usize, String> {
-        let header = self.names.str(name).to_string();
+    fn header(&mut self, name: Sym, file: &str, from: &str, remotes: &[Arc<Remote>]) -> Result<usize, String> {
+        let mut header = self.names.str(name).to_string();
+        let mut own = None;
+        if cimport::is_address(&header) {
+            let (h, r) = self.remote(&header, file, from)?;
+            own = r.map(|r| (r, header));
+            header = h;
+        }
+        if let Some((r, address)) = own {
+            return self.remote_header(r, &header, &address, from, remotes);
+        }
         // As in C, a header next to the source comes first.
         let near = Path::new(file).parent().map(Path::to_path_buf);
         let unit = self.units.get(self.unit as usize);
@@ -374,8 +447,9 @@ impl<'a> Loader<'a> {
             return r;
         }
         let first = self.units.first();
-        let cflags = first.map_or(&[][..], |u| &u.cflags);
-        let c = cimport::module(&header, cflags, dir.as_slice()).map_err(|e| match e {
+        // Next to an import that names its library, that library's headers are there too.
+        let cflags: Vec<String> = remotes.iter().flat_map(|r| &r.cflags).chain(first.into_iter().flat_map(|u| &u.cflags)).cloned().collect();
+        let c = cimport::module(&header, &cflags, dir.as_slice()).map_err(|e| match e {
             cimport::Error::Other(e) => format!("{from}: error: {e}"),
             cimport::Error::Missing => {
                 let stem = cimport::stem(&header);
@@ -387,13 +461,63 @@ impl<'a> Loader<'a> {
                 e
             }
         })?;
+        self.header_module(&header, key, c, None)
+    }
+    fn header_module(&mut self, header: &str, key: Sym, c: Arc<CModule>, remote: Option<Arc<Remote>>) -> Result<usize, String> {
         if let Some(w) = &mut self.watch {
             for f in &c.files {
                 w(f, std::fs::read(f).ok().as_deref());
             }
         }
         let text = c.text.clone();
-        self.within(LIB, |l| l.add(format!("{header} (generated)"), text, Some(key), None, Some(c)))
+        let i = self.within(LIB, |l| l.add(format!("{header} (generated)"), text, Some(key), None, Some(c)))?;
+        self.mods[i].remote = remote;
+        Ok(i)
+    }
+
+    /// The header that an address means, and its library if the project has none.
+    fn remote(&mut self, address: &str, file: &str, from: &str) -> Result<(String, Option<Arc<Remote>>), String> {
+        if self.unit != 0 {
+            return Err(format!("{from}: error: a package cannot name where a C library is; only the program can. Import the header alone here"));
+        }
+        let find = REMOTE.get().ok_or_else(|| format!("{from}: error: C libraries cannot be fetched here"))?;
+        let (header, r) = find(address, Path::new(file)).map_err(|e| format!("{from}: error: {e}"))?;
+        let Some(mut r) = r else { return Ok((header, None)) };
+        let all = self.remotes.iter().chain(self.mods.iter().filter_map(|m| m.remote.as_ref()));
+        for o in all.filter(|o| o.name == r.name && o.commit != r.commit) {
+            return Err(format!("{from}: error: this asks for {} at {}, but {} asks for {}; a program can only have one of them", r.name, r.at, o.place, o.at));
+        }
+        r.place = from.into();
+        let r = Arc::new(r);
+        self.remotes.push(r.clone());
+        Ok((header, Some(r)))
+    }
+    /// A header out of a library that the import names.
+    fn remote_header(&mut self, r: Arc<Remote>, header: &str, address: &str, from: &str, others: &[Arc<Remote>]) -> Result<usize, String> {
+        let key = self.names.intern(address);
+        if let Some(k) = self.known(LIB, key, from) {
+            return k;
+        }
+        let others = others.iter().filter(|o| o.name != r.name);
+        let cflags: Vec<String> = [&r].into_iter().chain(others).flat_map(|r| &r.cflags).cloned().collect();
+        let mine = |c: &Arc<CModule>| c.files.first().is_some_and(|f| f.starts_with(&r.home));
+        // What it installs comes first. The system may have a header of the same name.
+        let mut c = cimport::module(header, &cflags, &[]);
+        if !c.as_ref().is_ok_and(mine) && !matches!(c, Err(cimport::Error::Other(_))) {
+            c = match r.source.as_ref().filter(|s| s.join(header).is_file()) {
+                Some(s) => cimport::module(header, &cflags, std::slice::from_ref(s)),
+                None => Err(cimport::Error::Missing),
+            };
+        }
+        let c = c.map_err(|e| match e {
+            cimport::Error::Other(e) => format!("{from}: error: {e}"),
+            cimport::Error::Missing => {
+                let l = r.headers();
+                let has = if l.is_empty() { String::new() } else { format!("; it has {}", l.join(", ")) };
+                format!("{from}: error: {} at {} has no header `{header}'{has}", r.name, r.at)
+            }
+        })?;
+        self.header_module(header, key, c, Some(r))
     }
 
     /// A data type by name in these modules or in what they import.
@@ -454,10 +578,19 @@ impl<'a> Loader<'a> {
         let no_prelude = ast.exts.iter().any(|e| self.names.str(*e) == "NoImplicitPrelude");
         let implicit_prelude = !no_prelude && !ast.imports.iter().any(|i| i.module == self.prelude);
         let mut deps = Vec::with_capacity(ast.imports.len() + 1);
+        // The libraries that this file names, for all of its headers. Errors come below.
+        let addresses: Vec<String> = ast.imports.iter().filter(|i| i.c).map(|i| self.names.str(i.module).to_string()).filter(|h| cimport::is_address(h)).collect();
+        let mut remotes: Vec<Arc<Remote>> = Vec::new();
+        if self.unit == 0 {
+            for a in addresses {
+                let r = REMOTE.get().and_then(|f| f(&a, Path::new(&file)).ok()?.1);
+                remotes.extend(r.filter(|r| !remotes.iter().any(|o| o.name == r.name)).map(Arc::new));
+            }
+        }
         for (k, i) in ast.imports.iter().enumerate() {
             let (l, c) = syntax::span::line_col(&src, i.span.lo);
             let from = format!("{file}:{l}:{c}");
-            let r = if i.c { self.header(i.module, &file, &from) } else { self.module(i.module, &from) };
+            let r = if i.c { self.header(i.module, &file, &from, &remotes) } else { self.module(i.module, &from) };
             deps.push(match r {
                 Err(e) if self.recover => {
                     let m = e.split_once(": error: ").map_or(e.as_str(), |x| x.1);
@@ -514,7 +647,7 @@ impl<'a> Loader<'a> {
             }
         };
         let i = self.mods.len();
-        self.mods.push(Source { name, file, src, ast, derived, deps, implicit_prelude, repl, c, missing: false, unit: self.unit });
+        self.mods.push(Source { name, file, src, ast, derived, deps, implicit_prelude, repl, c, remote: None, missing: false, unit: self.unit });
         self.state.insert((self.unit, name), Some(i));
         Ok(i)
     }
@@ -533,6 +666,7 @@ impl<'a> Loader<'a> {
             unit: self.unit,
             missing: true,
             c: None,
+            remote: None,
         });
         self.mods.len() - 1
     }

@@ -3,6 +3,7 @@ mod import;
 mod init;
 mod lint;
 mod packages;
+mod remote;
 
 use cimport::CModule;
 use std::sync::Arc;
@@ -87,6 +88,9 @@ fn run() -> ExitCode {
     if Path::new(&name).file_name().is_some_and(|n| n == "shsci") {
         args.insert(0, "repl".into());
     }
+    // An editor must not wait for a download, and a check should not need one.
+    let ready = args.first().is_some_and(|a| a == "lsp" || a == "lint");
+    let _ = load::REMOTE.set(if ready { remote::ready } else { remote::fetch });
     if args.first().is_some_and(|a| a == "build" || a == "run") {
         let run = args.remove(0) == "run";
         let r = Options::take(&mut args, run).and_then(|o| {
@@ -111,13 +115,13 @@ fn run() -> ExitCode {
             Ok(())
         }
         ["--help"] => {
-            println!("{USAGE}\n{}\n{}{}", packages::USAGE, fmt::USAGE, lint::USAGE);
+            println!("{USAGE}\n{}{}\n{}{}", packages::USAGE, remote::USAGE, fmt::USAGE, lint::USAGE);
             Ok(())
         }
-        ref a => match packages::command(a).or_else(|| fmt::command(a)).or_else(|| lint::command(a)) {
+        ref a => match packages::command(a).or_else(|| remote::command(a)).or_else(|| fmt::command(a)).or_else(|| lint::command(a)) {
             Some(r) => r,
             None => {
-                eprintln!("{USAGE}\n{}\n{}{}", packages::USAGE, fmt::USAGE, lint::USAGE);
+                eprintln!("{USAGE}\n{}{}\n{}{}", packages::USAGE, remote::USAGE, fmt::USAGE, lint::USAGE);
                 return ExitCode::from(2);
             }
         },
@@ -235,7 +239,7 @@ fn build(file: &str, out: &Path, project: &Option<packages::Project>, o: &Option
 }
 
 fn compile(file: &str, out: &Path, project: &Option<packages::Project>, o: &Options, optimize: bool, inputs: &Inputs) -> Result<(), String> {
-    let (p, headers) = program("", file, project, &o.dirs, inputs)?.unwrap();
+    let (p, headers, remotes) = program("", file, project, &o.dirs, inputs)?.unwrap();
     let mut time = Timer::new();
     let code = if optimize {
         let text = back::c::compile(&p);
@@ -249,7 +253,8 @@ fn compile(file: &str, out: &Path, project: &Option<packages::Project>, o: &Opti
     for h in &headers {
         more.extend(h.object(false)?);
     }
-    let libs = project.as_ref().map_or(Ok(Vec::new()), |p| p.c_libs().map(|f| f.libs.clone()))?;
+    let mut libs = project.as_ref().map_or(Ok(Vec::new()), |p| p.c_libs().map(|f| f.libs.clone()))?;
+    remotes.iter().for_each(|r| libs.extend(r.libs.iter().cloned()));
     back::link::link(&code, out, &more, &libs).map_err(|e| missing_library(e, &headers, project))?;
     time.lap("link");
     Ok(())
@@ -291,8 +296,8 @@ fn run_program(file: &str, args: &[&str], project: &Option<packages::Project>, o
     Ok(ExitCode::from(r?.code().unwrap_or(134) as u8))
 }
 
-/// A program and the C headers it imports.
-type Built = (back::stg::Program, Vec<Arc<CModule>>);
+/// A program, the C headers it imports, and the libraries that these imports name.
+type Built = (back::stg::Program, Vec<Arc<CModule>>, Vec<Arc<load::Remote>>);
 
 /// Runs the passes up to the dump asked for, or all of them for `""`.
 fn program(what: &str, file: &str, project: &Option<packages::Project>, dirs: &[PathBuf], inputs: &Inputs) -> Result<Option<Built>, String> {
@@ -318,6 +323,7 @@ fn program(what: &str, file: &str, project: &Option<packages::Project>, dirs: &[
     l.program(path)?;
     let mods = l.mods;
     let headers = mods.iter().filter_map(|m| m.c.clone()).collect();
+    let remotes = load::remotes(&mods);
     time.lap("parse");
     let r = rename::rename(&mods, &mut names);
     report(&r.hir, &r.errors)?;
@@ -365,7 +371,7 @@ fn program(what: &str, file: &str, project: &Option<packages::Project>, dirs: &[
         print!("{}", back::stg::dump(&p, |v| all || own.get(v.0 as usize) == Some(&true)));
         return Ok(None);
     }
-    Ok(Some((p, headers)))
+    Ok(Some((p, headers, remotes)))
 }
 
 /// Pass timings on stderr when `SHSC_TIME` is set.

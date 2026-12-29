@@ -97,6 +97,12 @@ pub fn valid_header(h: &str) -> bool {
     !h.is_empty() && !h.starts_with(['/', '-']) && h.chars().all(|c| c.is_ascii_alphanumeric() || "_-+./".contains(c))
 }
 
+/// Does an import name a repository with the header, instead of only the header?
+pub fn is_address(h: &str) -> bool {
+    let h = h.strip_prefix("https://").unwrap_or(h);
+    h.strip_prefix("www.").unwrap_or(h).starts_with("github.com/")
+}
+
 type Known = HashMap<String, (Arc<CModule>, Vec<String>)>;
 static KNOWN: OnceLock<Mutex<Known>> = OnceLock::new();
 
@@ -385,8 +391,8 @@ impl CModule {
         let near = self.files.first().map(|f| f.with_extension("c")).filter(|f| f.is_file() && !is_source(h));
         if let Some(f) = near {
             let here = std::env::current_dir().ok().and_then(|d| Some(f.strip_prefix(d).ok()?.to_path_buf())).unwrap_or(f);
-            let here = here.strip_prefix(".").unwrap_or(&here);
-            return format!("`{h}' declares `{c}', but nothing that is linked has it; add the C file next to it with `shsc link ./{}'", here.display());
+            let here = if here.is_absolute() { here } else { Path::new("./").join(here.strip_prefix(".").unwrap_or(&here)) };
+            return format!("`{h}' declares `{c}', but nothing that is linked has it; add the C file next to it with `shsc link {}'", here.display());
         }
         format!("`{h}' declares `{c}', but no linked library has it; add the library with `shsc link LIBRARY', such as `shsc link {}'", stem(h))
     }

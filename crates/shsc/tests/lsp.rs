@@ -24,6 +24,10 @@ struct Editor {
 impl Editor {
     /// Starts a server on a new folder with these files.
     fn new(name: &str, files: &[(&str, &str)]) -> Editor {
+        Editor::at_home(name, files, None)
+    }
+    /// With another place for what `shsc` keeps, a folder of the new one.
+    fn at_home(name: &str, files: &[(&str, &str)], home: Option<&str>) -> Editor {
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("lsp").join(name);
         let _ = std::fs::remove_dir_all(&dir);
         for (f, t) in files {
@@ -34,6 +38,7 @@ impl Editor {
         let dir = dir.canonicalize().unwrap();
         let mut server = Command::new(env!("CARGO_BIN_EXE_shsc"))
             .args(["lsp", "--stdio"])
+            .envs(home.map(|h| ("SHSC_HOME", dir.join(h))))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -584,6 +589,7 @@ fn auto_import_c() {
     assert!(e.after(&a[0]["edit"], "Main.hs").starts_with("import C \"vec.h\" as V\n\nmain"));
 }
 
+<<<<<<< HEAD
 /// A program's own settings count for its files and not for the others.
 #[test]
 fn programs_apart() {
@@ -597,6 +603,44 @@ fn programs_apart() {
     e.open("src/Lib.hs");
     let p = e.problems("src/Lib.hs");
     assert!(p.len() == 1 && p[0].contains("`length'"), "{p:?}");
+=======
+/// A library that an import names, which the editor gets when it is told to.
+#[test]
+fn fetch_c() {
+    let main = "import C \"github.com/a/geo@v1/geo.h\" as G\n\nmain :: IO ()\nmain = G.geo_by 5 >>= print\n";
+    let (h, c) = ("int geo_by(int x);\n", "#include \"geo.h\"\nint geo_by(int x) { return 2 * x; }\n");
+    let make = "libgeo.a: geo.o\n\tar rcs $@ $^\ninstall: libgeo.a\n\tmkdir -p $(PREFIX)/lib $(PREFIX)/include\n\tcp libgeo.a $(PREFIX)/lib\n\tcp geo.h $(PREFIX)/include\n";
+    // The hash of the files is known only when they are there.
+    let dir = pkg::store::temp(&std::env::temp_dir(), "geo");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("geo.h"), h).unwrap();
+    std::fs::write(dir.join("geo.c"), c).unwrap();
+    std::fs::write(dir.join("Makefile"), make).unwrap();
+    let tree = pkg::store::tree_hash(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let commit = "c".repeat(40);
+    let pin = format!("version: 1\nc-libs:\n  - name: geo\n    source: github.com/a/geo\n    ref: v1\n    commit: {commit}\n    checksum: {tree}\n");
+    let files = [
+        ("Main.hs", main), ("home/store/geo/geo.h", h), ("home/store/geo/geo.c", c), ("home/store/geo/Makefile", make), ("home/refs/a+geo@v1", &pin),
+        (&format!("home/archives/github+a+geo+{commit}"), &format!("geo {tree}\n")),
+    ];
+    let mut e = Editor::at_home("fetchc", &files, Some("home"));
+    let p = e.problems("Main.hs");
+    assert_eq!(p, ["1:github.com/a/geo has not been fetched yet; `shsc fetch github.com/a/geo@v1/geo.h' does that"]);
+    let a = e.actions("import C");
+    assert_eq!(titles(&a), ["Fetch github.com/a/geo@v1/geo.h"]);
+    let c = &a[0]["command"];
+    e.ask("workspace/executeCommand", obj! { "command": c["command"].clone(), "arguments": c["arguments"].clone() });
+    while !e.problems("Main.hs").is_empty() {}
+    assert!(e.asked.iter().any(|m| m["params"]["message"].str() == Some("github.com/a/geo@v1/geo.h is ready")));
+    // The names of the header, and where they are written.
+    assert!(e.hover("geo_by 5", 1).contains("CInt -> IO CInt"));
+    assert_eq!(e.jump("definition", "Main.hs", "geo_by 5", 1).0, "geo.c:2:4-10");
+    assert_eq!(e.jump("declaration", "Main.hs", "geo_by 5", 1).0, "geo.h:1:4-10");
+    // Only addresses of repositories are run.
+    let bad = obj! { "command": c["command"].clone(), "arguments": vec!["fetch", "--update", ""] };
+    assert!(!e.reply("workspace/executeCommand", bad)["error"].is_null());
+>>>>>>> 7309688 (import C can name the repository of its library: github.com/USER/REPO@REF/HEADER)
 }
 
 /// The editor may have less open than the project, and need not say what changes on disk.

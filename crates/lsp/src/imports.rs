@@ -627,11 +627,10 @@ fn header_end(src: &str) -> Option<usize> {
 /// Headers that `import C` could read for a qualifier like `RL`, the likely ones
 /// first: those that other files of the project use, then those of its libraries.
 pub fn headers(e: &mut Engine, file: &Path, alias: &str, name: &str) -> Vec<(String, String)> {
-    let (units, unit) = e.project(file);
-    if unit != 0 {
+    if e.project(file).1 != 0 {
         return Vec::new();
     }
-    let u = &units[0];
+    let u = &e.c_unit(file);
     let mut dirs: Vec<PathBuf> = u.c_dirs.clone();
     let flags = u.cflags.iter().enumerate().filter_map(|(k, f)| match f.strip_prefix("-I")? {
         "" => u.cflags.get(k + 1).map(PathBuf::from),

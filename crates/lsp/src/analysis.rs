@@ -7,13 +7,14 @@ use cimport::bodies::Code;
 use cimport::{CModule, Item};
 use front::hir::{ModId, VarId, VarKind};
 use front::lint::{self, Finding};
-use front::load::{Loader, Source, Unit};
+use front::load::{Loader, Remote, Source, Unit};
 use front::rename::{self, Ref, Ty, Val};
 use front::typecheck;
 use repl::Front;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use syntax::docs::Docs;
 use syntax::intern::{FxMap, Interner, Sym};
 use syntax::lexer::{self, Reserved};
@@ -39,6 +40,10 @@ pub struct Engine {
     needs: HashMap<PathBuf, Vec<Sym>>,
     /// Comments of the files that somebody asked about, with the text they are from.
     docs: HashMap<String, (String, Rc<Docs>)>,
+    /// C libraries that the imports of each file name, from the last time.
+    remotes: HashMap<PathBuf, Vec<Arc<Remote>>>,
+    /// Those that are not there yet: the file and the address.
+    pub waiting: Vec<(PathBuf, String)>,
 }
 
 /// A project with a `shsc.yaml`, and when that and the lockfile were changed.
@@ -93,6 +98,8 @@ impl Engine {
             pooled: FxMap::default(),
             needs: HashMap::new(),
             docs: HashMap::new(),
+            remotes: HashMap::new(),
+            waiting: Vec::new(),
         }
     }
 
@@ -156,6 +163,24 @@ impl Engine {
             units
         });
         (if units.is_empty() { vec![Unit::default()] } else { front::load::units_for(units, file) }, 0)
+    }
+
+    /// The program's unit, with the C libraries that the imports of `file` name.
+    pub fn c_unit(&mut self, file: &Path) -> Unit {
+        let mut u = self.project(file).0.swap_remove(0);
+        for r in self.remotes.get(file).into_iter().flatten() {
+            u.cflags.extend(r.cflags.iter().cloned());
+            u.libs.extend(r.libs.iter().cloned());
+            u.c_dirs.extend(r.dirs.iter().cloned());
+            u.c_code.extend(r.code.iter().cloned());
+        }
+        u
+    }
+    /// Has one arrived that a file was waiting for? Says so once.
+    pub fn arrived(&mut self) -> bool {
+        let n = self.waiting.len();
+        self.waiting.retain(|(f, a)| self.open.contains_key(f) && !there(a, f));
+        self.waiting.len() < n
     }
 
     /// Has the project of an open file changed on disk?
@@ -305,6 +330,14 @@ impl Engine {
                     return Err(e);
                 }
             };
+            self.remotes.insert(key.clone(), front::load::remotes(&mods));
+            self.waiting.retain(|w| w.0 != key);
+            for (i, _) in mods[m].ast.imports.iter().zip(&mods[m].deps).filter(|(i, d)| i.c && mods[**d].missing) {
+                let a = self.names.str(i.module);
+                if cimport::is_address(a) && !there(a, file) {
+                    self.waiting.push((key.clone(), a.to_string()));
+                }
+            }
             let is_lib = |s: &Source| !s.missing && Path::new(&s.file).starts_with(&self.lib);
             let mut now: Vec<Sym> = Vec::new();
             for s in mods.iter().filter(|s| !is_lib(s)) {
@@ -380,12 +413,15 @@ impl Engine {
             // What is missing may have settled the type.
             let gaps: Vec<String> = errors
                 .iter()
-                .filter(|(_, d)| ["parse error", "could not find", "not in scope"].iter().any(|m| d.msg.contains(m)))
+                .filter(|(_, d)| ["parse error", "could not find", "not in scope", "has not been fetched yet", "does not link"].iter().any(|m| d.msg.contains(m)))
                 .map(|e| e.0.clone())
                 .collect();
             errors.retain(|(f, d)| !d.msg.starts_with("ambiguous type variable") || !gaps.contains(f));
             if own && !bad {
                 let of = &mods[m].file;
+                let named = front::load::remotes(mods);
+                let libs: Vec<String> = libs.iter().chain(named.iter().flat_map(|r| &r.libs)).cloned().collect();
+                let built: Vec<PathBuf> = built.iter().chain(named.iter().flat_map(|r| &r.dirs)).cloned().collect();
                 errors.extend(unlinked(mods, &out, m, &libs, &built, names).into_iter().map(|d| (of.clone(), d)));
             }
             let whole = lines == mods[m].src.lines().count();
@@ -415,8 +451,8 @@ impl Engine {
     /// Where a C function that the project of `file` uses is written, if its library
     /// was built from source. `own` is the code of `import C "x.c"`.
     fn body_of(&mut self, file: &Path, name: &str, own: Option<Code>) -> Option<Def> {
-        let units = self.project(file).0;
-        let b = own.iter().chain(units.first().into_iter().flat_map(|u| &u.c_code)).find_map(|c| c.find(name))?;
+        let unit = self.c_unit(file);
+        let b = own.iter().chain(&unit.c_code).find_map(|c| c.find(name))?;
         let text = self.text(&b.file)?;
         let at: usize = text.split_inclusive('\n').take(b.line.max(1) as usize - 1).map(str::len).sum();
         let line = text.get(at..)?.lines().next().unwrap_or("");
@@ -471,7 +507,7 @@ impl Engine {
                 let decl = src.get(..var.span.hi as usize)?;
                 let mut words = decl[decl.rfind("foreign")?..].split(|c: char| c == '"' || c.is_whitespace());
                 let h = words.find(|w| w.ends_with(".h"))?;
-                let flags = self.project(file).0.first().map(|u| u.cflags.clone()).unwrap_or_default();
+                let flags = self.c_unit(file).cflags;
                 let dirs: Vec<PathBuf> = file.parent().map(Path::to_path_buf).into_iter().collect();
                 let c = cimport::module(h, &flags, &dirs).ok()?;
                 self.declared(&c, Some(&fits(&c)?))
@@ -529,6 +565,11 @@ impl Engine {
         };
         Some(Def { file: m.file.clone(), span: s })
     }
+}
+
+/// Is the library of an address fetched and built?
+fn there(address: &str, file: &Path) -> bool {
+    front::load::REMOTE.get().is_some_and(|get| get(address, file).is_ok())
 }
 
 fn stamps(dir: &Path, more: &[PathBuf]) -> Stamps {
@@ -600,6 +641,7 @@ fn hollow() -> Source {
         unit: 0,
         missing: true,
         c: None,
+        remote: None,
     }
 }
 

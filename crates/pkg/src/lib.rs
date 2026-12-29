@@ -13,6 +13,7 @@ pub mod github;
 pub mod project;
 pub mod hpack;
 pub mod import;
+pub mod refs;
 mod lock;
 mod manifest;
 pub mod old;

@@ -179,9 +179,11 @@ impl Session {
         for m in self.mods.iter().filter_map(|m| m.c.as_ref()) {
             objects.extend(m.object(false)?);
         }
-        if !objects.is_empty() || !self.c.1.is_empty() {
+        let mut libs = self.c.1.clone();
+        front::load::remotes(&self.mods).iter().for_each(|r| libs.extend(r.libs.iter().cloned()));
+        if !objects.is_empty() || !libs.is_empty() {
             let out = std::env::temp_dir().join(format!("shsci-{}-{}.so", std::process::id(), self.count));
-            let r = back::link::shared(&out, &objects, &self.c.1).and_then(|()| ev.library(&out));
+            let r = back::link::shared(&out, &objects, &libs).and_then(|()| ev.library(&out));
             let _ = std::fs::remove_file(&out);
             r?;
         }

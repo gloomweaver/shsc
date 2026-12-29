@@ -574,6 +574,7 @@ fn projects_with_code() {
     assert!(!w.dir.join("p/lib/src/Main.hs").exists() && !w.dir.join("p/lib/.gitignore").exists());
 }
 
+<<<<<<< HEAD
 /// `shsc init` where there is a project of Cabal, hpack or Stack.
 #[test]
 fn imports() {
@@ -660,4 +661,68 @@ fn programs_apart() {
     // `shsc lint' and editors see the same.
     let o = text(&w.shsc(&["lint", "app", "more", "src"]));
     assert!(!o.contains("error"), "{o}");
+=======
+/// `import C "github.com/a/geo@v1/geo.h"`: a file of its own, with what a tag meant
+/// remembered from an earlier time.
+#[test]
+fn c_addresses() {
+    let mut w = World::new();
+    let commits = ["c".repeat(40), "d".repeat(40)];
+    let pin = |at: &str, commit: &str, tree: &str| format!("version: 1\nc-libs:\n  - name: geo\n    source: github.com/a/geo\n    ref: {at}\n    commit: {commit}\n    checksum: {tree}\n");
+    let mut old = Vec::new();
+    for (i, by) in ["2", "3"].iter().enumerate() {
+        let c = format!("#include \"geo.h\"\nint geo_by(int x) {{ return {by} * x; }}\n");
+        w.package("geo", by, "", &[("include/geo.h", "int geo_by(int x);\n"), ("src/geo.c", &c), ("src/more/own.h", "enum { OWN = 7 };\n")]);
+        let store = fs::read_dir(w.dir.join("home/store")).unwrap().map(|e| e.unwrap().path()).find(|p| !old.contains(p)).unwrap();
+        let tree = store::tree_hash(&store).unwrap();
+        w.write(&format!("home/archives/github+a+geo+{}", commits[i]), &format!("{} {tree}\n", store.file_name().unwrap().to_str().unwrap()));
+        w.write(&format!("home/refs/a+geo@v{}", i + 1), &pin(["v1", "v2"][i], &commits[i], &tree));
+        w.write("home/refs/a+geo", &pin(["v1", "v2"][i], &commits[i], &tree));
+        old.push(store);
+    }
+    let go = |file: &str, src: &str| {
+        w.write(&format!("p/{file}"), src);
+        text(&w.shsc(&["run", file])).replace("Building geo from 1 C file, once for this machine\n", "")
+    };
+    let one = |at: &str, h: &str| format!("import C \"github.com/a/geo{at}/{h}\" as G\nmain = ");
+    // The checker does not fetch.
+    w.write("p/a.hs", &(one("@v8", "geo.h") + "G.geo_by 5 >>= print\n"));
+    let e = text(&w.shsc(&["lint", "a.hs"]));
+    assert!(e.contains("github.com/a/geo has not been fetched yet; `shsc fetch github.com/a/geo@v8/geo.h' does that"), "{e}");
+    w.write("p/a.hs", &(one("@v1", "geo.h") + "G.geo_by 5 >>= print\n"));
+    let e = text(&w.shsc(&["fetch", "a.hs"]));
+    assert!(e.contains("github.com/a/geo v1 is ready"), "{e}");
+    assert!(!text(&w.shsc(&["lint", "a.hs"])).contains("error"));
+    assert_eq!(go("a.hs", &(one("@v1", "geo.h") + "G.geo_by 5 >>= print\n")), "10\n");
+    assert_eq!(go("b.hs", &(one("@v2", "geo.h") + "G.geo_by 5 >>= print\n")), "15\n");
+    assert_eq!(go("n.hs", &(one("", "geo.h") + "G.geo_by 5 >>= print\n")), "15\n");
+    // Not installed, but in the repository. A header alone sees the library too.
+    assert_eq!(go("o.hs", &(one("@v1", "src/more/own.h") + "print G.oWN\n").replace("G.oWN", "G.OWN")), "7\n");
+    assert_eq!(go("s.hs", &("import C \"geo.h\" as H\n".to_string() + &one("@v1", "geo.h") + "H.geo_by 5 >>= print\n")), "10\n");
+    let e = go("h.hs", &(one("@v1", "no.h") + "print 1\n"));
+    assert!(e.contains("h.hs:1:1: error: github.com/a/geo at v1 has no header `no.h'; it has geo.h"), "{e}");
+    let e = go("x.hs", &(one("@v9", "geo.h") + "print 1\n"));
+    assert!(e.contains("SHSC_OFFLINE"), "{e}");
+    let e = go("y.hs", &(one("@v1", "") + "print 1\n"));
+    assert!(e.contains("does not name a header; write github.com/USER/REPOSITORY@VERSION/HEADER.h"), "{e}");
+    w.write("p/Two.hs", "module Two where\nimport C \"github.com/a/geo@v2/geo.h\" as G\ntwo = G.geo_by 1\n");
+    let e = go("t.hs", &("import Two\n".to_string() + &one("@v1", "geo.h") + "two >>= print\n"));
+    assert!(e.contains("t.hs:2:1: error: this asks for github.com/a/geo at v1, but Two.hs:2:1 asks for v2; a program can only have one of them"), "{e}");
+    // Nothing but the sources and no lockfile.
+    let mut names: Vec<_> = fs::read_dir(w.dir.join("p")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| !n.ends_with(".hs")).collect();
+    names.sort();
+    assert_eq!(names, [""; 0]);
+
+    // In a project, its file decides.
+    w.write("p/shsc.yaml", "name: demo\n");
+    let e = go("a.hs", &(one("@v1", "geo.h") + "G.geo_by 5 >>= print\n"));
+    assert!(e.contains("shsc.yaml does not link github.com/a/geo; `shsc link github.com/a/geo@v1' adds it"), "{e}");
+    w.write("p/shsc.yaml", "name: demo\nc-libs:\n  github.com/a/geo: v1\n");
+    let tree = store::tree_hash(&old[0]).unwrap();
+    w.write("p/shsc.lock", &pin("v1", &commits[0], &tree));
+    assert_eq!(go("a.hs", &(one("@v1", "geo.h") + "G.geo_by 5 >>= print\n")), "10\n");
+    assert_eq!(go("n.hs", &(one("", "geo.h") + "G.geo_by 5 >>= print\n")), "10\n");
+    let e = go("b.hs", &(one("@v2", "geo.h") + "G.geo_by 5 >>= print\n"));
+    assert!(e.contains("shsc.yaml links github.com/a/geo at v1, but this import asks for v2"), "{e}");
+>>>>>>> 7309688 (import C can name the repository of its library: github.com/USER/REPO@REF/HEADER)
 }
