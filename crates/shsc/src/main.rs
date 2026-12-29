@@ -236,7 +236,7 @@ fn compile(file: &str, out: &Path, project: &Option<packages::Project>, o: &Opti
         time.lap("C");
         back::link::assemble(&text, out)?
     } else {
-        vec![back::clif::compile(&p)]
+        back::clif::compile(&p)
     };
     time.lap("codegen");
     let mut more = Vec::new();

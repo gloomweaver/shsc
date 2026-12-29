@@ -51,23 +51,18 @@ fn cached(name: &str, ext: &str, text: &str, opts: &[&str], libs: &[&str]) -> Re
 ///
 /// `helpers` are objects with C functions of which the program may use a few,
 /// `libs` are flags for its C libraries.
-pub fn link(code: &[Vec<u8>], out: &Path, helpers: &[PathBuf], libs: &[String]) -> Result<(), String> {
+pub fn link(code: &[u8], out: &Path, helpers: &[PathBuf], libs: &[String]) -> Result<(), String> {
     let rt = runtime()?;
-    let objs: Vec<PathBuf> = (0..code.len()).map(|i| out.with_extension(format!("{}.{i}.o", std::process::id()))).collect();
-    let mut done = Ok(());
-    for (o, code) in objs.iter().zip(code) {
-        done = done.and(std::fs::write(o, code).map_err(|e| format!("{}: {e}", o.display())));
-    }
+    let obj = out.with_extension(format!("{}.o", std::process::id()));
+    std::fs::write(&obj, code).map_err(|e| format!("{}: {e}", obj.display()))?;
     let mut cc = Command::new("cc");
-    cc.arg("-o").arg(out).args(&objs).args(helpers).arg(rt).args(libs);
+    cc.arg("-o").arg(out).arg(&obj).args(helpers).arg(rt).args(libs);
     if !helpers.is_empty() {
         // Helpers that are not used may need libraries that are not there.
         cc.arg(if cfg!(target_os = "macos") { "-Wl,-dead_strip" } else { "-Wl,--gc-sections" });
     }
-    let done = done.and_then(|()| run(cc.args(rpaths(libs)).arg("-lm")));
-    for o in &objs {
-        let _ = std::fs::remove_file(o);
-    }
+    let done = run(cc.args(rpaths(libs)).arg("-lm"));
+    let _ = std::fs::remove_file(&obj);
     done
 }
 
@@ -110,16 +105,8 @@ pub fn clang() -> Result<PathBuf, String> {
 }
 const NEED: &str = "optimized builds need clang 20 or later. Install it, or set SHSC_CC to its path";
 /// Object code from C that `c::compile` made.
-pub fn assemble(files: &[String], out: &Path) -> Result<Vec<Vec<u8>>, String> {
-    let clang = clang()?;
-    std::thread::scope(|s| {
-        let clang = &clang;
-        let all: Vec<_> = files.iter().enumerate().map(|(i, f)| s.spawn(move || assemble_one(clang, i, f, out))).collect();
-        all.into_iter().map(|t| t.join().unwrap()).collect()
-    })
-}
-fn assemble_one(clang: &Path, i: usize, text: &str, out: &Path) -> Result<Vec<u8>, String> {
-    let file = |ext: &str| out.with_extension(format!("{}.{i}.{ext}", std::process::id()));
+pub fn assemble(text: &str, out: &Path) -> Result<Vec<u8>, String> {
+    let file = |ext: &str| out.with_extension(format!("{}.{ext}", std::process::id()));
     let (src, obj) = (file("c"), file("c.o"));
     std::fs::write(&src, text).map_err(|e| format!("{}: {e}", src.display()))?;
     let flags = ["-O2", "-w", "-std=gnu11", "-fwrapv", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-math-errno"];
@@ -132,14 +119,15 @@ fn assemble_one(clang: &Path, i: usize, text: &str, out: &Path) -> Result<Vec<u8
     } else {
         &["-Xclang", "-no-enable-noundef-analysis", "-fno-slp-vectorize"]
     };
-    let mut c = Command::new(clang);
+    let clang = clang()?;
+    let mut c = Command::new(&clang);
     c.args(flags).args(more).args(args_and_pairs).arg(&src);
     let made = if cfg!(target_arch = "aarch64") {
         let asm = file("s");
         let made = run(c.arg("-S").arg("-o").arg(&asm)).and_then(|()| {
             let text = std::fs::read_to_string(&asm).map_err(|e| format!("{}: {e}", asm.display()))?;
             std::fs::write(&asm, crate::frames::annotate(&text)).map_err(|e| format!("{}: {e}", asm.display()))?;
-            run(Command::new(clang).arg("-c").arg("-o").arg(&obj).arg(&asm))
+            run(Command::new(&clang).arg("-c").arg("-o").arg(&obj).arg(&asm))
         });
         if std::env::var_os("SHSC_KEEP_C").is_none() {
             let _ = std::fs::remove_file(&asm);

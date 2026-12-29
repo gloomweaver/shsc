@@ -19,7 +19,7 @@ use crate::clif::{header, pap_header, BLACKHOLE, BYTES, CON, FUN, IND, MOST, THU
 use crate::stg::*;
 use mid::core::{AltCon, ConId, Lit, V};
 use mid::prim::Op;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 
 /// Words that are passed in registers.
@@ -86,30 +86,28 @@ static inline W to_int(double d) {
   if (d < -0x1p63) return (W)1 << 63;
   return (W)d;
 }
-CC W hs_fill(W) COLD;
 static inline W take(W words) {
   W p = hs_heap.at, end = p + words * 8;
   if (likely((U)end <= (U)hs_heap.limit)) {
     hs_heap.at = end;
     return p;
   }
-  return hs_fill(words);
+  return hs_refill(words);
 }
 #define WROTE(p, slot) do { if (!likely((U)(p) >> 36 == 1)) hs_write((W)(slot)); } while (0)
 #define OTHERS do { if (!likely(!hs_tick)) hs_loop_tick(); } while (0)
 "#;
 
-/// Files to be compiled at the same time.
-pub fn compile(p: &Program) -> Vec<String> {
+pub fn compile(p: &Program) -> String {
     let mut o = String::from(START);
     let regs = vec!["W"; REGS].join(", ");
-    writeln!(o, "typedef CC W F({regs});").unwrap();
+    writeln!(o, "typedef CC W F({regs});\nstatic F hs_eval;").unwrap();
     let any = ", ANY".repeat(REGS - 1);
-    let force = format!(
-        "static inline W force(W p) {{\n  W k = KIND(p);\n  if (likely(k < {THUNK})) return p;\n  if (k == {IND}) return AT(p, 1);\n  return hs_eval(p{any});\n}}\n"
-    );
-    let start = std::mem::take(&mut o);
-    let mut names: Names = HashMap::new();
+    writeln!(
+        o,
+        "static inline W force(W p) {{\n  W k = KIND(p);\n  if (likely(k < {THUNK})) return p;\n  if (k == {IND}) return AT(p, 1);\n  return hs_eval(p{any});\n}}"
+    )
+    .unwrap();
 
     // Declarations.
     let name = |s: &str, i: usize| {
@@ -118,10 +116,10 @@ pub fn compile(p: &Program) -> Vec<String> {
     };
     let codes: Vec<String> = p.codes.iter().enumerate().map(|(i, c)| format!("c_{}", name(&c.name, i))).collect();
     for c in &codes {
-        names.insert(c.clone(), Name::new(format!("F {c};")));
+        writeln!(o, "static F {c};").unwrap();
     }
     for n in 1..=WIDE {
-        names.insert(format!("hs_apply{n}"), Name::new(format!("F hs_apply{n};")));
+        writeln!(o, "static F hs_apply{n};").unwrap();
     }
     let mut shapes: Vec<Option<(Vec<Kind>, Kind)>> = vec![None; p.cfuns.len()];
     let mut paps: BTreeSet<(u32, u32)> = BTreeSet::new();
@@ -147,34 +145,41 @@ pub fn compile(p: &Program) -> Vec<String> {
     }
     let paps: BTreeSet<(u32, u32)> = paps.into_iter().map(|(g, k)| (g, k.min(MANY))).collect();
     for (g, k) in &paps {
-        let n = pap_name(*g, *k);
-        names.insert(n.clone(), Name::new(format!("F {n};")));
+        writeln!(o, "static F {};", pap_name(*g, *k)).unwrap();
     }
-    names.insert("hs_eval".into(), Name::new("F hs_eval;".into()));
-    let mut data = vec![Piece::data("hs_more".into(), format!("W hs_more[{}]", most as usize + 16), "0".into())];
+    writeln!(o, "static W hs_more[{}];", most as usize + 16).unwrap();
     for (i, (n, s)) in p.cfuns.iter().zip(&shapes).enumerate() {
         if let Some((args, r)) = s {
-            let d = match n.strip_prefix('&') {
-                Some(n) => format!("__attribute__((visibility(\"default\"))) extern char x_{i}[] __asm__(\"{n}\");"),
-                None if n == "*" => continue,
-                None => format!("__attribute__((visibility(\"default\"))) {} x_{i}({}) __asm__(\"{n}\");", c_type(*r), c_types(args)),
+            let _ = match n.strip_prefix('&') {
+                Some(n) => writeln!(o, "__attribute__((visibility(\"default\"))) extern char x_{i}[] __asm__(\"{n}\");"),
+                None if n == "*" => Ok(()),
+                None => writeln!(o, "__attribute__((visibility(\"default\"))) {} x_{i}({}) __asm__(\"{n}\");", c_type(*r), c_types(args)),
             };
-            names.insert(format!("x_{i}"), Name { decl: d, fixed: true, users: BTreeSet::new() });
         }
     }
 
     // Data.
     let mut statics = HashMap::new();
-    for (i, (v, _)) in p.statics.iter().enumerate() {
+    for (i, (v, s)) in p.statics.iter().enumerate() {
         let n = format!("d_{}", name(&p.names[v.0 as usize], i));
+        // Constants are overwritten with their value.
+        let (con, size) = match s {
+            Static::Fun(_) => ("const ", 2),
+            Static::Caf(_) => ("", 4),
+            Static::Con(_, l) => ("const ", l.len() + 1),
+        };
+        writeln!(o, "static {con}W {n}[{size}];").unwrap();
         statics.insert(*v, n);
     }
     for (i, k) in p.cons.iter().enumerate().filter(|k| k.1.fields == 0) {
-        data.push(Piece::data(format!("k_{i}"), format!("const W k_{i}[1] __attribute__((aligned(16)))"), word(header(CON, k.tag, 0, 0))));
+        writeln!(o, "static const W k_{i}[1] __attribute__((aligned(16))) = {{{}}};", word(header(CON, k.tag, 0, 0))).unwrap();
     }
     for (i, s) in p.strs.iter().enumerate() {
-        let bytes: Vec<String> = s.iter().chain(&[0]).map(|b| b.to_string()).collect();
-        data.push(Piece::data(format!("s_{i}"), format!("const unsigned char s_{i}[{}]", s.len() + 1), bytes.join(",")));
+        write!(o, "static const unsigned char s_{i}[{}] = {{", s.len() + 1).unwrap();
+        for b in s {
+            write!(o, "{b},").unwrap();
+        }
+        o.push_str("0};\n");
     }
     let mut g = Gen {
         p,
@@ -204,10 +209,8 @@ pub fn compile(p: &Program) -> Vec<String> {
                 b
             }
         };
-        // Constants are overwritten with their value.
         let con = if let Static::Caf(_) = s { "" } else { "const " };
-        let decl = format!("{con}W {}[{}] __attribute__((aligned(16)))", statics[v], l.len());
-        data.push(Piece::data(statics[v].clone(), decl, l.join(", ")));
+        writeln!(g.o, "static {con}W {}[{}] __attribute__((aligned(16))) = {{{}}};", statics[v], l.len(), l.join(", ")).unwrap();
     }
     writeln!(g.o, "P hs_main = (P){};", statics[&p.main]).unwrap();
 
@@ -216,164 +219,10 @@ pub fn compile(p: &Program) -> Vec<String> {
         export(&mut g.o, i, name, kinds, &f);
     }
     g.helpers(&paps);
-    // Data and helpers are in the first file.
-    for d in &data {
-        names.insert(d.name.clone(), Name::new(format!("{};", d.decl)));
+    for i in 0..p.codes.len() {
+        g.function(i);
     }
-    g.o.push_str(FILL);
-    let common = std::mem::take(&mut g.o);
-    let functions: Vec<String> = (0..p.codes.len())
-        .map(|i| {
-            g.function(i);
-            std::mem::take(&mut g.o)
-        })
-        .collect();
-
-    // Functions next to each other stay together: they often call each other.
-    let total: usize = functions.iter().map(|f| f.len()).sum();
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let count = (total / PART + 1).min(cores).min(16);
-    let mut parts: Vec<Vec<usize>> = vec![Vec::new(); count];
-    let mut at = 0;
-    for (i, f) in functions.iter().enumerate() {
-        parts[at * count / total.max(1)].push(i);
-        at += f.len();
-    }
-    let owner: HashMap<&str, usize> = codes.iter().enumerate().map(|(i, c)| (c.as_str(), i)).collect();
-    let mut made = Vec::new();
-    for (n, part) in parts.iter().enumerate() {
-        let own: HashSet<usize> = part.iter().copied().collect();
-        let mut body = String::new();
-        let mut used = BTreeSet::from(["hs_eval"]);
-        let mut called = Vec::new();
-        if n == 0 {
-            data.iter().for_each(|d| mentions(&d.value, &mut used, &mut called));
-            // What is defined here has to be declared here.
-            used.extend(data.iter().map(|d| d.name.as_str()));
-            mentions(&common, &mut used, &mut called);
-            body.push_str(&common);
-        }
-        for i in part {
-            mentions(&functions[*i], &mut used, &mut called);
-            used.insert(&codes[*i]);
-        }
-        // Copies of small functions from other files, only for inlining.
-        let mut copies = HashSet::new();
-        while let Some(f) = called.pop() {
-            let Some(&i) = owner.get(f) else { continue };
-            if !own.contains(&i) && functions[i].len() < SMALL && copies.insert(i) {
-                mentions(&functions[i], &mut used, &mut called);
-            }
-        }
-        let mut copies: Vec<usize> = copies.into_iter().collect();
-        copies.sort();
-        for i in copies {
-            body.push_str("extern inline __attribute__((gnu_inline)) ");
-            body.push_str(&functions[i]);
-        }
-        part.iter().for_each(|i| body.push_str(&functions[*i]));
-        for u in &used {
-            if let Some(x) = names.get_mut(*u) {
-                x.users.insert(n);
-            }
-        }
-        made.push((used, body));
-    }
-    let mut files = Vec::new();
-    for (n, (used, body)) in made.iter().enumerate() {
-        let mut o = start.clone();
-        for x in used.iter().filter_map(|u| names.get(*u)) {
-            // Only what nobody else needs may be left out after inlining.
-            let how = if x.fixed {
-                ""
-            } else if x.users.len() == 1 {
-                "static "
-            } else {
-                "extern "
-            };
-            writeln!(o, "{how}{}", x.decl).unwrap();
-        }
-        o.push_str(&force);
-        if n == 0 {
-            for d in &data {
-                let how = if names[&d.name].users.len() == 1 { "static " } else { "" };
-                writeln!(o, "{how}{} = {{{}}};", d.decl, d.value).unwrap();
-            }
-        }
-        o.push_str(body);
-        files.push(o);
-    }
-    files
-}
-
-/// Nothing is in a register that a call may change, so all of them are free here.
-/// Those that C functions keep may hold old pointers, which the runtime would
-/// put on its stack, where the collector takes them seriously.
-const FILL: &str = r#"
-CC W hs_fill(W words) {
-#if defined(__aarch64__)
-  __asm__ volatile("mov x19, xzr\n\tmov x20, xzr\n\tmov x21, xzr\n\tmov x22, xzr\n\tmov x23, xzr\n\t"
-    "mov x24, xzr\n\tmov x25, xzr\n\tmov x26, xzr\n\tmov x27, xzr\n\tmov x28, xzr"
-    : : : "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28");
-#elif defined(__x86_64__)
-  __asm__ volatile("xorl %%ebx, %%ebx\n\txorl %%r12d, %%r12d\n\txorl %%r13d, %%r13d\n\t"
-    "xorl %%r14d, %%r14d\n\txorl %%r15d, %%r15d" : : : "rbx", "r12", "r13", "r14", "r15");
-#endif
-  return hs_refill(words);
-}
-"#;
-
-/// Bytes of C in a file, about. The declarations come on top.
-const PART: usize = 20_000;
-/// Bytes of a function that is worth copying into other files.
-const SMALL: usize = 1500;
-
-struct Piece {
-    name: String,
-    decl: String,
-    value: String,
-}
-impl Piece {
-    fn data(name: String, decl: String, value: String) -> Piece {
-        Piece { name, decl, value }
-    }
-}
-struct Name {
-    decl: String,
-    /// Not ours.
-    fixed: bool,
-    /// Files that mention it.
-    users: BTreeSet<usize>,
-}
-impl Name {
-    fn new(decl: String) -> Name {
-        Name { decl, fixed: false, users: BTreeSet::new() }
-    }
-}
-type Names = HashMap<String, Name>;
-
-/// Adds the names in a piece of C that may need a declaration, and those of
-/// functions that it calls directly.
-fn mentions<'a>(text: &'a str, used: &mut BTreeSet<&'a str>, called: &mut Vec<&'a str>) {
-    let b = text.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        if !(b[i].is_ascii_alphanumeric() || b[i] == b'_') {
-            i += 1;
-            continue;
-        }
-        let from = i;
-        while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
-            i += 1;
-        }
-        let name = &text[from..i];
-        if name.starts_with("hs_") || (i - from > 2 && b[from + 1] == b'_' && matches!(b[from], b'c' | b'd' | b'k' | b's' | b'x')) {
-            used.insert(name);
-            if b[from] == b'c' && b.get(i) == Some(&b'(') {
-                called.push(name);
-            }
-        }
-    }
+    g.o
 }
 
 /// How values travel in C, where a `W` stands for all but floating numbers.
@@ -478,7 +327,7 @@ impl Gen<'_> {
     /// Head of a function with these parameters, which it assigns.
     fn head(&mut self, name: &str, params: &[String]) {
         let l: Vec<String> = (0..REGS).map(|i| format!("W a{i}")).collect();
-        put!(self, "CC W {name}({}) {{", l.join(", "));
+        put!(self, "static CC W {name}({}) {{", l.join(", "));
         for (i, x) in params.iter().enumerate() {
             if i < REGS {
                 put!(self, "W {x} = a{i};");

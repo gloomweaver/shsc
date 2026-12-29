@@ -50,5 +50,8 @@ fn refused() {
     assert!(format("x = (\n").is_err());
     assert_eq!(format("").unwrap(), "");
     assert_eq!(format("-- only this  ").unwrap(), "-- only this\n");
-    assert_eq!(format("x\t=\t1\r\ny = 2").unwrap(), "x = 1\ny = 2\n");
+    assert_eq!(format("x\t=\t1\r\ny = 2").unwrap(), "x = 1\n\ny = 2\n");
+    assert!(format("{-# LANGUAGE NegativeLiterals #-}\nx = f -1\n").unwrap_err().msg.contains("NegativeLiterals"));
+    assert!(format("{-# LANGUAGE TemplateHaskell #-}\nx = f $(f 1)\n").unwrap_err().msg.contains("splices"));
+    assert!(format("{-# LANGUAGE TemplateHaskell #-}\nx = f $ g 1\n").is_ok());
 }

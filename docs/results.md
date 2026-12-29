@@ -449,10 +449,22 @@ contexts, promoted constructors (`'[]`), `deriving Typeable`, and the modules
 
 | | |
 | --- | --- |
-| Base library, nofib and GHC's tests: files this parser can read | 7,889 formatted, 0 refused |
-| Files of those it cannot read, or with CPP and the like, left alone | 4,839 |
-| GHC 9.10.3 reads the file the same before and after (`-ddump-parsed`), random sample | 688 of 688 |
-| Checking all 110 files of the base library | 0.025 s |
+| Base library, nofib, GHC's and Ormolu's tests: files this parser can read | 8,683 formatted, 3 refused |
+| Files of those it cannot read, or with CPP and the like, left alone | 5,263 |
+| GHC 9.10.3 reads the file the same before and after (`-ddump-parsed`), three random samples | 3,090 of 3,093 |
+| Checking all 132 files of the base library | 0.08 s |
+
+The three are files that GHC must reject.
+
+Against Ormolu 0.9.0 (`tools/ormolu-check.py`), files that both can format:
+
+| | Same | Differ | Lines that differ |
+| --- | --- | --- | --- |
+| Base library | 124 | 0 | 0 % |
+| nofib | 422 | 22 | 0.4 % |
+| GHC, all of its Haskell files | 6,800 | 319 | 1.9 % |
+
+Most of what differs is on purpose; `docs/fmt.md` has the list.
 
 ## Lint
 

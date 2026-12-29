@@ -399,9 +399,7 @@ static void roots(void);
 // that may point to anything. `frames.rs` says which: a bit for each word below
 // the frame pointer, for the return address in that frame.
 typedef const struct { int at, pad; U dead; } Frame_info;
-extern Frame_info __start_hs_frames[] __attribute__((weak)), __stop_hs_frames[] __attribute__((weak));
-#define hs_frames __start_hs_frames
-#define hs_frames_end __stop_hs_frames
+extern Frame_info hs_frames[] __attribute__((weak)), hs_frames_end[] __attribute__((weak));
 static Frame_info **frame_table;
 static U frame_mask;
 static U returns_to(Frame_info *f) { return (U)&f->at + f->at; }
@@ -440,8 +438,6 @@ static void pin_stack(void *from, void *frame, void *to) {
 #endif
   pin_range(from, to);
 }
-// Where the stack begins for the next collection, or 0 if all of it counts.
-static void *scan_from;
 static size_t stack_bytes(void);
 static void sweep_threads(void);
 static void stable_moved(void);
@@ -620,13 +616,7 @@ W hs_refill(W n) {
   int e = errno;  // C code may have set it, and Haskell code may ask for it
   if (tick && !held) preempt();
   hs_heap.limit = real_limit;
-  // All registers that may hold something of the caller are saved in this frame.
-  // What is called from here has only addresses of blocks and the like, which
-  // would keep alive what happens to begin there.
-  __builtin_unwind_init();
-  scan_from = __builtin_frame_address(0);
   P p = alloc(n);
-  scan_from = 0;
   errno = e;
   return (W)p;
 }

@@ -16,7 +16,7 @@ Goal: beat GHC's compile times while growing from Haskell 2010 to `GHC2024`.
 | Dependencies | none in the compiler apart from a codegen library | rule |
 | Dependencies of the toolchain manager (Stage 3) | exception to the rule: `ureq`, `flate2`, `tar` and `sha2`. HTTP, TLS, tar, gzip and SHA-256 are never hand-written | chosen |
 | Packages | `shsc.yaml` and `shsc.lock` in the project, like Cargo's files but in YAML (read with the crate `saphyr-parser`), one read-only store for the machine, a backtracking resolver because Hackage has upper bounds, no code of a package ever run. See `docs/packages.md` | chosen |
-| Formatter | One style without options, on the lexer, layout and parser of the compiler; line breaks stay; the result is read back and compared before a file is written. See `docs/fmt.md` | chosen |
+| Formatter | The style of Ormolu, without options, on the lexer, layout and parser of the compiler; the result is read back and compared before a file is written. See `docs/fmt.md` | chosen |
 | Lint | A few rules on renamed modules, so names mean what the compiler means; silent when not sure; the same findings in the editors. See `docs/lint.md` | chosen |
 
 ## Pipeline
@@ -89,11 +89,6 @@ Generated code and `crates/back/rt/rt.c` agree on these.
   of a frame are still needed after each call, and the collector skips the others
   (table `hs_frames`, found by following the frame pointers; AArch64 only. On
   x86-64 `hs_eval` clears the place of the next frames, which costs 8%).
-  The C is split into files that are compiled at the same time. Small functions
-  are also copied into the files that call them, for inlining only.
-- **Stack scan** begins at the frame of `hs_refill`, which saves all registers.
-  The frames below it are the collector's own, with addresses of blocks that look
-  like pointers to the first object there.
 - **Barriers**: `hs_write` after storing a pointer in an object, `hs_update` after
   evaluating a thunk, when these are outside the nursery.
 - **Threads** are switched when a timer empties `hs_heap.limit`, so at an

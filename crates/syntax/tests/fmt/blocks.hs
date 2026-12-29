@@ -27,3 +27,8 @@ t :: forall a . Show a =>
   Keeps
     its shape
 -}
+instance E Int where
+    {-# SPECIALISE instance E Int #-}
+instance F Int where
+{-# INLINE k #-}
+k = 1

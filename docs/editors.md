@@ -10,7 +10,7 @@
 - completion, which also adds missing imports
 - the types of a function's arguments while you write a call
 - the advice of `shsc lint` while you type, with quick fixes
-- formatting in the style of `shsc fmt`, also on every save if you want
+- formatting in the style of `shsc fmt` (the one of Ormolu), also on every save if you want
 - all of this also for C headers, see [c.md](c.md)
 - quick fixes: add a type signature, import a name, correct a spelling
 

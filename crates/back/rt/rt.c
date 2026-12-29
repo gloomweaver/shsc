@@ -197,15 +197,8 @@ static size_t stack_bytes(void) {
 static void ffi_roots(void);
 static void roots(void) {
   char here;
-  // Only for this once: finalizers may run Haskell code before `alloc` is done.
-  char *from = scan_from ? scan_from : &here;
-  void *frame = scan_from ? scan_from : __builtin_frame_address(0);
-#ifndef __aarch64__
-  if (scan_from) from -= 128;  // registers are saved below the frame pointer
-#endif
-  scan_from = 0;
   for (Thread *t = all; t; t = t->all_next)
-    if (t == cur) pin_stack(from, frame, t->stack + t->size);
+    if (t == cur) pin_stack(&here, __builtin_frame_address(0), t->stack + t->size);
     else if (t->sp) pin_stack(t->sp, t->fp, t->stack + t->size);
   for (Thread *t = all; t; t = t->all_next) {
     visit((W *)&t->mvar), visit(&t->val), visit(&t->io);

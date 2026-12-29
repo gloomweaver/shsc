@@ -45,8 +45,11 @@ pub fn annotate(asm: &str) -> String {
         }
         i += end;
     }
-    // The linker puts those of all files together, and names both ends.
-    writeln!(o, "\t.section\ths_frames,\"a\",@progbits\n\t.p2align\t3\n{table}").unwrap();
+    write!(
+        o,
+        "\t.section\t.rodata.hs_frames,\"a\",@progbits\n\t.p2align\t3\n\t.globl\ths_frames\nhs_frames:\n{table}\t.globl\ths_frames_end\nhs_frames_end:\n"
+    )
+    .unwrap();
     o
 }
 
