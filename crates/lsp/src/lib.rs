@@ -45,6 +45,8 @@ impl Lint {
 struct Server {
     e: Engine,
     units: Units,
+    /// The editor takes links instead of plain places.
+    links: bool,
     roots: Vec<PathBuf>,
     versions: HashMap<PathBuf, Json>,
     /// Open files to check again, the one edited last first.
@@ -107,6 +109,7 @@ pub fn main(lib: PathBuf, dirs: Vec<PathBuf>, units: fn(&Path) -> Result<Vec<Uni
     let mut s = Server {
         e: Engine::new(lib, dirs),
         units: Units::Utf16,
+        links: false,
         roots: Vec::new(),
         versions: HashMap::new(),
         dirty: Vec::new(),
@@ -378,8 +381,19 @@ impl Server {
                 let r = a.name_near(at).and_then(|(s, r)| {
                     if method.ends_with("typeDefinition") { features::type_def(a, r, s) } else { Some(r) }
                 });
+                let from = a.name_near(at).map(|(s, _)| range(&src, a.written(s), units));
                 let d = r.and_then(|r| self.e.def(&a.f.out, r));
-                d.and_then(|d| self.place(&d)).into()
+                let Some(to) = d.and_then(|d| self.place(&d)) else { return Ok(Json::Null) };
+                if !self.links {
+                    return Ok(to);
+                }
+                // With the place it starts from, so that the editor does not have to
+                // guess how far the name goes.
+                let to = obj! {
+                    "originSelectionRange": Json::from(from), "targetUri": to["uri"].clone(),
+                    "targetRange": to["range"].clone(), "targetSelectionRange": to["range"].clone(),
+                };
+                vec![to].into()
             }
             "textDocument/documentHighlight" => {
                 let Some((_, r)) = a.name_near(at) else { return Ok(Json::Null) };
@@ -441,6 +455,8 @@ impl Server {
     fn initialize(&mut self, p: &Json) -> Json {
         let utf8 = p["capabilities"]["general"]["positionEncodings"].items().iter().any(|e| e.str() == Some("utf-8"));
         self.units = if utf8 { Units::Utf8 } else { Units::Utf16 };
+        let doc = &p["capabilities"]["textDocument"];
+        self.links = ["definition", "typeDefinition"].iter().all(|m| doc[*m]["linkSupport"] == Json::Bool(true));
         for w in p["workspaceFolders"].items() {
             self.roots.extend(w["uri"].str().and_then(from_uri));
         }

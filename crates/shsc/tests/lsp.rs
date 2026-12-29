@@ -616,3 +616,65 @@ fn c_files() {
     let p = e.problems("Main.hs");
     assert!(p[0].starts_with("2:clang cannot read `own.c': ") && p[0].contains("own.c:1:28: error: use of undeclared identifier 'm'"), "{p:?}");
 }
+
+/// From every character of a name, the editor is told the whole of it.
+#[test]
+fn links_cover_whole_names() {
+    let text = "module Main where
+
+import qualified Data.Map as M
+import Data.List (foldl')
+
+infixl 6 <+>
+(<+>) :: Int -> Int -> Int
+a <+> b = a + b
+
+my_name' :: Int -> Int
+my_name' x = x
+
+élan :: Int
+élan = 1
+
+main :: IO ()
+main = do
+  print (my_name' 3 <+> élan `max` 2)
+  print (M.toList (M.fromList [(foldl' (+) 0 [1], \"𝔸\")]), M.empty M.!? 'c' == Just élan)
+";
+    let mut e = Editor::new("links", &[("Main.hs", text)]);
+    assert_eq!(e.problems("Main.hs"), [""; 0]);
+    let link = obj! { "linkSupport": true };
+    let doc = obj! { "definition": link.clone(), "typeDefinition": link };
+    let caps = obj! { "textDocument": doc };
+    e.ask("initialize", obj! { "rootUri": e.uri(""), "capabilities": caps });
+    // The text to find, and the part of it that is the name.
+    let names = [
+        ("my_name' 3", "my_name'"), ("<+> élan", "<+>"), ("élan `max`", "élan"), ("max` 2", "max"), ("M.toList", "M.toList"),
+        ("foldl' (", "foldl'"), ("+) 0", "+"), ("M.!? 'c'", "M.!?"), ("élan)\n", "élan"), ("Int -> Int\nmy", "Int"),
+    ];
+    for (at, name) in names {
+        let range = obj! { "start": e.at("Main.hs", at, 0), "end": e.at("Main.hs", at, name.len()) };
+        for (k, _) in name.char_indices() {
+            let d = e.about("definition", "Main.hs", at, k);
+            assert_eq!(d[0]["originSelectionRange"].to_string(), range.to_string(), "{name} at {k}: {d}");
+            assert!(d[0]["targetUri"].str().is_some() && !d[0]["targetSelectionRange"].is_null(), "{d}");
+            let h = e.about("hover", "Main.hs", at, k);
+            assert_eq!(h["range"].to_string(), range.to_string(), "{name} at {k}: {h}");
+        }
+    }
+    // Uses are marked without the qualifier, which a rename leaves alone.
+    let r = e.about("documentHighlight", "Main.hs", "my_name' 3", 7);
+    let marked: Vec<_> = r.items().iter().map(|h| h["range"]["end"]["character"].num().unwrap() - h["range"]["start"]["character"].num().unwrap()).collect();
+    assert_eq!(marked, [8, 8, 8]);
+}
+
+#[test]
+fn completion_replaces_the_started_name() {
+    let mut e = Editor::new("replaces", &[("Main.hs", "import qualified Data.Map as M\nimport Data.List\n\nmy_name' = 1\nmain = print (my_na, foldl', M.fromL, my_name')\n")]);
+    e.problems("Main.hs");
+    for (typed, name, label) in [("my_na,", "my_na", "my_name'"), ("foldl',", "foldl'", "foldl'"), ("fromL,", "fromL", "fromList"), ("my_name')", "my_name'", "my_name'")] {
+        let v = e.complete(typed, name.len());
+        let i = v.iter().find(|i| i["label"].str() == Some(label)).unwrap_or_else(|| panic!("{label}: {:?}", labels(&v)));
+        let range = obj! { "start": e.at("Main.hs", typed, 0), "end": e.at("Main.hs", typed, name.len()) };
+        assert_eq!(i["textEdit"]["range"].to_string(), range.to_string(), "{label}");
+    }
+}

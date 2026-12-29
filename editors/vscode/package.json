@@ -63,9 +63,15 @@
           "description": "More folders to look for modules in, relative to the workspace."
         }
       }
+    },
+    "configurationDefaults": {
+      "[haskell]": {
+        "editor.wordSeparators": "`~!@#$%^&*()-=+[{]}\\|;:\",.<>/?"
+      }
     }
   },
   "scripts": {
+    "test": "node --test test/words.test.js",
     "build": "esbuild src/extension.js --bundle --platform=node --external:vscode --minify --outfile=dist/extension.js"
   },
   "devDependencies": {

@@ -7,7 +7,7 @@
     { "open": "`", "close": "`", "notIn": ["string", "comment"] }
   ],
   "surroundingPairs": [["(", ")"], ["[", "]"], ["{", "}"], ["\"", "\""], ["`", "`"]],
-  "wordPattern": "[\\p{L}_][\\p{L}\\p{N}_']*",
+  "wordPattern": { "pattern": "[\\p{L}\\p{N}_][\\p{L}\\p{N}\\p{M}_']*|[!#$%&*+./<=>?@\\\\^|~:\\-]+", "flags": "u" },
   "onEnterRules": [
     { "beforeText": "(\\b(where|do|of|let)|=|->)\\s*$", "action": { "indent": "indent" } }
   ]

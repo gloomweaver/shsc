@@ -4,6 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 pnpm install --frozen-lockfile --silent
+pnpm run --silent test > /dev/null || { pnpm run test; exit 1; }
 pnpm run --silent build
 python3 - <<'P'
 import json, tomllib, zipfile

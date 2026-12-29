@@ -100,6 +100,11 @@ impl Analysis {
         // The qualifier belongs to the name too, but is not in `refs`.
         self.refs.iter().filter(|(s, _)| *s == span).max_by_key(|(_, r)| rank(&self.f.out.hir, *r)).copied()
     }
+    /// All that is written for the name at `s`, with the `M.` before it.
+    pub fn written(&self, s: Span) -> Span {
+        let w = self.words.iter().find(|w| w.span == s);
+        w.map_or(s, |w| Span::new(w.start, w.span.hi))
+    }
     /// Like `name_at`, also on the `M.` of a qualified name.
     pub fn name_near(&self, at: u32) -> Option<(Span, Ref)> {
         self.name_at(at).or_else(|| {
@@ -221,7 +226,7 @@ pub fn hover(a: &mut Analysis, e: &mut Engine, at: u32) -> Option<(String, Span)
             }
         }
     }
-    Some((s, span))
+    Some((s, a.written(span)))
 }
 
 /// The comment above a definition, or above its type signature.
