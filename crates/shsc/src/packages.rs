@@ -4,6 +4,7 @@ use crate::init;
 use front::load;
 use pkg::cbuild;
 use pkg::clib::{self, CLib, How, Origin};
+use pkg::ctools::Tool;
 use pkg::github::Repo;
 use pkg::project::{self, Lock, LockedC, Manifest, Require, Settled, Update};
 use pkg::store::{self, Home};
@@ -25,7 +26,9 @@ projects (shsc.yaml says what a project is and needs, shsc.lock the exact versio
        shsc link LIB[@RANGE]...         use a C library, for `import C \"x.h\" as X'
        shsc link [LIB] --cflags FLAGS --libs FLAGS   say where it is
        shsc link FILE.c... | FOLDER | github.com/USER/REPO[@REF]   build it from source
-           [--sources \"FILE.c ...\"] [-DOPTION=VALUE for cmake]
+           [--build cmake|meson|autotools|make|files] [-DOPTION=VALUE for cmake and meson]
+           [--configure \"OPTION ...\"] [--make \"TARGET VAR=VALUE ...\"] [--command COMMAND]...
+           [--library FILE.a] [--include FOLDER] [--sources \"FILE.c ...\"]
        shsc link | shsc unlink LIB...   show what is linked; remove some
        shsc build [--bin NAME] [--release] [--locked] [-o OUT]
        shsc run [--bin NAME] [--release] [--locked] [ARGS]
@@ -296,7 +299,7 @@ fn relative(p: &Path, dir: &Path) -> String {
 
 /// Adds C libraries to the project, once they are found or built.
 fn link(args: &[&str]) -> Res<()> {
-    let (mut names, mut custom, mut given) = (Vec::new(), CLib::default(), false);
+    let (mut names, mut custom, mut given, mut defines) = (Vec::new(), CLib::default(), false, Vec::new());
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let (key, value) = match a.strip_prefix("-D") {
@@ -304,7 +307,7 @@ fn link(args: &[&str]) -> Res<()> {
             Some(o) => ("-D", Some(o)),
             None => a.split_once('=').filter(|x| x.0.starts_with("--")).map_or((*a, None), |(k, v)| (k, Some(v))),
         };
-        if !["--cflags", "--libs", "--sources", "-D"].contains(&key) {
+        if !["--cflags", "--libs", "--sources", "--build", "--configure", "--make", "--command", "--library", "--include", "-D"].contains(&key) {
             if a.starts_with('-') {
                 return Err(format!("unknown option `{a}'; put flags in --cflags or --libs"));
             }
@@ -317,9 +320,15 @@ fn link(args: &[&str]) -> Res<()> {
             "--cflags" => custom.cflags.extend(clib::words(v)?),
             "--libs" => custom.libs.extend(clib::words(v)?),
             "--sources" => custom.sources.extend(clib::words(v)?),
+            "--build" => custom.build = v.into(),
+            "--configure" => custom.configure.extend(clib::words(v)?),
+            "--make" => custom.make.extend(clib::words(v)?),
+            "--command" => custom.commands.push(v.into()),
+            "--library" => custom.library.extend(clib::words(v)?),
+            "--include" => custom.include.extend(clib::words(v)?),
             _ => {
                 let (k, v) = v.split_once('=').ok_or_else(|| format!("write -D{v}=VALUE"))?;
-                custom.cmake.push((k.split(':').next().unwrap().into(), v.into()));
+                defines.push((k.to_string(), v.to_string()));
             }
         }
     }
@@ -348,11 +357,12 @@ fn link(args: &[&str]) -> Res<()> {
             libs.push(CLib { name: name.ok_or("name the library: shsc link NAME --cflags ... --libs ...")?.into(), ..CLib::default() });
         }
         let [l] = &mut libs[..] else { return Err("options are for one library at a time".into()) };
-        if l.origin == Origin::System && (!custom.sources.is_empty() || !custom.cmake.is_empty()) {
-            return Err("--sources and -D are for a folder or a repository, such as `shsc link ./FOLDER'".into());
+        let built = !defines.is_empty() || !CLib { cflags: vec![], libs: vec![], ..custom.clone() }.plain();
+        if l.origin == Origin::System && built {
+            return Err("only --cflags and --libs are for a library of the system; the others are for a folder or a repository, such as `shsc link ./FOLDER'".into());
         }
-        (l.cflags, l.libs, l.cmake) = (custom.cflags, custom.libs, custom.cmake);
-        l.sources.extend(custom.sources);
+        let sources = [std::mem::take(&mut l.sources), std::mem::take(&mut custom.sources)].concat();
+        *l = CLib { name: std::mem::take(&mut l.name), range: std::mem::take(&mut l.range), origin: std::mem::take(&mut l.origin), sources, ..custom };
     }
     if libs.is_empty() {
         let m = manifest()?;
@@ -367,13 +377,23 @@ fn link(args: &[&str]) -> Res<()> {
     }
     // All of them have to work before the file changes.
     let (mut found, mut now) = (Vec::new(), Vec::new());
-    for l in &libs {
+    for l in &mut libs {
         l.check()?;
         let locked = match l.origin {
             Origin::Github { .. } => Some(project::lock_c(&home, &dir, l)?),
             _ => None,
         };
-        let f = cbuild::find(&home, &dir, l, locked.as_ref().and_then(|x| x.pin.as_ref()), true)?;
+        let pin = locked.as_ref().and_then(|x| x.pin.as_ref());
+        if !defines.is_empty() {
+            match l.tool().or_else(|| cbuild::tool(&home, &dir, l, pin)) {
+                // `-DX:BOOL=ON` is the same option.
+                Some(Tool::Cmake) => l.cmake = defines.iter().map(|(k, v)| (k.split(':').next().unwrap().into(), v.clone())).collect(),
+                Some(Tool::Meson) => l.meson = defines.clone(),
+                _ => return Err(format!("-D is for cmake and meson, and {} is not built with them; there are --configure, --make and --cflags", l.name)),
+            }
+            l.check()?;
+        }
+        let f = cbuild::find(&home, &dir, l, pin, true)?;
         if l.origin == Origin::System {
             now.push(LockedC::new(l, &f));
         }

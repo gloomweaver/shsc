@@ -5,7 +5,8 @@
 //! but its flags never reach a compiler or linker. Names and flags are arguments
 //! of processes, no shell sees them, and flags that could load code into the
 //! compiler or write files are refused, because an editor uses them as well.
-use crate::github::Repo;
+use crate::ctools::{Tool, NAMES};
+use crate::github::{inner_path, Repo};
 use crate::manifest::FILE;
 use cimport::bodies::Code;
 use std::cmp::Ordering;
@@ -35,8 +36,19 @@ pub struct CLib {
     pub origin: Origin,
     /// To compile, instead of what the folder itself says.
     pub sources: Vec<String>,
-    /// Options for cmake.
+    /// What to build it with, one of `ctools::NAMES`, or empty to go by its files.
+    pub build: String,
+    /// Options for cmake and Meson.
     pub cmake: Vec<(String, String)>,
+    pub meson: Vec<(String, String)>,
+    /// Words behind `configure` and `make`.
+    pub configure: Vec<String>,
+    pub make: Vec<String>,
+    /// For the shell, instead of a build system.
+    pub commands: Vec<String>,
+    /// What the build makes, if that is not clear: files, and folders with headers.
+    pub library: Vec<String>,
+    pub include: Vec<String>,
 }
 
 /// What the compiler and the linker need.
@@ -283,14 +295,55 @@ impl CLib {
         if self.origin != Origin::System && !self.range.is_empty() {
             return Err(format!("`version' is for libraries of the system; {} is built from source", self.name));
         }
-        if let Some((k, _)) = self.cmake.iter().find(|(k, _)| k.is_empty() || !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) {
-            return Err(format!("`{k}' is not the name of a cmake option"));
+        for (what, l, more) in [("cmake", &self.cmake, "_"), ("Meson", &self.meson, "_-.:")] {
+            if let Some((k, _)) = l.iter().find(|(k, _)| k.is_empty() || !k.chars().all(|c| c.is_ascii_alphanumeric() || more.contains(c))) {
+                return Err(format!("`{k}' is not the name of a {what} option"));
+            }
+        }
+        if !self.build.is_empty() && !NAMES.contains(&self.build.as_str()) {
+            return Err(format!("`{}' is no build system that shsc knows; there are {}, or give `commands'", self.build, NAMES.join(", ")));
+        }
+        if let Some(p) = self.library.iter().chain(&self.include).find(|p| p.as_str() != "." && !inner_path(p.trim_end_matches('/').trim_start_matches("./"))) {
+            return Err(format!("`{p}' is not a path inside the project of {}", self.name));
+        }
+        if let Some(p) = self.library.iter().find(|p| ![".a", ".so", ".dylib"].iter().any(|e| p.ends_with(e))) {
+            return Err(format!("`{p}' is not the file of a library, such as lib{}.a", self.name));
+        }
+        if !self.library.is_empty() && (!self.sources.is_empty() || self.build == "files") {
+            return Err(format!("shsc makes the library of {} from its C files, so `library' has no use", self.name));
+        }
+        // Options that nothing would read are a mistake.
+        let given: Vec<&str> = self.options().into_iter().filter(|o| o.1).map(|o| o.0).collect();
+        let ways = [(!self.commands.is_empty(), "commands"), (!self.sources.is_empty(), "sources"), (!self.build.is_empty(), "build")];
+        let ways: Vec<&str> = ways.iter().filter(|w| w.0).map(|w| w.1).collect();
+        if let [a, b, ..] = ways[..] {
+            return Err(format!("`{a}' and `{b}' of {} say different things about how to build it; keep one", self.name));
+        }
+        let tool = self.tool().map_or(ways.first().copied().unwrap_or(""), |t| t.name());
+        if let Some(o) = given.iter().find(|o| !(**o == tool || **o == "configure" && tool == "autotools" || **o == "make" && tool == "autotools")) {
+            return Err(format!("{} is built with {tool}, so `{o}' has no use", self.name));
         }
         if let Some(s) = self.sources.iter().find(|s| s.starts_with('-') || !crate::cbuild::source(Path::new(s))) {
             return Err(format!("`{s}' is not a C file"));
         }
         check(&self.cflags, false)?;
         check(&self.libs, true)
+    }
+    fn options(&self) -> [(&'static str, bool); 4] {
+        [("cmake", !self.cmake.is_empty()), ("meson", !self.meson.is_empty()), ("configure", !self.configure.is_empty()), ("make", !self.make.is_empty())]
+    }
+    /// The build system that was asked for, which also options for it do.
+    pub fn tool(&self) -> Option<Tool> {
+        if !self.build.is_empty() || !self.commands.is_empty() || !self.sources.is_empty() {
+            return Tool::named(&self.build);
+        }
+        let l = [Tool::Cmake, Tool::Meson, Tool::Autotools, Tool::Make];
+        l.into_iter().zip(self.options()).find(|x| x.1 .1).map(|x| x.0)
+    }
+    /// Is there nothing to say but where it comes from?
+    pub fn plain(&self) -> bool {
+        let none = CLib { name: self.name.clone(), range: self.range.clone(), origin: self.origin.clone(), ..CLib::default() };
+        *self == none
     }
     /// The flags given by hand.
     pub fn given(&self, dir: &Path) -> (Vec<String>, Vec<String>) {

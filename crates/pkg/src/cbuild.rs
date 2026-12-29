@@ -4,19 +4,21 @@
 //! ```text
 //! c/obj/HASH.o                  one compiled file, with what it was made from
 //! c/vec-1a2b/libvec-HASH.a      the files of a library
-//! c/raylib-1a2b/out-HASH/       what a cmake project installs
+//! c/raylib-1a2b/out-HASH/       what a project with a build system installs
 //! c/raylib-1a2b/out-HASH/bodies where its functions are written, for editors
 //! c/raylib-1a2b/current         how to use it
 //! ```
 //!
-//! Plain C files are only compiled. A cmake project runs its own scripts, so this is
-//! only for libraries that the project itself asks for, and an editor never builds.
+//! Plain C files are only compiled. A project with a build system (`ctools`) runs its
+//! own scripts, so this is only for libraries that the project itself asks for, and an
+//! editor never builds.
 use crate::clib::{always, harmless, pkg_config, units, CLib, Found, How, Origin};
 use crate::fetch::sha256;
-use crate::json::Json;
+use crate::ctools::{archives, closed, copy_archive, ext, files, first, library, missing, run, Build, Compiled, Tool};
 use crate::lock::{Pin, LOCK};
-use crate::store::{io, temp, write_file, Home};
+use crate::store::{copy_all, io, temp, write_file, Home};
 use cimport::bodies::{self, Code, Unit};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -57,9 +59,13 @@ pub fn find(home: &Home, dir: &Path, l: &CLib, pin: Option<&Pin>, build: bool) -
     };
     let own = matches!(l.origin, Origin::Path(_));
     let extra = l.given(dir);
+    let plain = |files| Files { home, l, src: &src, own, cflags: &extra.0 }.find(files, &id, build);
     let mut f = match kind(l, &src)? {
-        Kind::Files(files) => Files { home, l, src: &src, own, cflags: &extra.0 }.find(files, &id, build)?,
-        Kind::Cmake => Cmake { home, l, src: &src, own, cflags: &extra.0 }.find(&id, build)?,
+        Kind::Files(files) => plain(files)?,
+        Kind::Tool(tool) => match (Project { home, l, src: &src, own, cflags: &extra.0, tool }).find(&id, build)? {
+            Some(f) => f,
+            None => plain(sources(&src))?,
+        },
     };
     // Behind the library, which may need them.
     f.libs.extend(extra.1);
@@ -68,14 +74,34 @@ pub fn find(home: &Home, dir: &Path, l: &CLib, pin: Option<&Pin>, build: bool) -
     Ok(f)
 }
 
+/// Where the source of a library is, once it was fetched.
+fn source_of(home: &Home, dir: &Path, l: &CLib, pin: Option<&Pin>) -> Option<PathBuf> {
+    match &l.origin {
+        Origin::System => None,
+        Origin::Path(p) => Some(dir.join(p)),
+        Origin::Github { repo, .. } => pin.and_then(|p| repo.fetched_with(home, &p.commit, &p.modules)).map(|e| e.dir.join(&repo.dir)),
+    }
+}
+
+/// The build system for a library that was fetched, if it needs one.
+pub fn tool(home: &Home, dir: &Path, l: &CLib, pin: Option<&Pin>) -> Option<Tool> {
+    match kind(l, &source_of(home, dir, l, pin)?) {
+        Ok(Kind::Tool(t)) => Some(t),
+        _ => None,
+    }
+}
+
 enum Kind {
     /// To compile one by one, perhaps none.
     Files(Vec<PathBuf>),
-    Cmake,
+    Tool(Tool),
 }
 
 fn kind(l: &CLib, src: &Path) -> Res<Kind> {
     let name = &l.name;
+    if !l.commands.is_empty() {
+        return Ok(Kind::Tool(Tool::Commands));
+    }
     if !l.sources.is_empty() {
         let files: Vec<PathBuf> = l.sources.iter().map(|s| src.join(s)).collect();
         if let Some(f) = files.iter().find(|f| !f.is_file()) {
@@ -83,45 +109,61 @@ fn kind(l: &CLib, src: &Path) -> Res<Kind> {
         }
         return Ok(Kind::Files(files));
     }
-    if src.join("CMakeLists.txt").is_file() {
-        return Ok(Kind::Cmake);
-    }
-    let tools = [
-        ("meson.build", "meson"), ("configure", "configure"), ("configure.ac", "autotools"), ("autogen.sh", "autotools"),
-        ("Makefile", "make"), ("makefile", "make"), ("GNUmakefile", "make"), ("build.zig", "zig"), ("SConstruct", "scons"), ("BUILD.bazel", "bazel"),
-    ];
-    if let Some((f, tool)) = tools.iter().find(|t| src.join(t.0).is_file()) {
-        let what = match &l.origin {
-            Origin::Github { repo, .. } => repo.url(),
-            _ => src.display().to_string(),
+    let there = Tool::all(src);
+    if let Some(t) = l.tool() {
+        return match there.contains(&t) {
+            true => Ok(Kind::Tool(t)),
+            false => Err(format!("{name} has nothing for {}, only for: {}", t.name(), if there.is_empty() { "nothing else".into() } else { there.iter().map(|t| t.name()).collect::<Vec<_>>().join(", ") })),
         };
-        return Err(format!(
-            "{name} is built with {tool} ({f}), which shsc does not run, only cmake. Either build it as it says and tell shsc where it is:\n  \
-             shsc link {name} --cflags -I/WHERE/include --libs \"-L/WHERE/lib -l{name}\"\n\
-             or, if a few C files are all of it, name them:\n  shsc link {what} --sources \"FILE.c ...\""
-        ));
     }
-    let list = |d: &Path| -> Vec<PathBuf> { fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file()).collect() };
-    let all = [list(src), list(&src.join("src"))].concat();
-    let mut c: Vec<PathBuf> = all.iter().filter(|p| source(p)).cloned().collect();
-    c.sort();
-    let header = |d: &Path| list(d).iter().any(|p| p.extension().is_some_and(|e| e == "h"));
+    if l.build.is_empty() {
+        if let Some(t) = there.first() {
+            return Ok(Kind::Tool(*t));
+        }
+        let others = [("build.zig", "zig build"), ("SConstruct", "scons"), ("MODULE.bazel", "bazel build //..."), ("WORKSPACE", "bazel build //..."), ("xmake.lua", "xmake"), ("premake5.lua", "premake5 gmake && make"), ("build.sh", "sh build.sh")];
+        if let Some((f, command)) = others.iter().find(|t| src.join(t.0).is_file()) {
+            return Err(format!(
+                "{name} is built with {}, which shsc does not know. Give the commands, and what they make:\n  \
+                 shsc link {} --command \"{command}\" --library FILE.a --include include\n\
+                 or, if a few C files are all of it, name them:\n  shsc link {} --sources \"FILE.c ...\"",
+                if *f == "build.sh" { "a script (build.sh)" } else { f }, asked(l, src), asked(l, src)
+            ));
+        }
+    }
+    let c = sources(src);
+    let header = |d: &Path| list(d).iter().any(|p| ext(p) == "h");
     if c.is_empty() && !header(src) && !header(&src.join("include")) {
-        return Err(format!("{} has no CMakeLists.txt, C files or headers", src.display()));
+        return Err(format!("{} has no C files, headers or build system that shsc knows", src.display()));
     }
     Ok(Kind::Files(c))
 }
 
-fn ext(p: &Path) -> &str {
-    p.extension().and_then(|e| e.to_str()).unwrap_or("")
+/// How to name a library to `shsc link`.
+fn asked(l: &CLib, src: &Path) -> String {
+    match &l.origin {
+        Origin::Github { .. } => l.address(),
+        _ => src.display().to_string(),
+    }
 }
+
+fn list(d: &Path) -> Vec<PathBuf> {
+    fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file()).collect()
+}
+/// The C files of a project that does not say more.
+fn sources(src: &Path) -> Vec<PathBuf> {
+    let mut c = [list(src), list(&src.join("src"))].concat();
+    c.retain(|p| source(p));
+    c.sort();
+    c
+}
+
 fn cxx(p: &Path) -> bool {
     ["cc", "cpp", "cxx", "C"].contains(&ext(p))
 }
 pub fn source(p: &Path) -> bool {
     ext(p) == "c" || cxx(p)
 }
-const CXX: &str = if cfg!(target_os = "macos") { "-lc++" } else { "-lstdc++" };
+pub(crate) const CXX: &str = if cfg!(target_os = "macos") { "-lc++" } else { "-lstdc++" };
 
 /// Changes when the file does.
 fn stamp(p: &Path) -> String {
@@ -151,18 +193,9 @@ pub fn stamp_all(dir: &Path) -> String {
 /// The C compiler, as something that changes when it is updated.
 fn compiler() -> Res<String> {
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let cc = std::env::split_paths(&path).map(|d| d.join("cc")).find(|p| p.is_file()).ok_or("building C needs a C compiler, `cc'")?;
+    let cc = std::env::split_paths(&path).map(|d| d.join("cc")).find(|p| p.is_file()).ok_or_else(|| missing(&["cc"]))?;
     let cc = fs::canonicalize(&cc).unwrap_or(cc);
     Ok(format!("{} {} {}-{}", cc.display(), stamp(&cc), std::env::consts::ARCH, std::env::consts::OS))
-}
-
-fn run(c: &mut Command) -> Res<(bool, String)> {
-    let what = c.get_program().to_string_lossy().into_owned();
-    let o = c.stdin(std::process::Stdio::null()).output().map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => format!("cannot find `{what}'; install it first, such as with `{} install {what}'", if cfg!(target_os = "macos") { "brew" } else { "apt" }),
-        _ => format!("cannot run {what}: {e}"),
-    })?;
-    Ok((o.status.success(), String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned()))
 }
 
 /// The folder for what is made of a library.
@@ -214,7 +247,12 @@ impl Files<'_> {
         dirs.sort();
         dirs.dedup();
         let mut seen = BTreeSet::new();
-        let include = dirs.iter().chain(&all).filter(|d| d.is_dir() && seen.insert(d.to_path_buf()));
+        let given: Vec<PathBuf> = self.l.include.iter().map(|d| self.src.join(d)).collect();
+        if let Some(d) = given.iter().find(|d| !d.is_dir()) {
+            return Err(format!("the C library {name}: there is no folder {}", d.display()));
+        }
+        dirs.extend(given.iter().cloned());
+        let include = given.iter().chain(&dirs).chain(&all).filter(|d| d.is_dir() && seen.insert(d.to_path_buf()));
         let cflags: Vec<String> = include.map(|d| format!("-I{}", d.display())).collect();
         let mut out = Found { cflags: cflags.clone(), dirs, ..Found::default() };
         if files.is_empty() {
@@ -314,34 +352,37 @@ fn prerequisites(s: &str) -> Vec<String> {
     out
 }
 
-fn first(s: &str, n: usize) -> String {
-    let l: Vec<&str> = s.trim_end().lines().collect();
-    match l.len() > n {
-        true => format!("{}\n... and {} more lines", l[..n].join("\n"), l.len() - n),
-        false => l.join("\n"),
-    }
-}
+// ----- projects with a build system -----
 
-// ----- cmake -----
-
-struct Cmake<'a> {
+struct Project<'a> {
     home: &'a Home,
     l: &'a CLib,
     src: &'a Path,
-    /// A folder of this machine, which may change. It is built where it is, and only
-    /// what changed. Others are copied, since some builds write to their source.
+    /// A folder of this machine, which may change, so only what changed is built again.
+    /// Others are copied for one build.
     own: bool,
     cflags: &'a [String],
+    tool: Tool,
 }
 
-impl Cmake<'_> {
-    fn find(&self, id: &str, build: bool) -> Res<Found> {
-        let name = &self.l.name;
-        let options: Vec<String> = self.l.cmake.iter().map(|(k, v)| format!("-D{k}={v}")).collect();
-        let dir = place(self.home, name, &["cmake 4", id, &compiler()?, &options.join("\0"), &self.cflags.join("\0")])?;
+impl Project<'_> {
+    /// Nothing if the project has no library to build, only C files.
+    fn find(&self, id: &str, build: bool) -> Res<Option<Found>> {
+        let (l, name) = (self.l, &self.l.name);
+        let pairs = |p: &[(String, String)]| p.iter().map(|(k, v)| format!("-D{k}={v}")).collect::<Vec<_>>().join("\0");
+        let options = match self.tool {
+            Tool::Cmake => pairs(&l.cmake),
+            Tool::Meson => pairs(&l.meson),
+            Tool::Autotools => [&l.configure[..], &["\n".into()], &l.make].concat().join("\0"),
+            Tool::Make => l.make.join("\0"),
+            Tool::Commands => l.commands.join("\0"),
+        };
+        let results = if l.library.is_empty() && l.include.is_empty() { String::new() } else { format!("{:?} {:?}", l.library, l.include) };
+        let version = if self.tool == Tool::Cmake { "cmake 4".into() } else { format!("{} 1", self.tool.name()) };
+        let dir = place(self.home, name, &[&version, id, &compiler()?, &options, &(self.cflags.join("\0") + &results)])?;
         let current = dir.join("current");
         let key = || if self.own { stamp_all(self.src) } else { "1".into() };
-        let read = |key: Option<&str>| -> Option<Found> {
+        let read = |key: Option<&str>| -> Option<Option<Found>> {
             let t = fs::read_to_string(&current).ok()?;
             let mut lines = t.lines();
             let mut f = Found { watch: vec![current.clone()], ..Found::default() };
@@ -351,6 +392,7 @@ impl Cmake<'_> {
             }
             for l in lines {
                 match l.split_once('\t')? {
+                    ("files", _) => return Some(None),
                     ("c", w) => f.cflags.push(w.into()),
                     ("l", w) => f.libs.push(w.into()),
                     ("v", w) => f.version = Some(w.into()),
@@ -359,7 +401,7 @@ impl Cmake<'_> {
                     _ => {}
                 }
             }
-            Some(f)
+            Some(Some(f))
         };
         if !build {
             return read(None).ok_or_else(|| format!("{name} has not been built yet; run `shsc install'"));
@@ -375,8 +417,12 @@ impl Cmake<'_> {
         if let Some(f) = read(Some(&key)) {
             return Ok(f);
         }
-        let f = self.build(&dir, &options, &sha256(key.as_bytes())[..12])?;
+        let f = self.build(&dir, &sha256(key.as_bytes())[..12])?;
         let mut t = key + "\n";
+        let Some(f) = f else {
+            write_file(&current, (t + "files\t\n").as_bytes())?;
+            return Ok(None);
+        };
         f.cflags.iter().for_each(|w| t += &format!("c\t{w}\n"));
         f.libs.iter().for_each(|w| t += &format!("l\t{w}\n"));
         f.version.iter().for_each(|w| t += &format!("v\t{w}\n"));
@@ -387,22 +433,25 @@ impl Cmake<'_> {
             }
         }
         write_file(&current, t.as_bytes())?;
-        Ok(Found { watch: vec![current], dirs: vec![], ..f })
+        Ok(Some(Found { watch: vec![current], dirs: vec![], ..f }))
     }
 
-    fn build(&self, dir: &Path, options: &[String], key: &str) -> Res<Found> {
-        let name = &self.l.name;
-        let (work, log) = (dir.join("build"), dir.join("log"));
-        let mut src = self.src.to_path_buf();
+    fn build(&self, dir: &Path, key: &str) -> Res<Option<Found>> {
+        let (work, copy, own) = (dir.join("build"), dir.join("src"), dir.join("tool"));
+        let once = if self.own { "" } else { ", once for this machine" };
+        eprintln!("Building {} with {}{once}", self.l.name, self.tool.name());
         let Origin::Github { repo, .. } = &self.l.origin else {
-            eprintln!("Building {name} with cmake");
-            return self.build_in(dir, &src, &work, &log, options, key, "");
+            if self.tool.apart() {
+                return self.build_in(dir, self.src, &work, &own, key, String::new());
+            }
+            // Kept, so that make sees what changed.
+            mirror(self.src, &copy, &dir.join("copied"))?;
+            return self.build_in(dir, &copy, &work, &own, key, String::new());
         };
-        eprintln!("Building {name} with cmake, once for this machine");
-        let copy = dir.join("src");
         let clean = || {
-            let _ = fs::remove_dir_all(&copy);
-            let _ = fs::remove_dir_all(&work);
+            for d in [&copy, &work, &own] {
+                let _ = fs::remove_dir_all(d);
+            }
         };
         clean();
         let mut root = self.src;
@@ -410,66 +459,50 @@ impl Cmake<'_> {
             root = root.parent().unwrap();
         }
         copy_all(root, &copy)?;
-        src = copy.join(src.strip_prefix(root).unwrap());
-        let hint = if root.join(".gitmodules").is_file() { "\nIt has git submodules, and what GitHub gives out leaves those empty. That may be why." } else { "" };
-        let r = self.build_in(dir, &src, &work, &log, options, key, hint);
+        settle(&copy);
+        let src = copy.join(self.src.strip_prefix(root).unwrap());
+        // Linked before shsc knew about them.
+        let empty = fs::read_to_string(root.join(".gitmodules")).is_ok_and(|t| t.lines().filter_map(|l| l.trim().strip_prefix("path")?.trim_start().strip_prefix('=')).any(|p| fs::read_dir(root.join(p.trim())).map_or(true, |mut d| d.next().is_none())));
+        let hint = if empty { format!("\nSome of its git submodules are not there, which may be why. If {LOCK} is from an older shsc, `shsc link {}' fetches them.", self.l.address()) } else { String::new() };
+        let r = self.build_in(dir, &src, &work, &own, key, hint);
         clean();
         r
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn build_in(&self, dir: &Path, src: &Path, work: &Path, log: &Path, options: &[String], key: &str, hint: &str) -> Res<Found> {
-        let name = &self.l.name;
-        let (prefix, stage, out) = (dir.join("prefix"), dir.join("stage"), dir.join(format!("out-{key}")));
-        for d in [&stage, &out] {
+    fn build_in(&self, dir: &Path, src: &Path, work: &Path, own: &Path, key: &str, hint: String) -> Res<Option<Found>> {
+        let (l, name) = (self.l, &self.l.name);
+        let (prefix, stage, out, log) = (dir.join("prefix"), dir.join("stage"), dir.join(format!("out-{key}")), dir.join("log"));
+        for d in [&stage, &prefix, &out] {
             let _ = fs::remove_dir_all(d);
         }
-        let mut all = String::new();
-        let mut step = |c: &mut Command| -> Res<()> {
-            let (ok, text) = run(c)?;
-            all += &format!("$ {c:?}\n{text}\n");
-            let _ = fs::write(log, &all);
-            match ok {
-                true => Ok(()),
-                false => Err(format!("cannot build {name} with cmake:\n{}\nEverything it said is in {}{hint}", reason(&text), log.display())),
-            }
-        };
-        let dot = work.join("deps.dot");
-        let jobs = std::thread::available_parallelism().map_or(2, |n| n.get());
-        let mut c = Command::new("cmake");
-        c.arg("-S").arg(src).arg("-B").arg(work).arg(format!("--graphviz={}", dot.display())).arg(format!("-DCMAKE_INSTALL_PREFIX={}", prefix.display()));
-        c.args(["-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=OFF", "-DCMAKE_POSITION_INDEPENDENT_CODE=ON", "-DCMAKE_INSTALL_LIBDIR=lib", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"]);
-        c.args(["-DBUILD_TESTING=OFF", "-DBUILD_EXAMPLES=OFF", "-DBUILD_TESTS=OFF", "--no-warn-unused-cli"]);
-        if !self.cflags.is_empty() {
-            c.arg(format!("-DCMAKE_C_FLAGS={}", crate::clib::join(self.cflags)));
-        }
-        step(c.args(options))?;
-        step(Command::new("cmake").arg("--build").arg(work).args(["--config", "Release", "-j", &jobs.to_string()]))?;
-        step(Command::new("cmake").arg("--install").arg(work).args(["--config", "Release"]).env("DESTDIR", &stage))?;
+        let mut b = Build { l, tool: self.tool, src, work, prefix: &prefix, stage: &stage, own, cflags: self.cflags, log: &log, said: String::new(), hint };
+        b.go()?;
+        // What was installed, whichever way.
         let staged = stage.join(prefix.strip_prefix("/").unwrap_or(&prefix));
-        fs::create_dir_all(&staged).map_err(|e| io(&staged, e))?;
-        fs::rename(&staged, &out).map_err(|e| io(&out, e))?;
-        let _ = fs::remove_dir_all(&stage);
+        let from = [staged, prefix.clone(), stage.join("usr/local"), stage.join("usr"), stage.clone()].into_iter().find(|d| d.is_dir());
+        match from {
+            Some(d) => fs::rename(&d, &out).map_err(|e| io(&out, e))?,
+            None => fs::create_dir_all(&out).map_err(|e| io(&out, e))?,
+        }
+        let _ = (fs::remove_dir_all(&stage), fs::remove_dir_all(&prefix));
 
-        let mut libs = Vec::new();
-        files(&out, &mut |p| if library(p) { libs.push(p.to_path_buf()) });
-        if libs.is_empty() {
-            // Not every project says what to install.
-            let mut made = Vec::new();
-            files(work, &mut |p| if ext(p) == "a" { made.push(p.to_path_buf()) });
-            for p in made {
-                let to = out.join("lib").join(p.file_name().unwrap());
-                fs::create_dir_all(out.join("lib")).and_then(|()| fs::copy(&p, &to)).map_err(|e| io(&to, e))?;
-                libs.push(to);
-            }
-        }
+        let made = if self.tool.apart() { work } else { src };
+        let mut libs = self.libraries(made, &out)?;
         libs.sort();
-        let mut f = Found { dirs: vec![out.clone()], ..Found::default() };
         let include = out.join("include");
-        let own: Vec<PathBuf> = if include.is_dir() { vec![include] } else { ["", "include", "src"].iter().map(|d| self.src.join(d)).filter(|d| d.is_dir()).collect() };
-        if libs.is_empty() && !out.join("include").is_dir() {
-            return Err(format!("cmake built no library for {name}, only what is in {}; see {}", out.display(), log.display()));
+        if libs.is_empty() && !include.is_dir() && self.tool != Tool::Cmake {
+            // Many a small project only has a Makefile for its tests.
+            if self.tool == Tool::Make && l.make.is_empty() && l.build.is_empty() && !sources(self.src).is_empty() {
+                eprintln!("note: the Makefile of {name} makes no library, so its C files are compiled as they are");
+                return Ok(None);
+            }
+            return Err(self.unclear(&log));
         }
+        let headers = self.headers(made, &include)?;
+        if libs.is_empty() && !include.is_dir() {
+            return Err(self.unclear(&log));
+        }
+        let mut f = Found { dirs: vec![out.clone()], ..Found::default() };
 
         // What the project itself says about using it.
         let mut pcs = Vec::new();
@@ -483,13 +516,11 @@ impl Cmake<'_> {
             f.libs = pc.libs.iter().map(moved).collect();
             f.version = pc.version;
         }
-        for d in own {
-            let d = format!("-I{}", d.display());
-            if !f.cflags.contains(&d) {
-                f.cflags.push(d);
-            }
-        }
-        // Archives by their path, so that nothing of the system comes before them.
+        // In front, so that nothing of the system comes before them.
+        let mut own: Vec<String> = headers.iter().map(|d| format!("-I{}", d.display())).collect();
+        own.retain(|d| !f.cflags.contains(d));
+        f.cflags = [own, f.cflags].concat();
+        // Archives by their path, for the same reason.
         let at = |w: &str| {
             let n = w.strip_prefix("-l")?;
             // `-l:libx.a` names a file.
@@ -497,30 +528,28 @@ impl Cmake<'_> {
             libs.iter().find(|p| ext(p) == "a" && p.file_stem().is_some_and(|s| s.to_str().and_then(|s| s.strip_prefix("lib")) == Some(n)))
         };
         let mut more: Vec<Vec<String>> = Vec::new();
-        let mut archives = Vec::new();
+        let mut archives: Vec<PathBuf> = Vec::new();
         for u in units(&std::mem::take(&mut f.libs)) {
             match at(&u[0]) {
-                Some(p) => archives.push(p.display().to_string()),
+                Some(p) if archives.contains(p) => {}
+                Some(p) => archives.push(p.clone()),
                 None if u[0].strip_prefix("-L").is_some_and(|d| Path::new(d).starts_with(&out)) => {}
                 None => more.push(u),
             }
         }
         for p in &libs {
-            let w = p.display().to_string();
-            if ext(p) == "a" && !archives.contains(&w) {
-                archives.push(w);
+            if ext(p) == "a" && !archives.contains(p) {
+                archives.push(p.clone());
             } else if ext(p) != "a" && at(&format!("-l{}", stem(p))).is_none() {
-                let w = vec![format!("-l{}", stem(p))];
-                if !more.contains(&w) {
-                    more.insert(0, w);
-                }
-                let l = vec![format!("-L{}", p.parent().unwrap().display())];
-                if !more.contains(&l) {
-                    more.insert(0, l);
+                let d = p.parent().unwrap().display();
+                for w in [format!("-l{}", stem(p)), format!("-Wl,-rpath,{d}"), format!("-L{d}")] {
+                    if !more.contains(&vec![w.clone()]) {
+                        more.insert(0, vec![w]);
+                    }
                 }
             }
         }
-        for u in needed(&fs::read_to_string(&dot).unwrap_or_default()) {
+        for u in needed(&fs::read_to_string(work.join("deps.dot")).unwrap_or_default()) {
             let w = &u[0];
             let own = w.strip_prefix("-l").is_some_and(|n| libs.iter().any(|p| stem(p) == n));
             // Some names are only of targets that cmake lost sight of.
@@ -529,17 +558,35 @@ impl Cmake<'_> {
                 more.push(u);
             }
         }
-        let mut cpp = false;
+        let compiled = b.compiled();
+        let members = members(&libs);
+        let mut cpp = compiled.iter().any(|c| cxx(&c.unit.file) && members.contains(&c.object));
         files(work, &mut |p| cpp |= p.to_str().is_some_and(|p| [".cpp.o", ".cc.o", ".cxx.o"].iter().any(|e| p.ends_with(e))));
+        // An archive does not say what it needs, so try, with what the project itself used.
+        if !archives.is_empty() && !closed(dir, &archives, &more.concat(), cpp) {
+            let own = |u: &Vec<String>| u.last().and_then(|w| w.strip_prefix("-l")).is_some_and(|n| libs.iter().any(|p| stem(p) == n));
+            let mut used: Vec<Vec<String>> = b.used().into_iter().filter(|u| !own(u) && !more.contains(u)).collect();
+            let with = |used: &[Vec<String>]| closed(dir, &archives, &[more.concat(), used.concat()].concat(), cpp);
+            if with(&used) {
+                for i in (0..used.len()).rev() {
+                    let u = used.remove(i);
+                    if !with(&used) {
+                        used.insert(i, u);
+                    }
+                }
+            }
+            more.extend(used);
+        }
         if cpp && !archives.is_empty() {
             more.push(vec![CXX.into()]);
         }
+        let mut archives: Vec<String> = archives.iter().map(|p| p.display().to_string()).collect();
         if archives.len() > 1 && !cfg!(target_os = "macos") {
             archives.insert(0, "-Wl,--start-group".into());
             archives.push("-Wl,--end-group".into());
         }
         let list = out.join("bodies");
-        write_file(&list, self.bodies(work, src, &libs).as_bytes())?;
+        write_file(&list, self.bodies(compiled, src, &members).as_bytes())?;
         f.code = vec![Code::List(list)];
         // Editors open the headers, and all projects share them.
         files(&out, &mut |p| {
@@ -551,27 +598,112 @@ impl Cmake<'_> {
         });
         f.libs = [archives, more.concat()].concat();
         sweep(dir, &out, "out-");
-        Ok(f)
+        Ok(Some(f))
     }
-}
 
-impl Cmake<'_> {
+    /// The libraries, copied from where they were built if nothing installed them.
+    fn libraries(&self, made: &Path, out: &Path) -> Res<Vec<PathBuf>> {
+        let (l, mut libs) = (self.l, Vec::new());
+        files(out, &mut |p| if library(p) { libs.push(p.to_path_buf()) });
+        let mut take = Vec::new();
+        if !l.library.is_empty() {
+            let mut chosen = Vec::new();
+            for w in &l.library {
+                let name = Path::new(w).file_name().unwrap_or_default();
+                match libs.iter().find(|p| p.file_name() == Some(name)) {
+                    Some(p) => chosen.push(p.clone()),
+                    None if made.join(w).is_file() => take.push(made.join(w)),
+                    None => {
+                        let l: Vec<String> = archives(made).iter().chain(&libs).filter_map(|p| Some(p.strip_prefix(made).ok()?.display().to_string())).collect();
+                        let there = if l.is_empty() { String::new() } else { format!("; there are: {}", l.join(", ")) };
+                        return Err(format!("the build of {} left no {w}{there}", self.l.name));
+                    }
+                }
+            }
+            libs = chosen;
+        } else if !libs.iter().any(|p| ext(p) == "a") {
+            // Not every project says what to install, and some only install shared ones.
+            take = archives(made);
+            if !libs.is_empty() {
+                take.retain(|p| libs.iter().any(|l| stem(l) == stem(p)));
+            } else if take.is_empty() {
+                files(made, &mut |p| if p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("lib")) && (ext(p) == "dylib" || p.to_string_lossy().contains(".so")) { take.push(p.to_path_buf()) });
+            }
+        }
+        for p in take {
+            let to = out.join("lib").join(p.file_name().unwrap());
+            copy_archive(&p, &to)?;
+            if library(&to) || !l.library.is_empty() {
+                libs.push(to);
+            }
+        }
+        Ok(libs)
+    }
+
+    /// Folders with the headers. Those that were not installed are copied, as a build
+    /// can make some.
+    fn headers(&self, made: &Path, include: &Path) -> Res<Vec<PathBuf>> {
+        let copy = |from: &Path| -> Res<()> {
+            let mut l = Vec::new();
+            files(from, &mut |p| if ["h", "hh", "hpp", "inc"].contains(&ext(p)) { l.push(p.to_path_buf()) });
+            for p in l {
+                let to = include.join(p.strip_prefix(from).unwrap());
+                if !to.exists() {
+                    copy_archive(&p, &to)?;
+                }
+            }
+            Ok(())
+        };
+        if !self.l.include.is_empty() {
+            for d in &self.l.include {
+                if !made.join(d).is_dir() && !self.src.join(d).is_dir() {
+                    return Err(format!("{} has no folder {d}", self.l.name));
+                }
+                copy(&made.join(d))?;
+                if made != self.src {
+                    copy(&self.src.join(d))?;
+                }
+            }
+            return Ok(vec![include.to_path_buf()]);
+        }
+        if include.is_dir() {
+            return Ok(vec![include.to_path_buf()]);
+        }
+        let usual = |d: &Path| ["", "include", "src"].iter().map(|s| d.join(s)).filter(|d| d.is_dir()).collect::<Vec<_>>();
+        if self.tool.apart() {
+            return Ok(usual(self.src));
+        }
+        if made.join("include").is_dir() {
+            copy(&made.join("include"))?;
+            return Ok(vec![include.to_path_buf()]);
+        }
+        copy(made)?;
+        let mut out = usual(include);
+        out.extend(["lib", "source", &self.l.name].iter().map(|s| include.join(s)).filter(|d| list(d).iter().any(|p| ext(p) == "h")));
+        out.dedup();
+        Ok(out)
+    }
+
+    fn unclear(&self, log: &Path) -> String {
+        let (name, asked) = (&self.l.name, asked(self.l, self.src));
+        let file = if name.starts_with("lib") { format!("{name}.a") } else { format!("lib{name}.a") };
+        let said = fs::read_to_string(log).unwrap_or_default();
+        // The first is the build itself, before other attempts.
+        let said: Vec<&str> = said.split("\n$ ").next().unwrap_or("").lines().skip(1).filter(|l| !l.trim().is_empty()).collect();
+        let said: String = said[said.len().saturating_sub(4)..].iter().map(|l| format!("  {l}\n")).collect();
+        format!(
+            "{name} was built with {}, but it installed nothing and left no lib*.a. The last it said:\n{said}Say what to make and where it is then, such as\n  \
+             shsc link {asked} --make \"TARGET\" --library {file} --include src\n\
+             or name the C files that belong to the library:\n  shsc link {asked} --sources \"FILE.c ...\"\n\
+             Everything it said is in {}",
+            self.tool.name(), log.display()
+        )
+    }
+
     /// Where the functions of the archives are written. Files that may still change
     /// are only named, with how they are compiled. Nothing here is worth an error.
-    fn bodies(&self, work: &Path, src: &Path, libs: &[PathBuf]) -> String {
-        let ar = |p: &PathBuf| run(Command::new("ar").arg("t").arg(p)).map_or(String::new(), |r| r.1);
-        let members: String = libs.iter().filter(|p| ext(p) == "a").map(ar).collect();
-        let members: BTreeSet<&str> = members.lines().collect();
-        let json = fs::read_to_string(work.join("compile_commands.json")).ok().and_then(|t| Json::parse(&t).ok());
-        let Some(Json::List(all)) = json else { return String::new() };
-        let unit = |j: &Json| {
-            let s = |k| j.get(k).and_then(Json::str);
-            let words = crate::clib::words(s("command")?).ok()?;
-            let object = words.iter().skip_while(|w| *w != "-o").nth(1)?;
-            let built = members.contains(object.rsplit('/').next()?);
-            Some(Unit::of_command(s("directory")?, s("file")?, words.clone())).filter(|_| built)
-        };
-        let units: Vec<Unit> = all.iter().filter_map(unit).collect();
+    fn bodies(&self, compiled: Vec<Compiled>, src: &Path, members: &BTreeSet<String>) -> String {
+        let units: Vec<Unit> = compiled.into_iter().filter(|c| members.contains(&c.object)).map(|c| c.unit).collect();
         if src == self.src {
             return bodies::list(&units, &[]);
         }
@@ -583,42 +715,81 @@ impl Cmake<'_> {
             b.file = p;
             b.file.is_file()
         });
+        let mut seen = BTreeSet::new();
+        found.retain(|b| seen.insert((b.name.clone(), b.file.clone(), b.line)));
         bodies::list(&[], &found)
     }
 }
 
-fn library(p: &Path) -> bool {
-    ["a", "so", "dylib"].contains(&ext(p)) && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("lib"))
+/// The names of the files in archives.
+fn members(libs: &[PathBuf]) -> BTreeSet<String> {
+    let ar = |p: &PathBuf| run(Command::new("ar").arg("t").arg(p)).map_or(String::new(), |r| r.1);
+    libs.iter().filter(|p| ext(p) == "a").map(ar).flat_map(|t| t.lines().map(|l| l.rsplit('/').next().unwrap().to_string()).collect::<Vec<_>>()).collect()
 }
+
 /// `x` for `libx.a`.
 fn stem(p: &Path) -> &str {
     p.file_stem().and_then(|s| s.to_str()).and_then(|s| s.strip_prefix("lib")).unwrap_or("")
 }
 
-fn files(dir: &Path, f: &mut dyn FnMut(&Path)) {
-    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
-        match e.file_type() {
-            Ok(t) if t.is_dir() => files(&e.path(), f),
-            Ok(_) => f(&e.path()),
-            _ => {}
-        }
-    }
+/// Makes a copy ready to be built: with files that can be changed, all from the same
+/// time. An archive does not say which are older, and make would otherwise think that
+/// `configure` has to be made again.
+fn settle(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let time = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    files(dir, &mut |p| {
+        let Ok(m) = fs::metadata(p) else { return };
+        let _ = fs::set_permissions(p, fs::Permissions::from_mode(m.permissions().mode() | 0o200));
+        let _ = fs::File::options().append(true).open(p).and_then(|f| f.set_modified(time));
+    });
 }
 
-fn copy_all(from: &Path, to: &Path) -> Res<()> {
+/// Brings a copy of a folder up to date, with the times of the files. `list` says what
+/// it was made from, so that files which the build changed or added stay.
+fn mirror(from: &Path, to: &Path, list: &Path) -> Res<()> {
     use std::os::unix::fs::PermissionsExt;
-    fs::create_dir_all(to).map_err(|e| io(to, e))?;
-    for e in fs::read_dir(from).map_err(|e| io(from, e))? {
-        let e = e.map_err(|e| io(from, e))?;
-        let (p, t) = (e.path(), to.join(e.file_name()));
-        if p.is_dir() {
-            copy_all(&p, &t)?;
-        } else {
-            let mode = e.metadata().map_or(0o644, |m| m.permissions().mode() | 0o200);
-            fs::copy(&p, &t).and_then(|_| fs::set_permissions(&t, fs::Permissions::from_mode(mode))).map_err(|e| io(&t, e))?;
+    fn walk(d: &Path, rel: &Path, out: &mut Vec<(PathBuf, bool)>) {
+        for e in fs::read_dir(d).into_iter().flatten().flatten() {
+            let (p, r) = (e.path(), rel.join(e.file_name()));
+            match e.file_type() {
+                Ok(t) if t.is_dir() && e.file_name() != ".git" => walk(&p, &r, out),
+                Ok(t) if t.is_symlink() && p.is_dir() => out.push((r, true)),
+                Ok(t) if !t.is_dir() && p.is_file() => out.push((r, false)),
+                _ => {}
+            }
         }
     }
-    Ok(())
+    let mut now = Vec::new();
+    walk(from, Path::new(""), &mut now);
+    now.sort();
+    let old = fs::read_to_string(list).unwrap_or_default();
+    let mut old: HashMap<&str, &str> = old.lines().filter_map(|l| l.split_once(' ')).map(|(s, p)| (p, s)).collect();
+    let mut text = String::new();
+    for (r, link) in &now {
+        let (p, t) = (from.join(r), to.join(r));
+        let name = r.display().to_string();
+        let s = if *link { "link".into() } else { stamp(&p) };
+        text += &format!("{s} {name}\n");
+        if old.remove(name.as_str()) == Some(&s) {
+            continue;
+        }
+        fs::create_dir_all(t.parent().unwrap()).map_err(|e| io(&t, e))?;
+        let _ = fs::remove_file(&t);
+        if *link {
+            let target = fs::canonicalize(&p).map_err(|e| io(&p, e))?;
+            std::os::unix::fs::symlink(target, &t).map_err(|e| io(&t, e))?;
+            continue;
+        }
+        let m = fs::metadata(&p).map_err(|e| io(&p, e))?;
+        fs::copy(&p, &t).and_then(|_| fs::set_permissions(&t, fs::Permissions::from_mode(m.permissions().mode() | 0o200))).map_err(|e| io(&t, e))?;
+        let _ = fs::File::options().append(true).open(&t).and_then(|f| f.set_modified(m.modified().unwrap_or(SystemTime::now())));
+    }
+    for gone in old.keys() {
+        let _ = fs::remove_file(to.join(gone));
+    }
+    fs::create_dir_all(to).map_err(|e| io(to, e))?;
+    write_file(list, text.as_bytes())
 }
 
 /// Libraries of the system that static libraries need, from cmake's graph of what
@@ -670,25 +841,6 @@ fn needed(dot: &str) -> Vec<Vec<String>> {
     out
 }
 
-/// The lines that say why, out of all that a build prints.
-fn reason(s: &str) -> String {
-    let l: Vec<&str> = s.lines().collect();
-    let bad = |l: &str| l.contains("CMake Error") || l.contains(": error") || l.contains("fatal error") || l.contains("undefined reference") || l.starts_with("error:");
-    let mut out: Vec<&str> = Vec::new();
-    for (i, x) in l.iter().enumerate() {
-        if bad(x) {
-            let n = if x.contains("CMake Error") { 5 } else { 1 };
-            out.extend(l[i..].iter().take(n).filter(|l| !l.trim().is_empty()));
-        }
-    }
-    let mut seen = BTreeSet::new();
-    out.retain(|l| seen.insert(*l));
-    if out.is_empty() {
-        out = l[l.len().saturating_sub(12)..].to_vec();
-    }
-    first(&out.join("\n"), 16)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -729,8 +881,22 @@ mod tests {
     }
 
     #[test]
-    fn says_why() {
-        let r = reason("-- ok\nCMake Error at CMakeLists.txt:3 (find_package):\n  Could not find X11\n\n-- more\n");
-        assert_eq!(r, "CMake Error at CMakeLists.txt:3 (find_package):\n  Could not find X11\n-- more");
+    fn copies_what_changed() {
+        let dir = temp(&std::env::temp_dir(), "mirror");
+        let (a, b, list) = (dir.join("a"), dir.join("b"), dir.join("list"));
+        let put = |p: &str, t: &str| write_file(&dir.join(p), t.as_bytes()).unwrap();
+        put("a/x/one.c", "1");
+        put("a/two.c", "2");
+        mirror(&a, &b, &list).unwrap();
+        assert_eq!(stamp(&a.join("two.c")), stamp(&b.join("two.c")));
+        // What the build did stays, also to files that were copied.
+        put("b/two.c", "built");
+        put("b/new.o", "o");
+        put("a/three.c", "3");
+        fs::remove_file(a.join("x/one.c")).unwrap();
+        mirror(&a, &b, &list).unwrap();
+        let read = |p: &str| fs::read_to_string(b.join(p)).unwrap_or_default();
+        assert_eq!(["two.c", "new.o", "three.c", "x/one.c"].map(read), ["built", "o", "3", ""]);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

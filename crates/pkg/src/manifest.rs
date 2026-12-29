@@ -22,6 +22,7 @@
 //!   mine: {cflags: -I/opt/mine/include, libs: -L/opt/mine/lib -lmine}
 //!   vec: {sources: [cbits/vec.c]}
 //!   github.com/raysan5/raylib: "5.5"
+//!   github.com/lua/lua: {ref: v5.4.7, make: a, library: [liblua.a]}
 //!
 //! profiles:
 //!   release:
@@ -424,19 +425,41 @@ fn library(k: &Node, v: &Node) -> Result<CLib, String> {
                 w if w.is_empty() || w.starts_with('-') => return at(v.line, "write the folder of the library"),
                 w => path = Some(w.to_string()),
             },
+            "build" => {
+                l.build = v.word()?.into();
+                build = Some((k, true));
+            }
+            "configure" => {
+                l.configure = words()?;
+                build = Some((k, true));
+            }
+            "make" => {
+                l.make = words()?;
+                build = Some((k, true));
+            }
+            w @ ("commands" | "library" | "include") => {
+                let to = match w {
+                    "commands" => &mut l.commands,
+                    "library" => &mut l.library,
+                    _ => &mut l.include,
+                };
+                *to = v.words()?.into_iter().map(str::to_string).collect();
+                build = Some((k, true));
+            }
             "sources" => {
                 l.sources = v.words()?.into_iter().map(str::to_string).collect();
                 build = Some((k, l.sources.is_empty()));
             }
-            "cmake" => {
+            w @ ("cmake" | "meson") => {
+                let to = if w == "cmake" { &mut l.cmake } else { &mut l.meson };
                 for (k, v) in v.map()? {
-                    l.cmake.push((k.word()?.into(), v.word()?.into()));
+                    to.push((k.word()?.into(), v.word()?.into()));
                 }
                 build = Some((k, true));
             }
             "cflags" => l.cflags = words()?,
             "libs" => l.libs = words()?,
-            w => return at(k.line, format!("unknown key `{w}'; there are {}, sources, cmake, cflags, libs", if github { "ref" } else { "version, path" })),
+            w => return at(k.line, format!("unknown key `{w}'; there are {}, sources, build, cmake, meson, configure, make, commands, library, include, cflags, libs", if github { "ref" } else { "version, path" })),
         }
     }
     if github {
@@ -484,16 +507,27 @@ pub fn library_entry(l: &CLib) -> (String, String) {
             (l.name.clone(), yaml::quote(if l.range.is_empty() { "*" } else { &l.range }))
         }
     };
-    if !short.is_empty() && [l.cflags.len(), l.libs.len(), l.sources.len(), l.cmake.len()] == [0; 4] {
+    if !short.is_empty() && l.plain() {
         return (key, short);
     }
-    if !l.sources.is_empty() {
-        s.push(format!("sources: [{}]", l.sources.iter().map(|w| if w.contains([',', ' ']) { text(w) } else { yaml::quote(w) }).collect::<Vec<_>>().join(", ")));
+    let list = |s: &mut Vec<String>, k: &str, l: &[String]| {
+        if !l.is_empty() {
+            s.push(format!("{k}: [{}]", l.iter().map(|w| if w.contains([',', ' ']) { text(w) } else { yaml::quote(w) }).collect::<Vec<_>>().join(", ")));
+        }
+    };
+    list(&mut s, "sources", &l.sources);
+    if !l.build.is_empty() {
+        s.push(format!("build: {}", l.build));
     }
-    if !l.cmake.is_empty() {
-        s.push(format!("cmake: {{{}}}", l.cmake.iter().map(|(k, v)| format!("{k}: {}", text(v))).collect::<Vec<_>>().join(", ")));
+    for (k, l) in [("cmake", &l.cmake), ("meson", &l.meson)] {
+        if !l.is_empty() {
+            s.push(format!("{k}: {{{}}}", l.iter().map(|(k, v)| format!("{}: {}", yaml::quote(k), text(v))).collect::<Vec<_>>().join(", ")));
+        }
     }
-    for (k, f) in [("cflags", &l.cflags), ("libs", &l.libs)] {
+    list(&mut s, "commands", &l.commands);
+    list(&mut s, "library", &l.library);
+    list(&mut s, "include", &l.include);
+    for (k, f) in [("configure", &l.configure), ("make", &l.make), ("cflags", &l.cflags), ("libs", &l.libs)] {
         if !f.is_empty() {
             s.push(format!("{k}: {}", text(&clib::join(f))));
         }
@@ -628,11 +662,19 @@ mod tests {
         let git = |at: &str| CLib { name: "raylib".into(), origin: Origin::Github { repo: repo.clone(), at: at.into() }, ..CLib::default() };
         let vec = CLib { name: "vec".into(), origin: Origin::Path(String::new()), sources: vec!["cbits/vec.c".into(), "a b.c".into()], ..CLib::default() };
         let dir = CLib { name: "dir".into(), origin: Origin::Path("../x, y".into()), cmake: vec![("A".into(), "ON".into()), ("B".into(), "\"q\", 1".into())], ..CLib::default() };
-        for l in [&CLib { name: "raylib".into(), ..CLib::default() }, &git("5.0"), &git("5.5"), &vec, &dir] {
+        let words = |s: &str| clib::words(s).unwrap();
+        let odd = CLib { name: "odd".into(), origin: Origin::Path("odd".into()), commands: vec!["sh b.sh && cp a, b".into(), "x".into()], library: vec!["o/libodd.a".into()], include: vec!["o".into()], ..CLib::default() };
+        let auto = CLib { name: "auto".into(), origin: Origin::Path("auto".into()), build: "autotools".into(), configure: words("--disable-x 'A=b c'"), make: words("-C lib"), ..CLib::default() };
+        for l in [&CLib { name: "raylib".into(), ..CLib::default() }, &git("5.0"), &git("5.5"), &vec, &dir, &odd, &auto] {
             m.set_link(&l.name, Some(l.clone())).unwrap();
         }
-        assert_eq!(m.links, [git("5.5"), vec, dir]);
+        assert_eq!(m.links, [git("5.5"), vec, dir, odd, auto]);
         assert!(m.text.contains("\nc-libs:\n  github.com/raysan5/raylib: \"5.5\"\n  vec: {sources: [cbits/vec.c, \"a b.c\"]}\n"), "{}", m.text);
+        assert_eq!((m.set_link("odd", None), m.set_link("auto", None)), (Ok(true), Ok(true)));
+        for (bad, why) in [("build: ninja", "no build system that shsc knows"), ("build: make, cmake: {A: b}", "built with make, so `cmake' has no use"), ("sources: [a.c], commands: [x]", "keep one"), ("library: [../a.a]", "not a path inside"), ("library: [a.o]", "not the file of a library")] {
+            let e = Manifest::parse(Path::new("/p"), format!("name: a\nc-libs:\n  x: {{path: x, {bad}}}\n")).unwrap_err();
+            assert!(e.contains(why), "{bad}: {e}");
+        }
         assert_eq!((m.set_link("vec", None), m.set_link("raylib", None), m.set_link("dir", None)), (Ok(true), Ok(true), Ok(true)));
         assert!(m.links.is_empty());
     }
