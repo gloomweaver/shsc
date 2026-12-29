@@ -4269,6 +4269,9 @@ instance Show SomeTypeRep where
       | otherwise -> showParen (p > 9) (showString name . foldr (\a r -> showChar ' ' . showsPrec 10 a . r) id as)
     where
       name = unqual q
+      -- Text in a type stands for itself.
+      unqual s@('"' : _) = s
+      unqual s@('\'' : _) = s
       unqual s = case break (== '|') s of
         (_, _ : n) -> n
         (n, _) -> n

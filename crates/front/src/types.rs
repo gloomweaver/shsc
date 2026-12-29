@@ -81,6 +81,8 @@ pub struct Types {
     pub loose: Vec<bool>,
     /// What is known about variables of instances and classes.
     pub tv_kinds: FxMap<TvId, Kind>,
+    /// Variables of the kind `ZeroBitType`, as far as something says so.
+    pub tokens: syntax::intern::FxSet<TvId>,
     /// By type constructor: how many arguments it takes and what it is then.
     pub con_kinds: Vec<(u32, Kind)>,
     /// Of literals.
@@ -145,6 +147,31 @@ impl Types {
             self.any = Some(self.var(v));
         }
         self.any.unwrap()
+    }
+    /// The types that stand for a token without a value, `State# s` or
+    /// `Proxy# a`: parameters of the constructors that `param` tells.
+    pub fn token_types(&self, proxy: Option<TyConId>, param: impl Fn(TyConId, usize) -> bool, mut end: impl FnMut(Ty) -> Ty) -> syntax::intern::FxSet<Ty> {
+        let mut out = syntax::intern::FxSet::default();
+        for (i, n) in self.nodes.iter().enumerate() {
+            match *n {
+                TyNode::Var(v) if self.tokens.contains(&v) => {
+                    out.insert(Ty(i as u32));
+                }
+                TyNode::Con(c, _) if Some(c) == proxy => {
+                    out.insert(Ty(i as u32));
+                }
+                TyNode::Con(c, l) => {
+                    for (j, t) in self.list(l).enumerate().filter(|x| param(c, x.0)) {
+                        let t = if j < l.len as usize { end(t) } else { t };
+                        if matches!(self.node(t), TyNode::Var(_) | TyNode::Meta(_)) {
+                            out.insert(t);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
     }
     pub fn is_loose(&self, v: TvId) -> bool {
         self.loose[v.0 as usize]
@@ -693,5 +720,5 @@ fn hash(key: &[u32]) -> usize {
 syntax::save_plain!(Ty, TvId, TyNode);
 syntax::save_enum! { TyLit { 0 Num(a), 1 Str(a), 2 Char(a) } }
 syntax::save_struct! {
-    Types { nodes, flags, args, table, reduced, key, tv_names, loose, tv_kinds, con_kinds, lit_kinds, any, fun, world, ret, pair, ev, tuples, cunit, cpair, fams, lits, lit_ids }
+    Types { nodes, flags, args, table, reduced, key, tv_names, loose, tv_kinds, tokens, con_kinds, lit_kinds, any, fun, world, ret, pair, ev, tuples, cunit, cpair, fams, lits, lit_ids }
 }

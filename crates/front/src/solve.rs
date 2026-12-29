@@ -315,7 +315,7 @@ impl Checker<'_> {
             if let Some(x) = out.iter().find(|x| x.0 == t) {
                 return x.1;
             }
-            let w = self.new_tv(self.t.tys.tv_names[v.0 as usize]);
+            let w = self.copy_tv(v);
             self.t.tys.loose[w.0 as usize] = true;
             let w = self.t.tys.var(w);
             out.push((t, w));
@@ -933,7 +933,7 @@ impl Checker<'_> {
                 let mut s = Vec::new();
                 let mut tvs = Vec::new();
                 for v in vs {
-                    let n = self.new_tv(self.t.tys.tv_names[v.0 as usize]);
+                    let n = self.copy_tv(v);
                     tvs.push(n);
                     s.push((v, self.t.tys.var(n)));
                 }

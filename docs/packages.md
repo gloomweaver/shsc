@@ -92,7 +92,7 @@ work as before.
   before 2.3 if the code needs that. It says what it did, and all of it is in `shsc.yaml`.
 - **Settled once**: `shsc.yaml` has no conditions. Those on the system, the compiler and
   flags are decided for this machine and listed.
-- **Not taken over**: test suites, benchmarks, code made by `Setup.hs`, alex, happy
+- **Not taken over**: test suites, benchmarks, code made by `Setup.hs`
   or c2hs, and options for GHC. What there is of this is listed.
 
 At the end shsc checks all modules and lists the packages that it cannot compile yet, with
@@ -252,9 +252,29 @@ does no harm. `shsc pkg verify` hashes everything again.
   have the hash in the lockfile.
 - Archives cannot write outside of their directory, no links are ever created, and
   size and number of files are limited.
-- No code of a package runs when it is fetched or built: no `Setup.hs`, no
-  `configure`, alex or happy. `shsc install` says when a package has them. See
-  [C code in packages](#c-code-in-packages) for what happens instead.
+- No script of a package runs when it is fetched or built: no `Setup.hs`, no `configure`.
+  `shsc install` says when a package has them. See [C code in packages](#c-code-in-packages)
+  for what happens instead.
+- Three things do run in a build. Two are programs that shsc picks itself, alex and happy, see
+  [Lexers and parsers](#lexers-and-parsers). The third are Template Haskell splices, see
+  [Template Haskell](splices.md#splices-run-code-while-compiling).
+
+## Lexers and parsers
+
+A module can be written as `Lexer.x` for alex, or as `Parser.y` or `Parser.ly` for happy. shsc
+runs these two when a project or a package has such a file; nothing has to be installed or
+listed in `shsc.yaml`.
+
+- Always the same releases are used, alex 3.5.4.0 and happy 2.1.7. Their hashes, and those of
+  everything that they are made of, are part of shsc. A version that a package asks for is
+  not looked at.
+- shsc compiles them itself, once for each machine, when the first such file is met. That needs
+  the network and takes some seconds. They are kept in `~/.shsc/tools`.
+- What they write is kept there too, and is written again when the file changes.
+- If there is a `Lexer.hs` next to `Lexer.x`, that one is taken and alex does not run.
+- The options are those that Cabal gives them for GHC, `-g` and `-agc`.
+- Errors in the written code are shown at lines of the written file. The editor and `shsc lint`
+  do not run the two; they use what `shsc build` or `shsc run` has left there.
 
 ## C code in packages
 

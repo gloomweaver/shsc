@@ -13,6 +13,7 @@ pub mod solve;
 pub mod github;
 pub mod project;
 pub mod hpack;
+pub mod generators;
 pub mod import;
 pub mod refs;
 mod lock;

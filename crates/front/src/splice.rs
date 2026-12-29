@@ -566,10 +566,7 @@ impl Loader<'_> {
     /// The program, and the types of typed splices that say all, with their places.
     fn build(&mut self, build: Build) -> Result<(Folder, FxMap<u32, String>), String> {
         let n = self.mods.len();
-        static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let k = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("shsc-splice-{}-{k}", std::process::id()));
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let dir = cimport::private_folder("splice").map_err(|e| format!("a folder for temporary files: {e}"))?;
         let folder = Folder(dir);
         let exe = folder.0.join("splices");
         let key = self.program_key();
@@ -665,8 +662,12 @@ impl Loader<'_> {
                 }
                 "temp" => {
                     temps += 1;
-                    let p = std::env::temp_dir().join(format!("shsc-{}-{temps}{}", std::process::id(), dec(rest)));
-                    Ok(enc(&p.display().to_string()))
+                    // In a folder of their own, where nobody else can put a file of that name first.
+                    static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+                    match DIR.get_or_init(|| cimport::private_folder("files").ok()) {
+                        Some(d) => Ok(enc(&d.join(format!("{temps}{}", dec(rest))).display().to_string())),
+                        None => Err("no folder for temporary files".to_string()),
+                    }
                 }
                 "location" => {
                     let s = splices[now.min(splices.len() - 1)].span;
@@ -768,4 +769,9 @@ impl Renamer<'_> {
     pub fn own_module(&self) -> ModId {
         ModId(self.m as u32)
     }
+}
+
+/// A new folder that only this user can use, for what is written while compiling.
+pub fn private_folder(what: &str) -> Result<PathBuf, String> {
+    cimport::private_folder(what).map_err(|e| format!("a folder for temporary files: {e}"))
 }

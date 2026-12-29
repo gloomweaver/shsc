@@ -473,3 +473,35 @@ impl CModule {
         unreachable!()
     }
 }
+
+/// A new folder for temporary files that only this user can look into or write to.
+/// A folder that is already there is never taken, whoever made it.
+pub fn private_folder(what: &str) -> std::io::Result<std::path::PathBuf> {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    loop {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.subsec_nanos());
+        let k = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("shsc-{what}-{}-{k}-{t:x}", std::process::id()));
+        match b.create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && k < 1000 => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+#[cfg(test)]
+mod private_folders {
+    #[test]
+    fn are_new_and_closed() {
+        let (a, b) = (super::private_folder("test").unwrap(), super::private_folder("test").unwrap());
+        assert!(a != b && a.is_dir() && b.is_dir());
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&a).unwrap().permissions()) & 0o777, 0o700);
+        std::fs::remove_dir(a).unwrap();
+        std::fs::remove_dir(b).unwrap();
+    }
+}

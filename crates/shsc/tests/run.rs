@@ -36,3 +36,20 @@ fn check(f: &Path) -> Option<String> {
     }
     None
 }
+
+/// An array that no machine has room for ends the program, in both kinds of build.
+#[test]
+fn arrays_without_room() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("room");
+    std::fs::create_dir_all(&dir).unwrap();
+    let boxed = "import Data.Array\nmain :: IO ()\nmain = print (listArray (0, 2 ^ 50) [1, 2, 3 :: Int] ! 1)\n";
+    let unboxed = "import Data.Array.Unboxed\nmain :: IO ()\nmain = print ((listArray (0, 2 ^ 50) [1, 2, 3] :: UArray Int Int) ! 1)\n";
+    for (name, text) in [("boxed.hs", boxed), ("unboxed.hs", unboxed)] {
+        std::fs::write(dir.join(name), text).unwrap();
+        for flags in [&[][..], &["-O"]] {
+            let out = Command::new("timeout").arg("60").arg(env!("CARGO_BIN_EXE_shsc")).arg("run").args(flags).arg(dir.join(name)).output().unwrap();
+            assert_eq!(out.status.code(), Some(251), "{name} {flags:?}: {out:?}");
+            assert!(out.stdout.is_empty() && String::from_utf8_lossy(&out.stderr).contains("heap exhausted"), "{name} {flags:?}: {out:?}");
+        }
+    }
+}

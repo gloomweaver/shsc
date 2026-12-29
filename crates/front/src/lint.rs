@@ -228,7 +228,9 @@ impl Lint<'_> {
         for (k, i) in imports.iter().enumerate() {
             let empty = !i.hiding && i.items.as_ref().is_some_and(|l| l.is_empty());
             let name = self.str(i.module).to_string();
-            if whole[k] || empty || name == "Prelude" || self.mods[self.s.deps[k]].missing {
+            let dep = &self.mods[self.s.deps[k]];
+            // Splices that did not run may define what is used from it.
+            if whole[k] || empty || name == "Prelude" || dep.missing || dep.ast.loose {
                 continue;
             }
             if used[k].is_empty() {

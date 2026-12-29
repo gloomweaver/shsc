@@ -117,6 +117,10 @@ pub struct Session {
 
 pub type Res<T> = Result<T, String>;
 
+fn private() -> Res<PathBuf> {
+    front::splice::private_folder("shsci")
+}
+
 /// What an input is.
 #[derive(Debug, Clone, PartialEq)]
 enum Kind {
@@ -326,10 +330,11 @@ impl Session {
         libs.splice(0..0, archives.into_iter().filter(|a| !given.contains(a)).collect::<Vec<_>>());
         given.extend(libs.iter().filter(|l| l.ends_with(".a")).cloned());
         if !objects.is_empty() || !libs.is_empty() {
-            let out = std::env::temp_dir().join(format!("shsci-{}-{}.so", std::process::id(), self.count));
+            let dir = private()?;
+            let out = dir.join("c.so");
             let ev = self.ev.as_mut().unwrap();
             let r = back::link::shared(&out, &objects, &libs).and_then(|()| ev.library(&out));
-            let _ = std::fs::remove_file(&out);
+            let _ = std::fs::remove_dir_all(&dir);
             r?;
         }
         self.ev.as_mut().unwrap().headers = headers;
@@ -343,10 +348,11 @@ impl Session {
             return Ok(());
         }
         let objects: Vec<PathBuf> = front::load::capi(&self.units, &new)?.into_iter().map(PathBuf::from).collect();
-        let out = std::env::temp_dir().join(format!("shsci-{}-{}c.so", std::process::id(), self.count));
+        let dir = private()?;
+        let out = dir.join("capi.so");
         let ev = self.ev.as_mut().unwrap();
         let r = back::link::shared(&out, &objects, &[]).and_then(|()| ev.library(&out));
-        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_dir_all(&dir);
         ev.given.extend(new.into_iter().map(|c| c.2));
         r
     }

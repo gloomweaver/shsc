@@ -810,6 +810,49 @@ fn packages_of_a_project() {
     assert!(e.after(&a[0]["edit"], "Main.hs").contains("import Data.Nice (nice)\n"));
 }
 
+/// Looking at a project runs nothing of its packages; building it does.
+#[test]
+fn packages_with_splices() {
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).join("lsp/made-package");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(tmp.join("Data")).unwrap();
+    let ran = Path::new(env!("CARGO_TARGET_TMPDIR")).join("lsp/made-ran");
+    let _ = std::fs::remove_file(&ran);
+    let cabal = "cabal-version: 2.4\nname: made\nversion: 1.0\nlibrary\n  exposed-modules: Data.Made\n  build-depends: base, template-haskell\n  default-language: Haskell2010\n";
+    let made = format!(
+        "{{-# LANGUAGE TemplateHaskell #-}}\nmodule Data.Made where\nimport Language.Haskell.TH\n\n$(runIO (writeFile {:?} \"\") >> [d| made :: Int; made = 1 |])\n",
+        ran.to_str().unwrap()
+    );
+    std::fs::write(tmp.join("made.cabal"), cabal).unwrap();
+    std::fs::write(tmp.join("Data/Made.hs"), &made).unwrap();
+    let tree = pkg::store::tree_hash(&tmp).unwrap();
+    let entry = format!("made-1.0-{}", &tree[..16]);
+    let (archive, hash) = (pkg::fetch::sha256(b"made"), pkg::fetch::sha256(cabal.as_bytes()));
+    let lock = format!("version: 1\ndependencies: [made]\npackages:\n- {{name: made, version: \"1.0\", source: hackage, checksum: {archive}, cabal-checksum: {hash}, revision: 0}}\n");
+    let files = [
+        ("Main.hs".to_string(), "import Data.Made\n\nmain :: IO ()\nmain = print (made + 1)\n".to_string()),
+        ("shsc.yaml".into(), "name: p\nversion: 0.1\n\ndependencies:\n  made: ==1.0\n".into()),
+        ("shsc.lock".into(), lock),
+        (format!("home/store/{entry}/made.cabal"), cabal.into()),
+        (format!("home/store/{entry}/Data/Made.hs"), made),
+        (format!("home/archives/{archive}"), format!("{entry} {tree}\n")),
+        (format!("home/cabal/{hash}.cabal"), cabal.into()),
+    ];
+    let files: Vec<(&str, &str)> = files.iter().map(|(f, t)| (&f[..], &t[..])).collect();
+    let mut e = Editor::at_home("made", &files, Some("home"));
+    // What the splice would define is not known, and is not held against the file.
+    assert_eq!(e.problems("Main.hs"), [""; 0]);
+    e.edit("Main.hs", "+ 1", "+ 2");
+    assert_eq!(e.problems("Main.hs"), [""; 0]);
+    let shsc = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_shsc")).args(args).env("SHSC_HOME", e.dir.join("home")).current_dir(&e.dir).output().unwrap();
+    let o = shsc(&["lint", "Main.hs"]);
+    assert!(o.status.success(), "{o:?}");
+    assert!(!ran.exists());
+    let o = shsc(&["run", "Main.hs"]);
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "2\n", "{o:?}");
+    assert!(ran.exists());
+}
+
 #[test]
 fn formatting() {
     let mut e = Editor::new("formatting", &[("Main.hs", "module Main where\n\nf x  =  x+1 -- é\n\nmain = print (f 1)\n")]);

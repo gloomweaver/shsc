@@ -7,7 +7,7 @@ use front::hir::*;
 use front::typecheck::*;
 use front::types::*;
 use syntax::ast::{List, NONE};
-use syntax::intern::{FxMap, Interner, Sym};
+use syntax::intern::{FxMap, FxSet, Interner, Sym};
 use syntax::lexer::Tok;
 use syntax::span::{line_col, Span};
 
@@ -37,6 +37,8 @@ pub fn desugar_part<'a>(h: &'a Hir, t: Typed, names: &'a mut Interner, main: Var
         dmap: FxMap::default(),
         tv_map: FxMap::default(),
         memo: Vec::new(),
+        tokens: FxSet::default(),
+        proxy: None,
         bind_of: FxMap::default(),
         queue: Vec::new(),
         insts: vec![V::NONE; h.insts.len()],
@@ -49,6 +51,7 @@ pub fn desugar_part<'a>(h: &'a Hir, t: Typed, names: &'a mut Interner, main: Var
         session,
         knots: Vec::new(),
     };
+    d.find_tokens();
     d.constructors();
     d.bindings();
     d.wrapper(main);
@@ -95,6 +98,9 @@ struct Ds<'a> {
     /// Existentials of rows merged into one alternative.
     tv_map: FxMap<TvId, Ty>,
     memo: Vec<u32>,
+    /// Types of tokens that have no value: all are `World#` in Core.
+    tokens: FxSet<Ty>,
+    proxy: Option<TyConId>,
     bind_of: FxMap<VarId, BindId>,
     queue: Vec<Item>,
     insts: Vec<V>,
@@ -169,8 +175,11 @@ impl Ds<'_> {
         self.c.tys.subst(t, &s)
     }
     fn ty0(&mut self, t: Ty) -> Ty {
-        if !self.c.tys.has_meta(t) && !self.c.tys.has_forall(t) {
+        if self.tokens.is_empty() && !self.c.tys.has_meta(t) && !self.c.tys.has_forall(t) {
             return t;
+        }
+        if self.tokens.contains(&t) {
+            return self.c.tys.con(self.h.known.world, &[]);
         }
         let i = t.0 as usize;
         if self.memo.len() <= i {
@@ -274,6 +283,29 @@ impl Ds<'_> {
     }
 
     // ----- setup -----
+
+    /// Code for any kind of token has to agree with code for one of them:
+    /// `(# s, a #)` with a token in front has a form of its own, see `is_ret`.
+    fn find_tokens(&mut self) {
+        let h = self.h;
+        let proxy = h.tycons.iter().position(|t| {
+            self.c.names.str(t.name) == "Proxy#" && self.c.names.str(h.modules[t.module.0 as usize].name) == "GHC.Prim"
+        });
+        let some = h.tycons.iter().any(|t| t.kinds.contains(&Kind::Token));
+        if proxy.is_none() && !some && self.c.tys.tokens.is_empty() {
+            return;
+        }
+        let end = |mut t: Ty| {
+            while let TyNode::Meta(m) = self.c.tys.node(t) {
+                let Some(s) = self.t.metas[m as usize].sol else { break };
+                t = s;
+            }
+            t
+        };
+        let param = |c: TyConId, i: usize| h.tycon(c).kinds.get(i) == Some(&Kind::Token);
+        self.proxy = proxy.map(|c| TyConId(c as u32));
+        self.tokens = self.c.tys.token_types(self.proxy, param, end);
+    }
 
     fn constructors(&mut self) {
         let none = self.c.names.intern("");
@@ -899,7 +931,9 @@ impl Ds<'_> {
             }
             Ev::Typeable(tc, evs) => {
                 let args: Vec<E> = evs.into_iter().map(|e| self.type_rep(e)).collect();
-                let name = self.c.names.str(self.h.tycon(tc).name).to_string();
+                // Types of the same name in two modules are not the same.
+                let t = self.h.tycon(tc);
+                let name = format!("{}|{}", self.c.names.str(self.h.modules[t.module.0 as usize].name), self.c.names.str(t.name));
                 let r = self.con_rep(&name, &args);
                 self.typeable_dict(e, r)
             }
@@ -1327,6 +1361,10 @@ impl Ds<'_> {
         tys.len() == 2 && self.h.cons[k.0 as usize].tycon == self.h.known.pair_h && self.c.tys.is_world(tys[0])
     }
     fn con_app(&mut self, k: ConId, e: EId, mut args: Vec<E>) -> E {
+        if self.proxy == Some(self.h.cons[k.0 as usize].tycon) {
+            let t = self.c.tys.con(self.h.known.world, &[]);
+            return self.c.e(CE::Lit(Lit::Int(0), t));
+        }
         let mut tys = Vec::new();
         let mut fields = Vec::new();
         for s in self.t.insts.get(&e).cloned().unwrap_or_default() {

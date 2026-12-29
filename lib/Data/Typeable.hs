@@ -52,8 +52,15 @@ keyTyCon = TyCon
 
 tyConPackage, tyConModule, tyConName :: TyCon -> String
 tyConPackage _ = "main"
-tyConModule (TyCon s) = case break (== '|') s of (m, _ : _) -> m; _ -> ""
-tyConName (TyCon s) = case break (== '|') s of (_, _ : n) -> n; _ -> s
+tyConModule (TyCon s) = fst (tyConParts s)
+tyConName (TyCon s) = snd (tyConParts s)
+
+tyConParts :: String -> (String, String)
+tyConParts s = case s of
+  -- Text in a type stands for itself.
+  '"' : _ -> ("", s)
+  '\'' : _ -> ("", s)
+  _ -> case break (== '|') s of (m, _ : n) -> (m, n); _ -> ("", s)
 
 rnfString :: String -> ()
 rnfString = foldr seq ()

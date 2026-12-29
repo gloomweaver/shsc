@@ -72,7 +72,14 @@ W hs_loop_tick(void) {
   }
   return 0;
 }
+// A size below zero, or one that no machine has, is a mistake of the program, such as
+// bounds that are far too wide. Nothing may be made of it.
+#define MOST ((U)1 << 44)  // words
+static void sized(U words) {
+  if (words > MOST) die("heap exhausted: an array of this size cannot be made", 251);
+}
 W hs_new_array(W n, W x) {
+  sized(n);
   P p = alloc(n + 2);
   p[0] = ARRAY | (n + 2 <= BIGGEST ? (n + 2) << 8 : 0);
   p[1] = n;
@@ -80,6 +87,7 @@ W hs_new_array(W n, W x) {
   return (W)p;
 }
 W hs_new_bytes(W n) {
+  sized((U)n / 8);
   P p = alloc_bytes((n + 7) / 8 + 2);
   p[1] = n;
   memset(p + 2, 0, (n + 7) / 8 * 8);
@@ -87,12 +95,14 @@ W hs_new_bytes(W n) {
 }
 // Not cleared, unlike the above.
 W hs_new_raw(W n) {
+  sized((U)n / 8);
   P p = alloc_bytes((n + 7) / 8 + 2);
   p[1] = n;
   return (W)p;
 }
 // Never moves.
 W hs_new_pinned(W n, W align) {
+  sized((U)n / 8), sized(align);
   W size = (n + 7) / 8 + 2;
   P p = pinned_alloc(size, align < 16 ? 16 : align);
   p[0] = BYTES | (size <= BIGGEST ? size << 8 : 0);

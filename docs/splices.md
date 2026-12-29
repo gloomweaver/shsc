@@ -21,8 +21,10 @@ at a file from somebody else before you compile it, not only before you run it.
 
 These do not run splices:
 
-- **`shsc lint` and the editor.** They only look at the names inside a splice. What it would give is unknown to them, so
-  they accept names that it may define, and keep quiet about missing instances in such a project.
+- **`shsc lint` and the editor**, neither for your own files nor for the modules of packages. They only look at
+  the names inside a splice. What it would give is unknown to them, so they accept names that it may define, also
+  those that a module of a package defines that way, and keep quiet about missing instances in such a project.
+  The price is that a wrong name from such a module is not reported there: `shsc build` reports it.
 - **`shsc install`** and the other commands that fetch packages.
 
 `shsc fmt` leaves files with splices alone.

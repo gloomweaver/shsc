@@ -1,0 +1,9 @@
+ok (1,2) at 2
+error falls at 2
+fail
+ok [(1,2),(3,4)] at 4
+ok [(1,2),(3,4)] at 4
+error falls at 4
+(5,6)
+(7,8)
+ok [5,7] at 4
