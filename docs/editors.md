@@ -24,14 +24,17 @@ editor work on files inside the VM; then the paths in both places are the same.
 1. On the Mac, install Microsoft's "Remote - SSH" extension.
 2. Choose "Remote-SSH: Connect to Host..." and enter `haskell2-dev@orb`.
 3. Open a folder of the VM, such as `/home/kirillkhramkov/ghs`.
-4. In that window choose "Extensions: Install from VSIX..." and pick
-   `editors/vscode/shsc.vsix`. It is installed in the VM.
+4. In that window open a terminal and install the extension into the VM:
+
+   ```bash
+   code --install-extension ~/shsc.vsix
+   ```
 
 The setting `shsc.path` names another `shsc`. "shsc: Restart Language Server" starts
 it again after an update.
 
-`editors/vscode/pack.sh` builds the `.vsix`; it needs Node. The compiler itself needs
-neither Node nor anything from npm.
+`editors/vscode/pack.sh` builds `shsc.vsix`; it needs Node and pnpm. The compiler
+itself needs neither.
 
 ### Neovim
 

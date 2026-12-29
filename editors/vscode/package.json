@@ -6,24 +6,45 @@
   "publisher": "shsc",
   "private": true,
   "license": "UNLICENSED",
-  "engines": { "vscode": "^1.91.0" },
-  "categories": ["Programming Languages"],
-  "extensionKind": ["workspace"],
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
   "main": "./dist/extension.js",
-  "activationEvents": ["onLanguage:haskell"],
+  "activationEvents": [
+    "onLanguage:haskell"
+  ],
   "contributes": {
     "languages": [
       {
         "id": "haskell",
-        "aliases": ["Haskell"],
-        "extensions": [".hs"],
+        "aliases": [
+          "Haskell"
+        ],
+        "extensions": [
+          ".hs"
+        ],
         "configuration": "./language.json"
       }
     ],
     "grammars": [
-      { "language": "haskell", "scopeName": "source.haskell", "path": "./haskell.tmLanguage.json" }
+      {
+        "language": "haskell",
+        "scopeName": "source.haskell",
+        "path": "./haskell.tmLanguage.json"
+      }
     ],
-    "commands": [{ "command": "shsc.restart", "title": "shsc: Restart Language Server" }],
+    "commands": [
+      {
+        "command": "shsc.restart",
+        "title": "shsc: Restart Language Server"
+      }
+    ],
     "configuration": {
       "title": "shsc",
       "properties": {
@@ -35,13 +56,21 @@
         },
         "shsc.sourceDirs": {
           "type": "array",
-          "items": { "type": "string" },
+          "items": {
+            "type": "string"
+          },
           "default": [],
           "description": "More folders to look for modules in, relative to the workspace."
         }
       }
     }
   },
-  "scripts": { "build": "esbuild src/extension.js --bundle --platform=node --external:vscode --minify --outfile=dist/extension.js" },
-  "devDependencies": { "esbuild": "^0.25.0", "vscode-languageclient": "^9.0.1" }
+  "scripts": {
+    "build": "esbuild src/extension.js --bundle --platform=node --external:vscode --minify --outfile=dist/extension.js"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "vscode-languageclient": "12.0.0"
+  },
+  "packageManager": "pnpm@12.31.0"
 }

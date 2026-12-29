@@ -1,9 +1,9 @@
 #!/bin/bash
-# Builds shsc.vsix in this folder. Needs Node; a .vsix is a zip file with a manifest.
+# Builds shsc.vsix in this folder. Needs Node and pnpm; a .vsix is a zip file with a manifest.
 set -euo pipefail
 cd "$(dirname "$0")"
-npm ci --silent --no-fund --no-audit
-npm run --silent build
+pnpm install --frozen-lockfile --silent
+pnpm run --silent build
 python3 - <<'P'
 import json, zipfile
 p = json.load(open("package.json"))

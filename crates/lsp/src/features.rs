@@ -375,12 +375,50 @@ pub fn missing_signatures(a: &mut Analysis, e: &mut Engine) -> Vec<(Span, u32, S
         let Some(at) = narrow(&a.words, span, name) else { continue };
         let t = a.f.typed.var_ty[f.var.0 as usize];
         let Some(t) = type_text(a, e, t) else { continue };
+        let Some(t) = as_imported(a, e, &t) else { continue };
         if !t.contains('_') {
             out.push((at, span.lo, format!("{} :: {t}", prefix(e.names.str(name)))));
         }
     }
     out.sort_by_key(|x| x.1);
     out
+}
+
+/// A type with its names as the file can write them, `M.Map` for `Map`.
+/// Nothing if one of them has not been imported.
+fn as_imported(a: &Analysis, e: &mut Engine, t: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = t;
+    while let Some(c) = rest.chars().next() {
+        let end = rest.find(|c| is_word(c) != is_word(rest.chars().next().unwrap())).unwrap_or(rest.len());
+        let (word, after) = rest.split_at(end);
+        if c.is_uppercase() {
+            let q = qualifier(a, e.names.intern(word))?;
+            if q != Sym(0) {
+                out += e.names.str(q);
+                out.push('.');
+            }
+        }
+        out += word;
+        rest = after;
+    }
+    Some(out)
+}
+/// What has to stand before the name of a type or class; `Sym(0)` for nothing.
+fn qualifier(a: &Analysis, name: Sym) -> Option<Sym> {
+    let sc = &a.f.out.scopes[a.m];
+    if sc.tops.types.contains_key(&name) {
+        return Some(Sym(0));
+    }
+    let has = |i: &&front::rename::Imp| match &i.filter {
+        Filter::All => a.f.out.scopes[i.dep].exports.types.contains_key(&name),
+        Filter::Only(n) => n.types.contains_key(&name),
+        Filter::Hiding(_, t) => !t.contains(&name) && a.f.out.scopes[i.dep].exports.types.contains_key(&name),
+    };
+    if sc.imports.iter().filter(|i| !i.qualified).any(|i| has(&i)) {
+        return Some(Sym(0));
+    }
+    sc.imports.iter().find(has).map(|i| i.qual)
 }
 
 // ----- signature help -----

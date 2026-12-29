@@ -276,14 +276,17 @@ fn type_hints() {
 fn signatures_can_be_added() {
     let mut e = project("signatures");
     let a = e.actions("count xs");
-    assert_eq!(titles(&a), ["Add type signature: count :: Ord a => [a] -> Map a Int"]);
-    assert!(e.after(&a[0]["edit"], "Main.hs").contains("\ncount :: Ord a => [a] -> Map a Int\ncount xs ="));
+    assert_eq!(titles(&a), ["Add type signature: count :: Ord a => [a] -> M.Map a Int"]);
+    assert!(e.after(&a[0]["edit"], "Main.hs").contains("\ncount :: Ord a => [a] -> M.Map a Int\ncount xs ="));
     let lens = e.ask("textDocument/codeLens", obj! { "textDocument": obj! { "uri": e.uri("Main.hs") } });
     assert_eq!(lens.items().len(), 1);
     let c = lens[0]["command"].clone();
     e.ask("workspace/executeCommand", obj! { "command": c["command"].clone(), "arguments": c["arguments"].clone() });
     let r = e.asked.iter().find(|m| m["method"].str() == Some("workspace/applyEdit")).unwrap();
     assert!(e.after(&r["params"]["edit"], "Main.hs").contains("\ncount :: Ord a"));
+    // Without a name for the type there is no signature to offer.
+    e.edit("Main.hs", "import qualified Data.Map as M", "import qualified Data.Map as M hiding (Map)");
+    assert_eq!(titles(&e.actions("count xs")), [""; 0]);
 }
 
 #[test]
