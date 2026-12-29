@@ -33,6 +33,8 @@ struct Known {
     role: Sym,
     percent: Sym,
     heq: Sym,
+    /// With LexicalNegation (true) or NegativeLiterals.
+    negative: Option<bool>,
     /// `*` is an operator.
     no_star: bool,
     synonyms: bool,
@@ -121,6 +123,7 @@ fn run(lexed: &mut Lexed, names: &mut Interner, recover: bool, trace: bool) -> P
         role: i("role"),
         percent: i("%"),
         heq: i("~~"),
+        negative: None,
         no_star: false,
         synonyms: false,
         quotes: false,
@@ -135,6 +138,11 @@ fn run(lexed: &mut Lexed, names: &mut Interner, recover: bool, trace: bool) -> P
     let mut known = known;
     for e in &lexed.exts {
         known.arrows |= names.str(*e) == "Arrows";
+        match names.str(*e) {
+            "LexicalNegation" => known.negative = Some(true),
+            "NegativeLiterals" if known.negative.is_none() => known.negative = Some(false),
+            _ => {}
+        }
         known.no_star |= names.str(*e) == "NoStarIsType";
         known.synonyms |= names.str(*e) == "PatternSynonyms";
         known.quotes |= matches!(names.str(*e), "TemplateHaskell" | "TemplateHaskellQuotes" | "QuasiQuotes");
@@ -2109,7 +2117,7 @@ impl<'a> Parser<'a> {
         let m = self.mark();
         let mut trailing = None;
         loop {
-            while self.at_sym(Tok::VarSym, self.known.minus) {
+            while self.at_sym(Tok::VarSym, self.known.minus) && !self.tight_minus() {
                 let sp = self.next().span;
                 let n = self.expr(Expr::NegMark, sp);
                 self.save(n);
@@ -2427,10 +2435,17 @@ impl<'a> Parser<'a> {
             Tok::Tick => self.known.quotes,
             // BlockArguments
             Tok::Do | Tok::Backslash | Tok::Case | Tok::Let | Tok::If => true,
-            Tok::VarSym => t.val == self.known.bang.0 && self.prefix_occurrence(),
+            Tok::VarSym => t.val == self.known.bang.0 && self.prefix_occurrence() || self.tight_minus(),
             Tok::At => self.prefix_occurrence(),
             _ => false,
         }
+    }
+
+    /// The `-` of `f -x` with LexicalNegation, or of `f -1` with NegativeLiterals.
+    fn tight_minus(&self) -> bool {
+        self.known.negative.is_some_and(|all| {
+            self.at_sym(Tok::VarSym, self.known.minus) && self.prefix_occurrence() && (all || matches!(self.l.peek_raw().kind, Tok::Int | Tok::Frac))
+        })
     }
 
     fn fexp(&mut self) -> P<ExprId> {
@@ -2500,7 +2515,18 @@ impl<'a> Parser<'a> {
                 } else {
                     Name::unqual(self.var()?)
                 };
-                let val = if self.eat(Tok::Equals) { self.exp()?.0 } else { NONE };
+                let val = if self.eat(Tok::Equals) {
+                    let e = self.exp()?;
+                    if self.eat(Tok::RArrow) {
+                        let p = self.exp()?;
+                        let span = self.a.expr_span(e).to(self.a.expr_span(p));
+                        self.expr(Expr::View(e, p), span).0
+                    } else {
+                        e.0
+                    }
+                } else {
+                    NONE
+                };
                 let f = self.field(Field { name, val }, self.since(flo));
                 self.save(f);
                 if !self.eat(Tok::Comma) {
@@ -2542,6 +2568,14 @@ impl<'a> Parser<'a> {
         let t = self.cur();
         let lo = t.span.lo;
         let node = match t.kind {
+            Tok::VarSym if self.tight_minus() => {
+                self.next();
+                let mark = self.expr(Expr::NegMark, t.span);
+                let e = self.aexp()?;
+                let l = self.pair(mark, e);
+                let e = self.expr(Expr::Ops(l), self.since(lo));
+                Expr::Paren(e)
+            }
             Tok::VarId => {
                 self.next();
                 if self.at(Tok::At) && self.tight_before() && self.tight_after() {
@@ -2775,7 +2809,7 @@ impl<'a> Parser<'a> {
             // `(op)`, `(op e)`. A minus or a tight bang starts an operand.
             Tok::VarSym | Tok::ConSym | Tok::QVarSym | Tok::QConSym | Tok::Backquote
                 if self.l.peek_raw().kind == Tok::RParen
-                    || !(self.at_sym(Tok::VarSym, self.known.minus)
+                    || !(self.at_sym(Tok::VarSym, self.known.minus) && (self.known.negative != Some(true) || self.tight_minus())
                         || self.at_sym(Tok::VarSym, self.known.bang) && self.tight_after()) =>
             {
                 let op = self.operator()?.unwrap();

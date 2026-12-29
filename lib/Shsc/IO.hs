@@ -116,6 +116,10 @@ hLock h m = void (lockWith "hLock" 0 h m)
 hTryLock :: Handle -> LockMode -> IO Bool
 hTryLock h m = (== 1) <$> lockWith "hTryLock" 1 h m
 
+-- | Gives the lock back.
+hUnlock :: Handle -> IO ()
+hUnlock h@(Handle _ a) = void (failing "hUnlock" h (int# (lock# a 2# 0#)))
+
 lockWith :: String -> Int -> Handle -> LockMode -> IO Int
 lockWith loc (I# try) h@(Handle _ a) m = failing loc h (int# (lock# a (case m of SharedLock -> 0#; ExclusiveLock -> 1#) try))
 

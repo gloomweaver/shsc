@@ -1530,7 +1530,7 @@ W hs_duplicate_to(File *f, File *g) {
 }
 W hs_lock(File *f, W alone, W give_up) {
   int r;
-  while ((r = flock(f->fd, (alone ? LOCK_EX : LOCK_SH) | (give_up ? LOCK_NB : 0))) && errno == EINTR)
+  while ((r = flock(f->fd, (alone == 2 ? LOCK_UN : alone ? LOCK_EX : LOCK_SH) | (give_up ? LOCK_NB : 0))) && errno == EINTR)
     if (interrupted) preempt();
   return !r ? 1 : give_up && errno == EWOULDBLOCK ? 0 : -1;
 }

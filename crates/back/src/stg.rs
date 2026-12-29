@@ -615,6 +615,9 @@ impl Lower<'_, '_> {
     /// Whether something has to be evaluated before this can be put together.
     fn computes(&mut self, k: ConId, l: List<E>) -> bool {
         let dict = self.c.con_of(k).dict;
+        self.needs(l, dict)
+    }
+    fn needs(&mut self, l: List<E>, dict: bool) -> bool {
         self.c.vec(l).into_iter().any(|a| {
             let t = self.c.type_of(a);
             let is_dict = self.c.rep(t) == Rep::Dict;
@@ -626,6 +629,7 @@ impl Lower<'_, '_> {
                 }
                 CE::Lit(..) | CE::Lam(..) => false,
                 CE::Con(j, _, m) if j != self.c.ret_con => m.len > 0 && self.computes(j, m),
+                CE::App(f, m) if self.partial(f, m.len).is_some() => self.needs(m, false),
                 _ => !(dict && is_dict) && self.c.strict_ty(t),
             }
         })
@@ -641,9 +645,16 @@ impl Lower<'_, '_> {
                     self.known.insert(*v, (id, ps.len));
                     self.evald[i] = true;
                 }
-                CE::Con(k, _, l) if l.len > 0 && !self.computes(k, l) => self.evald[i] = true,
+                CE::Con(_, _, l) if l.len > 0 => self.evald[i] = true,
                 _ => {}
             }
+        }
+        // What needs a value that is not there yet has to wait, and so does what needs that.
+        while let Some(v) = vs.iter().zip(&rs).find_map(|(v, r)| match self.c.at(*r) {
+            CE::Con(k, _, l) if self.evald[v.0 as usize] && self.computes(k, l) => Some(*v),
+            _ => None,
+        }) {
+            self.evald[v.0 as usize] = false;
         }
         // Arguments of constructors and applications come first; they are
         // part of the same knot.

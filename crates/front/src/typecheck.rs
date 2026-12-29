@@ -2321,14 +2321,21 @@ impl<'a> Checker<'a> {
     /// `forall m. Monad m => m a`.
     fn fit(&mut self, e: EId, got: Ty, want: Ty, span: Span) -> Ty {
         let kind = self.h.exprs[e.0 as usize];
-        if self.h.modules[self.module.0 as usize].deep && matches!(kind, HExpr::Var(_) | HExpr::App(..) | HExpr::Sig(..) | HExpr::TyApp(..)) {
+        if matches!(kind, HExpr::Var(_) | HExpr::App(..) | HExpr::Sig(..) | HExpr::TyApp(..)) {
+            // Without the extension only where nothing else fits.
+            let deep = self.h.modules[self.module.0 as usize].deep;
             let (mut g, mut w) = (self.head(got), self.head(want));
             let (mut args, mut plain, mut used) = (Vec::new(), Vec::new(), 0);
             while let (Some((a, r)), Some((b, s))) = (self.t.tys.as_fun(g), self.t.tys.as_fun(w)) {
                 let (a, b) = (self.head(a), self.head(b));
                 let mut steps = Vec::new();
                 let mut p = b;
-                if matches!(self.t.tys.node(b), TyNode::Forall(..)) && !matches!(self.t.tys.node(a), TyNode::Forall(..)) {
+                let open = match self.t.tys.node(a) {
+                    TyNode::Forall(..) => false,
+                    TyNode::Meta(_) => deep,
+                    _ => true,
+                };
+                if open && matches!(self.t.tys.node(b), TyNode::Forall(..)) {
                     p = self.steps(b, span, &mut steps);
                     used = args.len() + 1;
                 }
