@@ -1690,6 +1690,65 @@ char *hs_exe_path(void) {
 W hs_environ(W i) { return (W)environ[i]; }
 W hs_is_null(W p) { return p == 0; }
 W hs_errno(void) { return errno; }
+// `errnoKind` in the library knows the numbers of Linux.
+W hs_linux_errno(W n) {
+#ifdef __APPLE__
+  switch (n) {
+  case EADDRINUSE: return 98;
+  case EADDRNOTAVAIL: return 99;
+  case EAFNOSUPPORT: return 97;
+  case EAGAIN: return 11;
+  case EALREADY: return 114;
+  case EBADMSG: return 74;
+  case ECONNABORTED: return 103;
+  case ECONNREFUSED: return 111;
+  case ECONNRESET: return 104;
+  case EDEADLK: return 35;
+  case EDESTADDRREQ: return 89;
+  case EDQUOT: return 122;
+  case EHOSTDOWN: return 112;
+  case EHOSTUNREACH: return 113;
+  case EIDRM: return 43;
+  case EILSEQ: return 84;
+  case EINPROGRESS: return 115;
+  case EISCONN: return 106;
+  case ELOOP: return 40;
+  case EMSGSIZE: return 90;
+  case EMULTIHOP: return 72;
+  case ENAMETOOLONG: return 36;
+  case ENETDOWN: return 100;
+  case ENETRESET: return 102;
+  case ENETUNREACH: return 101;
+  case ENOBUFS: return 105;
+  case ENODATA: return 61;
+  case ENOLCK: return 37;
+  case ENOLINK: return 67;
+  case ENOMSG: return 42;
+  case ENOPROTOOPT: return 92;
+  case ENOSR: return 63;
+  case ENOSTR: return 60;
+  case ENOSYS: return 38;
+  case ENOTCONN: return 107;
+  case ENOTEMPTY: return 39;
+  case ENOTSOCK: return 88;
+  case ENOTSUP: return 95;
+  case EOPNOTSUPP: return 95;
+  case EPFNOSUPPORT: return 96;
+  case EPROTO: return 71;
+  case EPROTONOSUPPORT: return 93;
+  case EPROTOTYPE: return 91;
+  case EREMOTE: return 66;
+  case ESHUTDOWN: return 108;
+  case ESOCKTNOSUPPORT: return 94;
+  case ESTALE: return 116;
+  case ETIME: return 62;
+  case ETIMEDOUT: return 110;
+  case ETOOMANYREFS: return 109;
+  case EUSERS: return 87;
+  }
+#endif
+  return n;
+}
 W hs_strerror(W n) { return (W)(n == -1 ? "file is locked" : n == -2 ? "is a directory" : strerror(n)); }
 W hs_handle_get(File *f, W k) {
   switch (k) {
