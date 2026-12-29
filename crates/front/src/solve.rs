@@ -331,9 +331,9 @@ impl Checker<'_> {
             self.add_given_at(q, e, out, depth + 1);
         }
     }
-    /// What the equalities among a wanted constraint's superclasses say about
-    /// its metavariables.
-    fn improve_supers(&mut self, p: Ty) -> bool {
+    /// What the equalities and functional dependencies among a wanted
+    /// constraint's superclasses say about its metavariables.
+    fn improve_supers(&mut self, p: Ty, span: Span) -> bool {
         let TyNode::Dict(c, _) = self.t.tys.node(p) else { return false };
         if !self.eq_classes[c.0 as usize] {
             return false;
@@ -347,12 +347,21 @@ impl Checker<'_> {
                 self.unify(a, b);
             }
         }
+        for (q, _) in all.into_iter().skip(1) {
+            let q = self.norm(q);
+            let TyNode::Dict(d, l) = self.t.tys.node(q) else { continue };
+            if !self.h.class(d).deps.is_empty() && self.t.tys.has_meta(q) {
+                let l = self.t.tys.vec(l);
+                self.improve(d, &l, span);
+            }
+        }
         self.wanted.truncate(n);
         self.norm(p) != p
     }
-    /// Which classes have equalities among their superclasses.
+    /// Which classes have equalities or functional dependencies among their
+    /// superclasses.
     pub fn find_eq_classes(&mut self) {
-        self.eq_classes = self.t.classes.iter().map(|c| !c.eqs.is_empty()).collect();
+        self.eq_classes = self.t.classes.iter().zip(&self.h.classes).map(|(c, h)| !c.eqs.is_empty() || !h.deps.is_empty()).collect();
         loop {
             let mut changed = false;
             for i in 0..self.t.classes.len() {
@@ -474,6 +483,58 @@ impl Checker<'_> {
             }
         }
         any
+    }
+    /// What `F xs ~ t` says about `xs` when `F` is injective in some of them.
+    /// `None` when it cannot hold.
+    pub fn inject(&mut self, a: Ty, b: Ty) -> Option<bool> {
+        let TyNode::Fam(c, xs) = self.t.tys.node(a) else { return Some(false) };
+        let inj = match self.t.tys.fams.map.get(&c) {
+            Some(f) if f.inj != 0 => f.inj,
+            _ => return Some(false),
+        };
+        let xs = self.t.tys.vec(xs);
+        let mut same: Vec<Vec<Ty>> = Vec::new();
+        if let TyNode::Fam(d, ys) = self.t.tys.node(b) {
+            if c == d {
+                same.push(self.t.tys.vec(ys));
+            }
+        }
+        for (f, t) in self.fam_is.clone() {
+            if let (TyNode::Fam(d, ys), true) = (self.t.tys.node(f), t == b) {
+                if c == d {
+                    same.push(self.t.tys.vec(ys));
+                }
+            }
+        }
+        if !matches!(self.t.tys.node(b), TyNode::Fam(..) | TyNode::Meta(_)) {
+            for i in 0..self.t.tys.fams.map[&c].eqs.len() {
+                let e = &self.t.tys.fams.map[&c].eqs[i];
+                let (tvs, lhs, rhs) = (e.tvs.clone(), e.lhs.clone(), e.rhs);
+                let mut s = Vec::new();
+                if self.match_ty(rhs, b, &mut s) != Some(true) {
+                    continue;
+                }
+                for v in tvs {
+                    if !s.iter().any(|(w, _)| *w == v) {
+                        s.push((v, self.fresh()));
+                    }
+                }
+                same.push(lhs.into_iter().map(|t| self.t.tys.subst(t, &s)).collect());
+            }
+        }
+        let mut any = false;
+        for ys in same {
+            for (x, y) in xs.iter().zip(&ys).enumerate().filter(|x| inj >> x.0 & 1 == 1).map(|x| x.1) {
+                let (x, y) = (self.norm(*x), self.norm(*y));
+                if x != y {
+                    if !self.unify(x, y) {
+                        return None;
+                    }
+                    any |= self.norm(x) != x || self.norm(y) != y;
+                }
+            }
+        }
+        Some(any)
     }
     fn determine(&mut self, to: &[u32], l: &[Ty], args: &[Ty], span: Span) {
         for i in to {
@@ -735,7 +796,7 @@ impl Checker<'_> {
                 return Outcome::Done;
             }
         }
-        if self.t.tys.has_meta(p) && self.improve_supers(p) {
+        if self.t.tys.has_meta(p) && self.improve_supers(p, w.span) {
             p = self.norm(p);
             let TyNode::Dict(_, l) = self.t.tys.node(p) else { unreachable!() };
             args = self.t.tys.vec(l);

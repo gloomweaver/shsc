@@ -654,6 +654,8 @@ impl std::hash::Hash for Ref2 {
 
 fn hollow() -> Source {
     Source {
+        boot: false,
+        of_boot: None,
         name: Sym(0),
         file: String::new(),
         src: String::new(),

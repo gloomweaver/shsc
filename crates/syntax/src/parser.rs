@@ -815,18 +815,25 @@ impl<'a> Parser<'a> {
     fn family(&mut self, data: bool, top: bool) -> P<Decl> {
         let (_, name, vars) = self.type_head()?;
         let mut more = 0;
+        let m = self.mark();
+        let mut right = false;
         if self.eat(Tok::DColon) {
             let k = self.ty()?;
             more = self.arity(k);
         } else if self.eat(Tok::Equals) {
-            // `= r | r -> a`: injectivity helps inference only.
             self.atype()?;
             if self.eat(Tok::Bar) {
                 while matches!(self.cur().kind, Tok::VarId | Tok::RArrow) {
-                    self.next();
+                    let t = self.next();
+                    if t.kind == Tok::VarId && right {
+                        self.save(t.val);
+                    } else if t.kind == Tok::RArrow {
+                        right = true;
+                    }
                 }
             }
         }
+        let inj = self.list(m);
         let closed = top && !data && self.eat(Tok::Where);
         let m = self.mark();
         if closed {
@@ -836,7 +843,7 @@ impl<'a> Parser<'a> {
             })?;
         }
         let eqs = self.list(m);
-        let i = put(self.in_quote, &mut self.a.family, &mut self.a.quoted.family, FamDecl { data, name, vars, more, closed, eqs });
+        let i = put(self.in_quote, &mut self.a.family, &mut self.a.quoted.family, FamDecl { data, name, vars, more, closed, inj, eqs });
         Ok(Decl::Family(i))
     }
     /// `F [a] b = t`
@@ -866,7 +873,23 @@ impl<'a> Parser<'a> {
             }
             n += 1;
         }
-        at(n).kind == Tok::Equals && at(n + 2).kind != Tok::Bar
+        if at(n).kind != Tok::Equals {
+            return false;
+        }
+        // The result's name, perhaps with a kind.
+        let mut k = n + 1;
+        if at(k).kind == Tok::LParen {
+            while !matches!(at(k).kind, Tok::RParen | Tok::Eof) || depth > 1 {
+                match at(k).kind {
+                    Tok::LParen => depth += 1,
+                    Tok::RParen => depth -= 1,
+                    Tok::Eof => return true,
+                    _ => {}
+                }
+                k += 1;
+            }
+        }
+        at(k + 1).kind != Tok::Bar
     }
     /// Body of a class or instance.
     fn members(&mut self, inst: bool) -> P<List<DeclId>> {

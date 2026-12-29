@@ -28,6 +28,10 @@ pub struct Source {
     pub c: Option<Arc<CModule>>,
     /// The library that the import named together with this header.
     pub remote: Option<Arc<Remote>>,
+    /// An `.hs-boot` file: what other modules may know of a module before it.
+    pub boot: bool,
+    /// The module's `.hs-boot` file, if one came first.
+    pub of_boot: Option<usize>,
     /// Stands for a module that was not found; anything may come from it.
     pub missing: bool,
 }
@@ -204,6 +208,9 @@ pub struct Loader<'a> {
     pub watch: Option<Watch>,
     pub mods: Vec<Source>,
     state: FxMap<(u32, Sym), Option<usize>>,
+    /// Loaded `.hs-boot` files, and how many modules are being loaded.
+    boots: FxMap<(u32, Sym), usize>,
+    open: u32,
     base: Sym,
     prelude: Sym,
     main: Sym,
@@ -248,6 +255,8 @@ impl<'a> Loader<'a> {
             watch: None,
             mods: Vec::new(),
             state: FxMap::default(),
+            boots: FxMap::default(),
+            open: 0,
             base,
             prelude,
             main,
@@ -334,7 +343,11 @@ impl<'a> Loader<'a> {
     }
 
     fn find(&mut self, dir: &Path, rel: &str) -> Option<PathBuf> {
-        for ext in [".hs", ".lhs"] {
+        self.find_with(dir, rel, [".hs", ".lhs"])
+    }
+
+    fn find_with(&mut self, dir: &Path, rel: &str, exts: [&str; 2]) -> Option<PathBuf> {
+        for ext in exts {
             let p = dir.join(format!("{rel}{ext}"));
             if self.overlay.contains_key(&p) || p.is_file() {
                 return Some(p);
@@ -344,6 +357,25 @@ impl<'a> Loader<'a> {
             }
         }
         None
+    }
+
+    /// What `import {-# SOURCE #-}` means: the module if there is one already,
+    /// otherwise its `.hs-boot` file.
+    fn boot(&mut self, name: Sym, from: &str) -> Result<usize, String> {
+        if let Some(Some(i)) = self.state.get(&(self.unit, name)) {
+            return Ok(*i);
+        }
+        if let Some(i) = self.boots.get(&(self.unit, name)) {
+            return Ok(*i);
+        }
+        let rel = self.names.str(name).replace('.', "/");
+        for i in 0..self.units.get(self.unit as usize).map_or(0, |u| u.dirs.len()) {
+            let d = self.units[self.unit as usize].dirs[i].clone();
+            if let Some(p) = self.find_with(&d, &rel, [".hs-boot", ".lhs-boot"]) {
+                return self.file(&p, Some(name));
+            }
+        }
+        self.module(name, from)
     }
 
     /// Looks in the packages that the current unit depends on.
@@ -459,7 +491,7 @@ impl<'a> Loader<'a> {
                 String::from_utf8(bytes).map_err(|_| format!("{file}: error: the file is not UTF-8"))?
             }
         };
-        if path.extension().is_some_and(|e| e == "lhs") {
+        if path.extension().is_some_and(|e| e == "lhs" || e == "lhs-boot") {
             src = source::unlit(&src);
         }
         let unit = self.units.get(self.unit as usize);
@@ -646,7 +678,16 @@ impl<'a> Loader<'a> {
             }
             self.errors.push((file.clone(), Diag::new(Span::default(), m)));
         }
-        self.state.insert((self.unit, name), None);
+        let boot = file.ends_with("-boot");
+        if !boot {
+            self.state.insert((self.unit, name), None);
+        }
+        if boot {
+            // The instances of the module itself count, wherever they are.
+            ast.decls.retain(|d| !matches!(ast.decl.nodes[d.0 as usize], syntax::ast::Decl::Instance(_) | syntax::ast::Decl::Deriving(..)));
+            ast.inst.clear();
+        }
+        self.open += 1;
         let no_prelude = ast.exts.iter().any(|e| self.names.str(*e) == "NoImplicitPrelude");
         let implicit_prelude = !no_prelude && !ast.imports.iter().any(|i| i.module == self.prelude);
         let mut deps = Vec::with_capacity(ast.imports.len() + 1);
@@ -664,6 +705,7 @@ impl<'a> Loader<'a> {
             let from = format!("{file}:{l}:{c}");
             let r = match i.package {
                 _ if i.c => self.header(i.module, &file, &from, &remotes),
+                _ if is_source(&src, i.span) => self.boot(i.module, &from),
                 Some(p) => self.packaged(p, i.module, &from),
                 None => self.module(i.module, &from),
             };
@@ -723,8 +765,23 @@ impl<'a> Loader<'a> {
             }
         };
         let i = self.mods.len();
-        self.mods.push(Source { name, file, src, ast, derived, deps, implicit_prelude, repl, c, remote: None, missing: false, unit: self.unit });
-        self.state.insert((self.unit, name), Some(i));
+        self.mods.push(Source { name, file, src, ast, derived, deps, implicit_prelude, repl, c, remote: None, missing: false, unit: self.unit, boot, of_boot: None });
+        self.open -= 1;
+        if boot {
+            self.boots.insert((self.unit, name), i);
+        } else {
+            self.mods[i].of_boot = self.boots.get(&(self.unit, name)).copied();
+            self.state.insert((self.unit, name), Some(i));
+        }
+        if self.open == 0 {
+            // Modules that were only imported by their `.hs-boot` files.
+            let mut left: Vec<(usize, u32, Sym)> = self.boots.iter().filter(|b| !self.state.contains_key(b.0)).map(|(k, i)| (*i, k.0, k.1)).collect();
+            left.sort_unstable();
+            for (b, u, n) in left {
+                let from = self.mods[b].file.clone();
+                self.within(u, |l| l.module(n, &from))?;
+            }
+        }
         Ok(i)
     }
 
@@ -741,9 +798,17 @@ impl<'a> Loader<'a> {
             repl: None,
             unit: self.unit,
             missing: true,
+            boot: false,
+            of_boot: None,
             c: None,
             remote: None,
         });
         self.mods.len() - 1
     }
+}
+
+/// Whether an import has `{-# SOURCE #-}`.
+fn is_source(src: &str, at: Span) -> bool {
+    let text = src.get(at.lo as usize..at.hi as usize).unwrap_or("");
+    text.split_once("{-#").is_some_and(|(_, r)| r.trim_start().get(..6).is_some_and(|w| w.eq_ignore_ascii_case("SOURCE")))
 }

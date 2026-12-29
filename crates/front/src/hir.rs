@@ -76,6 +76,8 @@ pub struct TyCon {
 pub struct FamInfo {
     pub data: bool,
     pub closed: bool,
+    /// Parameters that the result determines, one bit for each.
+    pub inj: u64,
     /// The class that it is declared in.
     pub class: ClassId,
 }

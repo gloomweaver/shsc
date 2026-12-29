@@ -637,6 +637,18 @@ impl<'a> Renamer<'a> {
         self.type_bodies();
         self.synonym_types();
         self.classes_and_instances();
+        if let Some(b) = src.of_boot {
+            // The module's own signatures count.
+            let vals: Vec<Val> = self.scopes[b].tops.vals.values().copied().collect();
+            let own: Vec<Sym> = src.ast.decls.iter().filter_map(|d| if let Decl::Sig(vs, _) = src.ast[*d] { Some(src.ast.list(vs)) } else { None }).flatten().collect();
+            for v in vals {
+                if let Val::Var(v) = v {
+                    if own.contains(&self.h.var(v).name) {
+                        self.h.sigs.remove(&v);
+                    }
+                }
+            }
+        }
         let decls = &src.ast.decls;
         let on = src.ast.exts.iter().any(|e| self.names.str(*e) == "OverloadedLists");
         self.lists = on.then(|| self.list_functions()).flatten();
@@ -646,6 +658,7 @@ impl<'a> Renamer<'a> {
         let after = count(&self.h);
         let [exprs, pats, vars] = [0, 1, 2].map(|k| before[k]..after[k]);
         self.index.own.push(Own { exprs, pats, vars });
+        self.check_boot();
         if let Some(d) = &src.derived {
             self.a = d;
             self.in_derived = true;
@@ -1092,6 +1105,7 @@ impl<'a> Renamer<'a> {
     fn family(&mut self, i: u32, class: ClassId, span: Span) {
         let f = self.a.family[i as usize];
         let vars = self.binder_syms(f.vars);
+        let inj = self.a.list(f.inj).filter_map(|n| vars.iter().position(|v| *v == n)).fold(0, |b, i| b | 1u64.checked_shl(i as u32).unwrap_or(0));
         self.h.tycons.push(TyCon {
             name: f.name,
             module: self.mid(),
@@ -1101,7 +1115,7 @@ impl<'a> Renamer<'a> {
             synonym: None,
             fixity: None,
             lit: None,
-            family: Some(FamInfo { data: f.data, closed: f.closed, class }),
+            family: Some(FamInfo { data: f.data, closed: f.closed, inj, class }),
             span,
         });
         let t = Ty::Con(TyConId(self.h.tycons.len() as u32 - 1));
@@ -1133,6 +1147,68 @@ impl<'a> Renamer<'a> {
         self.data_insts.insert(d, TyConId(self.h.tycons.len() as u32 - 1));
     }
 
+    /// Everything in the `.hs-boot` file has to be in the module too.
+    fn check_boot(&mut self) {
+        let Some(b) = self.mods[self.m].of_boot else { return };
+        let tops = &self.scopes[b].tops;
+        let vals = tops.vals.values().filter_map(|v| match v {
+            Val::Var(v) => Some((self.h.var(*v).module, self.h.var(*v).name)),
+            Val::Con(c) => Some((self.h.con(*c).module, self.h.con(*c).name)),
+        });
+        let types = tops.types.values().map(|t| match t {
+            Ty::Con(c) => (self.h.tycon(*c).module, self.h.tycon(*c).name),
+            Ty::Class(c) => (self.h.class(*c).module, self.h.class(*c).name),
+        });
+        let mut left: Vec<String> = vals.chain(types).filter(|x| x.0 .0 as usize == b).map(|x| self.names.str(x.1).to_string()).collect();
+        left.sort();
+        for n in left {
+            self.err(Span::default(), format!("`{n}' is in the .hs-boot file but not in the module"));
+        }
+    }
+
+    /// What the module's `.hs-boot` file calls `n`. The module's own
+    /// declaration takes the place of the one there.
+    fn booted_ty(&self, n: Sym) -> Option<Ty> {
+        let b = self.mods[self.m].of_boot?;
+        self.scopes[b].tops.types.get(&n).copied()
+    }
+    fn booted_val(&self, n: Sym) -> Option<Val> {
+        let b = self.mods[self.m].of_boot?;
+        self.scopes[b].tops.vals.get(&n).copied()
+    }
+    fn put_tycon(&mut self, c: TyCon) -> TyConId {
+        if let Some(Ty::Con(id)) = self.booted_ty(c.name) {
+            self.h.tycons[id.0 as usize] = c;
+            return id;
+        }
+        self.h.tycons.push(c);
+        TyConId(self.h.tycons.len() as u32 - 1)
+    }
+    fn put_class(&mut self, c: Class) -> ClassId {
+        if let Some(Ty::Class(id)) = self.booted_ty(c.name) {
+            self.h.classes[id.0 as usize] = c;
+            return id;
+        }
+        self.h.classes.push(c);
+        ClassId(self.h.classes.len() as u32 - 1)
+    }
+    fn put_con(&mut self, c: DCon) -> DConId {
+        if let Some(Val::Con(id)) = self.booted_val(c.name) {
+            self.h.cons[id.0 as usize] = c;
+            return id;
+        }
+        self.h.cons.push(c);
+        DConId(self.h.cons.len() as u32 - 1)
+    }
+    /// A variable of the module itself.
+    fn top_var(&mut self, name: Sym, kind: VarKind, span: Span) -> VarId {
+        if let Some(Val::Var(id)) = self.booted_val(name) {
+            self.h.vars[id.0 as usize] = Var { name, module: self.mid(), kind, fixity: None, span };
+            return id;
+        }
+        self.new_var(name, kind, span)
+    }
+
     fn top_types(&mut self) {
         let module = self.mid();
         self.data_insts.clear();
@@ -1142,7 +1218,7 @@ impl<'a> Renamer<'a> {
                 Decl::Data(i) => {
                     let d = self.a.data[i as usize];
                     let vars = self.more_syms(d.vars, d.more);
-                    self.h.tycons.push(TyCon {
+                    let id = self.put_tycon(TyCon {
                         name: d.name,
                         module,
                         vars,
@@ -1154,10 +1230,10 @@ impl<'a> Renamer<'a> {
                         family: None,
                         span,
                     });
-                    self.add_type(d.name, Ty::Con(TyConId(self.h.tycons.len() as u32 - 1)), span);
+                    self.add_type(d.name, Ty::Con(id), span);
                 }
                 Decl::TypeSyn(name, vars, _) => {
-                    self.h.tycons.push(TyCon {
+                    let id = self.put_tycon(TyCon {
                         name,
                         module,
                         vars: self.binder_syms(vars),
@@ -1169,7 +1245,7 @@ impl<'a> Renamer<'a> {
                         family: None,
                         span,
                     });
-                    self.add_type(name, Ty::Con(TyConId(self.h.tycons.len() as u32 - 1)), span);
+                    self.add_type(name, Ty::Con(id), span);
                 }
                 Decl::Class(i) => {
                     let c = self.a.class[i as usize];
@@ -1185,7 +1261,7 @@ impl<'a> Renamer<'a> {
                         deps.push((from, to));
                         k += 2 + n + m;
                     }
-                    self.h.classes.push(Class {
+                    let id = self.put_class(Class {
                         name: c.name,
                         module,
                         vars,
@@ -1198,7 +1274,6 @@ impl<'a> Renamer<'a> {
                         fixity: None,
                         span,
                     });
-                    let id = ClassId(self.h.classes.len() as u32 - 1);
                     self.add_type(c.name, Ty::Class(id), span);
                     for d in self.a.list(c.decls) {
                         if let Decl::Family(i) = self.a[d] {
@@ -1245,13 +1320,13 @@ impl<'a> Renamer<'a> {
                     fields.push(*v);
                     continue;
                 }
-                let v = self.new_var(l, VarKind::Selector(tc), span);
+                let v = self.top_var(l, VarKind::Selector(tc), span);
                 self.add_val(l, Val::Var(v), span);
                 selectors.insert(l, v);
                 fields.push(v);
             }
-            let id = DConId(self.h.cons.len() as u32);
-            self.h.cons.push(DCon {
+            let ex_vars = self.binder_syms(c.forall);
+            let id = self.put_con(DCon {
                 name: c.name,
                 module: self.mid(),
                 tycon: tc,
@@ -1263,7 +1338,7 @@ impl<'a> Renamer<'a> {
                     .map(|t| matches!(self.a[t], Type::Bang(_)))
                     .collect(),
                 fields,
-                ex_vars: self.binder_syms(c.forall),
+                ex_vars,
                 ctx: vec![],
                 result: None,
                 infix: c.infix,
@@ -1568,7 +1643,7 @@ impl<'a> Renamer<'a> {
                         for v in self.a.list(vs) {
                             let k = self.h.class(cls).methods.len() as u32;
                             let span = self.a.decl_span(d);
-                            let id = self.new_var(v, VarKind::Method(cls, k), span);
+                            let id = self.top_var(v, VarKind::Method(cls, k), span);
                             let c = &mut self.h.classes[cls.0 as usize];
                             c.methods.push(id);
                             c.defaults.push(None);
@@ -1580,7 +1655,7 @@ impl<'a> Renamer<'a> {
                 Decl::Clause(f, pats, _) => {
                     // Later equations of the same function.
                     if prev != Some(f) || pats.is_empty() {
-                        let v = self.new_var(f, VarKind::Top, span);
+                        let v = self.top_var(f, VarKind::Top, span);
                         self.add_val(f, Val::Var(v), span);
                     }
                     last_clause = Some(f);
@@ -1589,13 +1664,19 @@ impl<'a> Renamer<'a> {
                     let mut vs = Vec::new();
                     self.pat_vars(p, &mut vs);
                     for (s, span) in vs {
-                        let v = self.new_var(s, VarKind::Top, span);
+                        let v = self.top_var(s, VarKind::Top, span);
                         self.add_val(s, Val::Var(v), span);
                     }
                 }
                 Decl::Foreign(n, ..) => {
-                    let v = self.new_var(n, VarKind::Foreign(0), span);
+                    let v = self.top_var(n, VarKind::Foreign(0), span);
                     self.add_val(n, Val::Var(v), span);
+                }
+                Decl::Sig(vs, _) if self.mods[self.m].boot => {
+                    for v in self.a.list(vs) {
+                        let id = self.top_var(v, VarKind::Top, span);
+                        self.add_val(v, Val::Var(id), span);
+                    }
                 }
                 _ => {}
             }
@@ -2222,7 +2303,11 @@ impl<'a> Renamer<'a> {
                 let name = self.h.var(c.methods[k]).name;
                 let name = self.names.intern(&format!("$c{}", self.names.str(name)));
                 let v = self.new_var(name, VarKind::Top, span);
-                let e = self.evar(d, span);
+                // The class's parameters may only be in families.
+                let mut e = self.evar(d, span);
+                for t in self.h.insts[id].args.clone() {
+                    e = self.e(HExpr::TyApp(e, t), span);
+                }
                 let arm = self.arm(&[], e, span);
                 let arms = self.mk([arm]);
                 self.h.insts[id].methods[k] = Some(self.new_bind(BindKind::Fun(v, arms)));
@@ -2400,6 +2485,11 @@ impl<'a> Renamer<'a> {
                 Decl::Sig(vs, t) => {
                     for s in self.a.list(vs) {
                         let Some(i) = syms.iter().position(|x| x.0 == s) else {
+                            if let (true, Some(Val::Var(v))) = (self.mods[self.m].boot, self.scopes[self.m].tops.vals.get(&s).copied()) {
+                                let t = self.ty(t);
+                                self.h.sigs.insert(v, t);
+                                continue;
+                            }
                             if self.excused(Name::unqual(s)) {
                                 continue;
                             }

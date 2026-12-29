@@ -295,6 +295,8 @@ pub struct FamDecl {
     /// Parameters that only the result kind shows.
     pub more: u32,
     pub closed: bool,
+    /// Parameters after the arrow of `= r | r -> a b`.
+    pub inj: List<Sym>,
     /// Of a closed family.
     pub eqs: List<DeclId>,
 }

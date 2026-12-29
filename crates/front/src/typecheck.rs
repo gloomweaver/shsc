@@ -420,6 +420,13 @@ impl<'a> Checker<'a> {
                 if let Some((x, y)) = self.sums(a, b).or_else(|| self.sums(b, a)) {
                     return y.is_some_and(|y| self.unify(x, y));
                 }
+                for (x, y) in [(a, b), (b, a)] {
+                    match self.inject(x, y) {
+                        None => return false,
+                        Some(true) => return self.unify(a, b),
+                        _ => {}
+                    }
+                }
                 (self.t.tys.has_meta(a) || self.t.tys.has_meta(b)) && self.defer(a, b)
             }
             (TyNode::Con(c, xs), TyNode::Con(d, ys)) if c != d && xs.len + ys.len == 3 => {
@@ -866,7 +873,7 @@ impl<'a> Checker<'a> {
         let h = self.h;
         for (i, c) in h.tycons.iter().enumerate() {
             if let Some(f) = c.family {
-                let f = Family { data: f.data, arity: c.vars.len(), closed: f.closed, eqs: vec![] };
+                let f = Family { data: f.data, arity: c.vars.len(), closed: f.closed, eqs: vec![], inj: f.inj };
                 self.t.tys.fams.map.insert(TyConId(i as u32), f);
             }
         }

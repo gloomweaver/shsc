@@ -23,6 +23,8 @@ pub struct Family {
     /// Data families take any number of arguments.
     pub arity: usize,
     pub closed: bool,
+    /// Parameters that the result determines, one bit for each.
+    pub inj: u64,
     pub eqs: Vec<Equation>,
 }
 
@@ -312,12 +314,14 @@ impl Types {
             _ => false,
         }
     }
-    fn resolve(&mut self, t: Ty, s: &Bind, depth: u32) -> Ty {
+    /// Stops after `left` steps: a variable may stand for a type it is part of.
+    fn resolve(&mut self, t: Ty, s: &Bind, left: &mut u32) -> Ty {
         let t = self.walk(t, s);
-        if depth > 30 || !self.has_var(t) {
+        if *left == 0 || !self.has_var(t) {
             return t;
         }
-        self.map_children(t, &mut |ts, c| ts.resolve(c, s, depth + 1))
+        *left -= 1;
+        self.map_children(t, &mut |ts, c| ts.resolve(c, s, left))
     }
     /// Whether two equations give the same result wherever both apply.
     fn compatible(&mut self, c: TyConId, i: usize, j: usize) -> bool {
@@ -331,7 +335,9 @@ impl Types {
         if !l[..n].iter().zip(&m).all(|(a, b)| self.unifiable(*a, *b, &mut s)) {
             return true;
         }
-        self.resolve(x, &s, 0) == self.resolve(y, &s, 0)
+        let mut left = 5000;
+        let same = self.resolve(x, &s, &mut left) == self.resolve(y, &s, &mut left);
+        same && left > 0
     }
 
     /// To be called once every equation is there. Returns the equations that
