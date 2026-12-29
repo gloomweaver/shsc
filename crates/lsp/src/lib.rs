@@ -129,7 +129,15 @@ pub fn main(lib: PathBuf, dirs: Vec<PathBuf>, units: fn(&Path) -> Result<Vec<Uni
     });
     loop {
         let m = if s.dirty.is_empty() {
-            rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            // `shsc link` and `shsc get` change what an open file can import.
+            let m = rx.recv_timeout(Duration::from_secs(1));
+            if matches!(m, Err(RecvTimeoutError::Timeout)) {
+                if s.e.moved() {
+                    s.changed(None);
+                }
+                continue;
+            }
+            m
         } else {
             rx.recv_timeout(PAUSE)
         };
@@ -209,7 +217,10 @@ impl Server {
                 self.publish();
             }
             // Something changed on disk that an open file may import.
-            ("textDocument/didSave" | "workspace/didChangeWatchedFiles", _) => self.changed(None),
+            ("textDocument/didSave" | "workspace/didChangeWatchedFiles", _) => {
+                self.e.retry();
+                self.changed(None);
+            }
             _ => {}
         }
     }
@@ -591,7 +602,7 @@ impl Server {
     /// Is this defined in the user's code, so that it can be renamed?
     fn own_name(&mut self, i: usize, r: Ref) -> bool {
         let d = self.e.def(&self.fresh[i].f.out, r);
-        !matches!(r, Ref::Mod(_)) && d.is_some_and(|d| !Path::new(&d.file).starts_with(&self.e.lib))
+        !matches!(r, Ref::Mod(_)) && analysis::header(&self.fresh[i].f.out, r, &self.e.names).is_none() && d.is_some_and(|d| !Path::new(&d.file).starts_with(&self.e.lib))
     }
 
     /// Files that may mention `word`.

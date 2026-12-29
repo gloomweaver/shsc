@@ -105,6 +105,9 @@ impl Dumper<'_> {
             if i.qualified {
                 self.p("qualified ");
             }
+            if i.c {
+                self.p("C ");
+            }
             self.sym(i.module);
             if let Some(s) = i.alias {
                 self.p(" as ");

@@ -529,3 +529,65 @@ fn advice() {
     e.edit("Main.hs", "= x\n", "= y\n");
     assert_eq!((e.problems("Main.hs").len(), e.advice("Main.hs").len()), (1, 0));
 }
+
+const LAMP: &str = "#define DIM 3
+typedef struct Lamp { int watts; } Lamp; // hangs somewhere
+/* Changes how bright it is. */
+static inline Lamp LampTurn(Lamp l, int by) { l.watts += by; return l; }
+void lamp_ring(const char *who); // needs a library
+";
+const LAMPS: &str = "module Main where
+
+import C \"lamp.h\" as L
+import C \"lamp.h\" (Lamp)
+
+main :: IO ()
+main = do
+  l <- L.lampTurn (L.Lamp 40) L.DIM
+  print (L.lamp_watts l)
+";
+
+#[test]
+fn c_headers() {
+    let mut e = Editor::new("c", &[("Main.hs", LAMPS), ("lamp.h", LAMP), ("shsc.yaml", "name: lamps\nversion: 0.1.0\n")]);
+    assert_eq!(e.problems("Main.hs"), [""; 0]);
+    let h = e.hover("lampTurn", 2);
+    assert!(h.contains("lampTurn :: Lamp -> CInt -> IO Lamp") && h.contains("```c\nstatic inline Lamp LampTurn(Lamp l, int by)"), "{h}");
+    assert!(h.contains("*Declared in `lamp.h`, line 4*"), "{h}");
+    assert!(e.hover("Lamp 40", 1).contains("struct Lamp { int watts; }"));
+    assert!(e.hover("DIM", 1).contains("#define DIM 3"));
+    assert!(e.hover("lamp.h", 1).contains("#include \"lamp.h\""));
+
+    let d = e.about("definition", "Main.hs", "lampTurn", 1);
+    assert_eq!(d["uri"].str(), Some(&e.uri("lamp.h")[..]));
+    let from = |d: &Json| (d["range"]["start"]["line"].num(), d["range"]["start"]["character"].num(), d["range"]["end"]["character"].num());
+    assert_eq!(from(&d), (Some(3), Some(19), Some(27)));
+    assert_eq!(from(&e.about("definition", "Main.hs", "lamp_watts", 1)), (Some(1), Some(26), Some(31)));
+    // Names of the header are not ours to change.
+    assert!(!e.rename("lampTurn", "x")["error"].is_null());
+
+    e.edit("Main.hs", "print (L.lamp_watts l)", "L.la");
+    let v = e.complete("L.la", 4);
+    let l = labels(&v);
+    assert!(l.contains(&"lampTurn") && l.contains(&"lamp_ring") && l.contains(&"lamp_watts"), "{l:?}");
+    let ring = v.iter().find(|i| i["label"].str() == Some("lamp_ring")).unwrap();
+    assert_eq!(ring["detail"].str(), Some("CStr s1 => s1 -> IO ()"));
+
+    // Declared, but nothing to link.
+    e.edit("Main.hs", "L.la\n", "L.lamp_ring \"x\"\n");
+    let p = e.problems("Main.hs");
+    assert_eq!(p, ["3:`lamp.h' declares `lamp_ring', but no linked library has it; add the library with `shsc link LIBRARY', such as `shsc link lamp'"]);
+    // The header is read again when it changes.
+    std::fs::write(e.dir.join("lamp.h"), LAMP.replace("void lamp_ring(const char *who);", "static inline void lamp_ring(const char *who) {}")).unwrap();
+    e.edit("Main.hs", "\"x\"", "\"y\"");
+    assert_eq!(e.problems("Main.hs"), [""; 0]);
+
+    e.edit("Main.hs", "\"lamp.h\" as", "\"lamb.h\" as");
+    let p = e.problems("Main.hs");
+    assert!(p[0].starts_with("3:could not find the C header `lamb.h'") && p[0].contains("shsc link lamb"), "{p:?}");
+    e.edit("Main.hs", "\"lamb.h\" as", "\"lamp.h\" as");
+    assert_eq!(e.problems("Main.hs"), [""; 0]);
+    // What `shsc link` writes counts without an edit.
+    std::fs::write(e.dir.join("shsc.yaml"), "name: lamps\nversion: 0.1.0\n\nc-libs: [nosuchlamp]\n").unwrap();
+    assert_eq!(e.problems("Main.hs"), ["3:Could not find C library 'nosuchlamp' via pkg-config or -lnosuchlamp"]);
+}

@@ -271,7 +271,11 @@ pub struct Item {
 
 #[derive(Clone, Debug)]
 pub struct Import {
+    /// A module, or a header with `c`.
     pub module: Sym,
+    /// `import C "module"`. It is always qualified, or has a list or a full
+    /// name as in `import C "module" as Module`.
+    pub c: bool,
     pub qualified: bool,
     pub alias: Option<Sym>,
     pub hiding: bool,

@@ -81,6 +81,7 @@ pub fn lint(mods: &[Source], o: &Output, m: usize, names: &mut Interner) -> Vec<
     l.shadowing();
     l.patterns();
     l.simpler();
+    l.effects();
     let mut out = l.out;
     out.sort_by_key(|f| (f.diag.span.lo, f.rule));
     out
@@ -770,6 +771,72 @@ impl Lint<'_> {
             }
         }
     }
+
+    // ----- pureC -----
+
+    /// `pureC` around a call that returns `()`: it can only be there for its
+    /// effect, which then happens when somebody looks at the `()`, if ever.
+    fn effects(&mut self) {
+        for i in 0..self.a.expr.nodes.len() {
+            let args: Vec<ExprId> = match self.a.expr.nodes[i] {
+                Expr::App(f, l) if self.is(self.bare(f), &["pureC"]) => self.a.list(l).take(1).collect(),
+                Expr::Ops(l) => {
+                    let l: Vec<ExprId> = self.a.list(l).collect();
+                    let on = |w: &[ExprId]| self.is(self.bare(w[0]), &["pureC"]) && self.is(w[1], &["$", ".", "$!", "<$>"]);
+                    l.windows(3).filter(|w| on(w)).map(|w| w[2]).collect()
+                }
+                _ => continue,
+            };
+            for e in args {
+                let Some((sp, v)) = self.does(e) else { continue };
+                if self.returns_unit(v) {
+                    let n = self.text(sp).to_string();
+                    let m = format!("`{n}' returns `()', so it is called for its effect, and `pureC' may drop, repeat or delay that; run it in IO");
+                    self.find("pure-effect", self.a.expr_span(ExprId(i as u32)), m);
+                }
+            }
+        }
+    }
+    /// The function whose result `e` is, as far as it is plain to see.
+    fn does(&self, e: ExprId) -> Option<(Span, VarId)> {
+        match self.a[e] {
+            Expr::Paren(e) | Expr::App(e, _) => self.does(e),
+            Expr::Ops(l) => self.does(self.a.list(l).next()?),
+            Expr::Do(l) => match self.a[self.a.list(l).last()?] {
+                Stmt::Expr(e) => self.does(e),
+                _ => None,
+            },
+            Expr::Var(_) => match self.at.get(&key(self.a.expr_span(e)))? {
+                Val::Var(v) => Some((self.a.expr_span(e), *v)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    fn returns_unit(&self, v: VarId) -> bool {
+        let v = self.h.var(v);
+        if !matches!(v.kind, VarKind::Top | VarKind::Foreign(_)) {
+            return false;
+        }
+        let a = &self.mods[v.module.0 as usize].ast;
+        let sig = a.decls.iter().find_map(|d| match a[*d] {
+            Decl::Sig(l, t) if a.list(l).any(|n| n == v.name) => Some(t),
+            Decl::Foreign(n, _, t) if n == v.name => Some(t),
+            _ => None,
+        });
+        let Some(mut t) = sig else { return false };
+        loop {
+            t = match a[t] {
+                Type::Fun(_, r) | Type::Forall(_, r) | Type::Qual(_, r) => r,
+                Type::App(f, l) => {
+                    let unit = a.list(l).next().is_some_and(|x| matches!(a[x], Type::Tuple(l) if l.len == 0) || matches!(a[x], Type::TupleCon(0)));
+                    return unit && matches!(a[f], Type::Con(n) if self.str(n.n) == "IO");
+                }
+                _ => return false,
+            }
+        }
+    }
+
     fn maps(&self, e: ExprId) -> bool {
         matches!(self.a[self.bare(e)], Expr::App(m, l) if l.len == 2 && self.is(m, &["map"]))
     }

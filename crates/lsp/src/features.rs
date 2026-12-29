@@ -1,5 +1,5 @@
 //! What the editor asks about a file: types, places, completions, hints.
-use crate::analysis::{name_of, Analysis, Engine};
+use crate::analysis::{header, name_of, Analysis, Engine};
 use crate::json::Json;
 use crate::obj;
 use crate::text::*;
@@ -172,6 +172,19 @@ pub fn hover(a: &mut Analysis, e: &mut Engine, at: u32) -> Option<(String, Span)
     let mut s = match r {
         Ref::Mod(m) => {
             let m = &a.f.out.hir.modules[m];
+            if let Some(c) = &m.c {
+                let mut s = format!("```c\n#include \"{}\"\n```\n\n`{}`", c.header, c.files.first().map(|f| f.display().to_string()).unwrap_or_default());
+                if !c.skipped.is_empty() {
+                    s += "\n\nNot available in Haskell:";
+                    for (n, why) in c.skipped.iter().take(20) {
+                        s += &format!("\n- `{n}`: {}", why.replace('`', "").replace('\'', ""));
+                    }
+                    if c.skipped.len() > 20 {
+                        s += &format!("\n- and {} more", c.skipped.len() - 20);
+                    }
+                }
+                return Some((s, span));
+            }
             let text = code(&format!("module {}", e.names.str(m.name)));
             let head = m.src.find("module ").unwrap_or(0);
             return Some((text + &docs(&m.src, head, ""), span));
@@ -196,7 +209,10 @@ pub fn hover(a: &mut Analysis, e: &mut Engine, at: u32) -> Option<(String, Span)
         Ref::Ty(Named::Con(c)) => code(&show(a, e).tycon(c)),
         Ref::Ty(Named::Class(c)) => code(&show(a, e).class(c, None)),
     };
-    if let Some(d) = e.def(&a.f.out, r) {
+    if let Some((c, Some(i))) = header(&a.f.out, r, &e.names) {
+        s += &format!("\n\n```c\n{}\n```", i.decl);
+        s += &format!("\n\n*Declared in `{}`, line {}*", if i.file == *c.files[0] { c.header.as_str() } else { &i.file }, i.line);
+    } else if let Some(d) = e.def(&a.f.out, r) {
         let h = &a.f.out.hir;
         if let Some(m) = h.modules.iter().find(|m| m.file == d.file) {
             s += &docs(&m.src, d.span.lo as usize, name);
@@ -793,7 +809,9 @@ fn import_items(a: &mut Analysis, e: &mut Engine, head: &str, qual: &str, word: 
     }
     let name = rest.trim_start().trim_start_matches("qualified ").trim_start();
     let end = name.find(|c: char| !is_word(c) && c != '.').unwrap_or(name.len());
-    let name = e.names.intern(&name[..end]);
+    // The name of a header stands in quotes.
+    let quoted = name.strip_prefix("C ").and_then(|n| n.trim_start().strip_prefix('"')?.split('"').next());
+    let name = e.names.intern(quoted.unwrap_or(&name[..end]));
     let k = a.tail[a.m - a.first].ast.imports.iter().position(|i| i.module == name)?;
     let dep = a.tail[a.m - a.first].deps[k];
     let mut found: Vec<(&'static str, Ref)> = Vec::new();

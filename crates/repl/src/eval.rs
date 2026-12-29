@@ -48,6 +48,8 @@ pub struct Evaluator {
     child: Child,
     link: UnixStream,
     linker: Linker,
+    /// How many C headers its libraries were made for.
+    pub headers: usize,
 }
 
 impl Evaluator {
@@ -67,7 +69,7 @@ impl Evaluator {
         };
         drop(unsafe { <UnixStream as std::os::fd::FromRawFd>::from_raw_fd(fd) });
         let child = child.map_err(|e| format!("cannot run {}: {e}", exe.display()))?;
-        let mut ev = Evaluator { child, link: ours, linker: Linker::new(0, 0, 0) };
+        let mut ev = Evaluator { child, link: ours, linker: Linker::new(0, 0, 0), headers: usize::MAX };
         let mut at = [0u64; 3];
         for a in &mut at {
             *a = ev.word().map_err(|e| ev.lost(e))?;
@@ -136,6 +138,21 @@ impl Evaluator {
         };
         send().map_err(|e| self.lost(e))?;
         Ok((image.main, image.keep))
+    }
+
+    /// Brings C functions that later code uses.
+    pub fn library(&mut self, file: &std::path::Path) -> Result<(), String> {
+        let mut ask = || -> io::Result<String> {
+            self.send(b'D', &[file.display().to_string().as_bytes(), &[0]])?;
+            let mut b = vec![0; self.word()? as usize];
+            self.link.read_exact(&mut b)?;
+            Ok(String::from_utf8_lossy(&b).into_owned())
+        };
+        match ask() {
+            Ok(e) if e.is_empty() => Ok(()),
+            Ok(e) => Err(format!("cannot load the C libraries: {e}")),
+            Err(e) => Err(self.lost(e)),
+        }
     }
 
     /// Runs the action at `main`. An error means that the process is gone.

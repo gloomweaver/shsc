@@ -1,4 +1,5 @@
 //! Packages: fetching, storing and choosing them. See `docs/packages.md`.
+pub mod clib;
 pub mod cabal;
 pub mod json;
 pub mod version;

@@ -401,6 +401,8 @@ pub struct Unit {
     pub extensions: Vec<String>,
     pub macros: Vec<(String, Option<Vec<String>>, String)>,
     pub includes: Vec<PathBuf>,
+    /// C libraries that it says it needs.
+    pub c_libs: Vec<String>,
     pub generated: Vec<(String, String)>,
     pub hidden: Vec<String>,
     /// What shsc cannot do for it: C code, and tools that write modules.
@@ -543,6 +545,7 @@ impl Builder<'_> {
             includes: within(&k.include_dirs)?.into_iter().chain([dir.clone()]).collect(),
             generated: vec![(format!("Paths_{id}"), paths), (format!("PackageInfo_{id}"), info)],
             hidden: self.hidden.clone(),
+            c_libs: k.c_libs.clone(),
             warnings,
             ..Unit::default()
         };

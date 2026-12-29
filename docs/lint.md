@@ -15,7 +15,22 @@ it can stand in CI. There is nothing to configure. The same advice shows up in e
 | `shadowing` | a variable that hides another one of the same module | |
 | `missing-pattern` | functions and cases that some value falls through, with an example | |
 | `unreachable` | equations and alternatives that can never be chosen | |
+| `pure-effect` | `pureC` around a call that returns `()` | |
 | `simplify` | `if c then True else False`, comparing with `True`, doubled parentheses, `length xs == 0`, `concat (map f xs)`, `x <- a; return x` | the first and the third |
+
+`pureC` turns the result of a C function into a plain value. That is right for
+functions without side effects, such as `M.hypot`. A function that returns `()` can
+only be called for its side effect, which would then happen late, twice or never:
+
+```haskell
+import C "raylib.h" as RL
+
+broken = pureC (RL.clearBackground RL.RAYWHITE)  -- warning: run it in IO
+```
+
+`pure-effect` sees calls and compositions (`pureC (f x)`, `pureC $ f x`, `pureC . f`)
+of functions with a type signature, from headers or written by hand. It cannot know
+whether a function that does return something also has side effects.
 
 A rule that cannot be sure says nothing:
 

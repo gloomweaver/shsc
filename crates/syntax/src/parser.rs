@@ -6,7 +6,7 @@
 use crate::ast::*;
 use crate::intern::{Interner, Sym};
 use crate::layout::Layout;
-use crate::lexer::{Lexed, Tok, Token};
+use crate::lexer::{Lexed, Lit, Tok, Token};
 use crate::span::{Diag, Span};
 
 type P<T> = Result<T, Box<Diag>>;
@@ -27,6 +27,7 @@ struct Known {
     via: Sym,
     foreign_words: [Sym; 5],
     export: Sym,
+    c: Sym,
 }
 
 pub struct Parser<'a> {
@@ -83,6 +84,7 @@ fn run(lexed: &mut Lexed, names: &mut Interner, recover: bool, trace: bool) -> P
         via: i("via"),
         foreign_words: [i("ccall"), i("prim"), i("capi"), i("safe"), i("unsafe")],
         export: i("export"),
+        c: i("C"),
     };
     let mut p = Parser {
         l: Layout::new(&lexed.toks),
@@ -492,7 +494,23 @@ impl<'a> Parser<'a> {
         if self.at(Tok::Str) {
             self.next();
         }
-        let module = self.module_name()?;
+        // `import C "x.h"`; a module called C has no string behind it.
+        let first = self.module_name()?;
+        let c = first == self.known.c && self.at(Tok::Str);
+        let module = if c {
+            let t = self.next();
+            let at = t.span;
+            let text = match self.lexed.lits.get(t.val as usize) {
+                Some(Lit::Str(s)) => s.iter().filter_map(|c| char::from_u32(*c)).collect(),
+                _ => String::new(),
+            };
+            if text.is_empty() {
+                return self.fail(at, "name a header, as in `import C \"math.h\" as M'");
+            }
+            self.names.intern(&text)
+        } else {
+            first
+        };
         if self.at_word(self.known.qualified) {
             self.next();
             qualified = true;
@@ -515,7 +533,18 @@ impl<'a> Parser<'a> {
             }
             items = Some(l);
         }
-        Ok(Import { module, qualified, alias, hiding, items, span: self.since(lo) })
+        if c {
+            // Headers have names like `exp', so they stay behind the alias.
+            qualified |= alias.is_some() && (items.is_none() || hiding);
+            if alias.is_none() {
+                let stem = self.names.str(module).rsplit('/').next().unwrap().split('.').next().unwrap();
+                let mut cs = stem.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' });
+                let first = cs.next().map(|c| c.to_ascii_uppercase());
+                let name: String = first.into_iter().chain(cs).collect();
+                alias = Some(self.names.intern(&name));
+            }
+        }
+        Ok(Import { module, c, qualified, alias, hiding, items, span: self.since(lo) })
     }
 
     // ----- declarations -----

@@ -1,6 +1,7 @@
 //! The commands for packages, and what they change about compiling: with a
 //! `shsc.yaml` around, a program sees the packages that it lists.
 use front::load;
+use pkg::clib::{self, CLib};
 use pkg::project::{self, Lock, Manifest, Require, Settled, Update};
 use pkg::store::{self, Home};
 use pkg::version::{Range, Version};
@@ -18,6 +19,9 @@ projects (shsc.yaml says what a project is and needs, shsc.lock the exact versio
        shsc install --update            ignore shsc.lock and take the newest that shsc.yaml allows
        shsc install PACKAGE[@VERSION]...   add or change packages from Hackage or GitHub
        shsc install PACKAGE@none        remove one
+       shsc link LIB...                 use a C library, for `import C \"x.h\" as X'
+       shsc link [LIB] --cflags FLAGS --libs FLAGS   say where it is
+       shsc link | shsc unlink LIB...   show what is linked; remove some
        shsc build [--bin NAME] [--release] [--locked] [-o OUT]
        shsc run [--bin NAME] [--release] [--locked] [ARGS]
        shsc pkg list | why PACKAGE | modules PACKAGE | verify | update | clean";
@@ -30,6 +34,8 @@ pub fn command(args: &[&str]) -> Option<Res<()>> {
         ["init", name] => init(Some(name)),
         ["install", rest @ ..] => install(rest),
         ["get", ..] => Err("`shsc get' is now `shsc install', with the same packages behind it".into()),
+        ["link", rest @ ..] => link(rest),
+        ["unlink", rest @ ..] => unlink(rest),
         ["pkg", "list"] => list(),
         ["pkg", "why", name] => why(name),
         ["pkg", "modules", name] => modules(name),
@@ -121,8 +127,9 @@ fn install(args: &[&str]) -> Res<()> {
     }
     let home = Home::find()?;
     if !up && names.is_empty() {
-        let s = settle(&home, &manifest()?, locked)?;
-        return done(&s.lock, &s.units);
+        let m = manifest()?;
+        let s = settle(&home, &m, locked)?;
+        return done(&m, &s.lock, &s.units);
     }
     let targets = names.iter().map(|n| project::target(n)).collect::<Res<Vec<_>>>()?;
     let mut m = match Manifest::find(&here()?)? {
@@ -183,10 +190,12 @@ fn install(args: &[&str]) -> Res<()> {
     changes(old.as_ref(), &lock).iter().for_each(|c| println!("{c}"));
     m.save()?;
     lock.save(&m.dir)?;
-    done(&lock, &project::units(&home, &m, &lock)?)
+    done(&m, &lock, &project::units(&home, &m, &lock)?)
 }
 
-fn done(lock: &Lock, units: &[project::Unit]) -> Res<()> {
+/// Installing cannot bring C libraries, but says which ones are missing.
+fn done(m: &Manifest, lock: &Lock, units: &[project::Unit]) -> Res<()> {
+    unlinked(m, units).iter().for_each(|w| eprintln!("note: {w}"));
     for u in units {
         u.warnings.iter().for_each(|w| eprintln!("note: {} {w}, so it may not compile", u.name));
     }
@@ -195,7 +204,98 @@ fn done(lock: &Lock, units: &[project::Unit]) -> Res<()> {
         1 => println!("1 package installed"),
         n => println!("{n} packages installed"),
     }
+    let lost: Vec<String> = m.links.iter().filter_map(|l| l.find(&m.dir).err()).collect();
+    if lost.is_empty() { Ok(()) } else { Err(lost.join("\n")) }
+}
+
+/// Adds C libraries to the project, once they are found.
+fn link(args: &[&str]) -> Res<()> {
+    let (mut names, mut custom, mut given) = (Vec::new(), CLib::default(), false);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let (key, value) = a.split_once('=').map_or((*a, None), |(k, v)| (k, Some(v)));
+        let to = match key {
+            "--cflags" => &mut custom.cflags,
+            "--libs" => &mut custom.libs,
+            _ if a.starts_with('-') => return Err(format!("unknown option `{a}'; put flags in --cflags or --libs")),
+            _ => {
+                names.push(*a);
+                continue;
+            }
+        };
+        given = true;
+        let v = value.or_else(|| it.next().copied()).ok_or_else(|| format!("{key} needs a value"))?;
+        to.extend(clib::words(v)?);
+    }
+    let libs: Vec<CLib> = if given {
+        custom.name = match names[..] {
+            [n] => n.to_string(),
+            [] => custom.libs.iter().find_map(|l| l.strip_prefix("-l").filter(|n| clib::valid_name(n))).ok_or("name the library: shsc link NAME --cflags ... --libs ...")?.to_string(),
+            _ => return Err("--cflags and --libs are for one library at a time".into()),
+        };
+        vec![custom]
+    } else {
+        names.iter().map(|n| CLib { name: n.to_string(), ..CLib::default() }).collect()
+    };
+    if libs.is_empty() {
+        let m = manifest()?;
+        for l in &m.links {
+            match l.find(&m.dir) {
+                Ok(f) => println!("{}  {} ({})", l.name, [f.cflags, f.libs].concat().join(" "), f.how),
+                Err(e) => println!("{}  {e}", l.name),
+            }
+        }
+        return Ok(());
+    }
+    let old = Manifest::find(&here()?)?;
+    let dir = old.as_ref().map_or(here()?, |m| m.dir.clone());
+    // Look for all of them before the file changes.
+    let mut found = Vec::new();
+    for l in &libs {
+        l.check()?;
+        found.push(l.find(&dir)?);
+    }
+    let mut m = match old {
+        Some(m) => m,
+        None => {
+            init(None)?;
+            manifest()?
+        }
+    };
+    for (l, f) in libs.into_iter().zip(found) {
+        println!("Linked {} with {} ({})", l.name, [f.cflags, f.libs].concat().join(" "), f.how);
+        m.set_link(&l.name.clone(), Some(l))?;
+    }
+    m.save()
+}
+
+fn unlink(names: &[&str]) -> Res<()> {
+    let mut m = manifest()?;
+    if names.is_empty() {
+        return Err("name a library".into());
+    }
+    for n in names {
+        if !m.set_link(n, None)? {
+            return Err(format!("{} does not link `{n}'", project::FILE));
+        }
+    }
+    m.save()?;
+    names.iter().for_each(|n| println!("Unlinked {n}"));
     Ok(())
+}
+
+/// C libraries that packages ask for and the project does not link. They are only
+/// named: what goes to the linker is for the project to say.
+fn unlinked(m: &Manifest, us: &[project::Unit]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for u in us {
+        for l in u.c_libs.iter().filter(|l| !clib::always(l) && !m.links.iter().any(|x| x.name.eq_ignore_ascii_case(l))) {
+            out.push(format!("{} needs the C library {l}; add it with `shsc link {l}'", u.name));
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
 }
 
 fn list() -> Res<()> {
@@ -262,6 +362,8 @@ pub struct Project {
     home: Home,
     units: Vec<load::Unit>,
     plan: String,
+    /// For when the linker misses something.
+    pub unlinked: Vec<String>,
 }
 
 impl Project {
@@ -273,9 +375,16 @@ impl Project {
         }
         let Some(m) = Manifest::find(dir)? else { return Ok(None) };
         let home = Home::find()?;
-        let units: Vec<load::Unit> = settle(&home, &m, locked)?.units.into_iter().map(unit).collect();
-        let plan = format!("{units:?}");
-        Ok(Some(Project { m, home, units, plan }))
+        let units = settle(&home, &m, locked)?.units;
+        let unlinked = unlinked(&m, &units);
+        let units: Vec<load::Unit> = units.into_iter().map(unit).collect();
+        let plan = format!("{units:?} {:?}", m.links);
+        Ok(Some(Project { m, home, units, plan, unlinked }))
+    }
+
+    /// Finds the C libraries of the project.
+    pub fn c_libs(&self) -> Res<clib::Found> {
+        clib::find_all(&self.m.links, &self.m.dir)
     }
 
     pub fn units(&self, main: &Path, extra: &[PathBuf]) -> Vec<load::Unit> {
@@ -361,12 +470,29 @@ pub fn watch(inputs: &Inputs) -> load::Watch {
     Box::new(move |p, b| inputs.borrow_mut().push((p.to_path_buf(), b.map(fetch::sha256))))
 }
 
+/// What the C libraries of the project here need, if there is one.
+pub fn c_flags() -> Res<(Vec<String>, Vec<String>)> {
+    let Some(m) = Manifest::find(Path::new("."))? else { return Ok(Default::default()) };
+    clib::find_all(&m.links, &m.dir).map(|f| (f.cflags, f.libs))
+}
+
 /// The units of the project in `dir`. An editor must not wait for the network or
 /// have files changed under it, so this only uses what `shsc install` has fetched.
 pub fn for_editor(dir: &Path) -> Res<Vec<load::Unit>> {
     let (m, home) = (Manifest::read(dir)?, Home::find()?);
     let lock = project::ready(&home, &m)?;
-    Ok(project::units(&home, &m, &lock)?.into_iter().map(unit).collect())
+    let mut us: Vec<load::Unit> = project::units(&home, &m, &lock)?.into_iter().map(unit).collect();
+    // One that is missing is a problem of the imports that need it.
+    for l in &m.links {
+        match l.find(&m.dir) {
+            Ok(f) => {
+                us[0].cflags.extend(f.cflags);
+                us[0].libs.extend(f.libs);
+            }
+            Err(e) => us[0].c_errors.push(e),
+        }
+    }
+    Ok(us)
 }
 
 fn unit(u: project::Unit) -> load::Unit {
@@ -381,5 +507,6 @@ fn unit(u: project::Unit) -> load::Unit {
         includes: u.includes,
         generated: u.generated,
         hidden: u.hidden,
+        ..Default::default()
     }
 }

@@ -3,6 +3,7 @@
 //! The whole program is renamed and checked again each time, which takes a few
 //! milliseconds. Only the parsed library is kept between runs.
 use crate::text::{narrow, words, Word};
+use cimport::CModule;
 use front::hir::{ModId, VarId};
 use front::lint::{self, Finding};
 use front::load::{Loader, Source, Unit};
@@ -120,7 +121,7 @@ impl Engine {
             }
             return (vec![Unit::default()], 0);
         };
-        let stamp = ["shsc.yaml", "shsc.lock"].map(|f| std::fs::metadata(dir.join(f)).and_then(|m| m.modified()).ok());
+        let stamp = stamps(&dir);
         let p = self.projects.get(&dir).filter(|p| p.stamp == stamp);
         let units = p.map(|p| p.units.clone()).unwrap_or_else(|| {
             let units = (self.units)(&dir).unwrap_or_else(|e| {
@@ -131,6 +132,15 @@ impl Engine {
             units
         });
         (if units.is_empty() { vec![Unit::default()] } else { units }, 0)
+    }
+
+    /// Has the project of an open file changed on disk?
+    pub fn moved(&self) -> bool {
+        self.projects.iter().any(|(d, p)| p.stamp != stamps(d) && self.open.keys().any(|f| f.starts_with(d)))
+    }
+    /// Looks again for C libraries that were missing.
+    pub fn retry(&mut self) {
+        self.projects.retain(|_, p| p.units.iter().all(|u| u.c_errors.is_empty()));
     }
 
     /// Folders to look for the imports of `file` in.
@@ -315,6 +325,8 @@ impl Engine {
     /// `at` is an offset for which the local variables in scope are wanted.
     pub fn analyse(&mut self, file: &Path, at: Option<u32>) -> Result<Analysis, String> {
         let lines = self.text(file).map_or(0, |t| t.lines().count());
+        let (units, unit) = self.project(file);
+        let ((libs, bad), own) = (units.first().map(|u| (u.libs.clone(), !u.c_errors.is_empty())).unwrap_or_default(), unit != front::load::LIB);
         let (r, first, tail) = self.with(file, |mods, m, mut errors, names| {
             let out = rename::rename_indexed(mods, names, at.map(|o| (m, o)));
             let (typed, wrong) = typecheck::check(&out.hir, names, out.main);
@@ -335,6 +347,10 @@ impl Engine {
                 .map(|e| e.0.clone())
                 .collect();
             errors.retain(|(f, d)| !d.msg.starts_with("ambiguous type variable") || !gaps.contains(f));
+            if own && !bad {
+                let of = &mods[m].file;
+                errors.extend(unlinked(mods, &out, m, &libs, names).into_iter().map(|d| (of.clone(), d)));
+            }
             let whole = lines == mods[m].src.lines().count();
             let found = if errors.is_empty() && whole { lint::lint(mods, &out, m, names) } else { Vec::new() };
             (Front { out, typed, at: m }, m, errors, found)
@@ -362,6 +378,18 @@ impl Engine {
     /// The definition of what a name refers to.
     pub fn def(&mut self, out: &rename::Output, r: Ref) -> Option<Def> {
         let h = &out.hir;
+        if let Some((c, i)) = header(out, r, &self.names) {
+            let (file, line, col) = match i {
+                Some(i) => (PathBuf::from(&i.file), i.line, i.col),
+                None => (c.files.first()?.clone(), 1, 1),
+            };
+            let text = self.text(&file)?;
+            let at: usize = text.split_inclusive('\n').take(line.max(1) as usize - 1).map(str::len).sum();
+            let at = (at + col.max(1) as usize - 1).min(text.len());
+            let word = |c: char| c.is_alphanumeric() || c == '_';
+            let len = text.get(at..)?.find(|c| !word(c)).unwrap_or(0) * i.is_some() as usize;
+            return Some(Def { file: file.display().to_string(), span: Span::new(at as u32, (at + len) as u32) });
+        }
         let (module, span) = match r {
             Ref::Mod(m) => {
                 let m = &h.modules[m];
@@ -391,6 +419,54 @@ impl Engine {
     }
 }
 
+fn stamps(dir: &Path) -> [Option<std::time::SystemTime>; 2] {
+    ["shsc.yaml", "shsc.lock"].map(|f| std::fs::metadata(dir.join(f)).and_then(|m| m.modified()).ok())
+}
+
+/// The C header behind a name or module, and its declaration there.
+pub fn header<'a>(out: &'a rename::Output, r: Ref, names: &Interner) -> Option<(&'a CModule, Option<&'a cimport::Item>)> {
+    let h = &out.hir;
+    let module = match r {
+        Ref::Mod(m) => return Some((h.modules[m].c.as_deref()?, None)),
+        Ref::Val(Val::Var(v)) => h.var(v).module,
+        Ref::Val(Val::Con(c)) => h.con(c).module,
+        Ref::Ty(Ty::Con(c)) => h.tycon(c).module,
+        Ref::Ty(Ty::Class(c)) => h.class(c).module,
+    };
+    let c = h.modules[module.0 as usize].c.as_deref()?;
+    Some((c, Some(c.item(names.str(name_of(out, r)?), matches!(r, Ref::Ty(_)))?)))
+}
+
+/// C functions that `m` uses and no linked library has, on the imports.
+fn unlinked(mods: &[Source], out: &rename::Output, m: usize, libs: &[String], names: &Interner) -> Vec<Diag> {
+    let mut found = Vec::new();
+    for (k, (i, d)) in mods[m].ast.imports.iter().zip(&mods[m].deps).enumerate() {
+        let Some(c) = mods[*d].c.as_ref().filter(|_| !mods[m].deps[..k].contains(d)) else { continue };
+        let used = out.index.refs.iter().filter(|r| r.0 .0 as usize == m && matches!(r.2, Ref::Val(Val::Var(_))));
+        let used: std::collections::HashSet<Ref2> = used.map(|r| Ref2(r.2)).collect();
+        let used = used.into_iter().filter_map(|r| header(out, r.0, names)).filter(|(h, _)| std::ptr::eq(*h, &**c));
+        let mut used: Vec<&str> = used.filter_map(|(_, i)| Some(i?.symbol.as_str())).filter(|s| !s.is_empty()).collect();
+        used.sort();
+        if used.is_empty() {
+            continue;
+        }
+        let lost = c.undefined(libs);
+        if let Some(n) = used.iter().find(|n| lost.contains(**n)) {
+            found.push(Diag::new(i.span, c.advice(n)));
+        }
+    }
+    found
+}
+#[derive(PartialEq, Eq)]
+struct Ref2(Ref);
+impl std::hash::Hash for Ref2 {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        if let Ref::Val(Val::Var(v)) = self.0 {
+            v.0.hash(h);
+        }
+    }
+}
+
 fn hollow() -> Source {
     Source {
         name: Sym(0),
@@ -403,6 +479,7 @@ fn hollow() -> Source {
         repl: None,
         unit: 0,
         missing: true,
+        c: None,
     }
 }
 
@@ -489,6 +566,12 @@ fn refs_of(out: &rename::Output, ws: &[Word], m: usize) -> Vec<(Span, Ref)> {
     let mut v: Vec<(Span, Ref)> = Vec::new();
     for (_, s, r) in out.index.refs.iter().filter(|r| r.0 == id) {
         let at = match r {
+            // `C "x.h"` with its quotes.
+            Ref::Mod(k) if h.modules[*k].c.is_some() => {
+                let text = &src[s.lo as usize..s.hi as usize];
+                let end = text.match_indices('"').nth(1).map_or(0, |i| i.0 as u32 + 1);
+                text.find('"').map(|i| Span::new(s.lo + i as u32, s.lo + end))
+            }
             Ref::Mod(_) => {
                 let i = ws.partition_point(|w| w.start < s.lo);
                 let mut named = ws[i..].iter().filter(|w| matches!(w.kind, Tok::ConId | Tok::QConId));

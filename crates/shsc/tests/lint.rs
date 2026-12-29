@@ -156,3 +156,16 @@ fn broken_files() {
     let (ok, l) = lint(&d, &["A.hs"]);
     assert!(!ok && l.len() == 1 && l[0].contains("not in scope: `y'"), "{l:?}");
 }
+
+/// `pureC` is for functions without side effects.
+#[test]
+fn pure_effect() {
+    let h = "static inline double twice(double x) { return 2 * x; }\nstatic inline void beep(int n) {}\nvoid quiet(void);\n";
+    let m = "import C \"x.h\" as X\n\nmain :: IO ()\nmain = do\n  print (pureC (X.twice 2))\n  print (pureC (X.beep 1))\n  print (pureC $ X.quiet)\n  mapM_ (print . pureC . X.beep) [1]\n  print (X.pureC mine)\n  X.beep 2\n\nmine :: IO ()\nmine = pure ()\n";
+    let d = dir("pure", &[("x.h", h), ("Main.hs", m)]);
+    let (ok, l) = lint(&d, &["Main.hs"]);
+    assert!(!ok);
+    let at: Vec<&str> = l.iter().map(|l| l.split(": warning").next().unwrap()).collect();
+    assert_eq!(at, ["Main.hs:6:10", "Main.hs:7:10", "Main.hs:8:10", "Main.hs:9:10"], "{l:#?}");
+    assert!(l[0].contains("`X.beep' returns `()'") && l.iter().all(|l| l.ends_with("[pure-effect]")), "{l:#?}");
+}

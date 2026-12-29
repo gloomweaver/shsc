@@ -198,6 +198,8 @@ pub struct Module {
     pub src: String,
     /// Typed at the interactive prompt, which has rules of its own.
     pub repl: bool,
+    /// Of a C header.
+    pub c: Option<std::sync::Arc<cimport::CModule>>,
 }
 
 pub struct Hir {

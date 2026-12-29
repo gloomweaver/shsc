@@ -122,6 +122,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
+name = "cimport"
+version = "0.1.0"
+
+[[package]]
 name = "cmake"
 version = "0.1.58"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -382,6 +386,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 name = "front"
 version = "0.1.0"
 dependencies = [
+ "cimport",
  "syntax",
 ]
 
@@ -513,6 +518,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 name = "lsp"
 version = "0.1.0"
 dependencies = [
+ "cimport",
  "front",
  "repl",
  "syntax",
@@ -748,6 +754,7 @@ name = "shsc"
 version = "0.1.0"
 dependencies = [
  "back",
+ "cimport",
  "front",
  "lsp",
  "mid",

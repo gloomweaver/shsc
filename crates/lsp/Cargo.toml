@@ -5,5 +5,6 @@ edition.workspace = true
 
 [dependencies]
 front = { path = "../front" }
+cimport = { path = "../cimport" }
 repl = { path = "../repl" }
 syntax = { path = "../syntax" }

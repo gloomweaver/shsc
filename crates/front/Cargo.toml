@@ -5,3 +5,4 @@ edition.workspace = true
 
 [dependencies]
 syntax = { path = "../syntax" }
+cimport = { path = "../cimport" }

@@ -45,10 +45,19 @@ struct Input {
     ran: bool,
 }
 
+/// Compiler flags and linker flags for C.
+pub type CFlags = (Vec<String>, Vec<String>);
+/// Finds the C libraries of the project here.
+pub type FindC = fn() -> Res<CFlags>;
+
 pub struct Session {
     pub names: Interner,
     lib: PathBuf,
     pub dirs: Vec<PathBuf>,
+    find_c: FindC,
+    /// What it found, for the compiler and the linker.
+    c: CFlags,
+    c_error: Option<String>,
     pub mods: Vec<Source>,
     /// Modules after this one are candidates or probes.
     kept: usize,
@@ -93,11 +102,14 @@ pub enum Ran {
 }
 
 impl Session {
-    pub fn new(lib: PathBuf, dirs: Vec<PathBuf>) -> Res<Session> {
+    pub fn new(lib: PathBuf, dirs: Vec<PathBuf>, find_c: FindC) -> Res<Session> {
         let mut s = Session {
             names: Interner::new(),
             lib,
             dirs,
+            find_c,
+            c: CFlags::default(),
+            c_error: None,
             mods: Vec::new(),
             kept: 0,
             base: 0,
@@ -136,9 +148,45 @@ impl Session {
         dirs.push(self.lib.clone());
         let mods = std::mem::take(&mut self.mods);
         let mut l = Loader::resume(&mut self.names, dirs, mods);
+        l.for_c(&self.c.0, self.c_error.as_ref());
         let r = f(&mut l);
         self.mods = std::mem::take(&mut l.mods);
         r
+    }
+    /// Looks for C libraries again, as `shsc link` may have been used.
+    fn find_libraries(&mut self) {
+        let (c, e) = match (self.find_c)() {
+            Ok(c) => (c, None),
+            Err(e) => (CFlags::default(), Some(e)),
+        };
+        if c != self.c {
+            // Functions that were missing may be there now.
+            if let Some(ev) = &mut self.ev {
+                ev.headers = usize::MAX;
+            }
+        }
+        (self.c, self.c_error) = (c, e);
+    }
+    /// Gives the evaluator the C functions that the modules ask for.
+    fn give_libraries(&mut self) -> Res<()> {
+        let calls = |m: &&Source| m.c.is_some() || m.unit != front::load::LIB && m.ast.decls.iter().any(|d| matches!(m.ast[*d], syntax::ast::Decl::Foreign(..)));
+        let headers = self.mods.iter().filter(calls).count();
+        let ev = self.ev.as_mut().unwrap();
+        if headers == 0 || ev.headers == headers {
+            return Ok(());
+        }
+        let mut objects = Vec::new();
+        for m in self.mods.iter().filter_map(|m| m.c.as_ref()) {
+            objects.extend(m.object(false)?);
+        }
+        if !objects.is_empty() || !self.c.1.is_empty() {
+            let out = std::env::temp_dir().join(format!("shsci-{}-{}.so", std::process::id(), self.count));
+            let r = back::link::shared(&out, &objects, &self.c.1).and_then(|()| ev.library(&out));
+            let _ = std::fs::remove_file(&out);
+            r?;
+        }
+        self.ev.as_mut().unwrap().headers = headers;
+        Ok(())
     }
     /// Forgets modules that were only tried.
     fn settle(&mut self) {
@@ -189,6 +237,9 @@ impl Session {
     /// Makes the module with the imports anew after `open` has changed.
     pub fn rescope(&mut self) -> Res<()> {
         self.settle();
+        if self.open.iter().any(|o| matches!(o, Open::Import(t) if import_name(t).starts_with('"'))) {
+            self.find_libraries();
+        }
         let mut text = self.head(self.plain_prelude());
         for o in &self.open {
             if let Open::Import(t) = o {
@@ -542,6 +593,7 @@ impl Session {
             ev.set_args(&args)?;
             self.ev = Some(ev);
         }
+        self.give_libraries()?;
         let ev = self.ev.as_mut().unwrap();
         let r = ev.load(&p).and_then(|(main, kept)| Ok((ev.run(main)?, kept)));
         let (r, kept) = match r {
@@ -672,6 +724,7 @@ impl Session {
         self.scope = None;
         self.mods.truncate(self.base);
         self.kept = self.base;
+        self.find_libraries();
         let mut bad = None;
         let mut tops = Vec::new();
         for t in &targets {
@@ -695,7 +748,7 @@ impl Session {
         let (_, errors) = self.check();
         // Modules up to the first one with an error are good.
         let good = errors.iter().map(|e| e.0 .0 as usize).min().unwrap_or(self.mods.len());
-        let user: Vec<usize> = (self.base..self.mods.len()).filter(|i| !Path::new(&self.mods[*i].file).starts_with(&self.lib)).collect();
+        let user: Vec<usize> = (self.base..self.mods.len()).filter(|i| self.mods[*i].c.is_none() && !Path::new(&self.mods[*i].file).starts_with(&self.lib)).collect();
         let shown: Vec<usize> = user.iter().copied().filter(|i| *i <= good).collect();
         for (k, i) in shown.iter().enumerate() {
             let m = &self.mods[*i];
@@ -764,7 +817,9 @@ fn no_location(e: String) -> String {
 /// The module that the text of an import names.
 pub fn import_name(t: &str) -> &str {
     let mut w = t.split(|c: char| c.is_whitespace() || c == '(').filter(|w| !w.is_empty());
-    w.find(|w| *w != "import" && *w != "qualified").unwrap_or("")
+    let name = w.find(|w| *w != "import" && *w != "qualified").unwrap_or("");
+    // A C header, with its quotes.
+    w.next().filter(|h| name == "C" && h.starts_with('"')).unwrap_or(name)
 }
 fn import_alias(t: &str) -> &str {
     let w: Vec<&str> = t.split_whitespace().collect();

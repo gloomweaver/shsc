@@ -1,0 +1,22 @@
+(640,18446744073709551615,-5,0.5,2)
+shim "quoted"
+(["red","green","blue","?"],0)
+Vec {vec_x = 11.0, vec_y = 22.0}
+Item {item_tag = 65, item_on = False, item_count = 42, item_at = Vec {vec_x = 1.5, vec_y = 2.5}, item_nums = [1,2,3], item_grid = [[3,4],[10,0]], item_paint = 6, item_label = 0x0000000000000000, item_next = 0x0000000000000000}
+(42,1.5)
+6
+-1
+7
+41
+8
+False
+18446744073709551615
+3
+9
+2.5
+True
+2
+1
+1
+(64,8,4,8)
+3

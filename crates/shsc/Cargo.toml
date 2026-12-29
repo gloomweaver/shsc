@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 back = { path = "../back" }
+cimport = { path = "../cimport" }
 front = { path = "../front" }
 lsp = { path = "../lsp" }
 mid = { path = "../mid" }

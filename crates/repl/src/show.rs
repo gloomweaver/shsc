@@ -158,6 +158,14 @@ impl<'a> Show<'a> {
         if k.file.starts_with(&self.lib) {
             return format!("-- Defined in ‘{}’", self.module(m));
         }
+        if let Some(c) = &k.c {
+            // The definition starts with its name, which may follow a keyword.
+            let text = &k.src[at as usize..];
+            let names = text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '\'').filter(|w| !w.is_empty());
+            if let Some(i) = names.take(6).find_map(|n| c.item(n, true).or(c.item(n, false))) {
+                return format!("-- Defined at {}:{}:{}", i.file, i.line, i.col);
+            }
+        }
         let (l, c) = syntax::span::line_col(&k.src, at);
         format!("-- Defined at {}:{l}:{c}", k.file)
     }

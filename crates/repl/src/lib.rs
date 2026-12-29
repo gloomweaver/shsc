@@ -125,7 +125,8 @@ struct Repl {
 }
 
 /// `args` are files, modules and flags as for the compiler.
-pub fn run(lib: PathBuf, args: &[&str]) -> ExitCode {
+/// `find_c` finds the C libraries of the project.
+pub fn run(lib: PathBuf, args: &[&str], find_c: session::FindC) -> ExitCode {
     let mut dirs = Vec::new();
     let mut files = Vec::new();
     let mut exts = Vec::new();
@@ -149,7 +150,7 @@ pub fn run(lib: PathBuf, args: &[&str]) -> ExitCode {
         println!("{name}, version {}: the Slop Haskell Compiler  {help} for help", env!("CARGO_PKG_VERSION"));
     }
     eval::catch_interrupts();
-    let mut s = match Session::new(lib.clone(), dirs) {
+    let mut s = match Session::new(lib.clone(), dirs, find_c) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("{e}");

@@ -517,6 +517,7 @@ impl<'a> Renamer<'a> {
             file: src.file.clone(),
             src: src.src.clone(),
             repl: src.repl.is_some(),
+            c: src.c.clone(),
         });
         self.scopes.push(Scope::default());
         let count = |h: &Hir| [h.exprs.len() as u32, h.pats.len() as u32, h.vars.len() as u32];
@@ -726,6 +727,17 @@ impl<'a> Renamer<'a> {
             let qual = i.alias.unwrap_or(i.module);
             self.scopes[self.m].imports.push(Imp { dep, qual, qualified: i.qualified, filter });
         }
+        // Behind C headers there is `pureC', also without the alias.
+        for (k, i) in src.ast.imports.iter().enumerate().filter(|i| i.1.c) {
+            let (dep, pure_c) = (src.deps[k], self.names.intern("pureC"));
+            let own = |d: &DeclId| matches!(src.ast[*d], Decl::Clause(s, ..) if s == pure_c);
+            let v = self.scopes[dep].exports.vals.get(&pure_c).copied();
+            if let Some(v) = v.filter(|_| !src.ast.decls.iter().any(own)) {
+                let only = Names { vals: [(pure_c, v)].into_iter().collect(), types: FxMap::default() };
+                let qual = i.alias.unwrap_or(i.module);
+                self.scopes[self.m].imports.push(Imp { dep, qual, qualified: false, filter: Filter::Only(only) });
+            }
+        }
         if src.implicit_prelude {
             let dep = *src.deps.last().unwrap();
             let qual = self.mods[dep].name;
@@ -846,6 +858,19 @@ impl<'a> Renamer<'a> {
                         add(&mut ex, it.name.n, v, it.span);
                         self.note(it.span, Ref::Val(v));
                     }
+                }
+            }
+        }
+        if src.c.is_some() {
+            // Constants are written with a prefix, see `cimport`.
+            let all: Vec<(Sym, Val)> = ex.vals.iter().map(|(s, v)| (*s, *v)).collect();
+            for (s, v) in all {
+                let Some(n) = self.names.str(s).strip_prefix(cimport::CONSTANT).map(str::to_string) else { continue };
+                let n = self.names.intern(&n);
+                ex.vals.remove(&s);
+                ex.vals.insert(n, v);
+                if let Val::Var(v) = v {
+                    self.h.vars[v.0 as usize].name = n;
                 }
             }
         }
@@ -1721,6 +1746,17 @@ impl<'a> Renamer<'a> {
             Pat::NegLit(l) => HPat::Lit(self.lit_base + l.0, true),
             Pat::Con(n, l) => {
                 let args = self.pats(l);
+                if let Some(Val::Var(v)) = self.global(n, span, "data constructor") {
+                    // A constant of a C header: `((== c) -> True)`.
+                    if !args.is_empty() {
+                        self.err(span, format!("the constant `{}' has no arguments", self.show_name(n)));
+                    }
+                    self.note(span, Ref::Val(Val::Var(v)));
+                    let c = self.evar(v, span);
+                    let e = self.call(self.h.known.eq, &[c], span);
+                    let yes = self.p(HPat::Con(self.h.known.true_, List::empty()), span);
+                    return self.p(HPat::View(e, yes), span);
+                }
                 match self.dcon(n, span) {
                     Some(c) => self.con_pat(c, args, span),
                     None => HPat::Wild,
@@ -1941,8 +1977,13 @@ impl<'a> Renamer<'a> {
         let node = match self.a[e] {
             Expr::Bad => HExpr::Var(VarId::NONE),
             Expr::Var(n) => self.var(n, span),
-            Expr::Con(n) => match self.dcon(n, span) {
-                Some(c) => HExpr::Con(c),
+            Expr::Con(n) => match self.global(n, span, "data constructor") {
+                Some(Val::Con(_)) => self.dcon(n, span).map_or(HExpr::Var(VarId::NONE), HExpr::Con),
+                // A constant of a C header.
+                Some(Val::Var(v)) => {
+                    self.note(span, Ref::Val(Val::Var(v)));
+                    HExpr::Var(v)
+                }
                 None => HExpr::Var(VarId::NONE),
             },
             Expr::Lit(l) => HExpr::Lit(self.lit_base + l.0),

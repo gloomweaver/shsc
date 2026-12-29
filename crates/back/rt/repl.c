@@ -88,6 +88,16 @@ static void run(void) {
       free(b);
       break;
     }
+    case 'D': {  // a library to load; answers with an error text
+      char *b = malloc(h.len);
+      get(b, h.len);
+      const char *e = dlopen(b, RTLD_LAZY | RTLD_GLOBAL) ? "" : dlerror();
+      W n = strlen(e);
+      put(&n, 8);
+      put(e, n);
+      free(b);
+      break;
+    }
     case 'X': {  // closure of an action
       W io, r;
       get(&io, 8);

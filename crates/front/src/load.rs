@@ -1,7 +1,9 @@
 //! Finds, reads and parses the modules a program needs, in dependency order.
 use crate::{derive, source};
 use std::collections::HashMap;
+use cimport::CModule;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use syntax::ast::Ast;
 use syntax::intern::{FxMap, Interner, Sym};
 use syntax::lexer::{self, Reserved};
@@ -22,6 +24,8 @@ pub struct Source {
     pub unit: u32,
     /// For text from the interactive prompt.
     pub repl: Option<Context>,
+    /// For `import C`: the header behind it.
+    pub c: Option<Arc<CModule>>,
     /// Stands for a module that was not found; anything may come from it.
     pub missing: bool,
 }
@@ -58,6 +62,12 @@ pub struct Unit {
     pub generated: Vec<(String, String)>,
     /// Modules of the bundled library that packages replace, as prefixes.
     pub hidden: Vec<String>,
+    /// For clang, when it reads headers. Those of the first unit count for all.
+    pub cflags: Vec<String>,
+    /// For the linker, to say what is missing.
+    pub libs: Vec<String>,
+    /// C libraries that are not there.
+    pub c_errors: Vec<String>,
 }
 
 /// Name, parameters if it takes any, and what replaces it.
@@ -124,6 +134,11 @@ impl<'a> Loader<'a> {
     /// Goes on from modules that were loaded before.
     pub fn resume(names: &'a mut Interner, dirs: Vec<PathBuf>, mods: Vec<Source>) -> Loader<'a> {
         Loader::new(names, dirs).with_modules(mods)
+    }
+    /// Flags for reading C headers, or why there are none.
+    pub fn for_c(&mut self, cflags: &[String], error: Option<&String>) {
+        self.units[0].cflags = cflags.to_vec();
+        self.units[0].c_errors = error.into_iter().cloned().collect();
     }
     pub fn with_modules(mut self, mods: Vec<Source>) -> Loader<'a> {
         self.state = mods.iter().enumerate().map(|(i, m)| ((m.unit, m.name), Some(i))).collect();
@@ -298,6 +313,49 @@ impl<'a> Loader<'a> {
 
     /// Adds a module from its text.
     pub fn text(&mut self, file: String, src: String, want: Option<Sym>, repl: Option<Context>) -> Result<usize, String> {
+        self.add(file, src, want, repl, None)
+    }
+
+    /// The module for a C header that is imported by `file` at `from`.
+    fn header(&mut self, name: Sym, file: &str, from: &str) -> Result<usize, String> {
+        let header = self.names.str(name).to_string();
+        // As in C, a header next to the source comes first.
+        let near = Path::new(file).parent().map(Path::to_path_buf);
+        let unit = self.units.get(self.unit as usize);
+        let dirs = near.into_iter().chain(unit.into_iter().flat_map(|u| u.dirs.iter().chain(&u.includes).cloned()));
+        let dir = dirs.map(|d| if d.as_os_str().is_empty() { ".".into() } else { d }).find(|d| d.join(&header).is_file());
+        let key = match &dir {
+            Some(d) => d.join(&header).display().to_string(),
+            None => header.clone(),
+        };
+        let key = self.names.intern(&key);
+        if let Some(r) = self.known(LIB, key, from) {
+            return r;
+        }
+        let first = self.units.first();
+        let cflags = first.map_or(&[][..], |u| &u.cflags);
+        let c = cimport::module(&header, cflags, dir.as_slice()).map_err(|e| match e {
+            cimport::Error::Other(e) => format!("{from}: error: {e}"),
+            cimport::Error::Missing => {
+                let stem = cimport::stem(&header);
+                let mut e = format!("{from}: error: could not find the C header `{header}'");
+                match first.map_or(&[][..], |u| &u.c_errors) {
+                    [] => e.push_str(&format!("; if it belongs to a library, add that with `shsc link LIBRARY', such as `shsc link {stem}'")),
+                    l => l.iter().for_each(|l| e.push_str(&format!("; {l}"))),
+                }
+                e
+            }
+        })?;
+        if let Some(w) = &mut self.watch {
+            for f in &c.files {
+                w(f, std::fs::read(f).ok().as_deref());
+            }
+        }
+        let text = c.text.clone();
+        self.within(LIB, |l| l.add(format!("{header} (generated)"), text, Some(key), None, Some(c)))
+    }
+
+    fn add(&mut self, file: String, src: String, want: Option<Sym>, repl: Option<Context>, c: Option<Arc<CModule>>) -> Result<usize, String> {
         let mut lexed = lexer::lex(&src, self.names, &self.reserved);
         let mut ast = if self.recover {
             let (ast, errors) = parser::parse_recover(&mut lexed, self.names);
@@ -311,6 +369,9 @@ impl<'a> Loader<'a> {
         };
         if ast.name == Sym(0) {
             ast.name = self.main;
+        }
+        if let (true, Some(w)) = (c.is_some(), want) {
+            ast.name = w;
         }
         let name = ast.name;
         if want.is_some_and(|w| w != name) {
@@ -329,9 +390,10 @@ impl<'a> Loader<'a> {
         let no_prelude = ast.exts.iter().any(|e| self.names.str(*e) == "NoImplicitPrelude");
         let implicit_prelude = !no_prelude && !ast.imports.iter().any(|i| i.module == self.prelude);
         let mut deps = Vec::with_capacity(ast.imports.len() + 1);
-        for i in &ast.imports {
+        for (k, i) in ast.imports.iter().enumerate() {
             let (l, c) = syntax::span::line_col(&src, i.span.lo);
-            let r = self.module(i.module, &format!("{file}:{l}:{c}"));
+            let from = format!("{file}:{l}:{c}");
+            let r = if i.c { self.header(i.module, &file, &from) } else { self.module(i.module, &from) };
             deps.push(match r {
                 Err(e) if self.recover => {
                     let m = e.split_once(": error: ").map_or(e.as_str(), |x| x.1);
@@ -340,6 +402,12 @@ impl<'a> Loader<'a> {
                 }
                 r => r?,
             });
+            // The header may be there without its library.
+            if self.recover && i.c && self.unit == 0 && !ast.imports[..k].iter().any(|i| i.c) {
+                for e in self.units[0].c_errors.iter().filter(|_| !self.mods[deps[k]].missing) {
+                    self.errors.push((file.clone(), Diag::new(i.span, e.clone())));
+                }
+            }
         }
         if implicit_prelude {
             deps.push(self.module(self.prelude, &file)?);
@@ -361,7 +429,7 @@ impl<'a> Loader<'a> {
             }
         };
         let i = self.mods.len();
-        self.mods.push(Source { name, file, src, ast, derived, deps, implicit_prelude, repl, missing: false, unit: self.unit });
+        self.mods.push(Source { name, file, src, ast, derived, deps, implicit_prelude, repl, c, missing: false, unit: self.unit });
         self.state.insert((self.unit, name), Some(i));
         Ok(i)
     }
@@ -379,6 +447,7 @@ impl<'a> Loader<'a> {
             repl: None,
             unit: self.unit,
             missing: true,
+            c: None,
         });
         self.mods.len() - 1
     }

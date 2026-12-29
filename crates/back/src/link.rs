@@ -48,13 +48,38 @@ fn cached(name: &str, ext: &str, text: &str, opts: &[&str], libs: &[&str]) -> Re
     Ok(obj)
 }
 
-pub fn link(code: &[u8], out: &Path) -> Result<(), String> {
+///
+/// `helpers` are objects with C functions of which the program may use a few,
+/// `libs` are flags for its C libraries.
+pub fn link(code: &[u8], out: &Path, helpers: &[PathBuf], libs: &[String]) -> Result<(), String> {
     let rt = runtime()?;
     let obj = out.with_extension(format!("{}.o", std::process::id()));
     std::fs::write(&obj, code).map_err(|e| format!("{}: {e}", obj.display()))?;
-    let done = run(Command::new("cc").arg("-o").arg(out).arg(&obj).arg(rt).args(["-lm"]));
+    let mut cc = Command::new("cc");
+    cc.arg("-o").arg(out).arg(&obj).args(helpers).arg(rt).args(libs);
+    if !helpers.is_empty() {
+        // Helpers that are not used may need libraries that are not there.
+        cc.arg(if cfg!(target_os = "macos") { "-Wl,-dead_strip" } else { "-Wl,--gc-sections" });
+    }
+    let done = run(cc.args(rpaths(libs)).arg("-lm"));
     let _ = std::fs::remove_file(&obj);
     done
+}
+
+/// A library to load that brings `helpers` and the C libraries of `libs`.
+pub fn shared(out: &Path, helpers: &[PathBuf], libs: &[String]) -> Result<(), String> {
+    let mut cc = Command::new("cc");
+    cc.args(["-shared", "-o"]).arg(out).args(helpers);
+    if cfg!(target_os = "macos") {
+        cc.arg("-Wl,-undefined,dynamic_lookup");
+    } else {
+        cc.arg("-Wl,--no-as-needed");
+    }
+    run(cc.args(libs).args(rpaths(libs)))
+}
+/// Libraries outside of the system's directories are found when it runs, too.
+fn rpaths(libs: &[String]) -> impl Iterator<Item = String> + '_ {
+    libs.iter().filter_map(|l| l.strip_prefix("-L")).filter(|l| !l.starts_with("/usr/lib")).map(|l| format!("-Wl,-rpath,{l}"))
 }
 
 /// clang: `$SHSC_CC`, or the newest one in `$PATH`.

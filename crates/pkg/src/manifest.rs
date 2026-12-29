@@ -17,11 +17,16 @@
 //! flags:
 //!   split: {fast: true}
 //!
+//! c-libs:
+//!   - sqlite3
+//!   - {name: mine, cflags: -I/opt/mine/include, libs: -L/opt/mine/lib -lmine}
+//!
 //! profiles:
 //!   release:
 //!     optimize: true
 //! ```
 use crate::cabal;
+use crate::clib::{self, CLib};
 use crate::github::Repo;
 use crate::solve::Flags;
 use crate::store::{io, write_file};
@@ -56,6 +61,8 @@ pub struct Manifest {
     bins: Vec<Bin>,
     pub requires: Vec<Require>,
     pub flags: BTreeMap<String, Flags>,
+    /// C libraries, for `import C`.
+    pub links: Vec<CLib>,
     /// Whether to optimize, in the profiles `dev` and `release`.
     optimize: [Option<bool>; 2],
     /// Packages taken as given like those of the compiler. Only tools set this.
@@ -132,7 +139,7 @@ impl Manifest {
     pub fn parse(dir: &Path, text: String) -> Result<Manifest, String> {
         let mut m = Manifest { dir: dir.to_path_buf(), version: "0".into(), ..Manifest::default() };
         let root = yaml::parse(&text)?;
-        for (k, v) in root.only(&["name", "version", "source", "extensions", "bins", "dependencies", "flags", "profiles"])? {
+        for (k, v) in root.only(&["name", "version", "source", "extensions", "bins", "dependencies", "flags", "c-libs", "profiles"])? {
             match k.word()? {
                 "name" => m.name = named(v, package_name, "a package")?,
                 "version" => match v.word()? {
@@ -173,6 +180,15 @@ impl Manifest {
                             to.insert(f.word()?.to_ascii_lowercase(), on.yes()?);
                         }
                         m.flags.insert(named(p, package_name, "a package")?, to);
+                    }
+                }
+                "c-libs" => {
+                    for n in v.list()? {
+                        let l = library(n)?;
+                        if m.links.iter().any(|x| x.name == l.name) {
+                            return at(n.line, format!("`{}' is there twice", l.name));
+                        }
+                        m.links.push(l);
                     }
                 }
                 _ => {
@@ -220,6 +236,31 @@ impl Manifest {
         };
         let m = Manifest::parse(&self.dir, text).ok().filter(|m| m.requires.iter().map(Require::entry).eq(want.iter().map(Require::entry)));
         let m = m.ok_or_else(|| format!("cannot change the dependencies in {FILE} the way they are written there; please do it by hand"))?;
+        *self = Manifest { assume: std::mem::take(&mut self.assume), ..m };
+        Ok(i.is_some())
+    }
+
+    /// The same for a C library.
+    pub fn set_link(&mut self, name: &str, new: Option<CLib>) -> Result<bool, String> {
+        let i = self.links.iter().position(|l| l.name == name);
+        let mut want = self.links.clone();
+        let entry = new.as_ref().map(library_entry);
+        let text = match (i, new) {
+            (None, None) => return Ok(false),
+            (Some(i), new) => {
+                match new {
+                    Some(l) => want[i] = l,
+                    None => drop(want.remove(i)),
+                }
+                yaml::change(&self.text, "c-libs", i, entry.as_deref())?
+            }
+            (None, Some(l)) => {
+                want.push(l);
+                yaml::add(&self.text, "c-libs", &entry.unwrap(), true)?
+            }
+        };
+        let m = Manifest::parse(&self.dir, text).ok().filter(|m| m.links == want);
+        let m = m.ok_or_else(|| format!("cannot change the c-libs in {FILE} the way they are written there; please do it by hand"))?;
         *self = Manifest { assume: std::mem::take(&mut self.assume), ..m };
         Ok(i.is_some())
     }
@@ -275,12 +316,47 @@ impl Manifest {
                 Require::Github { .. } => None,
             })
             .collect();
+        // Only names: flags are for the project itself to choose.
+        let links: Vec<&str> = self.links.iter().map(|l| l.name.as_str()).collect();
         let dirs: Vec<String> = dirs.iter().map(|d| d.strip_prefix(&self.dir).unwrap().display().to_string()).map(|d| if d.is_empty() { ".".into() } else { d }).collect();
         Ok(format!(
-            "name: {}\nversion: {}\nlibrary\n  build-depends: {}\n  hs-source-dirs: {}\n  default-extensions: {}\n  exposed-modules: {}\n",
-            self.name, self.version, deps.join(", "), dirs.join(", "), self.extensions.join(", "), mods.join(", ")
+            "name: {}\nversion: {}\nlibrary\n  build-depends: {}\n  hs-source-dirs: {}\n  default-extensions: {}\n  extra-libraries: {}\n  exposed-modules: {}\n",
+            self.name, self.version, deps.join(", "), dirs.join(", "), self.extensions.join(", "), links.join(", "), mods.join(", ")
         ))
     }
+}
+
+/// `NAME`, or `{name: NAME, cflags: FLAGS, libs: FLAGS}` for one with flags.
+fn library(n: &Node) -> Result<CLib, String> {
+    let mut l = CLib::default();
+    if let Ok(w) = n.word() {
+        l.name = w.into();
+    } else {
+        for (k, v) in n.only(&["name", "cflags", "libs"])? {
+            let words = || clib::words(v.word()?).or_else(|e| at(v.line, e));
+            match k.word()? {
+                "name" => l.name = v.word()?.into(),
+                "cflags" => l.cflags = words()?,
+                _ => l.libs = words()?,
+            }
+        }
+    }
+    l.check().or_else(|e| at(n.line, e))?;
+    Ok(l)
+}
+fn library_entry(l: &CLib) -> String {
+    if l.cflags.is_empty() && l.libs.is_empty() {
+        return yaml::quote(&l.name);
+    }
+    let mut s = format!("{{name: {}", yaml::quote(&l.name));
+    for (k, f) in [("cflags", &l.cflags), ("libs", &l.libs)] {
+        if !f.is_empty() {
+            // Quoted always, as a comma would end it.
+            let f = clib::join(f).replace('\\', "\\\\").replace('"', "\\\"");
+            s.push_str(&format!(", {k}: \"{f}\""));
+        }
+    }
+    s + "}"
 }
 
 fn named(n: &Node, ok: fn(&str) -> bool, what: &str) -> Result<String, String> {
@@ -358,6 +434,28 @@ mod tests {
             ("name: a\nprofiles:\n  test: {}", "3: unknown key `test'; there are dev, release"),
         ] {
             let e = Manifest::parse(Path::new("/p"), bad.into()).unwrap_err();
+            assert!(e.starts_with(why), "{bad}: {e}");
+        }
+    }
+
+    #[test]
+    fn libraries() {
+        let src = "name: a\nc-libs:\n  - sqlite3 # the database\n  - name: mine\n    libs: -L/l -lmine\n";
+        let mut m = Manifest::parse(Path::new("/p"), src.into()).unwrap();
+        assert_eq!((m.links[0].name.as_str(), &m.links[1].libs[..]), ("sqlite3", &["-L/l".to_string(), "-lmine".into()][..]));
+        let l = CLib { name: "odd".into(), cflags: vec!["-I/a b, \"c\"".into(), "-DX={1}".into()], libs: vec!["-lodd".into()] };
+        assert_eq!(m.set_link("odd", Some(l.clone())), Ok(false));
+        assert_eq!(m.links[2], l);
+        assert_eq!((m.set_link("mine", None), m.set_link("odd", None), m.set_link("odd", None)), (Ok(true), Ok(true), Ok(false)));
+        assert_eq!(m.text, "name: a\nc-libs:\n  - sqlite3 # the database\n");
+        for (bad, why) in [
+            ("[a, a]", "2: `a' is there twice"),
+            ("[-x]", "2: `-x' cannot be the name"),
+            ("[{name: x, cflags: -fplugin=e.so}]", "2: the flag `-fplugin=e.so' is not accepted"),
+            ("[{name: x, libs: '-Wl,-plugin,e.so'}]", "2: the flag"),
+            ("[{name: x, flags: y}]", "2: unknown key `flags'"),
+        ] {
+            let e = Manifest::parse(Path::new("/p"), format!("name: a\nc-libs: {bad}")).unwrap_err();
             assert!(e.starts_with(why), "{bad}: {e}");
         }
     }

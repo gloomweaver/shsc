@@ -2,6 +2,8 @@ mod fmt;
 mod lint;
 mod packages;
 
+use cimport::CModule;
+use std::sync::Arc;
 use front::hir::{Hir, ModId};
 use front::{hir_dump, load, rename, typecheck};
 use syntax::span::Diag;
@@ -76,6 +78,7 @@ fn main() -> ExitCode {
 }
 
 fn run() -> ExitCode {
+    let _ = cimport::CLANG.set(back::link::clang);
     let mut args: Vec<String> = std::env::args().collect();
     // A link named `shsci` to this program starts the prompt.
     let name = if args.is_empty() { String::new() } else { args.remove(0) };
@@ -93,7 +96,7 @@ fn run() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let r = match args[..] {
         ["dump", what @ ("tokens" | "layout" | "ast"), file] => dump_file(what, file),
-        ["repl" | "--interactive", ref rest @ ..] => return repl::run(lib_dir(), rest),
+        ["repl" | "--interactive", ref rest @ ..] => return repl::run(lib_dir(), rest, packages::c_flags),
         // Editors add `--stdio` out of habit.
         ["lsp", ref rest @ ..] if rest.iter().all(|a| *a == "--stdio" || a.starts_with("-i")) => {
             let dirs = rest.iter().filter_map(|a| a.strip_prefix("-i")).map(PathBuf::from);
@@ -226,7 +229,7 @@ fn build(file: &str, out: &Path, project: &Option<packages::Project>, o: &Option
 }
 
 fn compile(file: &str, out: &Path, project: &Option<packages::Project>, o: &Options, optimize: bool, inputs: &Inputs) -> Result<(), String> {
-    let p = program("", file, project, &o.dirs, inputs)?.unwrap();
+    let (p, headers) = program("", file, project, &o.dirs, inputs)?.unwrap();
     let mut time = Timer::new();
     let code = if optimize {
         let text = back::c::compile(&p);
@@ -236,9 +239,38 @@ fn compile(file: &str, out: &Path, project: &Option<packages::Project>, o: &Opti
         back::clif::compile(&p)
     };
     time.lap("codegen");
-    back::link::link(&code, out)?;
+    let mut more = Vec::new();
+    for h in &headers {
+        more.extend(h.object(false)?);
+    }
+    let libs = project.as_ref().map_or(Ok(Vec::new()), |p| p.c_libs().map(|f| f.libs))?;
+    back::link::link(&code, out, &more, &libs).map_err(|e| missing_library(e, &headers, project))?;
     time.lap("link");
     Ok(())
+}
+
+/// Says what to do when the linker did not find C functions.
+fn missing_library(mut e: String, headers: &[Arc<CModule>], project: &Option<packages::Project>) -> String {
+    let lost = cimport::lost(&e);
+    let mut hints = String::new();
+    for h in headers {
+        if let Some(n) = lost.iter().find(|n| h.declares(n)) {
+            if !hints.is_empty() {
+                hints.push('\n');
+            }
+            hints.push_str(&h.advice(n));
+        }
+    }
+    // The linker's own words are only needed for what this does not explain.
+    if !hints.is_empty() && lost.iter().all(|n| headers.iter().any(|h| h.declares(n))) {
+        e = hints;
+    } else if !hints.is_empty() {
+        e = format!("{hints}\n{e}");
+    }
+    if !lost.is_empty() {
+        project.iter().flat_map(|p| &p.unlinked).for_each(|u| e.push_str(&format!("\n{u}")));
+    }
+    e
 }
 
 fn run_program(file: &str, args: &[&str], project: &Option<packages::Project>, o: &Options) -> Result<ExitCode, String> {
@@ -253,20 +285,28 @@ fn run_program(file: &str, args: &[&str], project: &Option<packages::Project>, o
     Ok(ExitCode::from(r?.code().unwrap_or(134) as u8))
 }
 
+/// A program and the C headers it imports.
+type Built = (back::stg::Program, Vec<Arc<CModule>>);
+
 /// Runs the passes up to the dump asked for, or all of them for `""`.
-fn program(what: &str, file: &str, project: &Option<packages::Project>, dirs: &[PathBuf], inputs: &Inputs) -> Result<Option<back::stg::Program>, String> {
+fn program(what: &str, file: &str, project: &Option<packages::Project>, dirs: &[PathBuf], inputs: &Inputs) -> Result<Option<Built>, String> {
     let mut names = Interner::new();
     let path = Path::new(file);
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut time = Timer::new();
     let units = match project {
-        Some(p) => p.units(path, dirs),
+        Some(p) => {
+            let mut us = p.units(path, dirs);
+            us[0].cflags = p.c_libs()?.cflags;
+            us
+        }
         None => vec![load::Unit { dirs: [&[dir], dirs].concat(), ..Default::default() }],
     };
     let mut l = load::Loader::with_units(&mut names, units, lib_dir());
     l.watch = inputs.as_ref().map(packages::watch);
     l.program(path)?;
     let mods = l.mods;
+    let headers = mods.iter().filter_map(|m| m.c.clone()).collect();
     time.lap("parse");
     let r = rename::rename(&mods, &mut names);
     report(&r.hir, &r.errors)?;
@@ -314,7 +354,7 @@ fn program(what: &str, file: &str, project: &Option<packages::Project>, dirs: &[
         print!("{}", back::stg::dump(&p, |v| all || own.get(v.0 as usize) == Some(&true)));
         return Ok(None);
     }
-    Ok(Some(p))
+    Ok(Some((p, headers)))
 }
 
 /// Pass timings on stderr when `SHSC_TIME` is set.

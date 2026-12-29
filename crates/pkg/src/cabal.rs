@@ -52,6 +52,7 @@ pub struct Component {
     pub cpp_options: Vec<String>,
     pub include_dirs: Vec<String>,
     pub c_sources: Vec<String>,
+    pub c_libs: Vec<String>,
     pub signatures: Vec<String>,
     pub buildable: bool,
 }
@@ -399,6 +400,9 @@ fn fill(ns: &[Node], env: &Env, c: &mut Component) -> Result<(), String> {
                 "hs-source-dirs" | "hs-source-dir" => c.source_dirs.extend(words(value)),
                 "default-extensions" | "extensions" => c.extensions.extend(words(value)),
                 "cpp-options" => c.cpp_options.extend(words(value)),
+                "extra-libraries" => c.c_libs.extend(words(value)),
+                // `NAME >= 1, NAME`
+                "pkgconfig-depends" => c.c_libs.extend(value.split(',').filter_map(|d| d.split_whitespace().next()).map(str::to_string)),
                 "include-dirs" => c.include_dirs.extend(words(value)),
                 "c-sources" | "cxx-sources" | "asm-sources" | "cmm-sources" | "js-sources" => {
                     if name != "js-sources" {
