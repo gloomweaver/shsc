@@ -100,6 +100,9 @@ impl P<'_> {
                     t = Some(Type::Tag(if w == "struct" { "struct" } else if w == "union" { "union" } else { "enum" }, n));
                 }
                 "unsigned" | "signed" | "int" | "char" | "short" | "long" | "float" | "double" | "void" | "_Bool" | "bool" | "_Complex" | "__int128" => words.push(w),
+                // What clang 21 and later call the type of `sizeof` and the like. No header declares them.
+                "__size_t" if t.is_none() && words.is_empty() => t = Some(Type::Num("Word")),
+                "__ptrdiff_t" | "__signed_size_t" if t.is_none() && words.is_empty() => t = Some(Type::Num("Int")),
                 w if t.is_none() && words.is_empty() && w.starts_with(|c: char| c.is_alphabetic() || c == '_') => t = Some(Type::Named(w.to_string())),
                 _ => break,
             }
@@ -229,5 +232,6 @@ mod tests {
         assert!(matches!(parse("long double"), Other(_)));
         assert!(matches!(parse("struct (unnamed struct at a.h:1:2)"), Other(_)));
         assert_eq!(parse("unsigned long long"), Num("Word"));
+        assert_eq!(parse("__size_t (const char *)"), Fun(Box::new(Num("Word")), vec![ptr(Num("CChar"), true)], false));
     }
 }
