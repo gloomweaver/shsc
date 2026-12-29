@@ -1,0 +1,356 @@
+//! Flat surface AST. Nodes sit in arenas and refer to each other by index;
+//! child lists are ranges of `Ast::extra`. Operator chains are kept unresolved
+//! because fixities are only known after renaming.
+use crate::intern::Sym;
+use crate::lexer::Lit;
+use crate::span::Span;
+
+macro_rules! ids {
+    ($($n:ident),*) => {$(
+        #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+        pub struct $n(pub u32);
+        impl From<u32> for $n { fn from(i: u32) -> $n { $n(i) } }
+        impl From<$n> for u32 { fn from(i: $n) -> u32 { i.0 } }
+    )*};
+}
+ids!(ExprId, PatId, TypeId, DeclId, StmtId, AltId, RhsId, FieldId, ConId, LitId);
+
+/// Typed slice of `Ast::extra`.
+pub struct List<T> {
+    pub start: u32,
+    pub len: u32,
+    _t: std::marker::PhantomData<T>,
+}
+impl<T> Clone for List<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T> Copy for List<T> {}
+impl<T> List<T> {
+    pub fn new(start: u32, len: u32) -> List<T> {
+        List { start, len, _t: std::marker::PhantomData }
+    }
+    pub fn empty() -> List<T> {
+        List::new(0, 0)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+/// Possibly qualified name; `q` is the empty symbol when unqualified.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Name {
+    pub q: Sym,
+    pub n: Sym,
+}
+
+impl Name {
+    pub fn unqual(n: Sym) -> Name {
+        Name { q: Sym(0), n }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Expr {
+    Var(Name),
+    Con(Name),
+    Lit(LitId),
+    App(ExprId, List<ExprId>),
+    /// `e0 op1 e1 op2 e2`, with `NegMark` before a negated operand.
+    Ops(List<ExprId>),
+    NegMark,
+    Lam(List<PatId>, ExprId),
+    Let(List<DeclId>, ExprId),
+    If(ExprId, ExprId, ExprId),
+    MultiIf(RhsId),
+    Case(ExprId, List<AltId>),
+    LamCase(List<AltId>),
+    Do(List<StmtId>),
+    Tuple(List<ExprId>),
+    /// Tuple with holes, marked by `Wild` elements.
+    TupleSection(List<ExprId>),
+    List(List<ExprId>),
+    /// from, then, to; the last two may be `NONE`.
+    Seq(ExprId, ExprId, ExprId),
+    ListComp(ExprId, List<StmtId>),
+    /// `(e op)`; the operand may be an `Ops` chain.
+    SectionL(ExprId, ExprId),
+    /// `(op e)`: operator, operand.
+    SectionR(ExprId, ExprId),
+    RecCon(Name, List<FieldId>),
+    RecUpd(ExprId, List<FieldId>),
+    Sig(ExprId, TypeId),
+    Paren(ExprId),
+    /// `@ty` in argument position.
+    TyArg(TypeId),
+    // Only legal where the parser later turns the expression into a pattern.
+    Wild,
+    As(Sym, ExprId),
+    Lazy(ExprId),
+    Bang(ExprId),
+    View(ExprId, ExprId),
+}
+
+/// Missing optional child.
+pub const NONE: u32 = u32::MAX;
+
+#[derive(Clone, Copy)]
+pub enum Pat {
+    Wild,
+    Var(Sym),
+    Lit(LitId),
+    NegLit(LitId),
+    Con(Name, List<PatId>),
+    /// `p0 op1 p1 ...`; operators are `Con` patterns without arguments.
+    Ops(List<PatId>),
+    /// Field patterns; the flag records a trailing `..`.
+    Rec(Name, List<FieldId>, bool),
+    Tuple(List<PatId>),
+    List(List<PatId>),
+    As(Sym, PatId),
+    Lazy(PatId),
+    Bang(PatId),
+    Sig(PatId, TypeId),
+    View(ExprId, PatId),
+    Paren(PatId),
+}
+
+#[derive(Clone, Copy)]
+pub enum Type {
+    Var(Sym),
+    Con(Name),
+    App(TypeId, List<TypeId>),
+    Fun(TypeId, TypeId),
+    List(TypeId),
+    Tuple(List<TypeId>),
+    /// `[]`, `(->)`, `(,)` with its arity.
+    ListCon,
+    FunCon,
+    TupleCon(u32),
+    /// Binders are `Var` or `Kinded` nodes.
+    Forall(List<TypeId>, TypeId),
+    Qual(List<TypeId>, TypeId),
+    Kinded(TypeId, TypeId),
+    /// Strict constructor field.
+    Bang(TypeId),
+    /// `a ~ b`
+    Equal(TypeId, TypeId),
+    Star,
+}
+
+/// `field = value`, `field` alone (pun, value `NONE`) or `..` (empty name).
+#[derive(Clone, Copy)]
+pub struct Field {
+    pub name: Name,
+    /// `ExprId` or `PatId`, by context.
+    pub val: u32,
+}
+
+#[derive(Clone, Copy)]
+pub enum Stmt {
+    Bind(PatId, ExprId),
+    Let(List<DeclId>),
+    Expr(ExprId),
+}
+
+#[derive(Clone, Copy)]
+pub struct Alt {
+    pub pat: PatId,
+    pub rhs: RhsId,
+}
+
+/// Right-hand side. `guards` alternates statement-list start, length and body:
+/// one triple for each `| g1, g2 = e`. An unguarded body has an empty list.
+#[derive(Clone, Copy)]
+pub struct Rhs {
+    pub guards: List<u32>,
+    pub wheres: List<DeclId>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Assoc {
+    Left,
+    Right,
+    None,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Strategy {
+    None,
+    Stock,
+    Newtype,
+    Anyclass,
+}
+
+#[derive(Clone, Copy)]
+pub struct Con {
+    pub name: Sym,
+    /// Field types, `Bang` where strict.
+    pub args: List<TypeId>,
+    /// Empty, or one label for each field.
+    pub labels: List<Sym>,
+    pub forall: List<TypeId>,
+    pub ctx: List<TypeId>,
+    /// GADT result type or `NONE`.
+    pub result: u32,
+    pub infix: bool,
+}
+
+#[derive(Clone, Copy)]
+pub enum Decl {
+    Sig(List<Sym>, TypeId),
+    Fixity(Assoc, u32, List<Sym>),
+    /// One equation of a function or variable; the renamer groups them.
+    Clause(Sym, List<PatId>, RhsId),
+    PatBind(PatId, RhsId),
+    Data(u32),
+    TypeSyn(Sym, List<TypeId>, TypeId),
+    Class(u32),
+    Instance(u32),
+    /// Standalone `deriving instance ctx => head`.
+    Deriving(Strategy, TypeId),
+    Default(List<TypeId>),
+    /// `foreign import`: Haskell name, entity literal or `NONE`, type.
+    Foreign(Sym, u32, TypeId),
+}
+
+#[derive(Clone, Copy)]
+pub struct DataDecl {
+    pub newtype: bool,
+    pub ctx: List<TypeId>,
+    pub name: Sym,
+    pub vars: List<TypeId>,
+    pub cons: List<ConId>,
+    /// Alternates strategy number and class type.
+    pub deriv: List<u32>,
+}
+
+#[derive(Clone, Copy)]
+pub struct ClassDecl {
+    pub ctx: List<TypeId>,
+    pub name: Sym,
+    pub vars: List<TypeId>,
+    /// Functional dependencies: (from count, to count, names...) flattened.
+    pub deps: List<Sym>,
+    pub decls: List<DeclId>,
+}
+
+#[derive(Clone, Copy)]
+pub struct InstDecl {
+    /// Full head with optional context.
+    pub head: TypeId,
+    pub decls: List<DeclId>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Subs {
+    None,
+    All,
+    Some(u32, u32),
+}
+
+/// Import or export list entry. `Subs::Some` is a range of names in `extra`.
+#[derive(Clone, Copy, Debug)]
+pub struct Item {
+    pub name: Name,
+    pub module: bool,
+    pub subs: Subs,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Import {
+    pub module: Sym,
+    pub qualified: bool,
+    pub alias: Option<Sym>,
+    pub hiding: bool,
+    pub items: Option<Vec<Item>>,
+    pub span: Span,
+}
+
+/// Arena of nodes with their spans alongside.
+pub struct Arena<T> {
+    pub nodes: Vec<T>,
+    pub spans: Vec<Span>,
+}
+impl<T> Default for Arena<T> {
+    fn default() -> Self {
+        Arena { nodes: Vec::new(), spans: Vec::new() }
+    }
+}
+
+#[derive(Default)]
+pub struct Ast {
+    /// Empty when the file has no module header.
+    pub name: Sym,
+    pub exports: Option<Vec<Item>>,
+    pub imports: Vec<Import>,
+    pub decls: Vec<DeclId>,
+    pub exts: Vec<Sym>,
+
+    pub expr: Arena<Expr>,
+    pub pat: Arena<Pat>,
+    pub ty: Arena<Type>,
+    pub decl: Arena<Decl>,
+    pub stmt: Arena<Stmt>,
+    pub alt: Arena<Alt>,
+    pub rhs: Arena<Rhs>,
+    pub field: Arena<Field>,
+    pub con: Arena<Con>,
+    pub data: Vec<DataDecl>,
+    pub class: Vec<ClassDecl>,
+    pub inst: Vec<InstDecl>,
+    pub lits: Vec<Lit>,
+    pub extra: Vec<u32>,
+}
+
+macro_rules! arenas {
+    ($($id:ident $node:ident $field:ident $span:ident;)*) => {
+        $(impl std::ops::Index<$id> for Ast {
+            type Output = $node;
+            #[inline]
+            fn index(&self, i: $id) -> &$node { &self.$field.nodes[i.0 as usize] }
+        }
+        impl Ast {
+            #[inline]
+            pub fn $span(&self, i: $id) -> Span { self.$field.spans[i.0 as usize] }
+        })*
+    };
+}
+arenas! {
+    ExprId Expr expr expr_span;
+    PatId Pat pat pat_span;
+    TypeId Type ty type_span;
+    DeclId Decl decl decl_span;
+    StmtId Stmt stmt stmt_span;
+    AltId Alt alt alt_span;
+    RhsId Rhs rhs rhs_span;
+    FieldId Field field field_span;
+    ConId Con con con_span;
+}
+
+impl From<u32> for Sym {
+    fn from(i: u32) -> Sym {
+        Sym(i)
+    }
+}
+
+impl Ast {
+    #[inline]
+    pub fn raw<T>(&self, l: List<T>) -> &[u32] {
+        &self.extra[l.start as usize..(l.start + l.len) as usize]
+    }
+    #[inline]
+    pub fn list<T: From<u32>>(&self, l: List<T>) -> impl DoubleEndedIterator<Item = T> + ExactSizeIterator + '_ {
+        self.raw(l).iter().map(|i| T::from(*i))
+    }
+    /// `(guard statements, body)` for each alternative of a right-hand side.
+    pub fn guards(&self, r: Rhs) -> impl Iterator<Item = (List<StmtId>, ExprId)> + '_ {
+        self.raw(r.guards).chunks(3).map(|c| (List::new(c[0], c[1]), ExprId(c[2])))
+    }
+    pub fn node_count(&self) -> usize {
+        self.expr.nodes.len() + self.pat.nodes.len() + self.ty.nodes.len() + self.decl.nodes.len()
+    }
+}

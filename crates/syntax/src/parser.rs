@@ -1,0 +1,1651 @@
+//! Recursive-descent parser over the layout stream, producing the flat AST.
+//!
+//! Patterns and function heads are first parsed as expressions and converted
+//! when `<-`, `=` or `|` shows what they are, so there is no backtracking.
+//! Operator precedence is left to the renamer, which knows the fixities.
+use crate::ast::*;
+use crate::intern::{Interner, Sym};
+use crate::layout::Layout;
+use crate::lexer::{Lexed, Tok, Token};
+use crate::span::{Diag, Span};
+
+type P<T> = Result<T, Box<Diag>>;
+
+/// Names with a special meaning only in some places.
+struct Known {
+    minus: Sym,
+    bang: Sym,
+    dot: Sym,
+    star: Sym,
+    as_: Sym,
+    qualified: Sym,
+    hiding: Sym,
+    forall: Sym,
+    family: Sym,
+    stock: Sym,
+    anyclass: Sym,
+    via: Sym,
+    foreign_words: [Sym; 5],
+}
+
+pub struct Parser<'a> {
+    l: Layout<'a>,
+    lexed: &'a Lexed,
+    names: &'a mut Interner,
+    known: Known,
+    a: Ast,
+    prev_end: u32,
+    /// Shared stack for lists under construction.
+    scratch: Vec<u32>,
+}
+
+/// Parses a whole module. The first syntax error ends the parse.
+pub fn parse(lexed: &mut Lexed, names: &mut Interner) -> Result<Ast, Box<Diag>> {
+    let mut i = |s: &str| names.intern(s);
+    let known = Known {
+        minus: i("-"),
+        bang: i("!"),
+        dot: i("."),
+        star: i("*"),
+        as_: i("as"),
+        qualified: i("qualified"),
+        hiding: i("hiding"),
+        forall: i("forall"),
+        family: i("family"),
+        stock: i("stock"),
+        anyclass: i("anyclass"),
+        via: i("via"),
+        foreign_words: [i("ccall"), i("prim"), i("capi"), i("safe"), i("unsafe")],
+    };
+    let mut p = Parser {
+        l: Layout::new(&lexed.toks),
+        lexed,
+        names,
+        known,
+        a: Ast::default(),
+        prev_end: 0,
+        scratch: Vec::new(),
+    };
+    p.module()?;
+    let mut a = p.a;
+    a.lits = std::mem::take(&mut lexed.lits);
+    a.exts = std::mem::take(&mut lexed.exts);
+    Ok(a)
+}
+
+macro_rules! push_node {
+    ($($f:ident $field:ident $node:ident $id:ident;)*) => {
+        impl Parser<'_> {$(
+            fn $f(&mut self, n: $node, span: Span) -> $id {
+                self.a.$field.nodes.push(n);
+                self.a.$field.spans.push(span);
+                $id(self.a.$field.nodes.len() as u32 - 1)
+            }
+        )*}
+    };
+}
+push_node! {
+    expr expr Expr ExprId;
+    pat pat Pat PatId;
+    mkty ty Type TypeId;
+    decl decl Decl DeclId;
+    stmt stmt Stmt StmtId;
+    alt alt Alt AltId;
+    rhs_node rhs Rhs RhsId;
+    field field Field FieldId;
+    con con Con ConId;
+}
+
+/// What an operand-position token starts, for "can this block item begin here".
+fn ends_block(t: Tok) -> bool {
+    matches!(t, Tok::Where | Tok::Then | Tok::Else | Tok::Of | Tok::In | Tok::RParen
+        | Tok::RBracket | Tok::Comma | Tok::Eof | Tok::RBrace)
+}
+
+impl<'a> Parser<'a> {
+    // ----- tokens -----
+
+    #[inline]
+    fn cur(&self) -> Token {
+        self.l.cur
+    }
+    #[inline]
+    fn at(&self, k: Tok) -> bool {
+        self.l.cur.kind == k
+    }
+    fn at_sym(&self, k: Tok, s: Sym) -> bool {
+        self.l.cur.kind == k && self.l.cur.val == s.0
+    }
+    fn at_word(&self, s: Sym) -> bool {
+        self.at_sym(Tok::VarId, s)
+    }
+    fn next(&mut self) -> Token {
+        let t = self.l.cur;
+        if !matches!(t.kind, Tok::VLBrace | Tok::VRBrace | Tok::VSemi) {
+            self.prev_end = t.span.hi;
+        }
+        self.l.advance();
+        t
+    }
+    fn eat(&mut self, k: Tok) -> bool {
+        let yes = self.at(k);
+        if yes {
+            self.next();
+        }
+        yes
+    }
+    fn expect(&mut self, k: Tok, what: &str) -> P<Token> {
+        if self.at(k) {
+            Ok(self.next())
+        } else {
+            self.unexpected(what)
+        }
+    }
+    fn unexpected<T>(&self, want: &str) -> P<T> {
+        let t = self.cur();
+        let got = match t.kind {
+            Tok::Eof => "end of file".to_string(),
+            Tok::VSemi | Tok::VRBrace => "end of a block item (possibly wrong indentation)".into(),
+            Tok::VLBrace => "start of a block".into(),
+            _ => format!("{:?}", t.kind),
+        };
+        self.fail(t.span, format!("parse error: unexpected {got}, expected {want}"))
+    }
+    fn fail<T>(&self, span: Span, msg: impl Into<String>) -> P<T> {
+        Err(Box::new(Diag::new(span, msg)))
+    }
+    fn since(&self, lo: u32) -> Span {
+        Span::new(lo, self.prev_end.max(lo))
+    }
+    fn lo(&self) -> u32 {
+        self.l.cur.span.lo
+    }
+    /// The current token touches the text before it.
+    fn tight_before(&self) -> bool {
+        self.prev_end == self.l.cur.span.lo
+    }
+    fn tight_after(&self) -> bool {
+        self.l.peek_raw().span.lo == self.l.cur.span.hi
+    }
+    /// ` !x`: space before and none after.
+    fn prefix_occurrence(&self) -> bool {
+        self.tight_after() && (!self.tight_before() || self.after_open_bracket())
+    }
+    fn after_open_bracket(&self) -> bool {
+        let n = self.l.cur.span.lo;
+        // The raw token before `cur`; `peek_at` cannot go back, so search.
+        let i = self.lexed.toks.partition_point(|t| t.span.lo < n);
+        i > 0 && matches!(self.lexed.toks[i - 1].kind,
+            Tok::LParen | Tok::LBracket | Tok::Comma | Tok::Semi | Tok::LBrace | Tok::Backslash)
+    }
+
+    fn save<T: Into<u32>>(&mut self, t: T) {
+        self.scratch.push(t.into());
+    }
+    fn mark(&self) -> usize {
+        self.scratch.len()
+    }
+    /// Moves everything pushed since `mark` into `extra`.
+    fn list<T>(&mut self, mark: usize) -> List<T> {
+        let start = self.a.extra.len() as u32;
+        self.a.extra.extend(self.scratch.drain(mark..));
+        List::new(start, self.a.extra.len() as u32 - start)
+    }
+    fn one<T>(&mut self, x: impl Into<u32>) -> List<T> {
+        self.a.extra.push(x.into());
+        List::new(self.a.extra.len() as u32 - 1, 1)
+    }
+
+    /// `{ item ; ... }` with explicit or virtual braces. `item` pushes its nodes
+    /// on the scratch stack.
+    fn block(&mut self, mut item: impl FnMut(&mut Self) -> P<()>) -> P<()> {
+        let explicit = match self.cur().kind {
+            Tok::LBrace => true,
+            Tok::VLBrace => false,
+            _ => return self.unexpected("a block"),
+        };
+        self.next();
+        loop {
+            while matches!(self.cur().kind, Tok::Semi | Tok::VSemi) {
+                self.next();
+            }
+            let k = self.cur().kind;
+            if k == Tok::RBrace && explicit || k == Tok::VRBrace && !explicit {
+                self.next();
+                return Ok(());
+            }
+            if !explicit && ends_block(k) && self.l.close_implicit() {
+                return Ok(());
+            }
+            item(self)?;
+            match self.cur().kind {
+                Tok::Semi | Tok::VSemi => {}
+                Tok::RBrace if explicit => {}
+                Tok::VRBrace if !explicit => {}
+                // parse-error(t)
+                _ if !explicit && self.l.close_implicit() => return Ok(()),
+                _ => return self.unexpected("`;' or the end of the block"),
+            }
+        }
+    }
+
+    // ----- names -----
+
+    fn qual(&self, t: Token) -> Name {
+        match t.kind {
+            Tok::QVarId | Tok::QConId | Tok::QVarSym | Tok::QConSym => {
+                let (q, n) = self.lexed.quals[t.val as usize];
+                Name { q, n }
+            }
+            _ => Name::unqual(Sym(t.val)),
+        }
+    }
+    /// `x` or `(+)`.
+    fn var(&mut self) -> P<Sym> {
+        if self.at(Tok::VarId) {
+            return Ok(Sym(self.next().val));
+        }
+        self.expect(Tok::LParen, "a variable")?;
+        if !matches!(self.cur().kind, Tok::VarSym | Tok::Tilde) {
+            return self.unexpected("an operator");
+        }
+        let s = Sym(self.next().val);
+        self.expect(Tok::RParen, "`)'")?;
+        Ok(s)
+    }
+    fn con_name(&mut self) -> P<Sym> {
+        if self.at(Tok::LParen) && self.l.peek_raw().kind == Tok::ConSym {
+            self.next();
+            let s = Sym(self.next().val);
+            self.expect(Tok::RParen, "`)'")?;
+            return Ok(s);
+        }
+        Ok(Sym(self.expect(Tok::ConId, "a constructor name")?.val))
+    }
+    fn module_name(&mut self) -> P<Sym> {
+        let t = self.cur();
+        match t.kind {
+            Tok::ConId => Ok(Sym(self.next().val)),
+            Tok::QConId => {
+                self.next();
+                let n = self.qual(t);
+                let full = format!("{}.{}", self.names.str(n.q), self.names.str(n.n));
+                Ok(self.names.intern(&full))
+            }
+            _ => self.unexpected("a module name"),
+        }
+    }
+    // ----- module -----
+
+    fn module(&mut self) -> P<()> {
+        if self.eat(Tok::Module) {
+            self.a.name = self.module_name()?;
+            if self.at(Tok::LParen) {
+                self.a.exports = Some(self.items()?);
+            }
+            self.expect(Tok::Where, "`where'")?;
+        }
+        let mark = self.mark();
+        self.block(|p| {
+            if p.at(Tok::Import) {
+                let i = p.import()?;
+                p.a.imports.push(i);
+                Ok(())
+            } else {
+                p.top_decl()
+            }
+        })?;
+        self.a.decls = self.scratch.drain(mark..).map(DeclId).collect();
+        if !self.at(Tok::Eof) {
+            return self.unexpected("a declaration");
+        }
+        Ok(())
+    }
+
+    fn items(&mut self) -> P<Vec<Item>> {
+        self.expect(Tok::LParen, "`('")?;
+        let mut out = Vec::new();
+        loop {
+            while self.eat(Tok::Comma) {}
+            if self.eat(Tok::RParen) {
+                return Ok(out);
+            }
+            let lo = self.lo();
+            if self.eat(Tok::Module) {
+                let n = Name::unqual(self.module_name()?);
+                out.push(Item { name: n, module: true, subs: Subs::None, span: self.since(lo) });
+            } else {
+                self.eat(Tok::Type);
+                let paren = self.eat(Tok::LParen);
+                let t = self.next();
+                if !matches!(t.kind, Tok::VarId | Tok::ConId | Tok::QVarId | Tok::QConId
+                    | Tok::VarSym | Tok::ConSym | Tok::QVarSym | Tok::QConSym)
+                {
+                    return self.fail(t.span, "parse error in import or export list");
+                }
+                if paren {
+                    self.expect(Tok::RParen, "`)'")?;
+                }
+                let name = self.qual(t);
+                let mut subs = Subs::None;
+                if self.eat(Tok::LParen) {
+                    if self.eat(Tok::DotDot) {
+                        subs = Subs::All;
+                        self.expect(Tok::RParen, "`)'")?;
+                    } else {
+                        let m = self.mark();
+                        while !self.eat(Tok::RParen) {
+                            let s = if self.at(Tok::ConId) || self.l.peek_raw().kind == Tok::ConSym {
+                                self.con_name()?
+                            } else {
+                                self.var()?
+                            };
+                            self.save(s.0);
+                            if !self.at(Tok::RParen) {
+                                self.expect(Tok::Comma, "`,'")?;
+                            }
+                        }
+                        let l: List<Sym> = self.list(m);
+                        subs = Subs::Some(l.start, l.len);
+                    }
+                }
+                out.push(Item { name, module: false, subs, span: self.since(lo) });
+            }
+            if !self.at(Tok::RParen) {
+                self.expect(Tok::Comma, "`,'")?;
+            }
+        }
+    }
+
+    fn import(&mut self) -> P<Import> {
+        let lo = self.lo();
+        self.next();
+        let mut qualified = false;
+        if self.at_word(self.known.qualified) {
+            self.next();
+            qualified = true;
+        }
+        if self.at(Tok::Str) {
+            self.next();
+        }
+        let module = self.module_name()?;
+        if self.at_word(self.known.qualified) {
+            self.next();
+            qualified = true;
+        }
+        let mut alias = None;
+        if self.at_word(self.known.as_) {
+            self.next();
+            alias = Some(self.module_name()?);
+        }
+        let hiding = self.at_word(self.known.hiding);
+        if hiding {
+            self.next();
+        }
+        let items = if self.at(Tok::LParen) { Some(self.items()?) } else { None };
+        Ok(Import { module, qualified, alias, hiding, items, span: self.since(lo) })
+    }
+
+    // ----- declarations -----
+
+    fn top_decl(&mut self) -> P<()> {
+        let lo = self.lo();
+        let d = match self.cur().kind {
+            Tok::Data => {
+                self.next();
+                if self.at_word(self.known.family) {
+                    return self.fail(self.cur().span, "data families are not supported yet");
+                }
+                self.data(false)?
+            }
+            Tok::Newtype => {
+                self.next();
+                self.data(true)?
+            }
+            Tok::Type => {
+                self.next();
+                if self.at_word(self.known.family) || self.at(Tok::Instance) {
+                    return self.fail(self.cur().span, "type families are not supported yet");
+                }
+                // `type T :: kind`
+                let (_, name, vars) = self.type_head()?;
+                if self.eat(Tok::DColon) {
+                    self.ty_sig()?;
+                    return Ok(());
+                }
+                self.expect(Tok::Equals, "`='")?;
+                let t = self.ty_sig()?;
+                Decl::TypeSyn(name, vars, t)
+            }
+            Tok::Class => self.class()?,
+            Tok::Instance => {
+                self.next();
+                let head = self.ty_sig()?;
+                let decls = self.where_block()?;
+                self.a.inst.push(InstDecl { head, decls });
+                Decl::Instance(self.a.inst.len() as u32 - 1)
+            }
+            Tok::Deriving => {
+                self.next();
+                let s = self.strategy();
+                self.expect(Tok::Instance, "`instance'")?;
+                Decl::Deriving(s, self.ty_sig()?)
+            }
+            Tok::Default => {
+                self.next();
+                self.expect(Tok::LParen, "`('")?;
+                let m = self.mark();
+                while !self.eat(Tok::RParen) {
+                    let t = self.ty()?;
+                    self.save(t);
+                    if !self.at(Tok::RParen) {
+                        self.expect(Tok::Comma, "`,'")?;
+                    }
+                }
+                Decl::Default(self.list(m))
+            }
+            Tok::Foreign => self.foreign()?,
+            _ => return self.value_decl(),
+        };
+        let d = self.decl(d, self.since(lo));
+        self.save(d);
+        Ok(())
+    }
+
+    fn foreign(&mut self) -> P<Decl> {
+        self.next();
+        self.expect(Tok::Import, "`import'")?;
+        while self.at(Tok::VarId) && self.known.foreign_words.contains(&Sym(self.cur().val)) {
+            self.next();
+        }
+        let entity = if self.at(Tok::Str) { self.next().val } else { NONE };
+        let name = self.var()?;
+        self.expect(Tok::DColon, "`::'")?;
+        Ok(Decl::Foreign(name, entity, self.ty_sig()?))
+    }
+
+    /// `[ctx =>] T a b`, also for infix heads.
+    fn type_head(&mut self) -> P<(List<TypeId>, Sym, List<TypeId>)> {
+        let t = self.ty()?;
+        let (ctx, t) = match self.a[t] {
+            Type::Qual(c, t) => (c, t),
+            _ => (List::empty(), t),
+        };
+        let span = self.a.type_span(t);
+        let (con, args) = match self.a[t] {
+            Type::App(f, args) => (self.a[f], args),
+            c => (c, List::empty()),
+        };
+        match con {
+            Type::Con(n) => Ok((ctx, n.n, args)),
+            _ => self.fail(span, "malformed head of type or class declaration"),
+        }
+    }
+
+    fn class(&mut self) -> P<Decl> {
+        self.next();
+        let (ctx, name, vars) = self.type_head()?;
+        let m = self.mark();
+        if self.eat(Tok::Bar) {
+            loop {
+                let at = self.mark();
+                self.save(0u32);
+                self.save(0u32);
+                while self.at(Tok::VarId) {
+                    let v = self.next().val;
+                    self.save(v);
+                }
+                self.scratch[at] = (self.mark() - at - 2) as u32;
+                self.expect(Tok::RArrow, "`->'")?;
+                let mid = self.mark();
+                while self.at(Tok::VarId) {
+                    let v = self.next().val;
+                    self.save(v);
+                }
+                self.scratch[at + 1] = (self.mark() - mid) as u32;
+                if !self.eat(Tok::Comma) {
+                    break;
+                }
+            }
+        }
+        let deps = self.list(m);
+        let decls = self.where_block()?;
+        self.a.class.push(ClassDecl { ctx, name, vars, deps, decls });
+        Ok(Decl::Class(self.a.class.len() as u32 - 1))
+    }
+
+    fn data(&mut self, newtype: bool) -> P<Decl> {
+        let (ctx, name, vars) = self.type_head()?;
+        if self.eat(Tok::DColon) {
+            self.ty_sig()?;
+        }
+        let m = self.mark();
+        if self.eat(Tok::Equals) {
+            loop {
+                let c = self.constructor()?;
+                self.save(c);
+                if !self.eat(Tok::Bar) {
+                    break;
+                }
+            }
+        } else if self.eat(Tok::Where) {
+            self.block(|p| p.gadt_con())?;
+        }
+        let cons = self.list(m);
+        let m = self.mark();
+        // Clauses may follow GADT blocks at the block's own indentation level.
+        while self.at(Tok::Deriving) {
+            self.next();
+            let s = self.strategy();
+            let many = self.eat(Tok::LParen);
+            loop {
+                if many && self.eat(Tok::RParen) {
+                    break;
+                }
+                let t = if many { self.ty()? } else { self.atype()? };
+                self.save(s as u32);
+                self.save(t);
+                if !many {
+                    break;
+                }
+                if !self.at(Tok::RParen) {
+                    self.expect(Tok::Comma, "`,'")?;
+                }
+            }
+            if self.at_word(self.known.via) {
+                return self.fail(self.cur().span, "deriving via is not supported yet");
+            }
+        }
+        let deriv = self.list(m);
+        self.a.data.push(DataDecl { newtype, ctx, name, vars, cons, deriv });
+        Ok(Decl::Data(self.a.data.len() as u32 - 1))
+    }
+
+    fn strategy(&mut self) -> Strategy {
+        let s = if self.at_word(self.known.stock) {
+            Strategy::Stock
+        } else if self.at_word(self.known.anyclass) {
+            Strategy::Anyclass
+        } else if self.at(Tok::Newtype) {
+            Strategy::Newtype
+        } else {
+            return Strategy::None;
+        };
+        self.next();
+        s
+    }
+
+    fn constructor(&mut self) -> P<ConId> {
+        let lo = self.lo();
+        let forall = if self.at_word(self.known.forall) { self.binders()? } else { List::empty() };
+        let mut ctx = List::empty();
+        if self.at(Tok::LParen) || self.at(Tok::ConId) || self.at(Tok::QConId) {
+            // A record has its brace right after the name.
+            let named = match self.cur().kind {
+                Tok::ConId => self.l.peek_raw().kind == Tok::LBrace,
+                Tok::LParen => {
+                    self.l.peek_raw().kind == Tok::ConSym && self.l.peek_at(2).kind == Tok::LBrace
+                }
+                _ => false,
+            };
+            if named {
+                return self.record_con(lo, forall, ctx);
+            }
+            if self.at(Tok::LParen) && self.l.peek_raw().kind == Tok::ConSym {
+                return self.prefix_con(lo, forall, ctx);
+            }
+        }
+        // `C a b`, `a :+: b` and `ctx => ...` all start with a type.
+        let mut first = self.con_btype()?;
+        if self.eat(Tok::DArrow) {
+            ctx = self.context(first)?;
+            let k = self.l.peek_raw().kind;
+            if self.at(Tok::ConId) && k == Tok::LBrace {
+                return self.record_con(lo, forall, ctx);
+            }
+            if self.at(Tok::LParen) && k == Tok::ConSym {
+                return self.prefix_con(lo, forall, ctx);
+            }
+            first = self.con_btype()?;
+        }
+        let op = match self.cur().kind {
+            Tok::ConSym => Some(Sym(self.next().val)),
+            Tok::Backquote => {
+                self.next();
+                let c = Sym(self.expect(Tok::ConId, "a constructor name")?.val);
+                self.expect(Tok::Backquote, "``'")?;
+                Some(c)
+            }
+            _ => None,
+        };
+        if let Some(name) = op {
+            let r = self.con_btype()?;
+            let m = self.mark();
+            self.save(first);
+            self.save(r);
+            let args = self.list(m);
+            let c = Con { name, args, labels: List::empty(), forall, ctx, result: NONE, infix: true };
+            return Ok(self.con(c, self.since(lo)));
+        }
+        let (head, args) = match self.a[first] {
+            Type::App(f, args) => (f, args),
+            _ => (first, List::empty()),
+        };
+        let Type::Con(name) = self.a[head] else {
+            return self.fail(self.a.type_span(head), "expected a constructor name");
+        };
+        let c = Con {
+            name: name.n, args, labels: List::empty(), forall, ctx, result: NONE, infix: false,
+        };
+        Ok(self.con(c, self.since(lo)))
+    }
+    fn prefix_con(&mut self, lo: u32, forall: List<TypeId>, ctx: List<TypeId>) -> P<ConId> {
+        let name = self.con_name()?;
+        let m = self.mark();
+        while self.starts_atype() {
+            let t = self.field_atype()?;
+            self.save(t);
+        }
+        let args = self.list(m);
+        let c = Con { name, args, labels: List::empty(), forall, ctx, result: NONE, infix: false };
+        Ok(self.con(c, self.since(lo)))
+    }
+    fn record_con(&mut self, lo: u32, forall: List<TypeId>, ctx: List<TypeId>) -> P<ConId> {
+        let name = self.con_name()?;
+        let (args, labels) = self.record_fields()?;
+        let c = Con { name, args, labels, forall, ctx, result: NONE, infix: false };
+        Ok(self.con(c, self.since(lo)))
+    }
+    fn record_fields(&mut self) -> P<(List<TypeId>, List<Sym>)> {
+        self.expect(Tok::LBrace, "`{'")?;
+        let mut labels = Vec::new();
+        let m = self.mark();
+        while !self.eat(Tok::RBrace) {
+            let first = labels.len();
+            loop {
+                labels.push(self.var()?.0);
+                if !self.eat(Tok::Comma) {
+                    break;
+                }
+            }
+            self.expect(Tok::DColon, "`::'")?;
+            let lo = self.lo();
+            let bang = self.eat_strict();
+            let mut t = self.ty_sig()?;
+            if bang {
+                t = self.mkty(Type::Bang(t), self.since(lo));
+            }
+            for _ in first..labels.len() {
+                self.save(t);
+            }
+            if !self.at(Tok::RBrace) {
+                self.expect(Tok::Comma, "`,'")?;
+            }
+        }
+        let args = self.list(m);
+        self.scratch.extend(labels);
+        let labels = self.list(m);
+        Ok((args, labels))
+    }
+    fn eat_strict(&mut self) -> bool {
+        let yes = self.at_sym(Tok::VarSym, self.known.bang);
+        // `~T` marks a lazy field, which is the default.
+        if yes || self.at(Tok::Tilde) {
+            self.next();
+        }
+        yes
+    }
+    fn field_atype(&mut self) -> P<TypeId> {
+        let lo = self.lo();
+        let bang = self.eat_strict();
+        let t = self.atype()?;
+        Ok(if bang { self.mkty(Type::Bang(t), self.since(lo)) } else { t })
+    }
+    /// `btype` whose arguments may be strict.
+    fn con_btype(&mut self) -> P<TypeId> {
+        let lo = self.lo();
+        let head = self.field_atype()?;
+        let m = self.mark();
+        while self.starts_atype()
+            || self.at_sym(Tok::VarSym, self.known.bang)
+            || self.at(Tok::Tilde) && self.prefix_occurrence()
+        {
+            let t = self.field_atype()?;
+            self.save(t);
+        }
+        if self.mark() == m {
+            return Ok(head);
+        }
+        let args = self.list(m);
+        Ok(self.mkty(Type::App(head, args), self.since(lo)))
+    }
+
+    /// `C1, C2 :: forall a. ctx => t1 -> t2 -> T r`, or a record form.
+    fn gadt_con(&mut self) -> P<()> {
+        let lo = self.lo();
+        let mut names = vec![self.con_name()?];
+        while self.eat(Tok::Comma) {
+            names.push(self.con_name()?);
+        }
+        self.expect(Tok::DColon, "`::'")?;
+        let mut forall = List::empty();
+        let mut ctx = List::empty();
+        let mut labels = List::empty();
+        let args;
+        let result;
+        if self.at_word(self.known.forall) {
+            forall = self.binders()?;
+        }
+        if self.at(Tok::LBrace) {
+            (args, labels) = self.record_fields()?;
+            self.expect(Tok::RArrow, "`->'")?;
+            result = self.ty()?;
+        } else {
+            let mut first = self.con_btype()?;
+            if self.eat(Tok::DArrow) {
+                ctx = self.context(first)?;
+                first = self.con_btype()?;
+            }
+            let m = self.mark();
+            while self.eat(Tok::RArrow) {
+                self.save(first);
+                first = self.con_btype()?;
+            }
+            args = self.list(m);
+            result = first;
+        }
+        for name in names {
+            let c = Con { name, args, labels, forall, ctx, result: result.0, infix: false };
+            let c = self.con(c, self.since(lo));
+            self.save(c);
+        }
+        Ok(())
+    }
+
+    fn where_block(&mut self) -> P<List<DeclId>> {
+        if self.eat(Tok::Where) { self.decls() } else { Ok(List::empty()) }
+    }
+    fn decls(&mut self) -> P<List<DeclId>> {
+        let m = self.mark();
+        self.block(|p| {
+            if p.at(Tok::Default) {
+                return p.fail(p.cur().span, "default signatures are not supported yet");
+            }
+            if matches!(p.cur().kind, Tok::Type | Tok::Data) {
+                return p.fail(p.cur().span, "associated types are not supported yet");
+            }
+            p.value_decl()
+        })?;
+        Ok(self.list(m))
+    }
+
+    /// Signature, fixity declaration, function clause or pattern binding.
+    fn value_decl(&mut self) -> P<()> {
+        let lo = self.lo();
+        let assoc = match self.cur().kind {
+            Tok::Infixl => Some(Assoc::Left),
+            Tok::Infixr => Some(Assoc::Right),
+            Tok::Infix => Some(Assoc::None),
+            _ => None,
+        };
+        if let Some(a) = assoc {
+            self.next();
+            let mut prec = 9;
+            if self.at(Tok::Int) {
+                let t = self.next();
+                match self.lexed.lits[t.val as usize] {
+                    crate::lexer::Lit::Int(n) if n <= 9 => prec = n as u32,
+                    _ => return self.fail(t.span, "precedence must be from 0 to 9"),
+                }
+            }
+            let m = self.mark();
+            loop {
+                let t = self.next();
+                match t.kind {
+                    Tok::VarSym | Tok::ConSym => self.save(t.val),
+                    Tok::Backquote => {
+                        let n = self.next();
+                        self.save(n.val);
+                        self.expect(Tok::Backquote, "``'")?;
+                    }
+                    _ => return self.fail(t.span, "expected an operator"),
+                }
+                if !self.eat(Tok::Comma) {
+                    break;
+                }
+            }
+            let ops = self.list(m);
+            let d = self.decl(Decl::Fixity(a, prec, ops), self.since(lo));
+            self.save(d);
+            return Ok(());
+        }
+
+        let head = self.op_expr()?;
+        if self.at(Tok::Comma) || self.at(Tok::DColon) {
+            let mut vars = vec![self.sig_var(head)?];
+            while self.eat(Tok::Comma) {
+                vars.push(self.var()?);
+            }
+            self.expect(Tok::DColon, "`::'")?;
+            let t = self.ty_sig()?;
+            let m = self.mark();
+            self.scratch.extend(vars.iter().map(|v| v.0));
+            let vars = self.list(m);
+            let d = self.decl(Decl::Sig(vars, t), self.since(lo));
+            self.save(d);
+            return Ok(());
+        }
+        if !self.at(Tok::Equals) && !self.at(Tok::Bar) {
+            return self.unexpected("`=', `|' or `::'");
+        }
+        let m = self.mark();
+        let fun = self.clause_head(head)?;
+        let d = match fun {
+            Some(f) => {
+                let pats = self.list(m);
+                let r = self.rhs(Tok::Equals)?;
+                Decl::Clause(f, pats, r)
+            }
+            None => {
+                let p = self.to_pat(head)?;
+                let r = self.rhs(Tok::Equals)?;
+                Decl::PatBind(p, r)
+            }
+        };
+        let d = self.decl(d, self.since(lo));
+        self.save(d);
+        Ok(())
+    }
+    fn sig_var(&self, e: ExprId) -> P<Sym> {
+        match self.a[e] {
+            Expr::Var(n) if n.q == Sym(0) => Ok(n.n),
+            _ => self.fail(self.a.expr_span(e), "a type signature needs a variable on its left"),
+        }
+    }
+
+    /// If `e` is a function head, pushes its argument patterns and returns the
+    /// name. `None` means a pattern binding.
+    fn clause_head(&mut self, e: ExprId) -> P<Option<Sym>> {
+        match self.a[e] {
+            Expr::Var(n) if n.q == Sym(0) => Ok(Some(n.n)),
+            Expr::App(f, args) => {
+                // The head may itself be a parenthesised infix head.
+                let inner = match self.a[f] {
+                    Expr::Paren(i) => i,
+                    Expr::Var(_) => f,
+                    _ => return Ok(None),
+                };
+                let is_head = matches!(self.a[inner], Expr::Var(_) | Expr::App(..) | Expr::Ops(_));
+                if !is_head {
+                    return Ok(None);
+                }
+                let Some(name) = self.clause_head(inner)? else { return Ok(None) };
+                for i in 0..args.len {
+                    let p = self.to_pat(ExprId(self.a.extra[(args.start + i) as usize]))?;
+                    self.save(p);
+                }
+                Ok(Some(name))
+            }
+            Expr::Ops(items) => {
+                let v: Vec<ExprId> = self.a.list(items).collect();
+                // Operators sit at odd places once negation marks are skipped.
+                let mut operand = true;
+                let mut found = None;
+                for (i, x) in v.iter().enumerate() {
+                    match self.a[*x] {
+                        Expr::NegMark => {}
+                        Expr::Var(n) if !operand => {
+                            found = Some((i, n.n));
+                            break;
+                        }
+                        _ => operand = !operand,
+                    }
+                }
+                let Some((i, name)) = found else { return Ok(None) };
+                let l = self.chain_pat(&v[..i])?;
+                let r = self.chain_pat(&v[i + 1..])?;
+                self.save(l);
+                self.save(r);
+                Ok(Some(name))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// `= e` or guards, then an optional `where`.
+    fn rhs(&mut self, sep: Tok) -> P<RhsId> {
+        let lo = self.lo();
+        let what = if sep == Tok::Equals { "`='" } else { "`->'" };
+        let m = self.mark();
+        if self.at(Tok::Bar) {
+            while self.eat(Tok::Bar) {
+                self.guard_alt(sep, what)?;
+            }
+        } else {
+            self.expect(sep, what)?;
+            let e = self.exp()?;
+            self.save(0u32);
+            self.save(0u32);
+            self.save(e);
+        }
+        let guards = self.list(m);
+        let wheres = self.where_block()?;
+        Ok(self.rhs_node(Rhs { guards, wheres }, self.since(lo)))
+    }
+    fn guard_alt(&mut self, sep: Tok, what: &str) -> P<()> {
+        let g = self.mark();
+        loop {
+            let s = self.stmt_item()?;
+            self.save(s);
+            if !self.eat(Tok::Comma) {
+                break;
+            }
+        }
+        let g: List<StmtId> = self.list(g);
+        self.expect(sep, what)?;
+        let e = self.exp()?;
+        self.save(g.start);
+        self.save(g.len);
+        self.save(e);
+        Ok(())
+    }
+
+    // ----- types -----
+
+    /// Type where `forall` and a context may lead.
+    fn ty_sig(&mut self) -> P<TypeId> {
+        self.ty()
+    }
+    fn binders(&mut self) -> P<List<TypeId>> {
+        self.next();
+        let m = self.mark();
+        loop {
+            let lo = self.lo();
+            if self.at(Tok::VarId) {
+                let v = self.next().val;
+                let t = self.mkty(Type::Var(Sym(v)), self.since(lo));
+                self.save(t);
+            } else if self.at(Tok::LParen) {
+                let t = self.atype()?;
+                self.save(t);
+            } else {
+                break;
+            }
+        }
+        if !self.at_sym(Tok::VarSym, self.known.dot) {
+            return self.unexpected("`.' after forall");
+        }
+        self.next();
+        Ok(self.list(m))
+    }
+    fn ty(&mut self) -> P<TypeId> {
+        let lo = self.lo();
+        if self.at_word(self.known.forall) {
+            let bs = self.binders()?;
+            let t = self.ty()?;
+            return Ok(self.mkty(Type::Forall(bs, t), self.since(lo)));
+        }
+        let t = self.btype()?;
+        match self.cur().kind {
+            Tok::RArrow => {
+                self.next();
+                let r = self.ty()?;
+                Ok(self.mkty(Type::Fun(t, r), self.since(lo)))
+            }
+            Tok::DArrow => {
+                self.next();
+                let ctx = self.context(t)?;
+                let r = self.ty()?;
+                Ok(self.mkty(Type::Qual(ctx, r), self.since(lo)))
+            }
+            Tok::Tilde => {
+                self.next();
+                let r = self.btype()?;
+                let t = self.mkty(Type::Equal(t, r), self.since(lo));
+                if self.eat(Tok::DArrow) {
+                    let ctx = self.one(t);
+                    let r = self.ty()?;
+                    return Ok(self.mkty(Type::Qual(ctx, r), self.since(lo)));
+                }
+                Ok(t)
+            }
+            _ => Ok(t),
+        }
+    }
+    fn context(&mut self, t: TypeId) -> P<List<TypeId>> {
+        Ok(match self.a[t] {
+            Type::Tuple(l) => l,
+            Type::TupleCon(0) => List::empty(),
+            _ => self.one(t),
+        })
+    }
+    fn starts_atype(&self) -> bool {
+        match self.cur().kind {
+            Tok::VarId => self.cur().val != self.known.forall.0,
+            Tok::VarSym => self.cur().val == self.known.star.0,
+            k => matches!(k, Tok::ConId | Tok::QConId | Tok::LParen | Tok::LBracket),
+        }
+    }
+    fn btype(&mut self) -> P<TypeId> {
+        let lo = self.lo();
+        let head = self.atype()?;
+        let m = self.mark();
+        while self.starts_atype() {
+            let t = self.atype()?;
+            self.save(t);
+        }
+        if self.mark() == m {
+            return Ok(head);
+        }
+        let args = self.list(m);
+        Ok(self.mkty(Type::App(head, args), self.since(lo)))
+    }
+    fn atype(&mut self) -> P<TypeId> {
+        let t = self.cur();
+        let lo = t.span.lo;
+        let node = match t.kind {
+            Tok::VarId => {
+                self.next();
+                Type::Var(Sym(t.val))
+            }
+            Tok::ConId | Tok::QConId => {
+                self.next();
+                Type::Con(self.qual(t))
+            }
+            Tok::VarSym if t.val == self.known.star.0 => {
+                self.next();
+                Type::Star
+            }
+            Tok::LBracket => {
+                self.next();
+                if self.eat(Tok::RBracket) {
+                    Type::ListCon
+                } else {
+                    let e = self.ty()?;
+                    self.expect(Tok::RBracket, "`]'")?;
+                    Type::List(e)
+                }
+            }
+            Tok::LParen => {
+                self.next();
+                match self.cur().kind {
+                    Tok::RParen => {
+                        self.next();
+                        Type::TupleCon(0)
+                    }
+                    Tok::RArrow => {
+                        self.next();
+                        self.expect(Tok::RParen, "`)'")?;
+                        Type::FunCon
+                    }
+                    Tok::Comma => {
+                        let mut n = 1;
+                        while self.eat(Tok::Comma) {
+                            n += 1;
+                        }
+                        self.expect(Tok::RParen, "`)'")?;
+                        Type::TupleCon(n)
+                    }
+                    _ => {
+                        let first = self.ty()?;
+                        if self.eat(Tok::DColon) {
+                            let k = self.ty()?;
+                            self.expect(Tok::RParen, "`)'")?;
+                            Type::Kinded(first, k)
+                        } else if self.at(Tok::Comma) {
+                            let m = self.mark();
+                            self.save(first);
+                            while self.eat(Tok::Comma) {
+                                let t = self.ty()?;
+                                self.save(t);
+                            }
+                            self.expect(Tok::RParen, "`)'")?;
+                            Type::Tuple(self.list(m))
+                        } else {
+                            self.expect(Tok::RParen, "`)'")?;
+                            return Ok(first);
+                        }
+                    }
+                }
+            }
+            _ => return self.unexpected("a type"),
+        };
+        Ok(self.mkty(node, self.since(lo)))
+    }
+
+    // ----- expressions -----
+
+    pub fn exp(&mut self) -> P<ExprId> {
+        let lo = self.lo();
+        let e = self.op_expr()?;
+        if self.eat(Tok::DColon) {
+            let t = self.ty_sig()?;
+            return Ok(self.expr(Expr::Sig(e, t), self.since(lo)));
+        }
+        Ok(e)
+    }
+
+    /// The current token as an infix operator, consumed.
+    fn operator(&mut self) -> P<Option<ExprId>> {
+        let t = self.cur();
+        let node = match t.kind {
+            Tok::VarSym | Tok::QVarSym => Expr::Var(self.qual(t)),
+            Tok::ConSym | Tok::QConSym => Expr::Con(self.qual(t)),
+            Tok::Backquote => {
+                self.next();
+                let n = self.next();
+                let node = match n.kind {
+                    Tok::VarId | Tok::QVarId => Expr::Var(self.qual(n)),
+                    Tok::ConId | Tok::QConId => Expr::Con(self.qual(n)),
+                    _ => return self.fail(n.span, "expected a name between backquotes"),
+                };
+                if !self.at(Tok::Backquote) {
+                    return self.unexpected("``'");
+                }
+                self.next();
+                return Ok(Some(self.expr(node, self.since(t.span.lo))));
+            }
+            _ => return Ok(None),
+        };
+        self.next();
+        Ok(Some(self.expr(node, t.span)))
+    }
+
+    /// Operator chain without a type annotation.
+    fn op_expr(&mut self) -> P<ExprId> {
+        let (e, trailing) = self.op_chain()?;
+        match trailing {
+            None => Ok(e),
+            Some(op) => self.fail(self.a.expr_span(op), "parse error: operator without right operand"),
+        }
+    }
+    /// Also returns a final operator when `)` follows it, for left sections.
+    fn op_chain(&mut self) -> P<(ExprId, Option<ExprId>)> {
+        let lo = self.lo();
+        let m = self.mark();
+        let mut trailing = None;
+        loop {
+            while self.at_sym(Tok::VarSym, self.known.minus) {
+                let sp = self.next().span;
+                let n = self.expr(Expr::NegMark, sp);
+                self.save(n);
+            }
+            let e = self.operand()?;
+            self.save(e);
+            let Some(op) = self.operator()? else { break };
+            if self.at(Tok::RParen) {
+                trailing = Some(op);
+                break;
+            }
+            self.save(op);
+        }
+        if self.mark() == m + 1 {
+            let e = ExprId(self.scratch.pop().unwrap());
+            return Ok((e, trailing));
+        }
+        let items = self.list(m);
+        let hi = trailing.map_or(self.prev_end, |t| self.a.expr_span(t).lo);
+        Ok((self.expr(Expr::Ops(items), Span::new(lo, hi)), trailing))
+    }
+
+    fn operand(&mut self) -> P<ExprId> {
+        let lo = self.lo();
+        let node = match self.cur().kind {
+            Tok::Backslash => {
+                self.next();
+                if self.eat(Tok::Case) {
+                    Expr::LamCase(self.alts()?)
+                } else {
+                    let m = self.mark();
+                    while !self.at(Tok::RArrow) {
+                        let e = self.aexp()?;
+                        let p = self.to_pat(e)?;
+                        self.save(p);
+                    }
+                    if self.mark() == m {
+                        return self.unexpected("a pattern");
+                    }
+                    let ps = self.list(m);
+                    self.next();
+                    Expr::Lam(ps, self.exp()?)
+                }
+            }
+            Tok::Let => {
+                self.next();
+                let ds = self.decls()?;
+                self.expect(Tok::In, "`in'")?;
+                Expr::Let(ds, self.exp()?)
+            }
+            Tok::If => {
+                self.next();
+                if self.at(Tok::Bar) {
+                    let lo = self.lo();
+                    let m = self.mark();
+                    while self.eat(Tok::Bar) {
+                        self.guard_alt(Tok::RArrow, "`->'")?;
+                    }
+                    let guards = self.list(m);
+                    let r = Rhs { guards, wheres: List::empty() };
+                    Expr::MultiIf(self.rhs_node(r, self.since(lo)))
+                } else {
+                    let c = self.exp()?;
+                    self.optional_semi(Tok::Then);
+                    self.expect(Tok::Then, "`then'")?;
+                    let t = self.exp()?;
+                    self.optional_semi(Tok::Else);
+                    self.expect(Tok::Else, "`else'")?;
+                    Expr::If(c, t, self.exp()?)
+                }
+            }
+            Tok::Case => {
+                self.next();
+                let e = self.exp()?;
+                self.expect(Tok::Of, "`of'")?;
+                Expr::Case(e, self.alts()?)
+            }
+            Tok::Do => {
+                self.next();
+                let m = self.mark();
+                self.block(|p| {
+                    let s = p.stmt_item()?;
+                    p.save(s);
+                    Ok(())
+                })?;
+                Expr::Do(self.list(m))
+            }
+            _ => return self.fexp(),
+        };
+        Ok(self.expr(node, self.since(lo)))
+    }
+    /// `do { if a ; then b ; else c }` is legal.
+    fn optional_semi(&mut self, before: Tok) {
+        if matches!(self.cur().kind, Tok::Semi | Tok::VSemi) && self.l.peek_raw().kind == before {
+            self.next();
+        }
+    }
+
+    fn alts(&mut self) -> P<List<AltId>> {
+        let m = self.mark();
+        self.block(|p| {
+            let lo = p.lo();
+            let e = p.exp()?;
+            let pat = p.to_pat(e)?;
+            let rhs = p.rhs(Tok::RArrow)?;
+            let a = p.alt(Alt { pat, rhs }, p.since(lo));
+            p.save(a);
+            Ok(())
+        })?;
+        Ok(self.list(m))
+    }
+
+    /// Statement of a do block, comprehension or guard.
+    fn stmt_item(&mut self) -> P<StmtId> {
+        let lo = self.lo();
+        if self.at(Tok::Let) {
+            self.next();
+            let ds = self.decls()?;
+            if !self.eat(Tok::In) {
+                return Ok(self.stmt(Stmt::Let(ds), self.since(lo)));
+            }
+            // It was a `let` expression, which may go on as an operand.
+            let body = self.exp()?;
+            let e = self.expr(Expr::Let(ds, body), self.since(lo));
+            return Ok(self.stmt(Stmt::Expr(e), self.since(lo)));
+        }
+        let e = self.exp()?;
+        if self.eat(Tok::LArrow) {
+            let p = self.to_pat(e)?;
+            let e = self.exp()?;
+            return Ok(self.stmt(Stmt::Bind(p, e), self.since(lo)));
+        }
+        Ok(self.stmt(Stmt::Expr(e), self.since(lo)))
+    }
+
+    fn starts_aexp(&self) -> bool {
+        let t = self.cur();
+        match t.kind {
+            Tok::VarId | Tok::QVarId | Tok::ConId | Tok::QConId | Tok::Underscore | Tok::LParen
+            | Tok::LBracket | Tok::Int | Tok::Frac | Tok::Char | Tok::Str | Tok::IntHash
+            | Tok::WordHash | Tok::DoubleHash | Tok::FloatHash | Tok::CharHash | Tok::StrHash
+            | Tok::Tilde => true,
+            Tok::VarSym => t.val == self.known.bang.0 && self.prefix_occurrence(),
+            Tok::At => self.prefix_occurrence(),
+            _ => false,
+        }
+    }
+
+    fn fexp(&mut self) -> P<ExprId> {
+        let lo = self.lo();
+        let f = self.aexp()?;
+        if !self.starts_aexp() {
+            return Ok(f);
+        }
+        let m = self.mark();
+        while self.starts_aexp() {
+            let e = self.aexp()?;
+            self.save(e);
+        }
+        let args = self.list(m);
+        Ok(self.expr(Expr::App(f, args), self.since(lo)))
+    }
+
+    /// Atom followed by any number of record braces.
+    fn aexp(&mut self) -> P<ExprId> {
+        let lo = self.lo();
+        let mut e = self.atom()?;
+        while self.at(Tok::LBrace) {
+            self.next();
+            let m = self.mark();
+            while !self.at(Tok::RBrace) {
+                let flo = self.lo();
+                if self.eat(Tok::DotDot) {
+                    let f = Field { name: Name::unqual(Sym(0)), val: NONE };
+                    let f = self.field(f, self.since(flo));
+                    self.save(f);
+                    break;
+                }
+                let name = if self.at(Tok::QVarId) {
+                    let t = self.next();
+                    self.qual(t)
+                } else {
+                    Name::unqual(self.var()?)
+                };
+                let val = if self.eat(Tok::Equals) { self.exp()?.0 } else { NONE };
+                let f = self.field(Field { name, val }, self.since(flo));
+                self.save(f);
+                if !self.eat(Tok::Comma) {
+                    break;
+                }
+            }
+            self.expect(Tok::RBrace, "`}'")?;
+            let fs = self.list(m);
+            let node = match self.a[e] {
+                Expr::Con(n) => Expr::RecCon(n, fs),
+                _ => Expr::RecUpd(e, fs),
+            };
+            e = self.expr(node, self.since(lo));
+        }
+        Ok(e)
+    }
+
+    fn atom(&mut self) -> P<ExprId> {
+        let t = self.cur();
+        let lo = t.span.lo;
+        let node = match t.kind {
+            Tok::VarId => {
+                self.next();
+                if self.at(Tok::At) && self.tight_before() && self.tight_after() {
+                    self.next();
+                    Expr::As(Sym(t.val), self.aexp()?)
+                } else {
+                    Expr::Var(Name::unqual(Sym(t.val)))
+                }
+            }
+            Tok::QVarId => {
+                self.next();
+                Expr::Var(self.qual(t))
+            }
+            Tok::ConId | Tok::QConId => {
+                self.next();
+                Expr::Con(self.qual(t))
+            }
+            Tok::Underscore => {
+                self.next();
+                Expr::Wild
+            }
+            Tok::Int | Tok::Frac | Tok::Char | Tok::Str | Tok::IntHash | Tok::WordHash
+            | Tok::DoubleHash | Tok::FloatHash | Tok::CharHash | Tok::StrHash => {
+                self.next();
+                Expr::Lit(LitId(t.val))
+            }
+            Tok::Tilde => {
+                self.next();
+                Expr::Lazy(self.aexp()?)
+            }
+            Tok::VarSym if t.val == self.known.bang.0 => {
+                self.next();
+                Expr::Bang(self.aexp()?)
+            }
+            Tok::At => {
+                self.next();
+                Expr::TyArg(self.atype()?)
+            }
+            Tok::LParen => return self.paren(),
+            Tok::LBracket => return self.bracket(),
+            _ => return self.unexpected("an expression"),
+        };
+        Ok(self.expr(node, self.since(lo)))
+    }
+
+    fn tuple_con(&mut self, commas: u32) -> Expr {
+        // `(,)` and `()` are constructors named by their arity.
+        Expr::Con(Name::unqual(tuple_name(self.names, commas)))
+    }
+
+    fn paren(&mut self) -> P<ExprId> {
+        let lo = self.lo();
+        self.next();
+        let t = self.cur();
+        let node = match t.kind {
+            Tok::RParen => {
+                self.next();
+                self.tuple_con(0)
+            }
+            // `(op)`, `(op e)`. A minus or a tight bang starts an operand.
+            Tok::VarSym | Tok::ConSym | Tok::QVarSym | Tok::QConSym | Tok::Backquote
+                if self.l.peek_raw().kind == Tok::RParen
+                    || !(self.at_sym(Tok::VarSym, self.known.minus)
+                        || self.at_sym(Tok::VarSym, self.known.bang) && self.tight_after()) =>
+            {
+                let op = self.operator()?.unwrap();
+                if self.eat(Tok::RParen) {
+                    let n = self.a[op];
+                    return Ok(self.expr(n, self.since(lo)));
+                }
+                let e = self.op_expr()?;
+                self.expect(Tok::RParen, "`)'")?;
+                Expr::SectionR(op, e)
+            }
+            Tok::Tilde if self.l.peek_raw().kind == Tok::RParen => {
+                return self.unexpected("an expression")
+            }
+            _ => {
+                let m = self.mark();
+                let mut holes = false;
+                let mut elems = 0;
+                let mut commas = 0;
+                loop {
+                    let here = self.lo();
+                    if matches!(self.cur().kind, Tok::Comma | Tok::RParen) {
+                        holes = true;
+                        let w = self.expr(Expr::Wild, Span::new(here, here));
+                        self.save(w);
+                    } else {
+                        elems += 1;
+                        let (mut e, trailing) = self.op_chain()?;
+                        if let Some(op) = trailing {
+                            if commas > 0 {
+                                return self.unexpected("an operand");
+                            }
+                            self.next();
+                            return Ok(self.expr(Expr::SectionL(e, op), self.since(lo)));
+                        }
+                        if self.eat(Tok::DColon) {
+                            let t = self.ty_sig()?;
+                            e = self.expr(Expr::Sig(e, t), self.since(here));
+                        } else if self.eat(Tok::RArrow) {
+                            let p = self.exp()?;
+                            e = self.expr(Expr::View(e, p), self.since(here));
+                        }
+                        self.save(e);
+                    }
+                    if !self.eat(Tok::Comma) {
+                        break;
+                    }
+                    commas += 1;
+                }
+                self.expect(Tok::RParen, "`)'")?;
+                if elems == 0 {
+                    self.scratch.truncate(m);
+                    self.tuple_con(commas)
+                } else if commas == 0 {
+                    Expr::Paren(ExprId(self.scratch.pop().unwrap()))
+                } else if holes {
+                    Expr::TupleSection(self.list(m))
+                } else {
+                    Expr::Tuple(self.list(m))
+                }
+            }
+        };
+        Ok(self.expr(node, self.since(lo)))
+    }
+
+    fn bracket(&mut self) -> P<ExprId> {
+        let lo = self.lo();
+        self.next();
+        let none = ExprId(NONE);
+        let m = self.mark();
+        if self.eat(Tok::RBracket) {
+            return Ok(self.expr(Expr::List(List::empty()), self.since(lo)));
+        }
+        let first = self.exp()?;
+        let node = match self.cur().kind {
+            Tok::DotDot => {
+                self.next();
+                let to = if self.at(Tok::RBracket) { none } else { self.exp()? };
+                Expr::Seq(first, none, to)
+            }
+            Tok::Bar => {
+                self.next();
+                loop {
+                    let s = self.stmt_item()?;
+                    self.save(s);
+                    if !self.eat(Tok::Comma) {
+                        break;
+                    }
+                }
+                Expr::ListComp(first, self.list(m))
+            }
+            _ => {
+                self.save(first);
+                let mut seq = None;
+                while self.eat(Tok::Comma) {
+                    let e = self.exp()?;
+                    if self.mark() == m + 1 && self.eat(Tok::DotDot) {
+                        let to = if self.at(Tok::RBracket) { none } else { self.exp()? };
+                        seq = Some(Expr::Seq(first, e, to));
+                        self.scratch.truncate(m);
+                        break;
+                    }
+                    self.save(e);
+                }
+                match seq {
+                    Some(s) => s,
+                    None => Expr::List(self.list(m)),
+                }
+            }
+        };
+        self.expect(Tok::RBracket, "`]'")?;
+        Ok(self.expr(node, self.since(lo)))
+    }
+
+    // ----- patterns -----
+
+    fn chain_pat(&mut self, v: &[ExprId]) -> P<PatId> {
+        if let [one] = v {
+            return self.to_pat(*one);
+        }
+        let m = self.mark();
+        let mut i = 0;
+        while i < v.len() {
+            let sp = self.a.expr_span(v[i]);
+            let p = match self.a[v[i]] {
+                Expr::NegMark => {
+                    i += 1;
+                    match v.get(i).map(|e| self.a[*e]) {
+                        Some(Expr::Lit(l)) => {
+                            let sp = sp.to(self.a.expr_span(v[i]));
+                            self.pat(Pat::NegLit(l), sp)
+                        }
+                        _ => return self.fail(sp, "only a literal can be negated in a pattern"),
+                    }
+                }
+                _ => self.to_pat(v[i])?,
+            };
+            self.save(p);
+            i += 1;
+        }
+        if self.mark() == m + 1 {
+            return Ok(PatId(self.scratch.pop().unwrap()));
+        }
+        // Every second element has to be a constructor operator.
+        for k in (m + 1..self.mark()).step_by(2) {
+            let p = PatId(self.scratch[k]);
+            if !matches!(self.a[p], Pat::Con(_, l) if l.is_empty()) {
+                return self.fail(self.a.pat_span(p), "parse error in pattern");
+            }
+        }
+        let l = self.list(m);
+        let sp = self.a.expr_span(v[0]).to(self.a.expr_span(v[v.len() - 1]));
+        Ok(self.pat(Pat::Ops(l), sp))
+    }
+
+    fn pats(&mut self, l: List<ExprId>) -> P<List<PatId>> {
+        let m = self.mark();
+        for i in 0..l.len {
+            let p = self.to_pat(ExprId(self.a.extra[(l.start + i) as usize]))?;
+            self.save(p);
+        }
+        Ok(self.list(m))
+    }
+
+    fn to_pat(&mut self, e: ExprId) -> P<PatId> {
+        let span = self.a.expr_span(e);
+        let node = match self.a[e] {
+            Expr::Wild => Pat::Wild,
+            Expr::Var(n) if n.q == Sym(0) => Pat::Var(n.n),
+            Expr::Con(n) => Pat::Con(n, List::empty()),
+            Expr::Lit(l) => Pat::Lit(l),
+            Expr::App(f, args) => match self.a[f] {
+                Expr::Con(n) => Pat::Con(n, self.pats(args)?),
+                _ => return self.fail(span, "parse error in pattern"),
+            },
+            Expr::Ops(items) => {
+                let v: Vec<ExprId> = self.a.list(items).collect();
+                return self.chain_pat(&v);
+            }
+            Expr::RecCon(n, fs) => {
+                let v: Vec<FieldId> = self.a.list(fs).collect();
+                let m = self.mark();
+                let mut rest = false;
+                for f in v {
+                    let Field { name, val } = self.a[f];
+                    if name.n == Sym(0) {
+                        rest = true;
+                        continue;
+                    }
+                    let val = if val == NONE { NONE } else { self.to_pat(ExprId(val))?.0 };
+                    let sp = self.a.field_span(f);
+                    let f = self.field(Field { name, val }, sp);
+                    self.save(f);
+                }
+                Pat::Rec(n, self.list(m), rest)
+            }
+            Expr::Tuple(l) => Pat::Tuple(self.pats(l)?),
+            Expr::List(l) => Pat::List(self.pats(l)?),
+            Expr::As(n, e) => Pat::As(n, self.to_pat(e)?),
+            Expr::Lazy(e) => Pat::Lazy(self.to_pat(e)?),
+            Expr::Bang(e) => Pat::Bang(self.to_pat(e)?),
+            Expr::Sig(e, t) => Pat::Sig(self.to_pat(e)?, t),
+            Expr::View(f, e) => Pat::View(f, self.to_pat(e)?),
+            Expr::Paren(e) => Pat::Paren(self.to_pat(e)?),
+            _ => return self.fail(span, "parse error in pattern"),
+        };
+        Ok(self.pat(node, span))
+    }
+}
+
+/// Tuple constructors are ordinary names: `()`, `(,)`, `(,,)`.
+pub fn tuple_name(names: &mut Interner, commas: u32) -> Sym {
+    names.intern(&format!("({})", ",".repeat(commas as usize)))
+}
