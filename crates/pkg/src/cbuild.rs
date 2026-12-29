@@ -380,7 +380,7 @@ impl Project<'_> {
             Tool::Commands => l.commands.join("\0"),
         };
         let results = if l.library.is_empty() && l.include.is_empty() { String::new() } else { format!("{:?} {:?}", l.library, l.include) };
-        let version = if self.tool == Tool::Cmake { "cmake 4".into() } else { format!("{} 3", self.tool.name()) };
+        let version = if self.tool == Tool::Cmake { "cmake 4".into() } else { format!("{} 4", self.tool.name()) };
         let dir = place(self.home, name, &[&version, id, &compiler()?, &options, &(self.cflags.join("\0") + &results)])?;
         let current = dir.join("current");
         let key = || if self.own { stamp_all(self.src) } else { "1".into() };
@@ -550,10 +550,16 @@ impl Project<'_> {
                 None => more.push(u),
             }
         }
+        // Next to `libx.a', `libx.1.dylib' is the same library.
+        let twin = |p: &Path| libs.iter().any(|a| ext(a) == "a" && (stem(a) == stem(p) || stem(p).strip_prefix(stem(a)).is_some_and(|r| r.starts_with('.'))));
         for p in &libs {
             if ext(p) == "a" && !archives.contains(p) {
                 archives.push(p.clone());
-            } else if ext(p) != "a" && at(&format!("-l{}", stem(p))).is_none() {
+            } else if ext(p) != "a" && !twin(p) {
+                if cfg!(target_os = "macos") {
+                    // It says itself where it is, and it was moved.
+                    let _ = run(Command::new("install_name_tool").arg("-id").arg(p).arg(p));
+                }
                 let d = p.parent().unwrap().display();
                 for w in [format!("-l{}", stem(p)), format!("-Wl,-rpath,{d}"), format!("-L{d}")] {
                     if !more.contains(&vec![w.clone()]) {
@@ -580,6 +586,11 @@ impl Project<'_> {
             let own = |u: &Vec<String>| u.last().and_then(|w| w.strip_prefix("-l")).is_some_and(|n| libs.iter().any(|p| stem(p) == n));
             let mut used: Vec<Vec<String>> = b.used().into_iter().filter(|u| !own(u) && !more.contains(u)).collect();
             let with = |used: &[Vec<String>]| closed(dir, &archives, &[more.concat(), used.concat()].concat(), cpp);
+            if cfg!(target_os = "macos") && !with(&used) {
+                // Makefiles for a static library do not name these.
+                let more = ["Foundation", "CoreFoundation", "CoreServices", "CoreGraphics", "Cocoa", "IOKit", "CoreVideo", "CoreAudio", "AudioToolbox", "OpenGL", "Metal", "QuartzCore", "Security", "SystemConfiguration"];
+                used.extend(more.iter().map(|f| vec!["-framework".to_string(), f.to_string()]).filter(|u| !used.contains(u)).collect::<Vec<_>>());
+            }
             if with(&used) {
                 for i in (0..used.len()).rev() {
                     let u = used.remove(i);

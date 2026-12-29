@@ -5,7 +5,7 @@
 //! compiles with `cc` or `gcc` goes through small scripts that come first in `PATH`:
 //! they ask for code that can go into any program, and write down each call. So there
 //! is a list of what was compiled, which make and autotools do not keep themselves.
-use crate::clib::{always, probe, units, words, CLib};
+use crate::clib::{always, probe, units, words, CLib, Origin};
 use crate::fetch::sha256;
 use crate::json::Json;
 use crate::store::{io, write_file};
@@ -276,7 +276,14 @@ impl Build<'_> {
                 self.step(Command::new("autoreconf").args(["--force", "--install"]).current_dir(self.src).envs(glib()))?;
             }
         }
-        let text = fs::read(&configure).unwrap_or_default();
+        let mut text = fs::read(&configure).unwrap_or_default();
+        // Some ask git for their version, which cannot say it for an archive.
+        let unknown = b"\nPACKAGE_VERSION=''\n";
+        if let Some(i) = text.windows(unknown.len()).position(|w| w == unknown) {
+            let at = i + unknown.len() - 2;
+            text.splice(at..at, version(self.l).bytes());
+            fs::write(&configure, &text).map_err(|e| io(&configure, e))?;
+        }
         let made = self.own.join("configured");
         let now = sha256(&text);
         if fs::read_to_string(&made).ok().as_deref() != Some(&now) || makefile(self.src).is_none() {
@@ -322,8 +329,12 @@ impl Build<'_> {
                 w => targets.push(w.to_string()),
             }
         }
+        // LuaJIT does not build without it.
+        let target = (cfg!(target_os = "macos") && std::env::var_os("MACOSX_DEPLOYMENT_TARGET").is_none()).then(|| run(Command::new("sw_vers").arg("-productVersion")).ok()).flatten();
+        let target = target.and_then(|(ok, v)| Some(format!("{}.0", v.trim().split('.').next().filter(|_| ok)?)));
         let command = || {
             let mut c = Command::new("make");
+            c.envs(target.iter().map(|t| ("MACOSX_DEPLOYMENT_TARGET", t)));
             c.args(&flags).current_dir(&src);
             c
         };
@@ -583,6 +594,15 @@ pub fn copy_archive(from: &Path, to: &Path) -> Res<()> {
         return if ok { Ok(()) } else { Err(format!("ar failed for {}:\n{e}", from.display())) };
     }
     fs::copy(from, to).map(|_| ()).map_err(|e| io(to, e))
+}
+
+/// The version in the tag of a repository, or 0.
+fn version(l: &CLib) -> String {
+    let at = if let Origin::Github { at, .. } = &l.origin { at.as_str() } else { "" };
+    let v = at.find(|c: char| c.is_ascii_digit()).map_or("", |i| &at[i..]);
+    // A commit is none.
+    let good = !crate::github::is_commit(at) && !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c));
+    if good { v.into() } else { "0".into() }
 }
 
 /// Can all of the archives be linked with these libraries?
