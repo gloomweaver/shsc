@@ -443,10 +443,15 @@ impl Spec<'_, '_> {
                 continue;
             };
             let mut args = Vec::new();
-            for a in &k.args {
-                let var = self.c.vars[a.0 as usize];
-                let t = self.close(var.ty);
-                args.push(self.c.new_var(var.name, t));
+            // The types that the function gives them: other calls that share this copy may
+            // have variables of other types.
+            let known = &self.funs[&k.f];
+            let ts: Vec<Ty> = known.ps.iter().map(|p| self.c.vars[p.0 as usize].ty).collect();
+            let sub: Vec<(TvId, Ty)> = known.tvs.iter().copied().zip(k.tys.iter().copied()).collect();
+            for (a, t) in k.args.iter().zip(ts) {
+                let t = self.c.tys.subst(t, &sub);
+                let t = self.close(t);
+                args.push(self.c.new_var(self.c.vars[a.0 as usize].name, t));
             }
             params.extend(&args);
             let k = Known { args, ..k.clone() };
