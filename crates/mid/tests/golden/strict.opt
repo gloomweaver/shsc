@@ -36,13 +36,13 @@ $wnfib :: Int# -> Int#
 $wnfib = \ (n_2 :: Int#) ->
   case <# n_2 2# of a_5
     0# -> 
-      case -# n_2 1# of u
+      case -# n_2 1# of x
         _ -> 
-          case $wnfib u of r_2
+          case $wnfib x of r_2
             _ -> 
-              case -# n_2 2# of u_1
+              case -# n_2 2# of x_1
                 _ -> 
-                  case $wnfib u_1 of r_3
+                  case $wnfib x_1 of r_3
                     _ -> 
                       case +# r_2 r_3 of a_6
                         _ -> +# a_6 1#
@@ -58,28 +58,28 @@ $wcollatz = \ (n_3 :: Int#) (acc :: Int#) ->
             0# -> 
               case *# 3# n_3 of a_10
                 _ -> 
-                  case +# a_10 1# of x
+                  case +# a_10 1# of x_2
                     _ -> 
-                      case +# acc 1# of x_1
-                        _ -> $wcollatz x x_1
+                      case +# acc 1# of x_3
+                        _ -> $wcollatz x_2 x_3
             _ -> 
-              case +# acc 1# of x_2
+              case +# acc 1# of x_4
                 _ -> 
                   case remInt# n_3 2# of s_4
                     0# -> 
-                      case quotInt# n_3 2# of u_2
-                        _ -> $wcollatz u_2 x_2
+                      case quotInt# n_3 2# of u
+                        _ -> $wcollatz u x_4
                     _ -> 
                       case xorI# s_4 2# of a_11
                         _ -> 
                           case <# a_11 0# of s_5
                             0# -> 
-                              case quotInt# n_3 2# of u_3
-                                _ -> $wcollatz u_3 x_2
+                              case quotInt# n_3 2# of u_1
+                                _ -> $wcollatz u_1 x_4
                             _ -> 
                               case quotInt# n_3 2# of a_12
                                 _ -> 
-                                  case -# a_12 1# of u_4
-                                    _ -> $wcollatz u_4 x_2
+                                  case -# a_12 1# of u_2
+                                    _ -> $wcollatz u_2 x_4
     _ -> acc
 

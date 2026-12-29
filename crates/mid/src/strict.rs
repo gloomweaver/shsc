@@ -5,7 +5,7 @@
 //! Every variable has one binder in the whole program, so findings are kept in
 //! tables by variable.
 use crate::core::*;
-use crate::prim::Op;
+use crate::prim::{Effect, Op};
 use front::types::*;
 use syntax::ast::List;
 
@@ -313,6 +313,47 @@ impl Strict<'_, '_> {
     }
     fn is_value(&self, e: E) -> bool {
         matches!(self.c.at(e), CE::Con(..) | CE::Lit(..) | CE::Lam(..))
+    }
+
+    /// Builds a value with a few machine operations that cannot fail, on what
+    /// is at hand: allocating a thunk for that costs more than doing it.
+    fn cheap(&self, e: E) -> bool {
+        !self.is_atom_con(e) && self.ops(e).is_some_and(|n| n <= 12)
+    }
+    fn is_atom_con(&self, e: E) -> bool {
+        match self.c.at(e) {
+            CE::Con(_, _, l) => self.c.list(l).all(|a| matches!(self.c.at(a), CE::Var(_) | CE::Lit(..))),
+            CE::Case(..) => false,
+            _ => true,
+        }
+    }
+    /// How many operations, if they qualify.
+    fn ops(&self, e: E) -> Option<u32> {
+        match self.c.at(e) {
+            CE::Lit(..) => Some(0),
+            CE::Var(v) => (self.c.var_rep(v) != Rep::Lifted).then_some(0),
+            CE::Prim(p, _, l) if self.c.prims[p.0 as usize].op.effect() == Effect::Pure => {
+                let cost = (self.c.prims[p.0 as usize].op != Op::Cast) as u32;
+                self.c.list(l).try_fold(cost, |n, a| Some(n + self.ops(a)?))
+            }
+            CE::Con(_, _, l) => self.c.list(l).try_fold(0, |n, a| {
+                Some(n + if matches!(self.c.at(a), CE::Var(_)) { 0 } else { self.ops(a)? })
+            }),
+            CE::Case(s, _, _, alts) => {
+                let mut n = self.ops(s)?;
+                if !matches!(self.c.at(s), CE::Prim(..) | CE::Var(_) | CE::Lit(..)) {
+                    return None;
+                }
+                for a in self.c.alts(alts) {
+                    if a.vars.len > 0 {
+                        return None;
+                    }
+                    n += self.ops(a.body)?;
+                }
+                Some(n)
+            }
+            _ => None,
+        }
     }
 
     // ----- plans -----
@@ -625,12 +666,13 @@ impl Strict<'_, '_> {
         let v: Vec<E> = self.c.vec(l).into_iter().map(|x| self.rewrite(x)).collect();
         self.c.mk(&v)
     }
-    /// Evaluates the strict arguments of a call beforehand.
-    fn strict_args(&mut self, sig: &Sig, args: &mut [E]) -> Vec<(V, E)> {
+    /// Evaluates the strict and the cheap arguments of a call beforehand.
+    fn strict_args(&mut self, sig: Option<&Sig>, args: &mut [E]) -> Vec<(V, E)> {
         let mut evals = Vec::new();
-        for (a, s) in args.iter_mut().zip(&sig.strict) {
+        for (i, a) in args.iter_mut().enumerate() {
+            let s = sig.is_some_and(|s| s.strict.get(i) == Some(&true)) || self.cheap(*a);
             let trivial = matches!(self.c.at(*a), CE::Var(_) | CE::Lit(..) | CE::Con(..) | CE::Lam(..) | CE::TyApp(..));
-            if *s && !trivial && !self.unlifted(*a) {
+            if s && !(trivial && !self.cheap(*a)) && !self.unlifted(*a) {
                 let t = self.c.type_of(*a);
                 let v = self.new_var("s", t);
                 let x = self.c.var(v);
@@ -650,26 +692,32 @@ impl Strict<'_, '_> {
         let n = match self.c.at(e) {
             CE::Var(_) | CE::Lit(..) => return e,
             CE::App(f, l) => {
-                let l2 = self.list(l);
-                if let Some((v, ..)) = self.call(e) {
-                    if let Some(sig) = self.sigs[v.0 as usize].clone().filter(|s| s.arity <= l.len) {
-                        let mut args = self.c.vec(l2);
-                        let ev = self.strict_args(&sig, &mut args);
-                        if !ev.is_empty() {
-                            let l = self.c.mk(&args);
-                            let e = self.c.e(CE::App(f, l));
-                            let t = self.c.type_of(e);
-                            return self.evals(ev, t, e);
-                        }
-                    }
-                    return self.c.e(CE::App(f, l2));
+                let l = self.list(l);
+                let known = self.call(e).map(|c| c.0);
+                let sig = known.and_then(|v| self.sigs[v.0 as usize].clone()).filter(|s| s.arity <= l.len);
+                let f = if known.is_some() { f } else { self.rewrite(f) };
+                let mut args = self.c.vec(l);
+                let ev = self.strict_args(sig.as_ref(), &mut args);
+                if !ev.is_empty() {
+                    let l = self.c.mk(&args);
+                    let e = self.c.e(CE::App(f, l));
+                    let t = self.c.type_of(e);
+                    return self.evals(ev, t, e);
                 }
-                CE::App(self.rewrite(f), l2)
+                CE::App(f, l)
             }
             CE::TyApp(f, l) => CE::TyApp(self.rewrite(f), l),
             CE::Lam(vs, b) => CE::Lam(vs, self.rewrite(b)),
             CE::TyLam(vs, b) => CE::TyLam(vs, self.rewrite(b)),
-            CE::Con(k, t, l) => CE::Con(k, t, self.list(l)),
+            CE::Con(k, t, l) => {
+                let l = self.list(l);
+                let mut args = self.c.vec(l);
+                let ev = self.strict_args(None, &mut args);
+                let l = self.c.mk(&args);
+                let e = self.c.e(CE::Con(k, t, l));
+                let t = self.c.type_of(e);
+                return self.evals(ev, t, e);
+            }
             CE::Prim(k, t, l) => CE::Prim(k, t, self.list(l)),
             CE::Let(v, r, b) => {
                 if let Some(p) = self.plans[v.0 as usize].clone() {
@@ -681,7 +729,7 @@ impl Strict<'_, '_> {
                 } else {
                     let r = self.rewrite(r);
                     let b = self.rewrite(b);
-                    if self.early[v.0 as usize] {
+                    if self.early[v.0 as usize] || self.cheap(r) {
                         let t = self.c.type_of(b);
                         return self.c.eval(r, v, t, b);
                     }
@@ -747,7 +795,7 @@ impl Strict<'_, '_> {
                 let l2 = self.list(l);
                 let Some(sig) = self.sigs[j.0 as usize].clone() else { return self.c.e(CE::Jump(j, l2, t)) };
                 let mut args = self.c.vec(l2);
-                let ev = self.strict_args(&sig, &mut args);
+                let ev = self.strict_args(Some(&sig), &mut args);
                 let e = match self.plans[j.0 as usize].clone() {
                     None => {
                         let l = self.c.mk(&args);

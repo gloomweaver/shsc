@@ -49,14 +49,19 @@ def run(cmd, cwd, stdin=None, timeout=60, mb=None):
         return "timeout" if late else p.returncode, out.read(), err.read(), dt, int(mem.read().split()[-1:][0] if mem.seek(0) == 0 and os.path.getsize(mem.name) else 0) / 1024
 
 
+def builds():
+    """Each checkout builds in a folder of its own, since several may be at work."""
+    return os.path.join(WORK, "builds" + ROOT.replace("/", "-"))
+
+
 def build(p, how):
     """Compiles in a fresh copy of the program's directory."""
-    d = os.path.join(WORK, how, p["name"])
+    d = os.path.join(builds(), how, p["name"])
     shutil.rmtree(d, ignore_errors=True)
     shutil.copytree(p["dir"], d)
     if "hartel" in p["dir"]:
         for f in ("Fast2haskell.hs", "Fast2haskell2.hs"):
-            shutil.copy(os.path.join(p["dir"], "..", f), os.path.join(WORK, how))
+            shutil.copy(os.path.join(p["dir"], "..", f), os.path.join(builds(), how))
     exe = os.path.join(d, "prog.exe")
     if how == "ghs":
         cmd = [GHS, "build", "-i" + NOFIB + "/nofib-common", p["main"], "-o", exe]
