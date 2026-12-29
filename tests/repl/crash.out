@@ -1,7 +1,7 @@
-ghci> ghci> 6
-ghci> ghci> ghci> ghci> the evaluation crashed with signal 6; results of earlier statements are lost
+ghsi> ghsi> 6
+ghsi> ghsi> ghsi> ghsi> the evaluation crashed with signal 6; results of earlier statements are lost
 
-ghci> 7
-ghci> <interactive>:8:1: error: variable not in scope: `k'
+ghsi> 7
+ghsi> <interactive>:8:1: error: variable not in scope: `k'
 
-ghci> 
+ghsi> 

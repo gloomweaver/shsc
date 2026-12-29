@@ -49,7 +49,8 @@ parser with bracket and keyword matching, so the pass can be tested alone.
 
 ## Interactive prompt
 
-`ghs repl [-iDIR] [FILE.hs | MODULE]` works like ghci. `crates/repl` holds it.
+`ghsi [-iDIR] [FILE.hs | MODULE]` works like ghci. It is a link to `ghs`, which
+starts the prompt under that name; `ghs repl` does the same. `crates/repl` holds it.
 
 - **Two processes.** The prompt compiles; an evaluator (`rt.c` with `repl.c`)
   runs the code. Machine code travels over a socket to addresses that

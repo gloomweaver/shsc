@@ -1,4 +1,4 @@
-//! The interactive prompt: `ghs repl`.
+//! The interactive prompt: `ghsi`, or `ghs repl`.
 mod edit;
 mod eval;
 mod session;
@@ -133,8 +133,8 @@ pub fn run(lib: PathBuf, args: &[&str]) -> ExitCode {
         input: Input::new(state.map(|d| d.join("ghs/history"))),
         line: 0,
         script: Vec::new(),
-        prompt: "ghci> ".into(),
-        more: "ghci| ".into(),
+        prompt: "ghsi> ".into(),
+        more: "ghsi| ".into(),
         multi: false,
         types: false,
         timing: false,
@@ -644,8 +644,8 @@ impl Repl {
     fn unset(&mut self, rest: &str) -> Result<(), String> {
         for w in rest.split_whitespace() {
             match w {
-                "prompt" => self.prompt = "ghci> ".into(),
-                "prompt-cont" => self.more = "ghci| ".into(),
+                "prompt" => self.prompt = "ghsi> ".into(),
+                "prompt-cont" => self.more = "ghsi| ".into(),
                 "editor" => self.editor = std::env::var("EDITOR").unwrap_or_default(),
                 "args" => {
                     self.s.args.clear();

@@ -1,74 +1,74 @@
-ghci> ghci> ghci> [1 of 1] Compiling Foo              ( Foo.hs, interpreted )
+ghsi> ghsi> ghsi> [1 of 1] Compiling Foo              ( Foo.hs, interpreted )
 Ok, one module loaded.
-ghci> 'A'
-ghci> <interactive>:5:1: error: variable not in scope: `q'
+ghsi> 'A'
+ghsi> <interactive>:5:1: error: variable not in scope: `q'
 
-ghci> [1,2,3]
-ghci> import Data.Char
+ghsi> [1,2,3]
+ghsi> import Data.Char
 :module +*Foo -- added automatically
-ghci> Foo              ( Foo.hs, interpreted )
-ghci> ghci> ghci> [1 of 1] Compiling Foo              ( Foo.hs, interpreted )
+ghsi> Foo              ( Foo.hs, interpreted )
+ghsi> ghsi> ghsi> [1 of 1] Compiling Foo              ( Foo.hs, interpreted )
 Ok, one module reloaded.
-ghci> 'A'
-ghci> <interactive>:13:1: error: variable not in scope: `q'
+ghsi> 'A'
+ghsi> <interactive>:13:1: error: variable not in scope: `q'
 
-ghci> import Data.Char
+ghsi> import Data.Char
 :module +*Foo -- added automatically
-ghci> [1 of 2] Compiling Foo              ( Foo.hs, interpreted )
+ghsi> [1 of 2] Compiling Foo              ( Foo.hs, interpreted )
 [2 of 2] Compiling Bar              ( Bar.hs, interpreted )
 Ok, two modules loaded.
-ghci> [3,1,2]
-ghci> 1
-ghci> bar :: [Int]
-ghci> ghci> 2.0
-ghci> ghci> import Data.Char
+ghsi> [3,1,2]
+ghsi> 1
+ghsi> bar :: [Int]
+ghsi> ghsi> 2.0
+ghsi> ghsi> import Data.Char
 import (implicit) Prelude -- implicit
-ghci> <interactive>:23:1: error: variable not in scope: `bar'
+ghsi> <interactive>:23:1: error: variable not in scope: `bar'
 
-ghci> [1 of 2] Compiling Foo              ( Foo.hs, interpreted )
+ghsi> [1 of 2] Compiling Foo              ( Foo.hs, interpreted )
 [2 of 2] Compiling Bad              ( Bad.hs, interpreted )
 Bad.hs:3:5: error: no instance for `Num Char'
 
 Failed, one module loaded.
-ghci> import Data.Char
+ghsi> import Data.Char
 :module +*Foo -- added automatically
-ghci> 4.0
-ghci> Ok, unloaded all modules.
-ghci> ghci> \x -> x :: a -> a
-ghci> foldr :: Foldable t => (a -> b -> b) -> b -> t a -> b
-ghci> Maybe :: * -> *
-ghci> Either Int :: * -> *
-ghci> Monad :: (* -> *) -> Constraint
-ghci> String :: *
+ghsi> 4.0
+ghsi> Ok, unloaded all modules.
+ghsi> ghsi> \x -> x :: a -> a
+ghsi> foldr :: Foldable t => (a -> b -> b) -> b -> t a -> b
+ghsi> Maybe :: * -> *
+ghsi> Either Int :: * -> *
+ghsi> Monad :: (* -> *) -> Constraint
+ghsi> String :: *
 = [Char]
-ghci> type Foldable :: (* -> *) -> Constraint
+ghsi> type Foldable :: (* -> *) -> Constraint
 class Foldable t where
   ...
   foldr :: (a -> b -> b) -> b -> t a -> b
   ...
   	-- Defined in ‘Ghs.Base’
-ghci> type Num :: * -> Constraint
+ghsi> type Num :: * -> Constraint
 class Num a where
   (+) :: a -> a -> a
   ...
   	-- Defined in ‘Ghs.Base’
 infixl 6 +
-ghci> type String :: *
+ghsi> type String :: *
 type String = [Char]
   	-- Defined in ‘Ghs.Base’
-ghci> [1,2] :: Num a => [a]
-ghci> ghci> x :: [()]
-ghci> ghci> x :: Integer
-ghci> readFile :: FilePath -> IO String
-ghci> ghci> a :: Integer
-ghci> "a"
+ghsi> [1,2] :: Num a => [a]
+ghsi> ghsi> x :: [()]
+ghsi> ghsi> x :: Integer
+ghsi> readFile :: FilePath -> IO String
+ghsi> ghsi> a :: Integer
+ghsi> "a"
 3
-ghci> 3
-ghci> ghci> z :: Char
-ghci> 'a'
+ghsi> 3
+ghsi> ghsi> z :: Char
+ghsi> 'a'
 it :: Char
-ghci> y :: String
-ghci> ghci> > 2
+ghsi> y :: String
+ghsi> ghsi> > 2
 > syntax: :set prompt <string>
 
 > > ["a","b"]

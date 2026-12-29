@@ -2050,7 +2050,7 @@ impl<'a> Renamer<'a> {
                     let v = self.fresh(self.s_v, sp);
                     let x = self.evar(v, sp);
                     let loc = self.location(pspan);
-                    let what = if self.at_prompt(rest) { "interactive GHCi command" } else { "do expression" };
+                    let what = if self.at_prompt(rest) { "interactive GHSi command" } else { "do expression" };
                     let s = self.string(&format!("Pattern match failure in {what} at {loc}"), sp);
                     let fail = self.call(self.h.known.fail, &[s], sp);
                     let w = self.p(HPat::Wild, sp);

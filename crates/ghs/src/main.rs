@@ -10,7 +10,7 @@ const USAGE: &str = "ghs, the Glasgow Haskell Slop compiler
 
 usage: ghs build [-iDIR] FILE.hs [-o OUT]
        ghs run FILE.hs [ARGS]
-       ghs repl [-iDIR] [FILE.hs | MODULE]
+       ghsi [-iDIR] [FILE.hs | MODULE]    (or ghs repl)
        ghs dump <tokens|layout|ast|hir|types|core|opt|stg> FILE.hs
        ghs --help | --version";
 
@@ -24,7 +24,12 @@ fn main() -> ExitCode {
 }
 
 fn run() -> ExitCode {
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().collect();
+    // A link named `ghsi` to this program starts the prompt.
+    let name = if args.is_empty() { String::new() } else { args.remove(0) };
+    if Path::new(&name).file_name().is_some_and(|n| n == "ghsi") {
+        args.insert(0, "repl".into());
+    }
     if args.first().is_some_and(|a| a == "build") {
         args.retain(|a| match a.strip_prefix("-i") {
             Some(d) if !d.is_empty() => {

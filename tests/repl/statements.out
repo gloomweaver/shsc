@@ -1,74 +1,74 @@
-ghci> ghci> <interactive>:2:1: error: no instance for `Show (Int -> (Int, [Int]))' to print the result with
+ghsi> ghsi> <interactive>:2:1: error: no instance for `Show (Int -> (Int, [Int]))' to print the result with
 
-ghci> <interactive>:3:1: error: no instance for `Show (a -> a)' to print the result with
+ghsi> <interactive>:3:1: error: no instance for `Show (a -> a)' to print the result with
 
-ghci> <interactive>:4:4: error: parse error: the input ends too early (or brackets or indentation are wrong)
+ghsi> <interactive>:4:4: error: parse error: the input ends too early (or brackets or indentation are wrong)
 
-ghci> ghci> got user error (x)
-ghci> divide by zero
-ghci> *** Exception: divide by zero
-ghci> ghci> ghci> 3
-ghci> *** Exception: MyE 4
-ghci> ghci> ghci> ghci> ghci> 2
-ghci> ghci> 12586269025
-ghci> [0,1,1,2,3]
-ghci> ghci> ghci> ghci> "from thread"
-ghci> ghci> ghci> Just 9
-ghci> ghci> 4500001500000
-ghci> 4500001500000
-ghci> ghci> 3
-ghci> 8
-ghci> 1
+ghsi> ghsi> got user error (x)
+ghsi> divide by zero
+ghsi> *** Exception: divide by zero
+ghsi> ghsi> ghsi> 3
+ghsi> *** Exception: MyE 4
+ghsi> ghsi> ghsi> ghsi> ghsi> 2
+ghsi> ghsi> 12586269025
+ghsi> [0,1,1,2,3]
+ghsi> ghsi> ghsi> ghsi> "from thread"
+ghsi> ghsi> ghsi> Just 9
+ghsi> ghsi> 4500001500000
+ghsi> 4500001500000
+ghsi> ghsi> 3
+ghsi> 8
+ghsi> 1
 2
-ghci> "y"
-ghci> "three"
-ghci> ghci| ghci| ghci| ghci> 2
-ghci> ghci| ghci| ghci| ghci| ghci| ghci| ghci| ghci| ghci| ghci> Node Leaf 1 (Node (Node Leaf 2 Leaf) 3 Leaf)
-ghci> insert :: Ord a => a -> Tree a -> Tree a
-ghci> type Tree :: * -> *
+ghsi> "y"
+ghsi> "three"
+ghsi> ghsi| ghsi| ghsi| ghsi> 2
+ghsi> ghsi| ghsi| ghsi| ghsi| ghsi| ghsi| ghsi| ghsi| ghsi| ghsi> Node Leaf 1 (Node (Node Leaf 2 Leaf) 3 Leaf)
+ghsi> insert :: Ord a => a -> Tree a -> Tree a
+ghsi> type Tree :: * -> *
 data Tree a = Leaf | Node (Tree a) a (Tree a)
   	-- Defined at <interactive>:43:1
 instance Show a => Show (Tree a) -- Defined at <interactive>:43:1
-ghci> <interactive>:55:1: error: fixity declaration for `+++', which is not defined here
+ghsi> <interactive>:55:1: error: fixity declaration for `+++', which is not defined here
 
-ghci> ghci> "ab"
-ghci> (+++) :: [a] -> [a] -> [a]
-ghci> ghci> "line for x"
-ghci> ghci> 'c'
-ghci> a :: Integer
-ghci> ghci> 5
-ghci> ghci> [1,2,3]
-ghci> ghci> 1
+ghsi> ghsi> "ab"
+ghsi> (+++) :: [a] -> [a] -> [a]
+ghsi> ghsi> "line for x"
+ghsi> ghsi> 'c'
+ghsi> a :: Integer
+ghsi> ghsi> 5
+ghsi> ghsi> [1,2,3]
+ghsi> ghsi> 1
 2
-ghci> [2,3]
-ghci> Just 3
-ghci> Left 3
-ghci> Nothing
-ghci> -9223372036854775808
-ghci> 1267650600228229401496703205376
-ghci> 1.4142135623730951
-ghci> "3x"
-ghci> ["a","b","c"]
-ghci> words "a" :: [String]
-ghci> ghci> "h\233llo \10003"
-ghci> héllo ✓
-ghci> 'x'
-ghci> ()
-ghci> ghci> 11
-ghci> ghci> 42
-ghci> ghci> ["z","nz"]
-ghci> ghci> ghci> p :: (Int, Int)
-ghci> ghci> False
-ghci> 'c'
-ghci> type W :: * -> *
+ghsi> [2,3]
+ghsi> Just 3
+ghsi> Left 3
+ghsi> Nothing
+ghsi> -9223372036854775808
+ghsi> 1267650600228229401496703205376
+ghsi> 1.4142135623730951
+ghsi> "3x"
+ghsi> ["a","b","c"]
+ghsi> words "a" :: [String]
+ghsi> ghsi> "h\233llo \10003"
+ghsi> héllo ✓
+ghsi> 'x'
+ghsi> ()
+ghsi> ghsi> 11
+ghsi> ghsi> 42
+ghsi> ghsi> ["z","nz"]
+ghsi> ghsi> ghsi> p :: (Int, Int)
+ghsi> ghsi> False
+ghsi> 'c'
+ghsi> type W :: * -> *
 newtype W a = W {unW :: a}
   	-- Defined at <interactive>:94:1
 instance Eq a => Eq (W a) -- Defined at <interactive>:94:1
 instance Ord a => Ord (W a) -- Defined at <interactive>:94:1
 instance Show a => Show (W a) -- Defined at <interactive>:94:1
-ghci> W :: a -> W a
-ghci> unW :: W a -> a
-ghci> ghci> 3 hi
-ghci> ghci> ghci> "shape"
-ghci> 3.0
-ghci> ghci> 
+ghsi> W :: a -> W a
+ghsi> unW :: W a -> a
+ghsi> ghsi> 3 hi
+ghsi> ghsi> ghsi> "shape"
+ghsi> 3.0
+ghsi> ghsi> 
