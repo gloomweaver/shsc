@@ -15,11 +15,11 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <time.h>
-#include <ucontext.h>
 #include <unistd.h>
 #include <wctype.h>
 
 #include "unicode.h"
+#include "os.h"
 
 typedef int64_t W;
 typedef uint64_t U;
@@ -122,7 +122,7 @@ static W exceptions[5];  // NonTermination, BlockedIndefinitelyOnMVar, ..OnSTM, 
 
 void hs_switch(void **save, void *sp);
 #if defined __aarch64__
-__asm__(".text\n.globl hs_switch\nhs_switch:\n"
+__asm__(".text\n.p2align 2\n.globl " SYM(hs_switch) "\n" SYM(hs_switch) ":\n"
         "sub sp, sp, #160\nstp x19, x20, [sp]\nstp x21, x22, [sp, #16]\nstp x23, x24, [sp, #32]\n"
         "stp x25, x26, [sp, #48]\nstp x27, x28, [sp, #64]\nstp x29, x30, [sp, #80]\n"
         "stp d8, d9, [sp, #96]\nstp d10, d11, [sp, #112]\nstp d12, d13, [sp, #128]\nstp d14, d15, [sp, #144]\n"
@@ -133,7 +133,7 @@ __asm__(".text\n.globl hs_switch\nhs_switch:\n"
         "add sp, sp, #160\nret\n");
 enum { SAVED = 20, RETURN = 11 };
 #else
-__asm__(".text\n.globl hs_switch\nhs_switch:\n"
+__asm__(".text\n.p2align 2\n.globl " SYM(hs_switch) "\n" SYM(hs_switch) ":\n"
         "pushq %rbp\npushq %rbx\npushq %r12\npushq %r13\npushq %r14\npushq %r15\n"
         "movq %rsp, (%rdi)\nmovq %rsi, %rsp\n"
         "popq %r15\npopq %r14\npopq %r13\npopq %r12\npopq %rbx\npopq %rbp\nret\n");
@@ -229,7 +229,7 @@ static char *dead_stack;
 static void drop_dead(void) {
   if (!dead_stack) return;
   if (spares < 256) {
-    madvise(dead_stack + 65536, small_stack - 65536 - 65536, MADV_DONTNEED);
+    give_back(dead_stack + 65536, small_stack - 65536 - 65536);
     spare[spares++] = dead_stack;
   } else
     munmap(dead_stack, small_stack);
@@ -577,9 +577,9 @@ static int on_heap(U w) {
 }
 W hs_raise(W exc, W self) {
 #ifdef SHSC_REPL
-  char *__data_start = live_data, *_end = live_top;
+  char *from = live_data, *to = live_top;
 #else
-  extern char __data_start[], _end[];
+  char *from = data_start, *to = data_end;
 #endif
   Frame *f = top;
   if (!f) {
@@ -593,7 +593,7 @@ W hs_raise(W exc, W self) {
   for (P s = (P)((U)__builtin_frame_address(0) & ~7ul) - sizeof regs / 8 - 8; s < (P)f; s++) {
     U w = *s;
     if (w & 7) continue;
-    if (!(w >= (U)__data_start && w < (U)_end) && !on_heap(w)) continue;
+    if (!(w >= (U)from && w < (U)to) && !on_heap(w)) continue;
     if (is_hole(w)) poison((P)w, exc);
   }
   f->exc = exc;
@@ -1297,11 +1297,10 @@ int main(int argc, char **argv) {
   sigaltstack(&ss, 0);
   struct sigaction sa = {.sa_sigaction = segv, .sa_flags = SA_SIGINFO | SA_ONSTACK};
   sigaction(SIGSEGV, &sa, 0);
+  sigaction(SIGBUS, &sa, 0);  // the same on macOS
 
-  static ucontext_t c, old;
-  getcontext(&c);
-  c.uc_stack.ss_sp = stack, c.uc_stack.ss_size = stack_size;
-  makecontext(&c, run, 0);
-  swapcontext(&old, &c);
+  void **sp = (void **)(stack + stack_size) - SAVED - 2, *old;
+  sp[RETURN] = (void *)run;  // which does not return
+  hs_switch(&old, sp);
   return 0;
 }

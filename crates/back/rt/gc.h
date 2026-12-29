@@ -30,12 +30,13 @@ enum { CON, FUN, THUNK = 3, IND, HOLE, ARRAY, BYTES = 8, FREE };
 #define is_hole(p) ((*(P)(p) & (W)0xffffffff000000ff) == (HOLE | MAGIC))
 
 #define REGION 36
-#define region(p) ((U)(p) >> REGION)
+#define region(p) (((U)(p) >> REGION) - FIRST_REGION)
+#define REGION_AT(n) ((char *)((FIRST_REGION + (n)) << REGION))
 #define young(p) (region(p) == 1)
-#define YOUNG ((char *)(1ul << REGION))
-#define OLD ((char *)(2ul << REGION))
-#define LARGE ((char *)(4ul << REGION))
-#define THREADS ((char *)(6ul << REGION))
+#define YOUNG REGION_AT(1)
+#define OLD REGION_AT(2)
+#define LARGE REGION_AT(4)
+#define THREADS REGION_AT(6)
 #define BLOCK 32768ul
 #define PAGE 4096ul
 #define BIGGEST 1024  // words of an object that is not large
@@ -209,7 +210,7 @@ static void large_sweep(void) {
       for (size_t k = 0; k < pages; k++) large_at[at + k] = n;
     } else {
       for (size_t k = 0; k < pages; k++) large_at[at + k] = 0;
-      if (pages >= 64) madvise(large[i].start, pages * PAGE, MADV_DONTNEED);
+      if (pages >= 64) give_back(large[i].start, pages * PAGE);
       large_bytes -= pages * PAGE;
       push(&large_free, at), push(&large_free, pages);
     }
@@ -399,9 +400,7 @@ static void roots(void);
 // that may point to anything. `frames.rs` says which: a bit for each word below
 // the frame pointer, for the return address in that frame.
 typedef const struct { int at, pad; U dead; } Frame_info;
-extern Frame_info __start_hs_frames[] __attribute__((weak)), __stop_hs_frames[] __attribute__((weak));
-#define hs_frames __start_hs_frames
-#define hs_frames_end __stop_hs_frames
+extern Frame_info hs_frames[] FRAMES_START, hs_frames_end[] FRAMES_END;
 static Frame_info **frame_table;
 static U frame_mask;
 static U returns_to(Frame_info *f) { return (U)&f->at + f->at; }
@@ -529,7 +528,7 @@ __attribute__((noinline)) static void collect(int all_of_it) {
     size_t spare_from = old_limit / BLOCK;
     for (size_t i = 0; i < free_blocks.n && free_blocks.n - i > spare_from; i++)
       if (state[free_blocks.v[i]] != GIVEN_BACK) {
-        madvise(OLD + free_blocks.v[i] * BLOCK, BLOCK, MADV_DONTNEED);
+        give_back(OLD + free_blocks.v[i] * BLOCK, BLOCK);
         state[free_blocks.v[i]] = GIVEN_BACK;
       }
   }

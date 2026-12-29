@@ -5,6 +5,7 @@ use std::process::Command;
 const RUNTIME: &str = include_str!("../rt/rt.c");
 const REPL: &str = include_str!("../rt/repl.c");
 const FFI: &str = include_str!("../rt/ffi.h");
+const OS: &str = include_str!("../rt/os.h");
 const GC: &str = include_str!("../rt/gc.h");
 const UNICODE: &str = include_str!("../rt/unicode.h");
 
@@ -26,7 +27,7 @@ pub fn evaluator() -> Result<PathBuf, String> {
     cached("repl", "", &text, &["-rdynamic"], &["-lm", "-ldl"])
 }
 fn cached(name: &str, ext: &str, text: &str, opts: &[&str], libs: &[&str]) -> Result<PathBuf, String> {
-    let hash = text.bytes().chain(GC.bytes()).chain(FFI.bytes()).chain(UNICODE.bytes()).fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    let hash = text.bytes().chain(OS.bytes()).chain(GC.bytes()).chain(FFI.bytes()).chain(UNICODE.bytes()).fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
     let base = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cache")))
@@ -39,7 +40,7 @@ fn cached(name: &str, ext: &str, text: &str, opts: &[&str], libs: &[&str]) -> Re
     std::fs::create_dir_all(&base).map_err(|e| format!("{}: {e}", base.display()))?;
     let tag = std::process::id();
     let (src, tmp) = (base.join(format!("{name}-{tag}.c")), base.join(format!("{name}-{tag}.tmp")));
-    let text = text.replace("#include \"unicode.h\"", UNICODE).replace("#include \"gc.h\"", GC).replace("#include \"ffi.h\"", FFI);
+    let text = text.replace("#include \"unicode.h\"", UNICODE).replace("#include \"os.h\"", OS).replace("#include \"gc.h\"", GC).replace("#include \"ffi.h\"", FFI);
     std::fs::write(&src, text).map_err(|e| format!("{}: {e}", src.display()))?;
     let made = run(Command::new("cc").args(["-O2", "-std=gnu11", "-fno-omit-frame-pointer"]).args(opts).arg("-o").arg(&tmp).arg(&src).args(libs));
     let _ = std::fs::remove_file(&src);
@@ -116,7 +117,11 @@ pub fn clang() -> Result<PathBuf, String> {
     }
     best.map(|b| b.1).ok_or(format!("cannot find clang; {NEED}"))
 }
-const NEED: &str = "optimized builds need clang 20 or later. Install it, or set SHSC_CC to its path";
+const NEED: &str = if cfg!(target_os = "macos") {
+    "optimized builds need clang 20 or later, or Apple's of Xcode 26. Update the Command Line Tools, or `brew install llvm' and set SHSC_CC to the path of its clang"
+} else {
+    "optimized builds need clang 20 or later. Install it, or set SHSC_CC to its path"
+};
 /// Object code from C that `c::compile` made.
 pub fn assemble(files: &[String], out: &Path) -> Result<Vec<Vec<u8>>, String> {
     let clang = clang()?;

@@ -12,6 +12,11 @@
 use std::collections::HashMap;
 use std::fmt::Write;
 
+/// Labels that end up in no symbol table. Those for macOS must be known to the
+/// linker, as another section refers to them.
+const LOCAL: &str = if cfg!(target_os = "macos") { "l" } else { ".L" };
+const SECTION: &str = if cfg!(target_os = "macos") { "__DATA,__hs_frames,regular,live_support" } else { "hs_frames,\"a\",@progbits" };
+
 pub fn annotate(asm: &str) -> String {
     let mut o = String::with_capacity(asm.len() + asm.len() / 8);
     let mut table = String::new();
@@ -21,10 +26,12 @@ pub fn annotate(asm: &str) -> String {
     while i < lines.len() {
         // A function is what lies between its label and its size.
         let is_start = lines[i].strip_suffix(':').or(lines[i].split_once(": ").map(|l| l.0));
-        let name = is_start.filter(|n| !n.starts_with(['.', '\t', ' ', '/']));
+        let name = is_start.filter(|n| !n.starts_with(['.', '\t', ' ', '/', ';', 'L', 'l']));
         let end = name.and_then(|n| {
             let last = format!("\t.size\t{n}, ");
-            lines[i..].iter().take_while(|l| !l.starts_with("\t.section")).position(|l| l.starts_with(&last))
+            // For macOS there is only a comment.
+            let is_last = |l: &&str| l.starts_with(&last) || l.trim_start() == "; -- End function";
+            lines[i..].iter().take_while(|l| !l.starts_with("\t.section")).position(is_last)
         });
         let Some(end) = end else {
             o.push_str(lines[i]);
@@ -38,15 +45,20 @@ pub fn annotate(asm: &str) -> String {
             o.push_str(l);
             o.push('\n');
             if let Some((_, d)) = dead.next_if(|d| d.0 == k) {
-                writeln!(o, ".Lhs_r{calls}:").unwrap();
-                writeln!(table, "\t.word\t.Lhs_r{calls} - .\n\t.word\t0\n\t.xword\t{d:#x}").unwrap();
+                if cfg!(target_os = "macos") {
+                    // Or the linker takes what follows for a function of its own,
+                    // which it may remove or put elsewhere.
+                    writeln!(o, "\t.alt_entry\tlhs_r{calls}").unwrap();
+                }
+                writeln!(o, "{LOCAL}hs_r{calls}:").unwrap();
+                writeln!(table, "\t.long\t{LOCAL}hs_r{calls} - .\n\t.long\t0\n\t.quad\t{d:#x}").unwrap();
                 calls += 1;
             }
         }
         i += end;
     }
     // The linker puts those of all files together, and names both ends.
-    writeln!(o, "\t.section\ths_frames,\"a\",@progbits\n\t.p2align\t3\n{table}").unwrap();
+    writeln!(o, "\t.section\t{SECTION}\n\t.p2align\t3\n{table}").unwrap();
     o
 }
 
@@ -67,11 +79,11 @@ struct Insn<'a> {
 fn dead_words(body: &[&str]) -> Option<Vec<(usize, u64)>> {
     // Size of the frame, without the saved frame pointer and return address.
     let size = body.iter().find_map(|l| l.strip_prefix("\tsub\tsp, sp, #"))?;
-    let size = number(size.split("//").next()?.trim())? - 16;
+    let size = number(size.split("//").next()?.split(';').next()?.trim())? - 16;
     if !(0..=64 * 8).contains(&size) {
         return None;
     }
-    let tables = body.iter().any(|l| l.contains(".LJTI"));
+    let tables = body.iter().any(|l| l.contains("LJTI"));
     let mut insns = Vec::with_capacity(body.len());
     for l in body {
         insns.push(insn(l, size, tables)?);
@@ -120,7 +132,7 @@ fn number(s: &str) -> Option<i64> {
 /// to the frame pointer.
 fn insn<'a>(line: &'a str, size: i64, tables: bool) -> Option<Insn<'a>> {
     let mut x = Insn::default();
-    let l = line.split("//").next()?.trim_end();
+    let l = line.split("//").next()?.split(';').next()?.trim_end();
     if let Some(l) = l.strip_suffix(':') {
         x.label = Some(l);
         return Some(x);
@@ -136,7 +148,7 @@ fn insn<'a>(line: &'a str, size: i64, tables: bool) -> Option<Insn<'a>> {
         "br" => (x.stops, x.anywhere) = (true, tables),
         _ if op == "b" || op.starts_with("b.") || matches!(op, "cbz" | "cbnz" | "tbz" | "tbnz") => {
             x.stops = op == "b";
-            x.target = args.rsplit([' ', '\t']).next().filter(|t| t.starts_with(".L"));
+            x.target = args.rsplit([' ', '\t']).next().filter(|t| t.starts_with(".L") || t.starts_with('L'));
         }
         _ => {}
     }

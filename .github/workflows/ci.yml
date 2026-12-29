@@ -19,8 +19,8 @@ jobs:
       fail-fast: false
       matrix:
         # The oldest Ubuntu there is, as programs need the C library they were built
-        # with or a later one.
-        os: [ubuntu-22.04, ubuntu-22.04-arm]
+        # with or a later one. The archive for macOS is the one of the older system.
+        os: [ubuntu-22.04, ubuntu-22.04-arm, macos-15, macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -28,12 +28,19 @@ jobs:
         with:
           persist-credentials: false
       - name: clang for optimized builds
+        if: runner.os == 'Linux'
         run: |
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/llvm.asc > /dev/null
           echo "deb http://apt.llvm.org/jammy/ llvm-toolchain-jammy-20 main" | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update -q && sudo apt-get install -qy clang-20 pkg-config cmake
+      - name: timeout for the tests
+        if: runner.os == 'macOS'
+        run: |
+          brew install -q coreutils
+          mkdir "$RUNNER_TEMP/bin" && ln -s "$(brew --prefix coreutils)/libexec/gnubin/timeout" "$RUNNER_TEMP/bin/timeout"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - run: cargo test --release --locked
+      - run: clang --version && cargo test --release --locked --no-fail-fast
       - run: tools/package.sh
       - name: The archive works by itself
         run: |
@@ -52,6 +59,7 @@ jobs:
           ./shsc run -O hello.hs | diff - want
           echo '6 * 7' | ./shsci | grep 42
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.os != 'macos-26'
         with:
           name: ${{ matrix.os }}
           path: dist/*.tar.gz

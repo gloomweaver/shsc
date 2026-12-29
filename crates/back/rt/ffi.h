@@ -36,7 +36,9 @@ void hs_free_stable_ptr(void *p) {
 typedef struct Callback {
   W fn;
   struct Callback *next, *prev;
-  char kinds[];  // i, f or d for each argument, then for the result, or v
+  // i, f or d for each argument, then for the result, or v. On macOS also w, h
+  // and b for integers of 4, 2 and 1 bytes.
+  char kinds[];
 } Callback;
 typedef struct Slot {
   Callback *cb;
@@ -50,22 +52,22 @@ static int finalizing;
 void hs_callback_entry(void);
 #if defined __aarch64__
 enum { INTS = 8 };
-__asm__(".text\n.globl hs_callback_entry\nhs_callback_entry:\n"
+__asm__(".text\n.p2align 2\n.globl " SYM(hs_callback_entry) "\n" SYM(hs_callback_entry) ":\n"
         "stp x29, x30, [sp, #-144]!\nmov x29, sp\n"
         "stp x0, x1, [sp, #16]\nstp x2, x3, [sp, #32]\nstp x4, x5, [sp, #48]\nstp x6, x7, [sp, #64]\n"
         "stp d0, d1, [sp, #80]\nstp d2, d3, [sp, #96]\nstp d4, d5, [sp, #112]\nstp d6, d7, [sp, #128]\n"
-        "ldr x0, [x17]\nadd x1, sp, #16\nadd x2, sp, #144\nbl hs_callback\n"
+        "ldr x0, [x17]\nadd x1, sp, #16\nadd x2, sp, #144\nbl " SYM(hs_callback) "\n"
         "ldr x0, [sp, #16]\nldr d0, [sp, #80]\nldp x29, x30, [sp], #144\nret\n");
 // adr x17, slot; ldr x16, [x17, #8]; br x16; nop
 static const uint32_t jump_code[4] = {0x10000011 | (CHUNK >> 2) << 5, 0xf9400630, 0xd61f0200, 0xd503201f};
 #else
 enum { INTS = 6 };
-__asm__(".text\n.globl hs_callback_entry\nhs_callback_entry:\n"
+__asm__(".text\n.p2align 2\n.globl " SYM(hs_callback_entry) "\n" SYM(hs_callback_entry) ":\n"
         "pushq %rbp\nmovq %rsp, %rbp\nsubq $112, %rsp\n"
         "movq %rdi, (%rsp)\nmovq %rsi, 8(%rsp)\nmovq %rdx, 16(%rsp)\nmovq %rcx, 24(%rsp)\nmovq %r8, 32(%rsp)\nmovq %r9, 40(%rsp)\n"
         "movsd %xmm0, 48(%rsp)\nmovsd %xmm1, 56(%rsp)\nmovsd %xmm2, 64(%rsp)\nmovsd %xmm3, 72(%rsp)\n"
         "movsd %xmm4, 80(%rsp)\nmovsd %xmm5, 88(%rsp)\nmovsd %xmm6, 96(%rsp)\nmovsd %xmm7, 104(%rsp)\n"
-        "movq (%r11), %rdi\nmovq %rsp, %rsi\nleaq 16(%rbp), %rdx\ncall hs_callback\n"
+        "movq (%r11), %rdi\nmovq %rsp, %rsi\nleaq 16(%rbp), %rdx\ncall " SYM(hs_callback) "\n"
         "movq (%rsp), %rax\nmovsd 48(%rsp), %xmm0\nleave\nret\n");
 // lea r11, [rip + slot]; jmp [r11 + 8]
 static const unsigned char jump_code[16] = {0x4c, 0x8d, 0x1d, (CHUNK - 7) & 0xff, (CHUNK - 7) >> 8, 0, 0,
@@ -109,15 +111,27 @@ static void from_c(void) {
   if (!haskell_thread) die("a C library called a Haskell function from a thread of its own, which is not supported", 1);
   if (finalizing) die("error: a C finalizer called back into Haskell; use Foreign.Concurrent.newForeignPtr for that", 1);
 }
-__attribute__((used)) void hs_callback(Callback *c, U *regs, U *stack) {
+// The next argument on the stack.
+static U from_stack(char **at, char kind) {
+  size_t n = 8;
+#ifdef __APPLE__
+  n = kind == 'f' || kind == 'w' ? 4 : kind == 'h' ? 2 : kind == 'b' ? 1 : 8;
+#endif
+  char *p = (char *)(((U)*at + n - 1) & ~(n - 1));
+  U x = 0;
+  memcpy(&x, p, n);
+  *at = p + n;
+  return x;
+}
+__attribute__((used)) void hs_callback(Callback *c, U *regs, char *stack) {
   from_c();
   size_t n = strlen(c->kinds) - 1, ints = 0, floats = 0;
   char result = c->kinds[n];
   U a[n + 1];
   for (size_t i = 0; i < n; i++) {
     char k = c->kinds[i];
-    if (k == 'i') a[i] = ints < INTS ? regs[ints++] : *stack++;
-    else a[i] = floats < 8 ? regs[INTS + floats++] : *stack++;
+    if (k != 'f' && k != 'd') a[i] = ints < INTS ? regs[ints++] : from_stack(&stack, k);
+    else a[i] = floats < 8 ? regs[INTS + floats++] : from_stack(&stack, k);
     if (k == 'f') {
       float f;
       memcpy(&f, &a[i], 4);
