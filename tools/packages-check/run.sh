@@ -13,11 +13,16 @@ check() { # NAME OPTION < output
     echo "$1 $2 FAILED"; head -20 "$tmp/diff" "$tmp/err"; bad=1
   fi
 }
-for p in values io; do
+for p in values io lens; do
   for o in "" -O; do $shsc run $o $p.hs 2> "$tmp/err" > "$tmp/out"; check $p $o < "$tmp/out"; done
 done
-# A project, as it has to be linked with a C library.
-(cd "$tmp" && $shsc init web && cd web && $shsc install async bytestring http-client http-types wai warp hspec hspec-core QuickCheck && $shsc link zlib) > "$tmp/err" 2>&1
-cp web.hs "$tmp/web/src/Main.hs"
-for o in "" -O; do (cd "$tmp/web" && $shsc run $o 2> "$tmp/err" > "$tmp/out"); check web $o < "$tmp/out"; done
+# Projects, as they have to be linked with a C library.
+project() { # NAME PACKAGE...
+  p=$1; shift
+  (cd "$tmp" && $shsc init $p && cd $p && $shsc install "$@" && $shsc link zlib) > "$tmp/err" 2>&1
+  if [ -d $p ]; then cp $p/*.hs "$tmp/$p/src/"; else cp $p.hs "$tmp/$p/src/Main.hs"; fi
+  for o in "" -O; do (cd "$tmp/$p" && $shsc run $o 2> "$tmp/err" > "$tmp/out"); check $p $o < "$tmp/out"; done
+}
+project web async bytestring http-client http-types wai warp hspec hspec-core QuickCheck
+project splices aeson bytestring http-client http-types servant text wai warp
 exit $bad

@@ -1,0 +1,17 @@
+(32,27,'b')
+quoted
+  text
+Main
+("Rex",3)
+{"Name":"Rex","Age":3,"Tags":["good","dög"]}
+[{"a":1},{"a":2,"bc":true,"öl":3}]
+Just (Opt {optA = 5, optBc = Just False, optÖl = Just 7})
+Left "Error in $.Age: parsing Int failed, expected Number, but encountered String"
+[{"radius":1.5,"tag":"Circle"},{"label":"s","side":2,"tag":"Square"},{"tag":"Dot"}]
+Just [Circle {radius = 1.5},Square {side = 2.0, label = Nothing},Dot]
+Just (Object (fromList [("a",Array [Number 1.0,Number 2500.0,Null,Bool True,String "\233\n"]),("b",Object (fromList []))]))
+Just 2
+pet/Tom%20%26%20Co?age=4
+(200,Right (Pet {_Name = "Tom", _Age = 4, _Tags = ["x"]}))
+(200,"[{\"radius\":2,\"tag\":\"Circle\"},{\"tag\":\"Dot\"}]")
+(400,"no age")

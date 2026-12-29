@@ -1122,7 +1122,7 @@ impl<'a> Tree<'a> {
                 let t0 = p.i;
                 let mut c = vec![p.name()?];
                 if p.eat(Tok::Equals) {
-                    c.push(p.exp()?);
+                    c.push(p.item()?);
                 }
                 Some(p.node(K::Field, t0, c))
             })?;
@@ -1168,7 +1168,7 @@ impl<'a> Tree<'a> {
                     } else {
                         let mut e = if let Some(e) = first.take() { e } else { self.exp()? };
                         if self.eat(RArrow) {
-                            let q = self.exp()?;
+                            let q = self.item()?;
                             e = self.node(K::View, e0, vec![e, q]);
                         }
                         l.push(e);
@@ -1233,7 +1233,7 @@ impl<'a> Tree<'a> {
                     let t = self.ty()?;
                     e = self.node(K::Sig, e0, vec![e, t]);
                 } else if self.eat(Tok::RArrow) {
-                    let p = self.exp()?;
+                    let p = self.item()?;
                     e = self.node(K::View, e0, vec![e, p]);
                 }
                 c.push(e);
@@ -1252,7 +1252,7 @@ impl<'a> Tree<'a> {
         if !self.eat(Tok::RArrow) {
             return Some(e);
         }
-        let p = self.exp()?;
+        let p = self.item()?;
         Some(self.node(K::View, t0, vec![e, p]))
     }
     fn bracket(&mut self) -> P<N> {

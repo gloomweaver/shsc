@@ -77,28 +77,57 @@ impl Options {
 /// Ends the compiler when it takes most of the machine's memory: better than
 /// everything else on the machine ending with it. `SHSC_MAX_MEMORY` is another
 /// limit in GB, or 0 for none. Programs that it starts are not concerned.
-#[cfg(target_os = "linux")]
 fn watch_memory() {
-    let read = |f: &str, at: usize| -> Option<u64> { std::fs::read_to_string(f).ok()?.split_whitespace().nth(at)?.parse().ok() };
     let limit = match std::env::var("SHSC_MAX_MEMORY").ok().and_then(|v| v.parse::<f64>().ok()) {
         Some(gb) => (gb * 1e9) as u64,
-        // `MemTotal: 123 kB`
-        None => read("/proc/meminfo", 1).unwrap_or(0) * 1024 / 4 * 3,
+        None => memory::whole().unwrap_or(0) / 4 * 3,
     };
     if limit == 0 {
         return;
     }
-    // Resident pages; they have 4 kB nearly everywhere, and more would only end it later.
     let _ = std::thread::Builder::new().stack_size(1 << 16).spawn(move || loop {
         std::thread::sleep(std::time::Duration::from_millis(100));
-        if read("/proc/self/statm", 1).is_some_and(|n| n * 4096 > limit) {
+        if memory::used().is_some_and(|n| n > limit) {
             eprintln!("error: the compiler stopped itself because it needed more than {:.1} GB of memory (SHSC_MAX_MEMORY=N allows N GB)", limit as f64 / 1e9);
             std::process::exit(1);
         }
     });
 }
-#[cfg(not(target_os = "linux"))]
-fn watch_memory() {}
+/// In bytes: what the machine has, and what this process takes.
+#[cfg(not(target_os = "macos"))]
+mod memory {
+    fn read(f: &str, at: usize) -> Option<u64> {
+        std::fs::read_to_string(f).ok()?.split_whitespace().nth(at)?.parse().ok()
+    }
+    pub fn whole() -> Option<u64> {
+        // `MemTotal: 123 kB`
+        Some(read("/proc/meminfo", 1)? * 1024)
+    }
+    pub fn used() -> Option<u64> {
+        // Resident pages; they have 4 kB nearly everywhere, and more would only end it later.
+        Some(read("/proc/self/statm", 1)? * 4096)
+    }
+}
+#[cfg(target_os = "macos")]
+mod memory {
+    use std::ffi::{c_char, c_int, c_void};
+    extern "C" {
+        fn sysctlbyname(name: *const c_char, old: *mut c_void, len: *mut usize, new: *mut c_void, new_len: usize) -> c_int;
+        fn proc_pid_rusage(pid: c_int, flavor: c_int, info: *mut c_void) -> c_int;
+    }
+    pub fn whole() -> Option<u64> {
+        let (mut n, mut len) = (0u64, 8usize);
+        let r = unsafe { sysctlbyname(c"hw.memsize".as_ptr(), (&raw mut n).cast(), &mut len, std::ptr::null_mut(), 0) };
+        (r == 0 && len == 8).then_some(n)
+    }
+    pub fn used() -> Option<u64> {
+        // `struct rusage_info_v0`: an identifier of 16 bytes and ten numbers. The eighth is
+        // what the process takes with what the system has compressed.
+        let mut info = [0u64; 12];
+        let r = unsafe { proc_pid_rusage(std::process::id() as c_int, 0, info.as_mut_ptr().cast()) };
+        (r == 0).then_some(info[9])
+    }
+}
 
 fn main() -> ExitCode {
     watch_memory();

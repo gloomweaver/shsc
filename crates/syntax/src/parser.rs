@@ -2518,7 +2518,7 @@ impl<'a> Parser<'a> {
                 let val = if self.eat(Tok::Equals) {
                     let e = self.exp()?;
                     if self.eat(Tok::RArrow) {
-                        let p = self.exp()?;
+                        let p = self.list_item()?;
                         let span = self.a.expr_span(e).to(self.a.expr_span(p));
                         self.expr(Expr::View(e, p), span).0
                     } else {
@@ -2622,7 +2622,7 @@ impl<'a> Parser<'a> {
                 while !self.at(Tok::RUnboxed) {
                     let e = self.exp()?;
                     let e = if self.eat(Tok::RArrow) {
-                        let p = self.exp()?;
+                        let p = self.list_item()?;
                         let span = self.a.expr_span(e).to(self.a.expr_span(p));
                         self.expr(Expr::View(e, p), span)
                     } else {
@@ -2709,7 +2709,7 @@ impl<'a> Parser<'a> {
             Quote::Pat => {
                 let e = self.exp()?;
                 let e = if self.eat(Tok::RArrow) {
-                    let p = self.exp()?;
+                    let p = self.list_item()?;
                     self.expr(Expr::View(e, p), self.since(lo))
                 } else {
                     e
@@ -2849,7 +2849,7 @@ impl<'a> Parser<'a> {
                             let t = self.ty_sig()?;
                             e = self.expr(Expr::Sig(e, t), self.since(here));
                         } else if self.eat(Tok::RArrow) {
-                            let p = self.exp()?;
+                            let p = self.list_item()?;
                             e = self.expr(Expr::View(e, p), self.since(here));
                         }
                         self.save(e);
@@ -2882,7 +2882,7 @@ impl<'a> Parser<'a> {
         if !self.eat(Tok::RArrow) {
             return Ok(e);
         }
-        let p = self.exp()?;
+        let p = self.list_item()?;
         Ok(self.expr(Expr::View(e, p), self.since(lo)))
     }
     fn bracket(&mut self) -> P<ExprId> {

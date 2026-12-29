@@ -547,22 +547,22 @@ shsc relative to ghc -O1 over 73 programs (geometric mean): compile 0.121, run 3
 | `.cabal` files on Hackage that can be read | 157,742 of 157,742, in 4 s |
 | Resolver against cabal 3.16, 160 random packages, GHC 9.10.3's own packages taken as given | 94 solved by both, 56 by neither, 10 differ |
 | Well-known packages (aeson, lens, pandoc, text, vector, ...) that resolve and fetch | 30 of 30 |
-| ... whose modules all compile | 26 of 30 (not aeson, lens, pandoc, servant) |
+| ... whose modules all compile | 29 of 30 (not pandoc) |
 | Random packages that need only base, containers, array, split, void or pretty: resolve and fetch | 145 of 150 |
-| ... whose modules all compile | 113 of 150 |
+| ... whose modules all compile | 116 of 150 |
 
 The 10 that differ: cabal also wants system libraries (3) and the dependencies of
 executables (6), and one needs a bytestring that was pinned for the comparison only.
 
 "Compiles" means that a program which imports every exposed module builds and runs
-(`tools/packages.py small 150`); measured for 0.2.9. aeson stops at an instance
-that base-orphans declares again, lens at a type that a macro names, servant at a Template
-Haskell splice in generics-sop, and pandoc at a dependency of toml-parser. Of the 33 others in the sample that do not compile, nearly each has a gap of
+(`tools/packages.py small 150`); measured for 0.3.0. pandoc stops in
+text-builder. servant-server and servant-client, which are not among the 30, do not compile
+either. Of the 30 others in the sample that do not compile, nearly each has a gap of
 its own, such as names that clash with newer ones in base, missing instances and syntax for
 types that is not read yet.
 
-Three programs that use 25 packages, one of them with a web server, a client and tests
-in hspec, print the same as with GHC 9.10.3, also with `-O`: `tools/packages-check/run.sh`.
+Five programs that use 28 packages, among them one with a web server, a client and tests
+in hspec, one with lenses, and one with splices and JSON, print the same as with GHC 9.10.3, also with `-O`: `tools/packages-check/run.sh`.
 
 ## Builds after a change
 
