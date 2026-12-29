@@ -14,7 +14,7 @@ n = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(n)
 
 HOWS = os.environ.get("HOWS", "ghc now=%s,-O" % n.SHSC).split()
-RUNS = int(os.environ.get("RUNS", "7"))
+RUNS = int(os.environ.get("RUNS", "5"))
 
 
 def build(p, how):

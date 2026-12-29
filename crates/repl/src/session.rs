@@ -817,7 +817,7 @@ impl Session {
         let names = &mut self.names;
         let (p, keep, capi) = guarded(|| {
             let (mut c, keep) = mid::desugar::desugar_part(&f.out.hir, f.typed, names, main, keep);
-            let errors = mid::optimise(&mut c, cfg!(debug_assertions));
+            let errors = mid::optimise(&mut c, false, cfg!(debug_assertions));
             if errors.is_empty() { Ok((back::stg::lower(&mut c), keep, std::mem::take(&mut c.capi))) } else { Err(errors.join("\n")) }
         })??;
         if self.ev.is_none() {

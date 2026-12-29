@@ -1,0 +1,42 @@
+main :: IO ()
+main = >> @IO $fMonadIO @() @() (print @Int $fShowInt (run (I# 1000#) (case I# 0# of s
+    _ -> 
+      case I# 0# of s_1
+        _ -> Running s s_1))) (print @(Int, [Int]) $d (digits (I# 90125#)))
+
+digits :: Int -> (Int, [Int])
+digits = \ (n0 :: Int) ->
+  letrec (go :: forall a. Integral a -> (a, [a]) -> (Int, [a])) = /\ a -> \ ($dIntegral :: Integral a) (a :: (a, [a])) ->
+    case a of w
+      (,) (n :: a) (ds :: [a]) -> 
+        join next =
+          go @a $dIntegral ((,) @a @[a] (quot @a $dIntegral n (fromInteger @a (case case $dIntegral of d
+            D:Integral (m :: Real a) (m_1 :: Enum a) (m_2 :: a -> a -> a) (m_3 :: a -> a -> a) (m_4 :: a -> a -> a) (m_5 :: a -> a -> a) (m_6 :: a -> a -> (a, a)) (m_7 :: a -> a -> (a, a)) (m_8 :: a -> Integer) -> m of d_1
+            D:Real (m_9 :: Num a) (m_10 :: Ord a) (m_11 :: a -> Ratio Integer) -> m_9) (IS 10#))) (: @a (rem @a $dIntegral n (fromInteger @a (case case $dIntegral of d_2
+            D:Integral (m_12 :: Real a) (m_13 :: Enum a) (m_14 :: a -> a -> a) (m_15 :: a -> a -> a) (m_16 :: a -> a -> a) (m_17 :: a -> a -> a) (m_18 :: a -> a -> (a, a)) (m_19 :: a -> a -> (a, a)) (m_20 :: a -> Integer) -> m_12 of d_3
+            D:Real (m_21 :: Num a) (m_22 :: Ord a) (m_23 :: a -> Ratio Integer) -> m_21) (IS 10#))) ds))
+        case == @a (case case case $dIntegral of d_4
+          D:Integral (m_24 :: Real a) (m_25 :: Enum a) (m_26 :: a -> a -> a) (m_27 :: a -> a -> a) (m_28 :: a -> a -> a) (m_29 :: a -> a -> a) (m_30 :: a -> a -> (a, a)) (m_31 :: a -> a -> (a, a)) (m_32 :: a -> Integer) -> m_24 of d_5
+          D:Real (m_33 :: Num a) (m_34 :: Ord a) (m_35 :: a -> Ratio Integer) -> m_34 of d_6
+          D:Ord (m_36 :: Eq a) (m_37 :: a -> a -> Ordering) (m_38 :: a -> a -> Bool) (m_39 :: a -> a -> Bool) (m_40 :: a -> a -> Bool) (m_41 :: a -> a -> Bool) (m_42 :: a -> a -> a) (m_43 :: a -> a -> a) -> m_36) n (fromInteger @a (case case $dIntegral of d_7
+          D:Integral (m_44 :: Real a) (m_45 :: Enum a) (m_46 :: a -> a -> a) (m_47 :: a -> a -> a) (m_48 :: a -> a -> a) (m_49 :: a -> a -> a) (m_50 :: a -> a -> (a, a)) (m_51 :: a -> a -> (a, a)) (m_52 :: a -> Integer) -> m_44 of d_8
+          D:Real (m_53 :: Num a) (m_54 :: Ord a) (m_55 :: a -> Ratio Integer) -> m_53) (IS 0#)) of c
+          False -> jump next
+          True -> (,) @Int @[a] (length @[] $fFoldable[] @a ds) ds
+  go @Int $fIntegralInt ((,) @Int @[Int] n0 ([] @Int))
+
+run :: Int -> State -> Int
+run = \ (lim :: Int) (a_1 :: State) ->
+  case a_1 of w_1
+    Running (n_1 :: Int) (acc :: Int) -> 
+      join next_1 =
+        run lim (case + @Int $fNumInt n_1 (I# 1#) of s_2
+          _ -> 
+            case + @Int $fNumInt acc n_1 of s_3
+              _ -> Running s_2 s_3)
+      case > @Int $fOrdInt n_1 lim of c_1
+        False -> jump next_1
+        True -> run lim (case acc of s_4
+            _ -> Stopped s_4)
+    Stopped (r :: Int) -> r
+

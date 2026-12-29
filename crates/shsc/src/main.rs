@@ -198,7 +198,7 @@ fn dump_file(what: &str, file: &str) -> Result<(), String> {
 }
 
 fn dump_program(what: &str, file: &str) -> Result<(), String> {
-    program(what, file, &packages::Project::of_file(Path::new(file), &[], false)?, &[], &None).map(|_| ())
+    program(what, true, file, &packages::Project::of_file(Path::new(file), &[], false)?, &[], &None).map(|_| ())
 }
 
 fn is_source(file: &str) -> bool {
@@ -287,7 +287,7 @@ fn splices(p: front::splice::Program, out: &Path) -> Result<(), String> {
 }
 
 fn compile(file: &str, out: &Path, project: &Option<packages::Project>, o: &Options, optimize: bool, inputs: &Inputs) -> Result<(), String> {
-    let (p, headers, remotes, own) = program("", file, project, &o.dirs, inputs)?.unwrap();
+    let (p, headers, remotes, own) = program("", optimize, file, project, &o.dirs, inputs)?.unwrap();
     let mut time = Timer::new();
     let code = if optimize {
         let text = back::c::compile(&p);
@@ -351,7 +351,8 @@ fn run_program(file: &str, args: &[&str], project: &Option<packages::Project>, o
 type Built = (back::stg::Program, Vec<Arc<CModule>>, Vec<Arc<load::Remote>>, Vec<String>);
 
 /// Runs the passes up to the dump asked for, or all of them for `""`.
-fn program(what: &str, file: &str, project: &Option<packages::Project>, dirs: &[PathBuf], inputs: &Inputs) -> Result<Option<Built>, String> {
+/// `release` is for programs that clang compiles, and for what is dumped.
+fn program(what: &str, release: bool, file: &str, project: &Option<packages::Project>, dirs: &[PathBuf], inputs: &Inputs) -> Result<Option<Built>, String> {
     let path = Path::new(file);
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut time = Timer::new();
@@ -412,7 +413,7 @@ fn program(what: &str, file: &str, project: &Option<packages::Project>, dirs: &[
         time.lap("lint");
     }
     if what != "core" && errors.is_empty() {
-        errors = mid::optimise(&mut c, check);
+        errors = mid::optimise(&mut c, release, check);
         time.lap("optimise");
     }
     let all = std::env::var_os("SHSC_ALL").is_some();

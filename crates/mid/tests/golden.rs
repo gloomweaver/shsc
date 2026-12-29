@@ -21,7 +21,7 @@ fn core_of(file: &Path) -> [String; 2] {
     let errors = mid::lint::lint(&mut c);
     assert!(errors.is_empty(), "{errors:#?}");
     let plain = mid::dump::dump(&c, |v| c.vars[v.0 as usize].own);
-    let errors = mid::optimise(&mut c, true);
+    let errors = mid::optimise(&mut c, true, true);
     assert!(errors.is_empty(), "{}: {errors:#?}", file.display());
     [plain, mid::dump::dump(&c, |v| c.vars[v.0 as usize].own)]
 }
@@ -36,7 +36,7 @@ fn snapshots() {
         }
         let [plain, opt] = core_of(&f);
         // Optimised code of the larger examples changes too often to read.
-        let small = f.file_stem().is_some_and(|n| n == "strict");
+        let small = f.file_stem().is_some_and(|n| n == "strict" || n == "loops");
         for (ext, got) in [("core", plain), ("opt", opt)] {
             if ext == "opt" && !small {
                 continue;
