@@ -6,7 +6,7 @@ fn main() {
     let assume = std::env::var("ASSUME").unwrap_or_default();
     let assume: Vec<_> = assume.split_whitespace().filter_map(|w| w.rsplit_once('-')).map(|(n, v)| (n.to_string(), Version::parse(v).unwrap())).collect();
     for n in std::env::args().skip(1) {
-        let mut m = Manifest::parse(std::path::Path::new("."), format!("name main\nrequire {n} >=0\n")).unwrap();
+        let mut m = Manifest::parse(std::path::Path::new("."), format!("name: main\ndependencies: {{{n}: \"*\"}}\n")).unwrap();
         m.assume = assume.clone();
         let t = std::time::Instant::now();
         let r = match choose(&home, &m, None, Update::Keep) {

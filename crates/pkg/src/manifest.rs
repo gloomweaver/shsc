@@ -1,0 +1,372 @@
+//! `shsc.yaml`, which people write.
+//!
+//! ```yaml
+//! name: hello
+//! version: 0.1.0
+//! source: src
+//! extensions: [LambdaCase]
+//!
+//! bins:
+//!   - name: server
+//!     main: app/Server.hs
+//!
+//! dependencies:
+//!   split: ^>=0.2.5
+//!   github.com/user/repo: v1.2
+//!
+//! flags:
+//!   split: {fast: true}
+//!
+//! profiles:
+//!   release:
+//!     optimize: true
+//! ```
+use crate::cabal;
+use crate::github::Repo;
+use crate::solve::Flags;
+use crate::store::{io, write_file};
+use crate::version::{Range, Version};
+use crate::yaml::{self, at, Node};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+pub const FILE: &str = "shsc.yaml";
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Require {
+    Hackage { name: String, libs: Vec<String>, range: Range },
+    Github { repo: Repo, at: String },
+}
+
+/// A program: its name, and the file with `main`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bin {
+    pub name: String,
+    pub main: PathBuf,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Manifest {
+    pub dir: PathBuf,
+    pub(crate) text: String,
+    pub name: String,
+    pub version: String,
+    pub sources: Vec<String>,
+    pub extensions: Vec<String>,
+    bins: Vec<Bin>,
+    pub requires: Vec<Require>,
+    pub flags: BTreeMap<String, Flags>,
+    /// Whether to optimize, in the profiles `dev` and `release`.
+    optimize: [Option<bool>; 2],
+    /// Packages taken as given like those of the compiler. Only tools set this.
+    pub assume: Vec<(String, Version)>,
+}
+
+impl Require {
+    /// Do two entries ask for the same package?
+    fn same(&self, o: &Require) -> bool {
+        match (self, o) {
+            (Require::Hackage { name: a, .. }, Require::Hackage { name: b, .. }) => a == b,
+            (Require::Github { repo: a, .. }, Require::Github { repo: b, .. }) => a == b,
+            _ => false,
+        }
+    }
+    /// Key and value under `dependencies`.
+    fn entry(&self) -> (String, String) {
+        match self {
+            Require::Hackage { name, libs, range } if *libs == [""] => (name.clone(), range.to_string()),
+            Require::Hackage { name, libs, range } => (format!("{name}:{{{}}}", libs.join(",")), range.to_string()),
+            Require::Github { repo, at } => (repo.url(), at.clone()),
+        }
+    }
+    fn read(k: &Node, v: &Node) -> Result<Require, String> {
+        let key = k.word()?;
+        if key.starts_with("github.com/") {
+            let (repo, None) = Repo::parse(key).or_else(|e| at(k.line, e))? else {
+                return at(k.line, "write the tag, branch or commit behind the colon");
+            };
+            return match v.word() {
+                Ok(r) if !r.is_empty() && !r.contains(char::is_whitespace) => Ok(Require::Github { repo, at: r.into() }),
+                _ => at(v.line, format!("write one tag, branch or commit for {key}")),
+            };
+        }
+        let range = match v.word()? {
+            "*" => ">=0",
+            r if Version::parse(r).is_some() => return at(v.line, format!("write `^>={r}' for versions like {r}, or `=={r}' for exactly this one")),
+            r => r,
+        };
+        match &cabal::deps(&format!("{key} {range}")).or_else(|e| at(v.line, e))?[..] {
+            [d] if package_name(&d.name) => Ok(Require::Hackage { name: d.name.clone(), libs: d.libs.clone(), range: d.range.clone() }),
+            _ => at(k.line, format!("cannot understand the dependency `{key}: {range}'")),
+        }
+    }
+}
+
+impl Manifest {
+    /// Looks in `dir` and the directories above it.
+    pub fn find(dir: &Path) -> Result<Option<Manifest>, String> {
+        let dir = std::fs::canonicalize(dir).map_err(|e| io(dir, e))?;
+        for d in dir.ancestors() {
+            if d.join(FILE).is_file() {
+                return Manifest::read(d).map(Some);
+            }
+            let old = d.join(crate::old::FILE);
+            if old.is_file() {
+                let text = std::fs::read_to_string(&old).map_err(|e| io(&old, e))?;
+                let text = crate::old::manifest(&text).map_err(|e| format!("{}:{e}", old.display()))?;
+                let m = Manifest::parse(d, text).map_err(|e| format!("{}, as {FILE}:{e}", old.display()))?;
+                m.save()?;
+                eprintln!("note: wrote {} from {}, which is not used any more; you can delete that", d.join(FILE).display(), crate::old::FILE);
+                return Ok(Some(m));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn read(dir: &Path) -> Result<Manifest, String> {
+        let p = dir.join(FILE);
+        let text = std::fs::read_to_string(&p).map_err(|e| io(&p, e))?;
+        Manifest::parse(dir, text).map_err(|e| format!("{}:{e}", p.display()))
+    }
+
+    pub fn parse(dir: &Path, text: String) -> Result<Manifest, String> {
+        let mut m = Manifest { dir: dir.to_path_buf(), version: "0".into(), ..Manifest::default() };
+        let root = yaml::parse(&text)?;
+        for (k, v) in root.only(&["name", "version", "source", "extensions", "bins", "dependencies", "flags", "profiles"])? {
+            match k.word()? {
+                "name" => m.name = named(v, package_name, "a package")?,
+                "version" => match v.word()? {
+                    w if Version::parse(w).is_some() => m.version = w.into(),
+                    w => return at(v.line, format!("`{w}' is not a version, which is numbers with dots")),
+                },
+                "source" => {
+                    for w in v.words()? {
+                        m.sources.push(inside(v, w)?);
+                    }
+                }
+                "extensions" => m.extensions = v.words()?.into_iter().map(str::to_string).collect(),
+                "bins" => {
+                    for b in v.list()? {
+                        b.only(&["name", "main"])?;
+                        let need = |k: &str| b.get(k).map_or_else(|| at(b.line, format!("this program has no `{k}'")), Ok);
+                        let (name, main) = (need("name")?, need("main")?);
+                        let bin = Bin { name: named(name, program_name, "a program")?, main: dir.join(inside(main, main.word()?)?) };
+                        if m.bins.iter().any(|x| x.name == bin.name) {
+                            return at(name.line, format!("there are two programs `{}'", bin.name));
+                        }
+                        m.bins.push(bin);
+                    }
+                }
+                "dependencies" => {
+                    for (k, v) in v.map()? {
+                        let r = Require::read(k, v)?;
+                        if m.requires.iter().any(|x| x.same(&r)) {
+                            return at(k.line, format!("`{}' is there twice", k.word()?));
+                        }
+                        m.requires.push(r);
+                    }
+                }
+                "flags" => {
+                    for (p, fs) in v.map()? {
+                        let mut to = Flags::new();
+                        for (f, on) in fs.map()? {
+                            to.insert(f.word()?.to_ascii_lowercase(), on.yes()?);
+                        }
+                        m.flags.insert(named(p, package_name, "a package")?, to);
+                    }
+                }
+                _ => {
+                    for (p, set) in v.only(&["dev", "release"])? {
+                        for (_, on) in set.only(&["optimize"])? {
+                            m.optimize[(p.word()? == "release") as usize] = Some(on.yes()?);
+                        }
+                    }
+                }
+            }
+        }
+        if m.name.is_empty() {
+            return at(1, "the project has no `name'");
+        }
+        m.text = text;
+        Ok(m)
+    }
+
+    /// Whether to go through C and clang in this profile.
+    pub fn optimize(&self, release: bool) -> bool {
+        self.optimize[release as usize].unwrap_or(release)
+    }
+
+    /// Adds a dependency, or changes the one there is, and leaves the rest of the
+    /// file as it was. With `None` it goes away. Says whether there was one.
+    pub fn set(&mut self, old: &Require, new: Option<Require>) -> Result<bool, String> {
+        let i = self.requires.iter().position(|r| r.same(old));
+        let mut want = self.requires.clone();
+        let text = match (i, new) {
+            (None, None) => return Ok(false),
+            (Some(i), None) => {
+                want.remove(i);
+                yaml::change(&self.text, "dependencies", i, None)?
+            }
+            (Some(i), Some(n)) => {
+                let text = yaml::change(&self.text, "dependencies", i, Some(&yaml::quote(&n.entry().1)))?;
+                want[i] = n;
+                text
+            }
+            (None, Some(n)) => {
+                let (k, v) = n.entry();
+                want.push(n);
+                yaml::add(&self.text, "dependencies", &format!("{}: {}", yaml::quote(&k), yaml::quote(&v)), false)?
+            }
+        };
+        let m = Manifest::parse(&self.dir, text).ok().filter(|m| m.requires.iter().map(Require::entry).eq(want.iter().map(Require::entry)));
+        let m = m.ok_or_else(|| format!("cannot change the dependencies in {FILE} the way they are written there; please do it by hand"))?;
+        *self = Manifest { assume: std::mem::take(&mut self.assume), ..m };
+        Ok(i.is_some())
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        write_file(&self.dir.join(FILE), self.text.as_bytes())
+    }
+
+    /// The programs: those listed, or the one in the usual place.
+    pub fn bins(&self) -> Result<Vec<Bin>, String> {
+        if !self.bins.is_empty() {
+            return Ok(self.bins.clone());
+        }
+        match ["Main.hs", "app/Main.hs", "src/Main.hs"].iter().map(|m| self.dir.join(m)).find(|m| m.is_file()) {
+            Some(main) => Ok(vec![Bin { name: self.name.clone(), main }]),
+            None => Err(format!("{}: there is no Main.hs, app/Main.hs or src/Main.hs; list the project's programs as `bins' in {FILE}", self.dir.display())),
+        }
+    }
+    /// The program with this name, or the only one.
+    pub fn bin(&self, name: Option<&str>) -> Result<Bin, String> {
+        let l = self.bins()?;
+        let names = || l.iter().map(|b| b.name.as_str()).collect::<Vec<_>>().join(", ");
+        match name {
+            Some(n) => l.iter().find(|b| b.name == n).cloned().ok_or_else(|| format!("there is no program `{n}' here; there are: {}", names())),
+            None if l.len() == 1 => Ok(l[0].clone()),
+            None => Err(format!("this project has several programs, choose one with --bin NAME: {}", names())),
+        }
+    }
+
+    pub fn source_dirs(&self) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = self.sources.iter().map(|s| self.dir.join(s)).collect();
+        if self.sources.is_empty() {
+            v.extend(["src", "."].iter().map(|s| self.dir.join(s)).filter(|d| d.is_dir()));
+        }
+        v
+    }
+
+    /// The same package as a `.cabal` file, for projects that depend on it.
+    pub fn as_cabal(&self) -> Result<String, String> {
+        let dirs = self.source_dirs();
+        let mut mods = Vec::new();
+        for d in &dirs {
+            modules(d, "", &mut mods)?;
+        }
+        mods.retain(|m| m != "Main");
+        mods.sort();
+        mods.dedup();
+        let deps: Vec<String> = self
+            .requires
+            .iter()
+            .filter_map(|r| match r {
+                Require::Hackage { name, range, .. } => Some(format!("{name} {range}")),
+                Require::Github { .. } => None,
+            })
+            .collect();
+        let dirs: Vec<String> = dirs.iter().map(|d| d.strip_prefix(&self.dir).unwrap().display().to_string()).map(|d| if d.is_empty() { ".".into() } else { d }).collect();
+        Ok(format!(
+            "name: {}\nversion: {}\nlibrary\n  build-depends: {}\n  hs-source-dirs: {}\n  default-extensions: {}\n  exposed-modules: {}\n",
+            self.name, self.version, deps.join(", "), dirs.join(", "), self.extensions.join(", "), mods.join(", ")
+        ))
+    }
+}
+
+fn named(n: &Node, ok: fn(&str) -> bool, what: &str) -> Result<String, String> {
+    match n.word()? {
+        w if ok(w) => Ok(w.into()),
+        w => at(n.line, format!("`{w}' cannot be the name of {what}")),
+    }
+}
+fn inside(n: &Node, p: &str) -> Result<String, String> {
+    match Path::new(p).components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
+        true => Ok(p.to_string()),
+        false => at(n.line, format!("`{p}' is not a path inside the project")),
+    }
+}
+fn program_name(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_alphanumeric()) && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+}
+
+fn modules(dir: &Path, prefix: &str, out: &mut Vec<String>) -> Result<(), String> {
+    for e in std::fs::read_dir(dir).map_err(|e| io(dir, e))? {
+        let p = e.map_err(|e| io(dir, e))?.path();
+        let (Some(stem), ext) = (p.file_stem().and_then(|s| s.to_str()), p.extension()) else { continue };
+        if !stem.starts_with(|c: char| c.is_uppercase()) {
+            continue;
+        }
+        if p.is_dir() {
+            modules(&p, &format!("{prefix}{stem}."), out)?;
+        } else if ext.is_some_and(|e| e == "hs" || e == "lhs") {
+            out.push(format!("{prefix}{stem}"));
+        }
+    }
+    Ok(())
+}
+
+pub fn package_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        && s.split('-').all(|p| p.chars().any(|c| c.is_ascii_alphabetic()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest() {
+        let src = "# my project\nname: demo\nversion: 1.10\nsource: src\ndependencies:\n  split: ^>=0.2 # why\n  github.com/a/b/c: v1\nflags:\n  split: {x: true, y: false}\nprofiles:\n  dev: {optimize: true}\n";
+        let mut m = Manifest::parse(Path::new("/p"), src.into()).unwrap();
+        assert_eq!((m.version.as_str(), m.requires.len(), m.flags["split"]["x"], m.flags["split"]["y"]), ("1.10", 2, true, false));
+        assert_eq!((m.optimize(false), m.optimize(true)), (true, true));
+        let new = |k: &str, v: &str| {
+            let n = yaml::parse(&format!("{k}: {}", yaml::quote(v))).unwrap();
+            let (k, v) = &n.map().unwrap()[0];
+            Require::read(k, v).unwrap()
+        };
+        assert_eq!(m.set(&new("split", "*"), Some(new("split", "==0.2.3"))), Ok(true));
+        assert_eq!(m.set(&new("mtl", "*"), Some(new("mtl", ">=2.3 && <3"))), Ok(false));
+        assert_eq!(m.set(&new("github.com/a/b/c", "x"), None), Ok(true));
+        let any = Require::Hackage { name: "open".into(), libs: vec![String::new()], range: Range::Any };
+        assert_eq!((m.set(&any, Some(any.clone())), m.set(&any, None)), (Ok(false), Ok(true)));
+        assert_eq!(m.text, src.replace("^>=0.2", "==0.2.3").replace("  github.com/a/b/c: v1\n", "  mtl: \">=2.3 && <3\"\n"));
+        for (bad, why) in [
+            ("name: a\nbins:\n  - name: x\n    main: ../x.hs", "4: `../x.hs' is not a path"),
+            ("name: a\nbins:\n  - name: x", "3: this program has no `main'"),
+            ("name: a\nbins:\n  - {name: x, main: a.hs}\n  - {name: x, main: b.hs}", "4: there are two programs"),
+            ("name: a\nfoo: b", "2: unknown key `foo'; there are name, version"),
+            ("name: a\nversion: one", "2: `one' is not a version"),
+            ("version: 1", "1: the project has no `name'"),
+            ("name: 1-2", "1: `1-2' cannot be"),
+            ("name: a\ndependencies:\n  x: >=", "3: "),
+            ("name: a\ndependencies:\n  x: 1.2", "3: write `^>=1.2'"),
+            ("name: a\ndependencies: [x]", "2: `name: value' is expected"),
+            ("name: a\ndependencies:\n  github.com/a/b:\n", "3: write one tag"),
+            ("name: a\nprofiles:\n  release:\n    optimize: 3", "4: write `true' or `false', not `3'"),
+            ("name: a\nprofiles:\n  test: {}", "3: unknown key `test'; there are dev, release"),
+        ] {
+            let e = Manifest::parse(Path::new("/p"), bad.into()).unwrap_err();
+            assert!(e.starts_with(why), "{bad}: {e}");
+        }
+    }
+
+    #[test]
+    fn programs() {
+        let m = Manifest::parse(Path::new("/p"), "name: a\nbins:\n- name: x\n  main: X.hs\n- name: y\n  main: Y.hs\n".into()).unwrap();
+        assert_eq!(m.bin(Some("y")).unwrap().main, Path::new("/p/Y.hs"));
+        assert!(m.bin(None).unwrap_err().ends_with("--bin NAME: x, y"));
+        assert!(m.bin(Some("z")).unwrap_err().ends_with("there are: x, y"));
+    }
+}

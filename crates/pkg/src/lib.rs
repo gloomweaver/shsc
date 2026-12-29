@@ -8,3 +8,7 @@ pub mod store;
 pub mod solve;
 pub mod github;
 pub mod project;
+mod lock;
+mod manifest;
+mod old;
+pub mod yaml;

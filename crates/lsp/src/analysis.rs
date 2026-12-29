@@ -21,7 +21,7 @@ pub struct Engine {
     pub lib: PathBuf,
     /// Extra source folders, from `-i`.
     pub dirs: Vec<PathBuf>,
-    /// Reads a project with a `shsc.mod`.
+    /// Reads a project with a `shsc.yaml`.
     pub units: fn(&Path) -> Result<Vec<Unit>, String>,
     projects: HashMap<PathBuf, Project>,
     /// Things to tell the user.
@@ -35,7 +35,7 @@ pub struct Engine {
     needs: HashMap<PathBuf, Vec<Sym>>,
 }
 
-/// A project with a `shsc.mod`, and when that and the lockfile were changed.
+/// A project with a `shsc.yaml`, and when that and the lockfile were changed.
 struct Project {
     stamp: [Option<std::time::SystemTime>; 2],
     units: Vec<Unit>,
@@ -110,7 +110,7 @@ impl Engine {
         if file.starts_with(&self.lib) {
             return (vec![Unit::default()], front::load::LIB);
         }
-        let dir = file.ancestors().skip(1).find(|d| d.join("shsc.mod").is_file()).map(Path::to_path_buf);
+        let dir = file.ancestors().skip(1).find(|d| d.join("shsc.yaml").is_file()).map(Path::to_path_buf);
         let Some(dir) = dir else {
             for p in self.projects.values() {
                 let k = p.units.iter().skip(1).position(|u| u.dirs.iter().any(|d| file.starts_with(d)));
@@ -120,7 +120,7 @@ impl Engine {
             }
             return (vec![Unit::default()], 0);
         };
-        let stamp = ["shsc.mod", "shsc.lock"].map(|f| std::fs::metadata(dir.join(f)).and_then(|m| m.modified()).ok());
+        let stamp = ["shsc.yaml", "shsc.lock"].map(|f| std::fs::metadata(dir.join(f)).and_then(|m| m.modified()).ok());
         let p = self.projects.get(&dir).filter(|p| p.stamp == stamp);
         let units = p.map(|p| p.units.clone()).unwrap_or_else(|| {
             let units = (self.units)(&dir).unwrap_or_else(|e| {

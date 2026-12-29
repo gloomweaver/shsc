@@ -100,7 +100,7 @@ fn notify(method: &str, params: Json) {
     send(obj! { "jsonrpc": "2.0", "method": method, "params": params });
 }
 
-/// `units` says what the project in a folder with a `shsc.mod` is made of.
+/// `units` says what the project in a folder with a `shsc.yaml` is made of.
 pub fn main(lib: PathBuf, dirs: Vec<PathBuf>, units: fn(&Path) -> Result<Vec<Unit>, String>) -> ExitCode {
     let lib = lib.canonicalize().unwrap_or(lib);
     let dirs = dirs.into_iter().map(|d| d.canonicalize().unwrap_or(d)).collect();

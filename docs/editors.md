@@ -15,7 +15,7 @@
 
 Modules are looked for next to the file, in the folder its module name implies, in
 the `hs-source-dirs` of the nearest `.cabal` file, and in folders given with `-iDIR`.
-In a project with a `shsc.mod` also in its packages, once `shsc get` has fetched them.
+In a project with a `shsc.yaml` also in its packages, once `shsc install` has fetched them.
 
 ## Where to edit
 

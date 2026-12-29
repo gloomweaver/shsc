@@ -15,7 +15,7 @@ Goal: beat GHC's compile times while growing from Haskell 2010 to `GHC2024`.
 | Garbage collector | our own: two generations, mostly copying, in `crates/back/rt/gc.h`. It took the place of bdwgc, which served the early stages | done |
 | Dependencies | none in the compiler apart from a codegen library | rule |
 | Dependencies of the toolchain manager (Stage 3) | exception to the rule: `ureq`, `flate2`, `tar` and `sha2`. HTTP, TLS, tar, gzip and SHA-256 are never hand-written | chosen |
-| Packages | `shsc.mod` and `shsc.lock` in the project, one read-only store for the machine, a backtracking resolver because Hackage has upper bounds, no code of a package ever run. See `docs/packages.md` | chosen |
+| Packages | `shsc.yaml` and `shsc.lock` in the project, like Cargo's files but in YAML (read with the crate `saphyr-parser`), one read-only store for the machine, a backtracking resolver because Hackage has upper bounds, no code of a package ever run. See `docs/packages.md` | chosen |
 | Formatter | One style without options, on the lexer, layout and parser of the compiler; line breaks stay; the result is read back and compared before a file is written. See `docs/fmt.md` | chosen |
 | Lint | A few rules on renamed modules, so names mean what the compiler means; silent when not sure; the same findings in the editors. See `docs/lint.md` | chosen |
 

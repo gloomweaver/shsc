@@ -1,38 +1,101 @@
-# Packages
+# Projects and packages
 
 ```
-shsc get split                                    newest version from Hackage
-shsc get split@0.2.3    or  "split@>=0.2 && <1"   a version, or a range
-shsc get https://hackage.haskell.org/package/split-0.2.5
-shsc get github.com/user/repo[/dir][@ref]         a tag, branch or commit
-shsc get split@none                               remove it
-shsc get          shsc get -u                     fetch everything; move to newer versions
-shsc build        shsc run [ARGS]                 the project's main program
+shsc init [NAME]                       start a project here
+shsc install                           fetch the packages in shsc.lock
+shsc install --locked                  the same, but fail if shsc.lock would have to change
+shsc install --update    or  -u        ignore shsc.lock, take the newest that shsc.yaml allows
+shsc install split                     add the newest version from Hackage
+shsc install split@0.2.3    or  "split@>=0.2 && <1"   a version, or a range
+shsc install https://hackage.haskell.org/package/split-0.2.5
+shsc install github.com/user/repo[/dir][@ref]         a tag, branch or commit
+shsc install split@none                remove it
+shsc build        shsc run [ARGS]      see "Programs and profiles"
 shsc pkg list | why P | modules P | verify | update | clean
 ```
 
-`shsc get` in a directory without a project starts one.
+`shsc install PACKAGE` in a directory without a project starts one.
 
-## Files of a project
+## shsc.yaml
 
-`shsc.mod` is written by people. `shsc get` only touches the `require` lines.
+People write this file. `shsc install PACKAGE` only touches the entry of that package;
+comments and order stay. Only `name` has to be there.
 
+```yaml
+name: hello
+version: 0.1.0
+source: src                      # folder with modules, or a list; if not src and the top one
+extensions: [LambdaCase, CPP]    # on in every module
+
+bins:                            # if not Main.hs, app/Main.hs or src/Main.hs
+  - name: server
+    main: app/Server.hs
+  - name: cli
+    main: app/Cli.hs
+
+dependencies:
+  split: ^>=0.2.5                # a version range as in .cabal files
+  random: ">=1.2 && <1.4"        # YAML needs quotes around what begins with > or *
+  github.com/user/repo: v1.2     # a tag, branch or commit
+
+flags:                           # cabal flags of packages, direct or not
+  split: {fast: true}
+
+profiles:                        # these are the defaults
+  dev:
+    optimize: false
+  release:
+    optimize: true
 ```
-name hello
-version 0.1.0
-main app/Main.hs             -- if not Main.hs, app/Main.hs or src/Main.hs
-source src                   -- if not src and the top directory
-extensions LambdaCase CPP    -- on in every module
 
-require split ^>=0.2.5
-require github.com/user/repo v1.2
-flag split +fast
+An unknown key or a wrong value is an error with its line. Values are read as text, so
+`version: 1.10` stays 1.10. Anchors, tags and texts over several lines are not supported.
+
+## Programs and profiles
+
+`shsc build` builds all programs of the project, each to a file with its name in the
+current directory; `--bin NAME` builds one, and `-o OUT` says where to. `shsc run` needs
+`--bin NAME` when there are several. Options for `shsc run` come before the program's own
+arguments, `--` ends them.
+
+There are two profiles, `dev` for a normal build and `release` for `--release` or `-O`,
+with one setting. `optimize: false` makes machine code directly, with Cranelift: fast to
+compile. `optimize: true` goes through C and clang at `-O2`: slower to compile, and
+clang has to be installed. There are no levels between, because nothing would differ.
+Passes before code generation are the same in both.
+
+## shsc.lock
+
+shsc writes this file, in the shape of `Cargo.lock`: one entry for every package, direct
+or not, sorted by name.
+
+```yaml
+version: 1
+
+dependencies:                    # what shsc.yaml asks for
+  - split
+
+packages:
+  - name: split
+    version: 0.2.5
+    source: hackage
+    checksum: 52bb…              # SHA-256 of the archive
+    revision: 1                  # of the .cabal file on Hackage, with its hash
+    cabal-checksum: 3b6d…
 ```
 
-`shsc.lock` is written by shsc: the exact version of every package, direct or not,
-with its flags and the SHA-256 of its archive, its `.cabal` file and its files. Keep
-both files in version control. With a lockfile, a build needs no index and no
-decisions: it fetches what the machine lacks, checks it and compiles.
+Packages from GitHub have `source`, `ref`, `commit` and a checksum of all files. Entries
+also have `flags` and `dependencies` where there are any. Keep both files in version
+control.
+
+`install`, `build` and `run` start the same way. If the locked versions are ones that
+`shsc.yaml` accepts, they are used as they are, without an index or any decision. If
+not, or without a lockfile, versions are chosen, those in the lockfile are kept where
+possible, and shsc says what it changed and why. With `--locked` it fails instead,
+which is meant for CI.
+
+A project from before, with `shsc.mod`, gets a `shsc.yaml` from it the first time, and
+its lockfile is written again with the same versions.
 
 ## One copy on each machine
 
@@ -55,7 +118,7 @@ does no harm. `shsc pkg verify` hashes everything again.
 - Archives cannot write outside of their directory, no links are ever created, and
   size and number of files are limited.
 - No code of a package runs when it is fetched or built: no `Setup.hs`, no
-  `configure`, no hsc2hs, alex or happy. `shsc get` says when a package has them.
+  `configure`, no hsc2hs, alex or happy. `shsc install` says when a package has them.
 
 ## Choosing versions
 
@@ -66,7 +129,7 @@ searches, newest first, with conflict-directed backjumping. Stability comes from
 lockfile: versions in it are kept until someone asks for others.
 
 - There is one version of each package in a program.
-- Automatic flags are part of the search, manual ones are not. `flag` sets either.
+- Automatic flags are part of the search, manual ones are not. `flags` sets either.
 - `base`, `ghc-prim` and the like come with shsc, with the versions of GHC 9.10.3,
   which is also what `impl(ghc)` and `__GLASGOW_HASKELL__` say. `containers`, `array`
   and `pretty` do too, unless some package needs another version.

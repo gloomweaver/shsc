@@ -7,14 +7,14 @@ use front::{hir_dump, load, rename, typecheck};
 use syntax::span::Diag;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use syntax::intern::Interner;
 use syntax::{layout, lexer, parser};
 
 const USAGE: &str = "shsc, the Slop Haskell Compiler
 
-usage: shsc build [-O] [-iDIR] FILE.hs [-o OUT]
-       shsc run FILE.hs [ARGS]
+usage: shsc build [--release] [-iDIR] FILE.hs [-o OUT]
+       shsc run [--release] [-iDIR] FILE.hs [ARGS]
+                                        --release, or -O: optimize with clang
        shsci [-iDIR] [FILE.hs | MODULE]    (or shsc repl)
        shsc lsp [-iDIR]
        shsc dump <tokens|layout|ast|hir|types|core|opt|stg> FILE.hs
@@ -23,10 +23,51 @@ usage: shsc build [-O] [-iDIR] FILE.hs [-o OUT]
 /// Files that the current build read, for the cache of builds.
 type Inputs = Option<packages::Inputs>;
 
-/// Extra places to look for modules, from `-i`.
-/// Go through C and clang.
-static OPTIMIZE: AtomicBool = AtomicBool::new(false);
-static DIRS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+/// Options of `build` and `run`.
+#[derive(Default)]
+struct Options {
+    /// Extra places to look for modules.
+    dirs: Vec<PathBuf>,
+    /// Use the profile `release` of the project; without a project, optimize.
+    release: bool,
+    locked: bool,
+    bin: Option<String>,
+    out: Option<PathBuf>,
+}
+
+impl Options {
+    /// Takes the options out of the arguments. With `run`, those behind the first
+    /// other word or `--` are for the program.
+    fn take(args: &mut Vec<String>, run: bool) -> Result<Options, String> {
+        let mut o = Options::default();
+        let mut i = 0;
+        while i < args.len() {
+            let a = args[i].clone();
+            let value = |args: &mut Vec<String>| if i + 1 < args.len() { Ok(args.remove(i + 1)) } else { Err(format!("`{a}' needs a value")) };
+            match a.as_str() {
+                "-O" | "--release" => o.release = true,
+                "--locked" => o.locked = true,
+                "--bin" => o.bin = Some(value(args)?),
+                "-o" if !run => o.out = Some(value(args)?.into()),
+                "--" if run => {
+                    args.remove(i);
+                    break;
+                }
+                _ => match (a.strip_prefix("--bin="), a.strip_prefix("-i")) {
+                    (Some(b), _) => o.bin = Some(b.into()),
+                    (_, Some(d)) if !d.is_empty() => o.dirs.push(d.into()),
+                    _ if run => break,
+                    _ => {
+                        i += 1;
+                        continue;
+                    }
+                },
+            }
+            args.remove(i);
+        }
+        Ok(o)
+    }
+}
 
 fn main() -> ExitCode {
     // Passes recurse over source nesting, so give them room.
@@ -41,35 +82,17 @@ fn run() -> ExitCode {
     if Path::new(&name).file_name().is_some_and(|n| n == "shsci") {
         args.insert(0, "repl".into());
     }
-    if args.first().is_some_and(|a| a == "build") {
-        args.retain(|a| match a.strip_prefix("-i") {
-            Some(d) if !d.is_empty() => {
-                DIRS.lock().unwrap().push(d.into());
-                false
-            }
-            _ if a == "-O" => {
-                OPTIMIZE.store(true, Relaxed);
-                false
-            }
-            _ => true,
+    if args.first().is_some_and(|a| a == "build" || a == "run") {
+        let run = args.remove(0) == "run";
+        let r = Options::take(&mut args, run).and_then(|o| {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            if run { run_command(&o, &args) } else { build_command(&o, &args).map(|()| ExitCode::SUCCESS) }
         });
+        return r.unwrap_or_else(|e| failed(&e));
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let r = match args[..] {
         ["dump", what @ ("tokens" | "layout" | "ast"), file] => dump_file(what, file),
-        ["build", file] => build(file, &Path::new(file).with_extension("")),
-        ["build", file, "-o", out] | ["build", "-o", out, file] => build(file, Path::new(out)),
-        ["build"] | ["build", "-o", _] => project_main().and_then(|(main, name)| {
-            build(&main, args.get(2).map_or(Path::new(&name), |o| Path::new(o)))
-        }),
-        ["run", file, ref rest @ ..] if is_source(file) => match run_program(file, rest) {
-            Ok(code) => return code,
-            Err(e) => Err(e),
-        },
-        ["run", ref rest @ ..] => match project_main().and_then(|(main, _)| run_program(&main, rest)) {
-            Ok(code) => return code,
-            Err(e) => Err(e),
-        },
         ["repl" | "--interactive", ref rest @ ..] => return repl::run(lib_dir(), rest),
         // Editors add `--stdio` out of habit.
         ["lsp", ref rest @ ..] if rest.iter().all(|a| *a == "--stdio" || a.starts_with("-i")) => {
@@ -96,12 +119,14 @@ fn run() -> ExitCode {
     };
     match r {
         Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            let colour = syntax::colour::wanted(&std::io::stderr());
-            eprintln!("{}", if colour { syntax::colour::paint_errors(&e) } else { e });
-            ExitCode::FAILURE
-        }
+        Err(e) => failed(&e),
     }
+}
+
+fn failed(e: &str) -> ExitCode {
+    let colour = syntax::colour::wanted(&std::io::stderr());
+    eprintln!("{}", if colour { syntax::colour::paint_errors(e) } else { e.to_string() });
+    ExitCode::FAILURE
 }
 
 /// The bundled library: `SHSC_LIB`, or `lib` in the source tree.
@@ -141,36 +166,69 @@ fn report(h: &Hir, errors: &[(ModId, Diag)]) -> Result<(), String> {
 }
 
 fn dump_program(what: &str, file: &str) -> Result<(), String> {
-    program(what, file, &packages::Project::around(Path::new(file))?, &None).map(|_| ())
+    program(what, file, &packages::Project::around(Path::new(file), false)?, &[], &None).map(|_| ())
 }
 
 fn is_source(file: &str) -> bool {
     file.ends_with(".hs") || file.ends_with(".lhs")
 }
 
-/// The main file of the project here, and the project's name.
-fn project_main() -> Result<(String, String), String> {
-    let p = packages::Project::around(Path::new("."))?.ok_or("name a file, or run this in a project; `shsc init' starts one")?;
-    Ok((p.m.main_file()?.display().to_string(), p.m.name))
+fn here(o: &Options) -> Result<packages::Project, String> {
+    packages::Project::around(Path::new("."), o.locked)?.ok_or("name a file, or run this in a project; `shsc init' starts one".into())
 }
 
-fn build(file: &str, out: &Path) -> Result<(), String> {
-    let Some(project) = packages::Project::around(Path::new(file))? else { return compile(file, out, &None, &None) };
-    let (main, extra, lib) = (Path::new(file), DIRS.lock().unwrap().clone(), lib_dir());
-    if project.reuse(main, &extra, &lib, out) {
+fn no_bin(o: &Options) -> Result<(), String> {
+    o.bin.as_ref().map_or(Ok(()), |_| Err("name a file or use --bin, not both".into()))
+}
+
+/// Without a file, builds the program that `--bin` names, or all of the project.
+fn build_command(o: &Options, args: &[&str]) -> Result<(), String> {
+    match args {
+        [a, ..] if a.starts_with('-') => Err(format!("unknown option `{a}'")),
+        [file] => {
+            no_bin(o)?;
+            let project = packages::Project::around(Path::new(file), o.locked)?;
+            build(file, o.out.as_deref().unwrap_or(&Path::new(file).with_extension("")), &project, o)
+        }
+        [] => {
+            let project = Some(here(o)?);
+            let m = &project.as_ref().unwrap().m;
+            let bins = if o.bin.is_some() || o.out.is_some() { vec![m.bin(o.bin.as_deref())?] } else { m.bins()? };
+            for b in bins {
+                build(&b.main.display().to_string(), o.out.as_deref().unwrap_or(Path::new(&b.name)), &project, o)?;
+            }
+            Ok(())
+        }
+        _ => Err("only one file can be built at a time; the modules that it imports are found by themselves".into()),
+    }
+}
+
+fn run_command(o: &Options, args: &[&str]) -> Result<ExitCode, String> {
+    if let Some((file, rest)) = args.split_first().filter(|a| is_source(a.0)) {
+        no_bin(o)?;
+        return run_program(file, rest, &packages::Project::around(Path::new(file), o.locked)?, o);
+    }
+    let project = here(o)?;
+    let main = project.m.bin(o.bin.as_deref())?.main;
+    run_program(&main.display().to_string(), args, &Some(project), o)
+}
+
+fn build(file: &str, out: &Path, project: &Option<packages::Project>, o: &Options) -> Result<(), String> {
+    let Some(p) = project else { return compile(file, out, project, o, o.release, &None) };
+    let (main, lib, optimize) = (Path::new(file), lib_dir(), p.m.optimize(o.release));
+    if p.reuse(main, &o.dirs, &lib, optimize, out) {
         return Ok(());
     }
     let inputs = packages::Inputs::default();
-    let project = Some(project);
-    compile(file, out, &project, &Some(inputs.clone()))?;
-    project.unwrap().keep(main, &extra, &lib, out, &inputs);
+    compile(file, out, project, o, optimize, &Some(inputs.clone()))?;
+    p.keep(main, &o.dirs, &lib, optimize, out, &inputs);
     Ok(())
 }
 
-fn compile(file: &str, out: &Path, project: &Option<packages::Project>, inputs: &Inputs) -> Result<(), String> {
-    let p = program("", file, project, inputs)?.unwrap();
+fn compile(file: &str, out: &Path, project: &Option<packages::Project>, o: &Options, optimize: bool, inputs: &Inputs) -> Result<(), String> {
+    let p = program("", file, project, &o.dirs, inputs)?.unwrap();
     let mut time = Timer::new();
-    let code = if OPTIMIZE.load(Relaxed) {
+    let code = if optimize {
         let text = back::c::compile(&p);
         time.lap("C");
         back::link::assemble(&text, out)?
@@ -183,12 +241,12 @@ fn compile(file: &str, out: &Path, project: &Option<packages::Project>, inputs: 
     Ok(())
 }
 
-fn run_program(file: &str, args: &[&str]) -> Result<ExitCode, String> {
+fn run_program(file: &str, args: &[&str], project: &Option<packages::Project>, o: &Options) -> Result<ExitCode, String> {
     let stem = Path::new(file).file_stem().unwrap_or_default();
     let dir = std::env::temp_dir().join(format!("shsc-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let exe = dir.join(stem);
-    let r = build(file, &exe).and_then(|()| {
+    let r = build(file, &exe, project, o).and_then(|()| {
         std::process::Command::new(&exe).args(args).status().map_err(|e| e.to_string())
     });
     let _ = std::fs::remove_dir_all(&dir);
@@ -196,15 +254,14 @@ fn run_program(file: &str, args: &[&str]) -> Result<ExitCode, String> {
 }
 
 /// Runs the passes up to the dump asked for, or all of them for `""`.
-fn program(what: &str, file: &str, project: &Option<packages::Project>, inputs: &Inputs) -> Result<Option<back::stg::Program>, String> {
+fn program(what: &str, file: &str, project: &Option<packages::Project>, dirs: &[PathBuf], inputs: &Inputs) -> Result<Option<back::stg::Program>, String> {
     let mut names = Interner::new();
     let path = Path::new(file);
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut time = Timer::new();
-    let extra = DIRS.lock().unwrap().clone();
     let units = match project {
-        Some(p) => p.units(path, &extra),
-        None => vec![load::Unit { dirs: [vec![dir], extra].concat(), ..Default::default() }],
+        Some(p) => p.units(path, dirs),
+        None => vec![load::Unit { dirs: [&[dir], dirs].concat(), ..Default::default() }],
     };
     let mut l = load::Loader::with_units(&mut names, units, lib_dir());
     l.watch = inputs.as_ref().map(packages::watch);

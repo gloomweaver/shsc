@@ -1,30 +1,19 @@
-//! A project: `shsc.mod`, which people write, and `shsc.lock`, which shsc writes.
-//!
-//! ```text
-//! name hello
-//! version 0.1.0
-//! main app/Main.hs
-//! source src
-//! extensions LambdaCase CPP
-//!
-//! require split ^>=0.2.5
-//! require github.com/user/repo v1.2
-//! flag split +fast
-//! ```
+//! A project: `shsc.yaml`, which people write, and `shsc.lock`, which shsc writes.
+//! Here the versions of its packages are chosen, and what to compile is put together.
 use crate::cabal::{self, Cabal, Component, Dep};
 use crate::github::Repo;
 use crate::index::Index;
 use crate::solve::{self, Flags, Offer, Pick, Want, ROOT};
-use crate::store::{io, write_file, Entry, Home};
+use crate::store::{io, Entry, Home};
 use crate::version::{Range, Version};
-use crate::{fetch, github};
+use crate::fetch;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-pub const FILE: &str = "shsc.mod";
-pub const LOCK: &str = "shsc.lock";
+pub use crate::lock::{From, Lock, Locked, LOCK};
+pub use crate::manifest::{package_name, Bin, Manifest, Require, FILE};
 
 /// Packages that come with the compiler, with the versions GHC 9.10.3 has.
 /// Hackage's copies of those marked `true` cannot replace them. The others are used
@@ -58,342 +47,9 @@ const OWNED: [(&str, &[&str]); 5] = [
 pub fn builtin(name: &str) -> Option<Version> {
     BUILTIN.iter().find(|b| b.0 == name).map(|b| Version::parse(b.1).unwrap())
 }
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum Require {
-    Hackage { name: String, libs: Vec<String>, range: Range },
-    Github { repo: Repo, at: String },
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct Manifest {
-    pub dir: PathBuf,
-    text: String,
-    pub name: String,
-    pub version: String,
-    pub main: Option<String>,
-    pub sources: Vec<String>,
-    pub extensions: Vec<String>,
-    pub requires: Vec<Require>,
-    pub flags: HashMap<String, Flags>,
-    /// Packages taken as given like those of the compiler. Only tools set this.
-    pub assume: Vec<(String, Version)>,
-}
-
-impl Require {
-    /// Do two lines ask for the same package?
-    fn same(&self, o: &Require) -> bool {
-        match (self, o) {
-            (Require::Hackage { name: a, .. }, Require::Hackage { name: b, .. }) => a == b,
-            (Require::Github { repo: a, .. }, Require::Github { repo: b, .. }) => a == b,
-            _ => false,
-        }
-    }
-    fn line(&self) -> String {
-        match self {
-            Require::Hackage { name, libs, range } => {
-                let libs = if *libs == [""] { String::new() } else { format!(":{{{}}}", libs.join(",")) };
-                format!("require {name}{libs} {range}")
-            }
-            Require::Github { repo, at } => format!("require {} {at}", repo.url()),
-        }
-    }
-}
-
-impl Manifest {
-    /// Looks in `dir` and the directories above it.
-    pub fn find(dir: &Path) -> Result<Option<Manifest>, String> {
-        let dir = std::fs::canonicalize(dir).map_err(|e| io(dir, e))?;
-        match dir.ancestors().find(|d| d.join(FILE).is_file()) {
-            Some(d) => Manifest::read(d).map(Some),
-            None => Ok(None),
-        }
-    }
-
-    pub fn read(dir: &Path) -> Result<Manifest, String> {
-        let p = dir.join(FILE);
-        let text = std::fs::read_to_string(&p).map_err(|e| io(&p, e))?;
-        Manifest::parse(dir, text).map_err(|e| format!("{}:{e}", p.display()))
-    }
-
-    pub fn parse(dir: &Path, text: String) -> Result<Manifest, String> {
-        let mut m = Manifest { dir: dir.to_path_buf(), version: "0".into(), ..Manifest::default() };
-        for (n, l) in text.lines().enumerate() {
-            let bad = |e: String| format!("{}: {e}", n + 1);
-            let l = strip_comment(l).trim();
-            let (key, rest) = l.split_once(char::is_whitespace).unwrap_or((l, ""));
-            let rest = rest.trim();
-            let words = || rest.split_whitespace().map(str::to_string);
-            let path = |p: &str| match Path::new(p).components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
-                true => Ok(p.to_string()),
-                false => Err(bad(format!("`{p}' is not a path inside the project"))),
-            };
-            if !key.is_empty() && rest.is_empty() {
-                return Err(bad(format!("`{key}' needs a value")));
-            }
-            match key {
-                "" => {}
-                "name" if package_name(rest) => m.name = rest.into(),
-                "name" => return Err(bad(format!("`{rest}' cannot be the name of a package"))),
-                "version" if Version::parse(rest).is_some() => m.version = rest.into(),
-                "version" => return Err(bad(format!("bad version `{rest}'"))),
-                "main" => m.main = Some(path(rest)?),
-                "source" => m.sources.push(path(rest)?),
-                "extensions" => m.extensions.extend(words()),
-                "require" => m.requires.push(requirement(rest).map_err(bad)?),
-                "flag" => {
-                    let mut w = words();
-                    let f = m.flags.entry(w.next().unwrap()).or_default();
-                    for w in w {
-                        let on = w.starts_with('+');
-                        if !on && !w.starts_with('-') {
-                            return Err(bad(format!("write `+{w}' or `-{w}'")));
-                        }
-                        f.insert(w[1..].to_ascii_lowercase(), on);
-                    }
-                }
-                k => return Err(bad(format!("unknown word `{k}'"))),
-            }
-        }
-        if m.name.is_empty() {
-            return Err("1: the project has no `name'".into());
-        }
-        m.text = text;
-        Ok(m)
-    }
-
-    /// Adds a requirement, or changes the one there is, and leaves the rest of the
-    /// file as it was. With `None` it goes away.
-    pub fn set(&mut self, old: &Require, new: Option<Require>) -> bool {
-        let is = |l: &str| {
-            strip_comment(l).trim().strip_prefix("require").filter(|r| r.starts_with(char::is_whitespace)).is_some_and(|r| requirement(r.trim()).is_ok_and(|r| r.same(old)))
-        };
-        let line = new.as_ref().map(Require::line);
-        let mut out: Vec<String> = Vec::new();
-        let mut found = false;
-        for l in self.text.lines() {
-            if !is(l) {
-                out.push(l.to_string());
-            } else if !std::mem::replace(&mut found, true) {
-                out.extend(line.clone());
-            }
-        }
-        if !found {
-            if let Some(l) = line {
-                if !out.last().is_some_and(|l| l.is_empty() || l.starts_with("require")) {
-                    out.push(String::new());
-                }
-                out.push(l);
-            }
-        }
-        self.requires.retain(|r| !r.same(old));
-        self.requires.extend(new);
-        self.text = out.join("\n") + "\n";
-        found
-    }
-
-    pub fn save(&self) -> Result<(), String> {
-        write_file(&self.dir.join(FILE), self.text.as_bytes())
-    }
-
-    /// Changes when the lockfile has to be made again.
-    fn key(&self) -> String {
-        let mut t: Vec<String> = self.requires.iter().map(Require::line).collect();
-        for (p, f) in &self.flags {
-            t.extend(f.iter().map(|(k, v)| format!("flag {p} {k} {v}")));
-        }
-        t.sort();
-        t.extend(BUILTIN.iter().map(|b| format!("{} {}", b.0, b.1)));
-        t.push(format!("{} {}", std::env::consts::OS, std::env::consts::ARCH));
-        fetch::sha256(t.join("\n").as_bytes())
-    }
-
-    pub fn main_file(&self) -> Result<PathBuf, String> {
-        if let Some(m) = &self.main {
-            return Ok(self.dir.join(m));
-        }
-        for m in ["Main.hs", "app/Main.hs", "src/Main.hs"] {
-            if self.dir.join(m).is_file() {
-                return Ok(self.dir.join(m));
-            }
-        }
-        Err(format!("{}: there is no Main.hs, app/Main.hs or src/Main.hs; name another with `main FILE' in {FILE}", self.dir.display()))
-    }
-
-    fn source_dirs(&self) -> Vec<PathBuf> {
-        let mut v: Vec<PathBuf> = self.sources.iter().map(|s| self.dir.join(s)).collect();
-        if self.sources.is_empty() {
-            v.extend(["src", "."].iter().map(|s| self.dir.join(s)).filter(|d| d.is_dir()));
-        }
-        v
-    }
-
-    /// The same package as a `.cabal` file, for projects that depend on it.
-    fn as_cabal(&self) -> Result<String, String> {
-        let dirs = self.source_dirs();
-        let mut mods = Vec::new();
-        for d in &dirs {
-            modules(d, "", &mut mods)?;
-        }
-        mods.retain(|m| m != "Main");
-        mods.sort();
-        mods.dedup();
-        let deps: Vec<String> = self
-            .requires
-            .iter()
-            .filter_map(|r| match r {
-                Require::Hackage { name, range, .. } => Some(format!("{name} {range}")),
-                Require::Github { .. } => None,
-            })
-            .collect();
-        let dirs: Vec<String> = dirs.iter().map(|d| d.strip_prefix(&self.dir).unwrap().display().to_string()).map(|d| if d.is_empty() { ".".into() } else { d }).collect();
-        Ok(format!(
-            "name: {}\nversion: {}\nlibrary\n  build-depends: {}\n  hs-source-dirs: {}\n  default-extensions: {}\n  exposed-modules: {}\n",
-            self.name, self.version, deps.join(", "), dirs.join(", "), self.extensions.join(", "), mods.join(", ")
-        ))
-    }
-}
-
-fn strip_comment(l: &str) -> &str {
-    if l.trim_start().starts_with("--") { "" } else { l.split(" --").next().unwrap() }
-}
-
-fn modules(dir: &Path, prefix: &str, out: &mut Vec<String>) -> Result<(), String> {
-    for e in std::fs::read_dir(dir).map_err(|e| io(dir, e))? {
-        let p = e.map_err(|e| io(dir, e))?.path();
-        let (Some(stem), ext) = (p.file_stem().and_then(|s| s.to_str()), p.extension()) else { continue };
-        if !stem.starts_with(|c: char| c.is_uppercase()) {
-            continue;
-        }
-        if p.is_dir() {
-            modules(&p, &format!("{prefix}{stem}."), out)?;
-        } else if ext.is_some_and(|e| e == "hs" || e == "lhs") {
-            out.push(format!("{prefix}{stem}"));
-        }
-    }
-    Ok(())
-}
-
-pub fn package_name(s: &str) -> bool {
-    !s.is_empty()
-        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-        && s.split('-').all(|p| p.chars().any(|c| c.is_ascii_alphabetic()))
-}
-
-/// What follows `require`.
-fn requirement(s: &str) -> Result<Require, String> {
-    if s.starts_with("github.com/") {
-        let mut w = s.split_whitespace();
-        let (repo, None) = Repo::parse(w.next().unwrap())? else {
-            return Err("write the tag, branch or commit behind the repository".into());
-        };
-        return match (w.next(), w.next()) {
-            (Some(at), None) => Ok(Require::Github { repo, at: at.into() }),
-            _ => Err(format!("write one tag, branch or commit behind {}", repo.url())),
-        };
-    }
-    match &cabal::deps(s)?[..] {
-        [d] if package_name(&d.name) => Ok(Require::Hackage { name: d.name.clone(), libs: d.libs.clone(), range: d.range.clone() }),
-        _ => Err(format!("cannot understand the requirement `{s}'")),
-    }
-}
-
-// ----- the lockfile -----
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum From {
-    Hackage { archive: String, cabal: String, revision: u32 },
-    Github { repo: Repo, at: String, commit: String },
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Locked {
-    pub name: String,
-    pub version: Version,
-    pub from: From,
-    pub tree: String,
-    pub flags: Flags,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct Lock {
-    key: String,
-    pub packages: Vec<Locked>,
-}
-
-impl Lock {
-    pub fn read(dir: &Path) -> Result<Option<Lock>, String> {
-        let p = dir.join(LOCK);
-        match std::fs::read_to_string(&p) {
-            Ok(t) => Lock::parse(&t).map(Some).map_err(|e| format!("{}:{e}; delete the file to make it again", p.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(io(&p, e)),
-        }
-    }
-
-    pub fn parse(text: &str) -> Result<Lock, String> {
-        let mut l = Lock::default();
-        for (n, line) in text.lines().enumerate() {
-            let w: Vec<&str> = line.split_whitespace().collect();
-            let bad = |e: &str| format!("{}: {e}", n + 1);
-            match w[..] {
-                [] => {}
-                ["--", ..] => {}
-                ["shsc-lock", "1"] => {}
-                ["shsc-lock", v] => return Err(bad(&format!("written by another version of shsc (format {v})"))),
-                ["for", k] => l.key = k.into(),
-                [kind @ ("hackage" | "github"), name, version, ref rest @ ..] => {
-                    let get = |k: &str| rest.iter().find_map(|r| r.strip_prefix(k)?.strip_prefix('=')).ok_or_else(|| bad(&format!("`{k}' is missing")));
-                    let hash = |k: &str| get(k).and_then(|h| match h.len() == 64 && h.bytes().all(|c| c.is_ascii_hexdigit()) {
-                        true => Ok(h.to_string()),
-                        false => Err(bad(&format!("`{k}' is not a hash"))),
-                    });
-                    let from = if kind == "hackage" {
-                        From::Hackage { archive: hash("archive")?, cabal: hash("cabal")?, revision: get("revision")?.parse().map_err(|_| bad("bad revision"))? }
-                    } else {
-                        let (repo, _) = Repo::parse(get("repo")?).map_err(|e| bad(&e))?;
-                        let commit = get("commit")?.to_string();
-                        if !github::is_commit(&commit) {
-                            return Err(bad("`commit' is not a commit"));
-                        }
-                        From::Github { repo, at: get("at")?.into(), commit }
-                    };
-                    if !package_name(name) {
-                        return Err(bad("bad package name"));
-                    }
-                    let flags = get("flags").unwrap_or("").split(',').filter(|f| f.len() > 1).map(|f| (f[1..].to_string(), f.starts_with('+'))).collect();
-                    let version = Version::parse(version).ok_or_else(|| bad("bad version"))?;
-                    l.packages.push(Locked { name: name.into(), version, from, tree: hash("tree")?, flags });
-                }
-                _ => return Err(bad("cannot understand this line")),
-            }
-        }
-        Ok(l)
-    }
-
-    /// Marks the lockfile as made for the project as it is now.
-    pub fn set_key(&mut self, m: &Manifest) {
-        self.key = m.key();
-    }
-
-    pub fn save(&self, dir: &Path) -> Result<(), String> {
-        write_file(&dir.join(LOCK), self.text().as_bytes())
-    }
-
-    pub fn text(&self) -> String {
-        let mut s = format!("-- Written by shsc. Keep it with the project, but change {FILE} instead.\nshsc-lock 1\nfor {}\n", self.key);
-        for p in &self.packages {
-            let from = match &p.from {
-                From::Hackage { archive, cabal, revision } => format!("archive={archive} cabal={cabal} revision={revision}"),
-                From::Github { repo, at, commit } => format!("repo={} at={at} commit={commit}", repo.url()),
-            };
-            let kind = if matches!(p.from, From::Hackage { .. }) { "hackage" } else { "github" };
-            let flags: Vec<String> = p.flags.iter().map(|(k, v)| format!("{}{k}", if *v { '+' } else { '-' })).collect();
-            let flags = if flags.is_empty() { String::new() } else { format!(" flags={}", flags.join(",")) };
-            s.push_str(&format!("{kind} {} {} {from} tree={}{flags}\n", p.name, p.version, p.tree));
-        }
-        s
-    }
+/// Whether no copy from Hackage can replace it.
+pub fn fixed(name: &str) -> bool {
+    BUILTIN.iter().any(|b| b.0 == name && b.2)
 }
 
 // ----- choosing versions -----
@@ -401,11 +57,13 @@ impl Lock {
 /// A package whose place is given, so that only one version of it exists.
 struct Fixed {
     offers: Rc<Vec<Offer>>,
-    from: Option<(From, String)>,
+    from: Option<From>,
 }
 
 pub struct Packages<'a> {
     home: &'a Home,
+    /// What the project itself wants.
+    roots: Vec<String>,
     /// Of `BUILTIN`, those the project itself wants from Hackage.
     asked: Vec<String>,
     index: OnceCell<Index>,
@@ -531,7 +189,7 @@ pub fn choose<'a>(home: &'a Home, m: &Manifest, old: Option<&Lock>, up: Update) 
         Update::All => false,
     };
     let locked: Vec<&Locked> = old.iter().flat_map(|l| &l.packages).filter(|p| keep(&p.name)).collect();
-    let mut src = Packages { home, asked: Vec::new(), index: OnceCell::new(), fixed: HashMap::new(), cache: RefCell::default() };
+    let mut src = Packages { home, roots: Vec::new(), asked: Vec::new(), index: OnceCell::new(), fixed: HashMap::new(), cache: RefCell::default() };
     let mut wants = Vec::new();
     let any = |name: &str| Want { name: name.into(), libs: vec![String::new()], range: Range::Any };
     // Repositories name other repositories; what the project itself says wins.
@@ -552,7 +210,7 @@ pub fn choose<'a>(home: &'a Home, m: &Manifest, old: Option<&Lock>, up: Update) 
                 }
                 seen.push((repo.clone(), at.clone()));
                 let known = locked.iter().find_map(|l| match &l.from {
-                    From::Github { repo: r, at: a, commit } if *r == repo && *a == at => Some(commit.clone()),
+                    From::Github { repo: r, at: a, commit, .. } if *r == repo && *a == at => Some(commit.clone()),
                     _ => None,
                 });
                 let commit = match known {
@@ -580,11 +238,12 @@ pub fn choose<'a>(home: &'a Home, m: &Manifest, old: Option<&Lock>, up: Update) 
                     let (d, _) = describe(r, &r.fetch(home, &commit)?.dir)?;
                     c.add_dep(&d.name);
                 }
-                let from = From::Github { repo, at, commit };
-                src.fixed.insert(name, Fixed { offers: one_offer(version, c), from: Some((from, e.tree)) });
+                let from = From::Github { repo, at, commit, tree: e.tree };
+                src.fixed.insert(name, Fixed { offers: one_offer(version, c), from: Some(from) });
             }
         }
     }
+    src.roots = wants.iter().map(|w| w.name.clone()).collect();
     src.asked = wants.iter().map(|w| w.name.clone()).filter(|n| builtin(n).is_some()).collect();
     for (name, v, _) in BUILTIN.iter().filter(|b| b.2) {
         let offers = Rc::new(vec![bare(name, Version::parse(v).unwrap())]);
@@ -594,36 +253,37 @@ pub fn choose<'a>(home: &'a Home, m: &Manifest, old: Option<&Lock>, up: Update) 
         src.fixed.insert(name.clone(), Fixed { offers: Rc::new(vec![bare(name, v.clone())]), from: None });
     }
     let prefer = locked.iter().map(|l| (l.name.clone(), l.version.clone())).collect();
-    let picks = solve::solve(&src, &wants, prefer, m.flags.clone())?;
+    let picks = solve::solve(&src, &wants, prefer, m.flags.clone().into_iter().collect())?;
     Ok((picks, src))
 }
 
 fn resolve_once(home: &Home, m: &Manifest, old: Option<&Lock>, up: Update) -> Result<Lock, String> {
     let (picks, src) = choose(home, m, old, up)?;
-    let mut lock = Lock { key: m.key(), packages: Vec::new() };
-    let mut jobs = Vec::new();
+    let mut lock = Lock { flags: m.flags.clone(), ..Lock::default() };
     for (name, p) in &picks {
-        let Pick { version, flags, .. } = p;
-        let mut l = Locked { name: name.clone(), version: version.clone(), from: From::Hackage { archive: String::new(), cabal: String::new(), revision: 0 }, tree: String::new(), flags: flags.clone() };
-        match src.fixed.get(name) {
+        let from = match src.fixed.get(name) {
             Some(Fixed { from: None, .. }) => continue,
-            None if !src.asked.contains(name) && builtin(name).as_ref() == Some(version) => continue,
-            Some(Fixed { from: Some((f, tree)), .. }) => (l.from, l.tree) = (f.clone(), tree.clone()),
+            None if !src.asked.contains(name) && builtin(name).as_ref() == Some(&p.version) => continue,
+            Some(Fixed { from: Some(f), .. }) => f.clone(),
             None => {
                 let rs = src.index()?.package(name)?.unwrap().releases;
-                let r = rs.into_iter().find(|r| r.version == *version).unwrap();
+                let r = rs.into_iter().find(|r| r.version == p.version).unwrap();
                 let cabal = fetch::sha256(&r.cabal);
                 home.cabal(&cabal, || Ok(r.cabal))?;
-                l.from = From::Hackage { archive: r.archive.unwrap(), cabal, revision: r.revision };
-                jobs.push(lock.packages.len());
+                From::Hackage { archive: r.archive.unwrap(), cabal, revision: r.revision }
             }
-        }
-        lock.packages.push(l);
+        };
+        let deps = p.libs.values().flat_map(|c| &c.deps).map(|d| d.name.clone()).collect();
+        lock.packages.push(Locked { name: name.clone(), version: p.version.clone(), from, flags: p.flags.clone(), deps });
     }
-    let got = parallel(&jobs, |i| entry(home, &lock.packages[*i]).map(|e| e.tree))?;
-    for (i, tree) in jobs.into_iter().zip(got) {
-        lock.packages[i].tree = tree;
+    let names: Vec<String> = lock.packages.iter().map(|l| l.name.clone()).collect();
+    for l in &mut lock.packages {
+        l.deps.retain(|d| *d != l.name && names.contains(d));
+        l.deps.sort();
+        l.deps.dedup();
     }
+    lock.roots = names.into_iter().filter(|n| src.roots.contains(n)).collect();
+    parallel(&lock.packages, |l| entry(home, l))?;
     Ok(lock)
 }
 
@@ -662,38 +322,69 @@ pub fn entry(home: &Home, l: &Locked) -> Result<Entry, String> {
         }
         From::Github { repo, commit, .. } => repo.fetch(home, commit)?,
     };
-    if !l.tree.is_empty() && e.tree != l.tree {
-        return Err(format!("the files of {} have the hash {}, but {LOCK} says {}", l.name, e.tree, l.tree));
+    if let From::Github { tree, .. } = &l.from {
+        if e.tree != *tree {
+            return Err(format!("the files of {} have the hash {}, but {LOCK} says {tree}", l.name, e.tree));
+        }
     }
     Ok(e)
 }
 
-/// The lockfile for the project as it is now, made or updated if need be.
-pub fn lock(home: &Home, m: &Manifest) -> Result<Lock, String> {
-    let old = Lock::read(&m.dir)?;
-    if let Some(l) = old.as_ref().filter(|l| l.key == m.key()) {
-        return Ok(l.clone());
-    }
-    if m.requires.is_empty() && old.is_none() {
-        return Ok(Lock { key: m.key(), packages: Vec::new() });
-    }
-    let l = resolve(home, m, old.as_ref(), Update::Keep)?;
-    l.save(&m.dir)?;
-    Ok(l)
+/// What a project is made of, by its lockfile or, where that does not fit, by a new
+/// one. This is what `install`, `build` and `run` start with.
+pub struct Settled {
+    pub lock: Lock,
+    pub units: Vec<Unit>,
+    /// The lockfile there was, and why it did not do, if there is a new one.
+    pub was: Option<(Option<Lock>, String)>,
 }
+
+/// Uses the locked versions if the project accepts them. Otherwise chooses new ones
+/// where it has to, keeps the others, and writes the lockfile, or fails if `locked`.
+pub fn settle(home: &Home, m: &Manifest, locked: bool) -> Result<Settled, String> {
+    let old = Lock::read(&m.dir)?;
+    if old.is_none() && m.requires.is_empty() {
+        let lock = Lock::default();
+        return Ok(Settled { units: units(home, m, &lock)?, lock, was: None });
+    }
+    let fits = old.as_ref().map_or(Err(format!("there is no {LOCK}")), |l| l.fits(m));
+    let why = match (&old, &fits) {
+        (Some(l), Ok(())) => match units(home, m, l) {
+            Ok(units) => return Ok(Settled { lock: l.clone(), units, was: None }),
+            // Another system or compiler can need more packages.
+            Err(e) if e.contains(MISSING) => e,
+            Err(e) => return Err(e),
+        },
+        (_, r) => r.clone().unwrap_err(),
+    };
+    if locked {
+        return Err(format!("{LOCK} would have to change, which --locked forbids: {why}"));
+    }
+    let mut lock = resolve(home, m, old.as_ref(), Update::Keep)?;
+    if let (Some(l), Ok(())) = (&old, &fits) {
+        // The others are for the system it was made on.
+        let more = l.packages.iter().filter(|p| !lock.packages.iter().any(|q| q.name == p.name)).cloned().collect::<Vec<_>>();
+        lock.packages.extend(more);
+        lock.packages.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+    let units = units(home, m, &lock)?;
+    lock.save(&m.dir)?;
+    Ok(Settled { lock, units, was: Some((old, why)) })
+}
+const MISSING: &str = "has no package";
 
 /// The lockfile, if it fits the project and every package is on this machine.
 /// Fetches and writes nothing.
 pub fn ready(home: &Home, m: &Manifest) -> Result<Lock, String> {
-    let l = Lock::read(&m.dir)?.unwrap_or_else(|| Lock { key: String::new(), packages: Vec::new() });
+    let l = Lock::read(&m.dir)?.unwrap_or_default();
     let have = |l: &Locked| match &l.from {
         From::Hackage { archive, .. } => home.by_archive(archive).is_some(),
         From::Github { repo, commit, .. } => repo.fetched(home, commit).is_some(),
     };
-    if m.requires.is_empty() || l.key == m.key() && l.packages.iter().all(have) {
+    if m.requires.is_empty() || l.fits(m).is_ok() && l.packages.iter().all(have) {
         return Ok(l);
     }
-    Err(format!("the packages in {} have not been fetched; run `shsc get'", m.dir.join(FILE).display()))
+    Err(format!("the packages in {} have not been fetched; run `shsc install'", m.dir.join(FILE).display()))
 }
 
 // ----- what to compile -----
@@ -785,7 +476,7 @@ impl Builder<'_> {
             None => match self.lock.packages.iter().position(|l| l.name == d.name) {
                 Some(p) => (p, d.libs.clone()),
                 None if builtin(&d.name).is_some() => return Ok(vec![]),
-                None => return Err(format!("{LOCK} has no package `{}'; delete it to make it again", d.name)),
+                None => return Err(format!("{LOCK} {MISSING} `{}'", d.name)),
             },
         };
         libs.iter().map(|l| self.unit(p, l)).collect()
@@ -918,7 +609,7 @@ impl Builder<'_> {
     }
 }
 
-/// Reads what someone gives `shsc get`: a name, an address of Hackage or GitHub, and
+/// Reads what someone gives `shsc install`: a name, an address of Hackage or GitHub, and
 /// a version, range, tag, branch or commit behind `@`.
 pub fn target(s: &str) -> Result<(Require, Option<String>), String> {
     let t = s.trim_start_matches("https://").trim_start_matches("http://");
@@ -950,45 +641,15 @@ pub fn target(s: &str) -> Result<(Require, Option<String>), String> {
     Ok((Require::Hackage { name: n.into(), libs: vec![String::new()], range: Range::Any }, at))
 }
 
-pub fn who_needs<'a>(home: &Home, m: &Manifest, lock: &'a Lock, name: &str) -> Result<Vec<String>, String> {
-    let us = units(home, m, lock)?;
+pub fn who_needs(m: &Manifest, us: &[Unit], name: &str) -> Vec<String> {
     let is = |u: &Unit| u.name.rsplit_once('-').is_some_and(|x| x.0 == name);
     let on = |u: &&Unit| u.deps.iter().any(|d| is(&us[*d as usize]));
-    Ok(us.iter().filter(on).map(|u| if u.name == m.name { ROOT.to_string() } else { u.name.clone() }).collect())
+    us.iter().filter(on).map(|u| if u.name == m.name { ROOT.to_string() } else { u.name.clone() }).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn manifest() {
-        let src = "-- my project\nname demo\nversion 0.2\nsource src\nrequire split ^>=0.2 -- why\nrequire github.com/a/b/c v1\nflag split +x -y\n";
-        let mut m = Manifest::parse(Path::new("/p"), src.into()).unwrap();
-        assert_eq!((m.requires.len(), m.flags["split"]["x"], m.flags["split"]["y"]), (2, true, false));
-        let new = |s| requirement(s).unwrap();
-        assert!(m.set(&new("split"), Some(new("split ==0.2.3"))));
-        assert!(!m.set(&new("mtl"), Some(new("mtl ^>=2.3"))));
-        assert!(m.set(&new("github.com/a/b/c x"), None));
-        assert_eq!(m.text, "-- my project\nname demo\nversion 0.2\nsource src\nrequire split ==0.2.3\nflag split +x -y\n\nrequire mtl ^>=2.3\n");
-        for bad in ["name a\nmain ../x.hs", "name a\nfoo b", "version 1", "name 1-2", "name a\nrequire x >=", "name a\nrequire github.com/a/b"] {
-            assert!(Manifest::parse(Path::new("/p"), bad.into()).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn lockfile() {
-        let (h, c) = ("a".repeat(64), "b".repeat(40));
-        let l = Lock {
-            key: "k".into(),
-            packages: vec![
-                Locked { name: "split".into(), version: Version(vec![0, 2]), from: From::Hackage { archive: h.clone(), cabal: h.clone(), revision: 3 }, tree: h.clone(), flags: [("x".into(), true), ("y".into(), false)].into() },
-                Locked { name: "b".into(), version: Version(vec![1]), from: From::Github { repo: Repo { path: "a/b".into(), dir: "d".into() }, at: "v1".into(), commit: c }, tree: h, flags: Flags::new() },
-            ],
-        };
-        assert_eq!(Lock::parse(&l.text()).unwrap().packages, l.packages);
-        assert!(Lock::parse("hackage split 0.2 archive=../../x cabal=x revision=0 tree=x").is_err());
-    }
 
     #[test]
     fn targets() {

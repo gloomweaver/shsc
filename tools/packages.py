@@ -12,10 +12,10 @@ S = os.environ.get("SHSC", ROOT + "/target/release/shsc")
 R = tempfile.mkdtemp(prefix="shsc-packages-")
 def one(n):
     d=f"{R}/{n}"; shutil.rmtree(d,ignore_errors=True); os.makedirs(d)
-    open(d+"/shsc.mod","w").write("name main\n")
-    try: g=sp.run([S,"get",n],cwd=d,capture_output=True,text=True,timeout=90)
-    except sp.TimeoutExpired: return n,"get","timeout"
-    if g.returncode: return n,"get",g.stderr.strip()
+    open(d+"/shsc.yaml","w").write("name: main\n")
+    try: g=sp.run([S,"install",n],cwd=d,capture_output=True,text=True,timeout=90)
+    except sp.TimeoutExpired: return n,"install","timeout"
+    if g.returncode: return n,"install",g.stderr.strip()
     if "comes with" in g.stderr: return n,"builtin",""
     c=sp.run([S,"pkg","modules",n],cwd=d,capture_output=True,text=True).stdout.split()
     note=" ".join(l for l in g.stderr.splitlines() if l.startswith("note"))
