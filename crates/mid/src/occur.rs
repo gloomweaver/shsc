@@ -320,5 +320,11 @@ pub fn order(refs: &[Vec<u32>], cost: impl Fn(u32) -> u32) -> (Vec<u32>, Vec<boo
     }
     let mut order: Vec<u32> = sccs(refs, &keep).into_iter().flatten().collect();
     order.extend((0..n as u32).filter(|i| breaker[*i as usize]));
+    // Only within its cycle does a definition come before what it uses.
+    let mut group = vec![0; n];
+    for (i, c) in sccs(refs, &vec![true; n]).into_iter().enumerate() {
+        c.into_iter().for_each(|v| group[v as usize] = i);
+    }
+    order.sort_by_key(|v| group[*v as usize]);
     (order, breaker)
 }

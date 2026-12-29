@@ -1381,25 +1381,7 @@ impl Simp<'_, '_> {
         let alts = self.c.alts(alts).to_vec();
         let a = alts.iter().find(|a| a.con == AltCon::Con(c) || a.con == AltCon::Default).copied();
         let Some(a) = a else {
-            // Types rule this out; only unreachable GADT code gets here. What
-            // its variables stand for does not matter.
-            for v in self.c.vec(alts[0].vars) {
-                let t = self.c.vars[v.0 as usize].ty;
-                let t = self.st(t);
-                let e = match self.c.rep(t) {
-                    Rep::Lifted => {
-                        let name = self.c.names.intern("never");
-                        let x = self.nv(name, t);
-                        let e = self.c.var(x);
-                        let (vs, es) = (self.c.mk(&[x]), self.c.mk(&[e]));
-                        self.c.e(CE::Rec(vs, es, e))
-                    }
-                    Rep::Double => self.c.e(CE::Lit(Lit::Double(0), t)),
-                    _ => self.c.e(CE::Lit(Lit::Int(0), t)),
-                };
-                self.sub[v.0 as usize] = Sub::Done(e);
-            }
-            return self.simp(alts[0].body, k);
+            return self.never(alts[0], k);
         };
         // The fields as variables, then the constructor itself if it is used.
         let mut wraps = Vec::new();
@@ -1459,6 +1441,27 @@ impl Simp<'_, '_> {
         let e = self.simp(body, k);
         self.wrap(wraps, e)
     }
+    /// Types rule this out; only unreachable GADT code gets here. What its
+    /// variables stand for does not matter.
+    fn never(&mut self, a: Alt, k: KId) -> E {
+        for v in self.c.vec(a.vars) {
+            let t = self.c.vars[v.0 as usize].ty;
+            let t = self.st(t);
+            let e = match self.c.rep(t) {
+                Rep::Lifted => {
+                    let name = self.c.names.intern("never");
+                    let x = self.nv(name, t);
+                    let e = self.c.var(x);
+                    let (vs, es) = (self.c.mk(&[x]), self.c.mk(&[e]));
+                    self.c.e(CE::Rec(vs, es, e))
+                }
+                Rep::Double => self.c.e(CE::Lit(Lit::Double(0), t)),
+                _ => self.c.e(CE::Lit(Lit::Int(0), t)),
+            };
+            self.sub[v.0 as usize] = Sub::Done(e);
+        }
+        self.simp(a.body, k)
+    }
     /// Alternatives to consume: a shared context keeps its own.
     fn own_alts(&mut self, b: V, alts: List<Alt>, dup: bool) -> (V, List<Alt>) {
         if !dup {
@@ -1472,7 +1475,10 @@ impl Simp<'_, '_> {
     fn known_lit(&mut self, l: Lit, e: E, b: V, alts: List<Alt>, dup: bool, k: KId) -> E {
         let (b, alts) = self.own_alts(b, alts, dup);
         let alts = self.c.alts(alts).to_vec();
-        let a = alts.iter().find(|a| a.con == AltCon::Lit(l) || a.con == AltCon::Default).unwrap();
+        // Evidence in unreachable code is a number.
+        let Some(a) = alts.iter().find(|a| a.con == AltCon::Lit(l) || a.con == AltCon::Default) else {
+            return self.never(alts[0], k);
+        };
         self.sub[b.0 as usize] = Sub::Done(e);
         self.simp(a.body, k)
     }
