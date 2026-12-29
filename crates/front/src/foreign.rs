@@ -113,7 +113,7 @@ impl Reader<'_> {
         let (f, r) = self.tys.as_fun(t)?;
         match self.tys.node(r) {
             TyNode::Con(c, l) if c == self.h.known.io => {
-                let p = self.tys.vec(l)[0];
+                let p = *self.tys.vec(l).first()?;
                 matches!(self.value(p), Some(CTy::Boxed { .. })).then_some(f)
             }
             _ => None,

@@ -902,6 +902,32 @@ fn c_headers() {
     assert_eq!(e.problems("Main.hs"), ["3:Could not find C library 'nosuchlamp' via pkg-config or -lnosuchlamp"]);
 }
 
+/// Something unknown is said once, and not again as what follows from it.
+#[test]
+fn unknown_names() {
+    let main = "module Main where\n\ng (Bug l) = l\n\nmain :: IO ()\nmain = print (g 1)\n";
+    let mut e = Editor::new("unknown", &[("Main.hs", main)]);
+    assert_eq!(e.problems("Main.hs"), ["3:data constructor not in scope: `Bug'"]);
+    // These have brought the server down.
+    let two = "module Main where\n\nclass M a where\n  len :: a -> Int\n\nclass (M a)\n\ninstance M Int where len _ = 1\n\nmain :: IO ()\nmain = print (len (1 :: Int))\n";
+    let mut e = Editor::new("unknown3", &[("Main.hs", two)]);
+    assert_eq!(e.problems("Main.hs").len(), 1);
+    assert!(e.hover("len (1", 1).contains("len ::"));
+    let list = "module Main where\n\nimport Data.List (sort (IO (..)), forall a. nub)\n\nmain :: IO ()\nmain = print (length [1])\n";
+    let mut e = Editor::new("unknown4", &[("Main.hs", list)]);
+    assert!(e.problems("Main.hs")[0].starts_with("3:parse error"));
+    assert!(e.hover("length", 1).contains("length ::"));
+    let io = "module Main where\n\nforeign import ccall \"wrapper\" mk :: (Int -> Int) -> IO\n\nmain :: IO ()\nmain = print 1\n";
+    let mut e = Editor::new("unknown5", &[("Main.hs", io)]);
+    assert!(e.problems("Main.hs")[0].starts_with("3:C cannot take or return"));
+    // A wrong instance is no reason to find fault with the library.
+    let text = |of: &str| format!("{{-# LANGUAGE TypeFamilies #-}}\nmodule Main where\nimport GHC.IsList (IsList (..))\n\ntype instance Item {of} = Int\n\nmain :: IO ()\nmain = print (toList [1 :: Int, 2])\n");
+    for (of, want) in [("Bag", "5:type constructor or class not in scope: `Bag'"), ("[a]", "5:conflicting instances of the family `Item'")] {
+        let mut e = Editor::new("unknown2", &[("Main.hs", &text(of)[..])]);
+        assert_eq!(e.problems("Main.hs"), [want]);
+    }
+}
+
 /// Places are those in the file on disk, not in what the preprocessor makes of it.
 #[test]
 fn preprocessed() {

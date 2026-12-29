@@ -354,11 +354,12 @@ impl Types {
             let closed = f.closed;
             for i in known.get(&c).copied().unwrap_or(0).max(1)..f.eqs.len() {
                 let after: Vec<u32> = (0..i).filter(|j| !self.compatible(c, i, *j)).map(|j| j as u32).collect();
-                if closed {
-                    self.fams.map.get_mut(&c).unwrap().eqs[i].after = after;
-                } else if !after.is_empty() {
+                if !closed && !after.is_empty() {
                     bad.push((c, i));
                 }
+                // One that contradicts others gives way to them too, so that a wrong
+                // instance does not make right modules look wrong.
+                self.fams.map.get_mut(&c).unwrap().eqs[i].after = after;
             }
         }
         self.fams.ready = true;

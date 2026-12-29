@@ -363,12 +363,14 @@ pub fn resume(
 
 impl<'a> Renamer<'a> {
     pub fn err(&mut self, span: Span, msg: impl Into<String>) {
-        let msg = msg.into();
+        let mut msg = msg.into();
         if self.in_derived {
-            let m = format!("in derived code: {msg}");
-            self.errors.push((self.mid(), Diag::new(span, m)));
-        } else {
-            self.errors.push((self.mid(), Diag::new(span, msg)));
+            msg = format!("in derived code: {msg}");
+        }
+        // Patterns are looked at more than once.
+        let m = self.mid();
+        if !self.errors.iter().any(|(n, d)| *n == m && d.span == span && d.msg == msg) {
+            self.errors.push((m, Diag::new(span, msg)));
         }
     }
     fn mid(&self) -> ModId {
@@ -2249,7 +2251,9 @@ impl<'a> Renamer<'a> {
                         self.type_inst(d, None, true);
                     }
                     let c = &mut self.h.classes[cls.0 as usize];
-                    (c.supers, c.sigs) = (supers, sigs);
+                    c.supers = supers;
+                    // A second class of the same name, which is an error, adds its methods.
+                    c.sigs.extend(sigs);
                 }
                 Decl::Instance(i) => {
                     let inst = self.a.inst[i as usize];

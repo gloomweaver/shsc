@@ -608,8 +608,13 @@ impl<'a> Parser<'a> {
         let mut items = None;
         if self.at(Tok::LParen) {
             let mut l = Vec::new();
+            let mark = self.mark();
             match self.items_into(&mut l) {
-                Err(e) if self.recover => self.report(e),
+                Err(e) if self.recover => {
+                    // Else what was read so far would count as declarations.
+                    self.scratch.truncate(mark);
+                    self.report(e);
+                }
                 r => r?,
             }
             items = Some(l);

@@ -504,7 +504,8 @@ impl Engine {
                 .filter(|(_, d)| ["parse error", "could not find", "not in scope", "not been fetched yet", "does not link", "among the dependencies here"].iter().any(|m| d.msg.contains(m)))
                 .map(|e| e.0.clone())
                 .collect();
-            errors.retain(|(f, d)| !d.msg.starts_with("ambiguous type variable") || !gaps.contains(f));
+            let follows = ["ambiguous type variable", "internal error: no type for", "conflicting instances of the family"];
+            errors.retain(|(f, d)| !follows.iter().any(|m| d.msg.starts_with(m)) || !gaps.contains(f));
             if own && !bad {
                 let of = &mods[m].file;
                 let named = front::load::remotes(mods);
