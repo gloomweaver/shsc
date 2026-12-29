@@ -1215,6 +1215,12 @@ impl Simp<'_, '_> {
             let e = self.simp(b, k);
             return self.wrap(wraps, e);
         }
+        if !rec {
+            if let Some(i) = self.splits(j, vs, r) {
+                let e = self.split(j, vs, r, i, b, k);
+                return self.wrap(wraps, e);
+            }
+        }
         self.sub[j.0 as usize] = Sub::Jumps;
         for v in self.c.vec(vs) {
             self.out(v);
@@ -1233,6 +1239,85 @@ impl Simp<'_, '_> {
         let b = self.simp(b, k);
         self.ks.truncate(mark);
         let e = self.c.e(CE::Join(j, vs, r, b, rec));
+        self.wrap(wraps, e)
+    }
+
+    /// Does the join point begin with a look at a parameter that some jump builds a
+    /// value for? Its position.
+    fn splits(&self, j: V, vs: List<V>, r: E) -> Option<usize> {
+        let built = self.t.built[j.0 as usize];
+        let CE::Case(s, _, _, alts) = self.c.at(r) else { return None };
+        let CE::Var(p) = self.c.at(s) else { return None };
+        if built == 0 || alts.len > 8 {
+            return None;
+        }
+        let i = self.c.list(vs).position(|v| v == p).filter(|i| *i < 32 && built >> i & 1 == 1)?;
+        let plain = |a: &Alt| match a.con {
+            AltCon::Con(k) => a.tvs.len == 0 && !self.c.con_of(k).gadt,
+            _ => true,
+        };
+        self.c.alts(alts).iter().all(plain).then_some(i)
+    }
+    /// Gives every alternative a join point of its own, and leaves the choice between
+    /// them to the jumps, many of which know the answer:
+    /// `join j x = case x of K a -> e in .. jump j (K b)` jumps to `e` with `b`.
+    fn split(&mut self, j: V, vs: List<V>, r: E, i: usize, b: E, k: KId) -> E {
+        let CE::Case(s, w, t, alts) = self.c.at(r) else { unreachable!() };
+        let t = self.st(t);
+        let rt = self.result(t, k);
+        let vs = self.c.vec(vs);
+        let p = vs[i];
+        let bt = self.c.vars[w.0 as usize].ty;
+        let whole = self.occ(w).n + self.occ(p).n > 1;
+        let others: Vec<V> = vs.iter().copied().filter(|v| *v != p && self.occ(*v).n > 0).collect();
+        let mut wraps = Vec::new();
+        let mut out = Vec::new();
+        let nw = self.nv(self.c.vars[w.0 as usize].name, bt);
+        for a in self.c.alts(alts).to_vec() {
+            let fields = self.c.vec(a.vars);
+            let olds: Vec<V> = others.iter().copied().chain(fields.iter().copied().filter(|v| self.occ(*v).n > 0)).collect();
+            // The parameters of the new join point.
+            self.epoch += 1;
+            self.sizes();
+            let mut params: Vec<V> = olds.iter().map(|v| self.bind_copy(*v, &[])).collect();
+            let nb = self.bind_copy(w, &[]);
+            self.ren[p.0 as usize] = (self.epoch, nb);
+            if whole {
+                params.push(nb);
+            }
+            let body = self.copy_in(a.body, &mut vec![]);
+            for v in &params {
+                self.out(*v);
+                if self.c.var_rep(*v) != Rep::Lifted {
+                    self.def[v.0 as usize] = Def::Evaluated;
+                }
+            }
+            self.def[nb.0 as usize] = Def::Evaluated;
+            let body = self.simp(body, k);
+            let jk = self.new_join(rt);
+            let ps = self.c.mk(&params);
+            wraps.push(Wrap::Join(jk, ps, body));
+            // The alternative that is left at the jumps.
+            let nvs: Vec<V> = fields.iter().map(|v| self.nv(self.c.vars[v.0 as usize].name, self.c.vars[v.0 as usize].ty)).collect();
+            let mut args = Vec::new();
+            for v in &olds {
+                let x = fields.iter().position(|f| f == v).map_or(*v, |i| nvs[i]);
+                args.push(self.c.var(x));
+            }
+            if whole {
+                args.push(self.c.var(nw));
+            }
+            let l = self.c.mk(&args);
+            let body = self.c.e(CE::Jump(jk, l, rt));
+            out.push(Alt { con: a.con, tvs: a.tvs, vars: self.c.mk(&nvs), body });
+        }
+        let r = self.c.case(s, nw, rt, &out);
+        let vs = self.c.mk(&vs);
+        let l = self.c.e(CE::Lam(vs, r));
+        self.sizes();
+        self.t.local(self.c, l);
+        self.sub[j.0 as usize] = Sub::JoinCopy(vs, r);
+        let e = self.simp(b, k);
         self.wrap(wraps, e)
     }
 
@@ -2092,6 +2177,12 @@ impl Simp<'_, '_> {
             Op::WordLt => b((int(0)? as u64) < int(1)? as u64),
             Op::WordLe => b(int(0)? as u64 <= int(1)? as u64),
             Op::Cast => Some(Lit::Int(int(0)?)),
+            Op::NarrowS8 => Some(Lit::Int(int(0)? as i8 as i64)),
+            Op::NarrowS16 => Some(Lit::Int(int(0)? as i16 as i64)),
+            Op::NarrowS32 => Some(Lit::Int(int(0)? as i32 as i64)),
+            Op::NarrowU8 => Some(Lit::Int(int(0)? as u8 as i64)),
+            Op::NarrowU16 => Some(Lit::Int(int(0)? as u16 as i64)),
+            Op::NarrowU32 => Some(Lit::Int(int(0)? as u32 as i64)),
             Op::IntToDouble => d(int(0)? as f64),
             Op::DoubleToFloat => d(dbl(0)? as f32 as f64),
             Op::FloatToDouble => d(dbl(0)?),

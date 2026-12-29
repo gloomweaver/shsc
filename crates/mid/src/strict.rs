@@ -170,6 +170,44 @@ impl Strict<'_, '_> {
         }
     }
 
+    /// Definitions that use each other.
+    fn group(&mut self, vs: &[V], rs: &[E]) {
+        let funs: Vec<(V, E)> = vs.iter().copied().zip(rs.iter().copied()).filter(|x| self.is_fun(x.1)).collect();
+        if let [(v, r)] = funs[..] {
+            self.function(v, r);
+        } else {
+            // The best case for all of them, until none gets worse any more.
+            for (v, r) in &funs {
+                let n = self.split(*r).1.len;
+                self.sigs[v.0 as usize].get_or_insert(Sig { arity: n, strict: vec![true; n as usize], free: None });
+            }
+            for round in 0.. {
+                let before: Vec<Option<Sig>> = funs.iter().map(|x| self.sigs[x.0 .0 as usize].clone()).collect();
+                for (v, r) in &funs {
+                    self.function(*v, *r);
+                }
+                if funs.iter().zip(&before).all(|(x, s)| self.sigs[x.0 .0 as usize] == *s) {
+                    break;
+                }
+                if round == 8 {
+                    for (v, r) in &funs {
+                        let n = self.split(*r).1.len;
+                        self.sigs[v.0 as usize] = Some(Sig { arity: n, strict: vec![false; n as usize], free: Some(vec![]) });
+                    }
+                    for (_, r) in &funs {
+                        self.go(*r);
+                    }
+                    break;
+                }
+            }
+        }
+        for r in rs {
+            if !self.is_fun(*r) {
+                self.go(*r);
+            }
+        }
+    }
+
     fn lazy(&mut self, l: List<E>) -> Set {
         // Arguments of unlifted type are evaluated on the spot.
         let mut s = Some(vec![]);
@@ -243,23 +281,7 @@ impl Strict<'_, '_> {
             CE::Rec(vs, rs, b) => {
                 let vs = self.c.vec(vs);
                 let rs = self.c.vec(rs);
-                // Functions of a larger group do not know each other yet.
-                for (v, r) in vs.iter().zip(&rs) {
-                    if self.is_fun(*r) {
-                        if vs.len() > 1 {
-                            let n = self.split(*r).1.len;
-                            let sig = Sig { arity: n, strict: vec![false; n as usize], free: Some(vec![]) };
-                            self.sigs[v.0 as usize] = Some(sig);
-                        }
-                    } else {
-                        self.go(*r);
-                    }
-                }
-                for (v, r) in vs.iter().zip(&rs) {
-                    if self.is_fun(*r) {
-                        self.function(*v, *r);
-                    }
-                }
+                self.group(&vs, &rs);
                 let s = self.go(b);
                 without(s, &vs)
             }

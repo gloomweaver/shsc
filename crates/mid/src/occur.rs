@@ -23,6 +23,8 @@ pub struct Analysis {
 #[derive(Default)]
 pub struct Tables {
     pub occ: Vec<Occ>,
+    /// Parameters of a join point that some jump passes a constructor for, as a bit set.
+    pub built: Vec<u32>,
     depth: Vec<u32>,
     /// Tail contexts in which a call of the function is a jump.
     ctx: Vec<[u32; 2]>,
@@ -33,6 +35,7 @@ pub struct Tables {
 impl Tables {
     pub fn grow(&mut self, n: usize) {
         self.occ.resize(n, Occ::default());
+        self.built.resize(n, 0);
         self.depth.resize(n, 0);
         self.ctx.resize(n, [0; 2]);
         self.run.resize(n, 0);
@@ -128,6 +131,7 @@ impl Go<'_, '_> {
         self.t.depth[v.0 as usize] = self.lam;
         self.t.run[v.0 as usize] = self.t.now;
         self.t.occ[v.0 as usize] = Occ::default();
+        self.t.built[v.0 as usize] = 0;
     }
     fn args(&mut self, l: List<E>) {
         for x in self.c.list(l) {
@@ -225,6 +229,9 @@ impl Go<'_, '_> {
             }
             CE::Jump(j, l, _) => {
                 self.used(j, 0, 0);
+                for (i, a) in c.list(l).take(32).enumerate() {
+                    self.t.built[j.0 as usize] |= (matches!(c.at(a), CE::Con(..)) as u32) << i;
+                }
                 self.args(l);
             }
         }
