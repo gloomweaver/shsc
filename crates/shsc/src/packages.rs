@@ -16,7 +16,7 @@ packages (shsc.mod lists what a project needs, shsc.lock the exact versions):
        shsc get PACKAGE@none            remove one
        shsc get [-u]                    fetch everything; -u moves to newer versions
        shsc build [-o OUT] | run [ARGS] the project's main program
-       shsc pkg list | why PACKAGE | verify | update | clean";
+       shsc pkg list | why PACKAGE | modules PACKAGE | verify | update | clean";
 
 type Res<T> = Result<T, String>;
 
@@ -27,6 +27,7 @@ pub fn command(args: &[&str]) -> Option<Res<()>> {
         ["get", rest @ ..] => get(rest),
         ["pkg", "list"] => list(),
         ["pkg", "why", name] => why(name),
+        ["pkg", "modules", name] => modules(name),
         ["pkg", "verify"] => verify(),
         ["pkg", "update"] => Home::find().and_then(|h| Index::update(&h)),
         ["pkg", "clean"] => clean(),
@@ -177,6 +178,19 @@ fn why(name: &str) -> Res<()> {
         return Err(format!("nothing here needs {name}"));
     }
     who.iter().for_each(|w| println!("{w}"));
+    Ok(())
+}
+
+/// What a program can import from a package.
+fn modules(name: &str) -> Res<()> {
+    let m = manifest()?;
+    let home = Home::find()?;
+    let us = project::units(&home, &m, &project::lock(&home, &m)?)?;
+    let u = us.iter().skip(1).find(|u| u.name.rsplit_once('-').is_some_and(|x| x.0 == name));
+    let u = u.ok_or_else(|| format!("nothing here needs {name}"))?;
+    let mut ms: Vec<&String> = u.exposed.iter().flatten().chain(u.reexported.iter().map(|r| &r.0)).collect();
+    ms.sort();
+    ms.iter().for_each(|m| println!("{m}"));
     Ok(())
 }
 
