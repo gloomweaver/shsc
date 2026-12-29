@@ -546,7 +546,10 @@ pub fn header<'a>(out: &'a rename::Output, r: Ref, names: &Interner) -> Option<(
         Ref::Ty(Ty::Class(c)) => h.class(c).module,
     };
     let c = h.modules[module.0 as usize].c.as_deref()?;
-    Some((c, Some(c.item(names.str(name_of(out, r)?), matches!(r, Ref::Ty(_)))?)))
+    let name = names.str(name_of(out, r)?);
+    // The constructor of a struct is not in the header, but its type is.
+    let i = c.item(name, matches!(r, Ref::Ty(_))).or_else(|| c.item(name, true).filter(|_| matches!(r, Ref::Val(Val::Con(_)))));
+    Some((c, Some(i?)))
 }
 
 /// C functions that `m` uses and no linked library has, on the imports.

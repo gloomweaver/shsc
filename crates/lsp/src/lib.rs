@@ -636,6 +636,11 @@ impl Server {
     /// Adds its documentation to a completion that the user looks at.
     fn resolve(&mut self, item: &Json) -> Json {
         let (d, ty) = (&item["data"], matches!(item["kind"].num(), Some(7 | 8)));
+        if let (Some(file), Some(line), Some(decl)) = (d["header"].str(), d["line"].num(), d["decl"].str()) {
+            let c = cimport::Item { file: file.into(), line: line as u32, decl: decl.into(), ..Default::default() };
+            let s = features::c_docs(&mut self.e, &c);
+            return item.clone().with("documentation", obj! { "kind": "markdown", "value": s });
+        }
         let doc = d["file"].str().zip(d["name"].str()).and_then(|(f, n)| features::item_docs(&mut self.e, f, n, ty));
         match doc {
             Some(s) => item.clone().with("documentation", obj! { "kind": "markdown", "value": s }),
@@ -671,6 +676,9 @@ impl Server {
             }
             if let Some(h) = i.home {
                 j = j.with("data", obj! { "module": h.module, "name": h.name, "file": h.file });
+            }
+            if let Some(c) = i.c {
+                j = j.with("data", obj! { "header": c.file, "line": c.line as usize, "decl": c.decl });
             }
             if !detail.is_empty() {
                 j = j.with("detail", detail);

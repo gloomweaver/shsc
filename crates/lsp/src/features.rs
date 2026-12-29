@@ -207,11 +207,7 @@ pub fn hover(a: &mut Analysis, e: &mut Engine, at: u32) -> Option<(String, Span)
         Ref::Ty(Named::Class(c)) => code(&show(a, e).class(c, None)),
     };
     if let Some((c, Some(i))) = header(&a.f.out, r, &e.names) {
-        s += &format!("\n\n```c\n{}\n```", i.decl);
-        let text = e.text(Path::new(&i.file)).unwrap_or_default();
-        // The declaration may bring its comment along.
-        let doc = c_docs(&text, i.line as usize, &i.decl).filter(|d| !i.decl.contains(&d[..]));
-        s += &doc.map(|d| format!("\n\n{d}")).unwrap_or_default();
+        s += &format!("\n\n{}", c_docs(e, i));
         s += &format!("\n\n*Declared in `{}`, line {}*", if i.file == *c.files[0] { c.header.as_str() } else { &i.file }, i.line);
     } else if let Some(d) = e.def(&a.f.out, r) {
         let h = &a.f.out.hir;
@@ -245,39 +241,15 @@ pub fn item_docs(e: &mut Engine, file: &str, name: &str, ty: bool) -> Option<Str
     Some(Doc::new(doc).markdown())
 }
 
-/// The comment of a declaration in a header: behind it, or right above.
-fn c_docs(src: &str, line: usize, decl: &str) -> Option<String> {
-    let lines: Vec<&str> = src.lines().collect();
-    let clean = |s: &str| s.trim().trim_start_matches(['/', '*', '!', '<']).trim_end_matches("*/").trim().to_string();
-    let first = line.checked_sub(1)?;
-    // `decl` may start above the line of the name.
-    let start = (first.saturating_sub(4)..=first).find(|i| lines.get(*i).is_some_and(|l| decl.lines().next().is_some_and(|d| l.contains(d.trim())))).unwrap_or(first);
-    let last = lines.get(first)?;
-    if let Some(i) = last.find("//").or_else(|| last.find("/*")).filter(|i| last[..*i].contains([';', ',', '}']) || last.trim_start().starts_with('#')) {
-        return Some(clean(&last[i..])).filter(|s| !s.is_empty());
+/// What a header says about a name: the declaration, and its comment.
+pub fn c_docs(e: &mut Engine, i: &cimport::Item) -> String {
+    let text = e.text(Path::new(&i.file)).unwrap_or_default();
+    let mut s = format!("```c\n{}\n```", i.code());
+    let comment = i.comment(&text);
+    if !comment.is_empty() {
+        s += &format!("\n\n{comment}");
     }
-    let mut out = Vec::new();
-    let mut i = start;
-    let block = i > 0 && lines[i - 1].trim_end().ends_with("*/");
-    while i > 0 {
-        i -= 1;
-        let l = lines[i].trim();
-        // Behind other code, it is about that.
-        if block && !l.starts_with("/*") && l.contains("/*") || !block && !l.starts_with("//") {
-            break;
-        }
-        out.push(clean(l));
-        if block && l.starts_with("/*") {
-            break;
-        }
-    }
-    // A comment that goes on forever is not about one function.
-    if out.len() > 60 || block && !lines[i].trim().starts_with("/*") {
-        return None;
-    }
-    out.reverse();
-    let text = out.join("\n").trim().to_string();
-    (text.contains(char::is_alphabetic)).then_some(text)
+    s
 }
 
 /// The comment above a local definition, or above its type signature.
@@ -675,6 +647,8 @@ pub struct Item {
     /// For a name that is not in scope yet.
     pub import: Option<Want>,
     pub home: Option<Home>,
+    /// Where a header declares it.
+    pub c: Option<cimport::Item>,
 }
 
 /// What stands before the cursor: qualifier, start of the name, the name so far.
@@ -707,6 +681,8 @@ pub fn kind_of(h: &Hir, v: Val, ty: Option<&str>) -> usize {
             VarKind::Method(..) => 2,
             VarKind::Selector(_) => 5,
             _ if ty.is_some_and(|t| t.contains("->")) => 3,
+            // From C: a function without arguments, or a constant.
+            _ if h.modules[h.var(v).module.0 as usize].c.is_some() => if ty.is_some_and(|t| t.starts_with("IO ")) { 3 } else { 21 },
             _ => 6,
         },
     }
@@ -771,7 +747,7 @@ pub fn complete(a: &mut Analysis, e: &mut Engine, offers: &Offers, at: usize) ->
     // `M.toList` with `import Data.Map qualified as M (Map)`.
     let listed: Vec<&'static str> = sc.imports.iter().filter(|i| known && i.qual == q && matches!(i.filter, Filter::Only(_))).map(|i| e.names.str(out.hir.modules[i.dep].name)).collect();
     // The best ones only; more come as the name gets longer.
-    found.sort_by_key(|(k, s, _)| (*k, !s.starts_with(word), s.len(), *s));
+    found.sort_by_key(|(k, s, _)| (*k, looseness(s, word), s.len(), *s));
     found.truncate(300);
     let mut items: Vec<Item> = Vec::new();
     for (sort, s, r) in found {
@@ -784,7 +760,7 @@ pub fn complete(a: &mut Analysis, e: &mut Engine, offers: &Offers, at: usize) ->
             Ref::Ty(Named::Class(_)) => (Some("class".into()), 8),
             _ => (Some("type".into()), 7),
         };
-        items.push(Item { label: s.into(), kind, detail, sort, import: None, home: home(&a.f.out.hir, &e.names, r) });
+        items.push(Item { label: s.into(), kind, detail, sort, import: None, home: home(&a.f.out.hir, &e.names, r), c: header(&a.f.out, r, &e.names).and_then(|h| h.1.cloned()) });
     }
     let taken: FxSet<&str> = items.iter().map(|i| i.label.as_str()).collect();
     let mut extra: Vec<(u32, &Offer, &'static str)> = Vec::new();
@@ -797,7 +773,7 @@ pub fn complete(a: &mut Analysis, e: &mut Engine, offers: &Offers, at: usize) ->
             }
         }
     }
-    extra.sort_by_key(|(tier, o, m)| (*tier == INTERNAL, !o.name.starts_with(word), *tier != 0, o.name.len(), o.name, *tier, m.len()));
+    extra.sort_by_key(|(tier, o, m)| (*tier == INTERNAL, looseness(o.name, word), *tier != 0, o.name.len(), o.name, *tier, m.len()));
     extra.truncate(100);
     let extra: Vec<Item> = extra
         .into_iter()
@@ -808,13 +784,14 @@ pub fn complete(a: &mut Analysis, e: &mut Engine, offers: &Offers, at: usize) ->
             sort: 5,
             import: Some(Want::new(o, m, &qual)),
             home: Some(o.home.clone()),
+            c: None,
         })
         .collect();
     drop(taken);
     items.extend(extra);
     if qual.is_empty() && !word.is_empty() {
         for k in KEYWORDS.iter().filter(|k| k.starts_with(word)) {
-            items.push(Item { label: k.to_string(), kind: 14, detail: None, sort: 3, import: None, home: None });
+            items.push(Item { label: k.to_string(), kind: 14, detail: None, sort: 3, import: None, home: None, c: None });
         }
     }
     items
@@ -823,6 +800,10 @@ fn usable(s: &str) -> bool {
     !s.contains('$') && !s.starts_with('(') && !s.starts_with('[') && !is_op(s)
 }
 /// Case matters only when the pattern has capitals.
+/// How well a name that `matches` fits: it starts like that, does so but for the case, or neither.
+fn looseness(s: &str, word: &str) -> u32 {
+    if s.starts_with(word) { 0 } else if s.to_lowercase().starts_with(&word.to_lowercase()) { 1 } else { 2 }
+}
 fn matches(s: &str, word: &str) -> bool {
     if s.starts_with(word) {
         return true;
@@ -848,7 +829,7 @@ fn import_items(a: &mut Analysis, e: &mut Engine, head: &str, qual: &str, word: 
             }
             // The editor replaces only the last component.
             let cut = part.len() - word.len();
-            items.push(Item { label: m[cut..].into(), kind: 9, detail: Some(m.clone()), sort: 0, import: None, home: None });
+            items.push(Item { label: m[cut..].into(), kind: 9, detail: Some(m.clone()), sort: 0, import: None, home: None, c: None });
         }
         return Some(items);
     }
@@ -875,7 +856,7 @@ fn import_items(a: &mut Analysis, e: &mut Engine, head: &str, qual: &str, word: 
             }
             _ => (Some("type".into()), 7),
         };
-        items.push(Item { label: s.into(), kind, detail, sort: 0, import: None, home: home(&a.f.out.hir, &e.names, r) });
+        items.push(Item { label: s.into(), kind, detail, sort: 0, import: None, home: home(&a.f.out.hir, &e.names, r), c: header(&a.f.out, r, &e.names).and_then(|h| h.1.cloned()) });
     }
     Some(items)
 }

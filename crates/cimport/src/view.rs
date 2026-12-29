@@ -69,18 +69,41 @@ fn tidy(lines: &[&str]) -> Vec<String> {
     out
 }
 
+impl Item {
+    /// The declaration without the comment behind it.
+    pub fn code(&self) -> &str {
+        let last = self.decl.rfind('\n').map_or(0, |i| i + 1);
+        let comment = |i: &usize| self.decl[*i..].starts_with(";  //") || self.decl[*i..].starts_with(";  /*") && self.decl.ends_with("*/");
+        self.decl[last..].find(";  /").map(|i| last + i).filter(comment).map_or(&self.decl, |i| &self.decl[..i])
+    }
+    /// What `header`, the text of its file, says about it.
+    pub fn comment(&self, header: &str) -> String {
+        comment(&header.lines().collect::<Vec<_>>(), self.line as usize, &self.decl).join("\n")
+    }
+}
+
 /// A comment behind a declaration, or above it. `line` counts from 1.
 fn comment(lines: &[&str], line: usize, decl: &str) -> Vec<String> {
-    let behind = |s: &str| {
-        let i = [s.find("//"), s.find("/*")].into_iter().flatten().min()?;
-        // Not what stands in a string, such as an address.
-        (s[..i].matches('"').count() % 2 == 0 && (s[i..].starts_with("//") || s.trim_end().ends_with("*/"))).then(|| s[i..].to_string())
-    };
+    // Not what stands in a string, such as an address.
+    let sign = |s: &str| [s.find("//"), s.find("/*")].into_iter().flatten().min().filter(|i| s[..*i].matches('"').count() % 2 == 0);
     let own = lines.get(line.wrapping_sub(1)).copied().unwrap_or("");
     let last = decl.lines().last().unwrap_or("");
-    let from = if last.contains(";  /") { behind(last) } else if own.contains(['{', '(']) && !own.contains([';', '#']) { None } else { behind(own) };
-    if let Some(c) = from {
-        return tidy(&[&c]);
+    if last.contains(";  /") {
+        if let Some(i) = sign(last) {
+            return tidy(&[&last[i..]]);
+        }
+    }
+    if let Some(i) = sign(own) {
+        // Inside of brackets it is about a parameter or the first field.
+        let count = |cs: [char; 2]| own[..i].matches(cs).count();
+        if count(['(', '{']) == count([')', '}']) && !own[..i].trim().is_empty() {
+            let more = if own[i..].starts_with("//") { Some(0) } else { lines[line - 1..].iter().take(60).position(|l| l.trim_end().ends_with("*/")) };
+            if let Some(n) = more {
+                let mut all = vec![&own[i..]];
+                all.extend(&lines[line..line + n]);
+                return tidy(&all);
+            }
+        }
     }
     let mut n = line.saturating_sub(1).min(lines.len());
     // The type may be on lines of its own.
@@ -186,7 +209,7 @@ impl CModule {
                 v.text += &format!("\n-- From {file}\n");
             }
             v.text.push('\n');
-            let one = i.decl.split(";  /").next().unwrap_or("");
+            let one = i.code();
             v.comment(&about(i), Some(&format!("C: {one}")).filter(|_| !one.contains('\n')).map(|s| s.as_str()));
             if !i.is_type {
                 if i.name.starts_with(char::is_uppercase) {
@@ -292,6 +315,12 @@ mod tests {
         assert_eq!(comment(&l, 9, "static int c(int)"), ["Doc.", "More."]);
         assert_eq!(comment(&l, 10, "int d"), ["Why"]);
         assert_eq!(comment(&l, 11, "int e"), [""; 0]);
+        let h = "int a; /* One\n * two */\nint b;\nenum { A = (1 << 2), // Bit\nint f(int x, // The x\n  int y);\n A2 = (1 << 3), // Bit\n";
+        let m: Vec<&str> = h.lines().collect();
+        assert_eq!(comment(&m, 1, "int a"), ["One", "two"]);
+        assert_eq!(comment(&m, 3, "int b"), [""; 0]);
+        assert_eq!(comment(&m, 5, "int f(int x, // The x int y)"), [""; 0]);
+        assert_eq!(comment(&m, 7, "A2 = (1 << 3)"), ["Bit"]);
         assert_eq!(comment(&l, 12, "#define U \"http://x\""), [""; 0]);
     }
 

@@ -800,6 +800,40 @@ fn c_headers() {
     assert_eq!(e.problems("Main.hs"), ["3:Could not find C library 'nosuchlamp' via pkg-config or -lnosuchlamp"]);
 }
 
+/// The header's comments are there while completing, on hover and in the binding.
+#[test]
+fn c_comments() {
+    let h = "// A point on the screen\ntypedef struct Spot {\n    float x;                // How far right\n    float y;  // How far down\n} Spot;\n\
+        #define LIMIT 40            // The most there can be\n#define PLAIN 1\ntypedef enum {\n    MODE_ON = (1 << 2),    // Set to be on\n    MODE_OFF        // Set to be off\n} Mode;\n\
+        static inline void BeginAll(void) {}   // Starts everything\n/* Ends everything,\n * at once. */\nstatic inline void EndAll(Spot at) {}\nvoid Bare(void);\nextern void BeginNow(void);    // Starts, see \"now\"\n";
+    let main = "import C \"spot.h\" as S\n\nmain :: IO ()\nmain = do\n  S.beginAll\n  S.endAll (S.Spot 1 2)\n  print (S.LIMIT, S.MODE_ON, S.spot_x (S.Spot 1 2))\n";
+    let mut e = Editor::new("ccomments", &[("Main.hs", main), ("spot.h", h), ("shsc.yaml", "name: spots\n")]);
+    assert_eq!(e.problems("Main.hs"), [""; 0]);
+    for (n, want) in [("beginAll", "Starts everything"), ("endAll", "Ends everything,\nat once."), ("LIMIT", "The most there can be"), ("MODE_ON", "Set to be on"), ("spot_x", "How far right"), ("Spot", "A point on the screen")] {
+        let t = e.hover(n, 1);
+        assert!(t.contains(&format!("```\n\n{want}\n\n")), "{n}: {t}");
+    }
+    e.edit("Main.hs", "S.beginAll\n", "S.be\n");
+    let mut doc = |e: &mut Editor, word: &str, name: &str| {
+        let v = e.complete(word, word.len());
+        let i = v.iter().find(|i| i["label"].str() == Some(name)).unwrap_or_else(|| panic!("no {name}")).clone();
+        let r = e.ask("completionItem/resolve", i.clone());
+        (i["kind"].num(), r["documentation"]["value"].str().unwrap_or("").to_string())
+    };
+    assert_eq!(doc(&mut e, "S.be", "beginNow"), (Some(3), "```c\nextern void BeginNow(void)\n```\n\nStarts, see \"now\"".into()));
+    assert_eq!(doc(&mut e, "S.be", "beginAll").0, Some(3));
+    assert_eq!(e.hover("LIMIT", 1).matches("The most").count(), 1);
+    let mut was = "S.be";
+    for (word, name, want) in [("S.en", "endAll", "\n\nEnds everything,\nat once."), ("S.LI", "LIMIT", "\n\nThe most there can be"), ("S.PL", "PLAIN", "#define PLAIN 1\n```"), ("S.MO", "MODE_ON", "\n\nSet to be on"),
+        ("S.MOD", "MODE_OFF", "\n\nSet to be off"), ("S.sp", "spot_y", "\n\nHow far down"), ("S.Sp", "Spot", "\n\nA point on the screen"), ("S.ba", "bare", "void Bare(void)\n```")] {
+        e.edit("Main.hs", &format!("{was}\n"), &format!("{word}\n"));
+        was = word;
+        let (kind, d) = doc(&mut e, word, name);
+        assert!(d.ends_with(want), "{name}: {d}");
+        assert_eq!(kind == Some(21), matches!(name, "LIMIT" | "PLAIN" | "MODE_ON" | "MODE_OFF"), "{name}: {kind:?}");
+    }
+}
+
 /// C that is built from source: nothing is built for the editor, and nothing is said
 /// to be missing because of that.
 #[test]
