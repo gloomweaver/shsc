@@ -65,6 +65,9 @@ pub struct TyCon {
     pub cons: Vec<DConId>,
     pub newtype: bool,
     pub synonym: Option<TId>,
+    pub fixity: Option<(Assoc, u32)>,
+    /// A number, string or character in a type.
+    pub lit: Option<Lit>,
     pub span: Span,
 }
 
@@ -78,6 +81,7 @@ pub struct Class {
     pub defaults: Vec<Option<BindId>>,
     /// Pairs of variable positions: these determine those.
     pub deps: Vec<(Vec<u32>, Vec<u32>)>,
+    pub fixity: Option<(Assoc, u32)>,
     pub span: Span,
 }
 

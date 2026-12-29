@@ -77,12 +77,15 @@ impl Dumper<'_> {
             if it.module {
                 self.p("module ");
             }
+            if it.pattern {
+                self.p("pattern ");
+            }
             self.name(it.name);
             match it.subs {
                 Subs::None => {}
                 Subs::All => self.p("(..)"),
-                Subs::Some(s, n) => {
-                    self.p("(");
+                Subs::Some(s, n) | Subs::Both(s, n) => {
+                    self.p(if matches!(it.subs, Subs::Both(..)) { "(.." } else { "(" });
                     let l: List<Sym> = List::new(s, n);
                     self.many(l, Self::sym);
                     self.p(" )");
@@ -150,7 +153,11 @@ impl Dumper<'_> {
                 self.pat(p);
                 self.rhs(r);
             }
-            Decl::Data(i) => {
+            Decl::Data(i) | Decl::DataInst(i) => {
+                if matches!(self.a[d], Decl::DataInst(_)) {
+                    self.p("(instance ");
+                }
+                let inst = matches!(self.a[d], Decl::DataInst(_));
                 let d = self.a.data[i as usize];
                 self.p(if d.newtype { "(newtype " } else { "(data " });
                 self.sym(d.name);
@@ -161,13 +168,20 @@ impl Dumper<'_> {
                     self.ind += 1;
                     self.nl();
                     self.p("(deriving");
-                    for c in self.a.raw(d.deriv).chunks(2) {
-                        let s = [" ", " stock ", " newtype ", " anyclass "][c[0] as usize];
+                    for c in self.a.raw(d.deriv).chunks(3) {
+                        let s = [" ", " stock ", " newtype ", " anyclass ", " "][c[0] as usize];
                         self.p(s);
                         self.ty(TypeId(c[1]));
+                        if c[2] != NONE {
+                            self.p(" via ");
+                            self.ty(TypeId(c[2]));
+                        }
                     }
                     self.p(")");
                     self.ind -= 1;
+                }
+                if inst {
+                    self.p(")");
                 }
             }
             Decl::TypeSyn(n, vs, t) => {
@@ -191,9 +205,50 @@ impl Dumper<'_> {
                 self.ty(c.head);
                 self.nest(c.decls, Self::decl);
             }
-            Decl::Deriving(s, t) => {
+            Decl::Deriving(s, t, via) => {
                 self.p(&format!("(deriving {s:?} "));
                 self.ty(t);
+                if via != NONE {
+                    self.p(" via ");
+                    self.ty(TypeId(via));
+                }
+            }
+            Decl::Family(i) => {
+                let f = self.a.family[i as usize];
+                self.p(if f.data { "(data family " } else { "(type family " });
+                self.sym(f.name);
+                self.many(f.vars, Self::ty);
+                if f.more > 0 {
+                    self.p(&format!(" +{}", f.more));
+                }
+                if f.closed {
+                    self.p(" closed");
+                }
+                self.nest(f.eqs, Self::decl);
+            }
+            Decl::TyInst(l, r) => {
+                self.p("(type instance ");
+                self.ty(l);
+                self.p(" = ");
+                self.ty(r);
+            }
+            Decl::DefaultSig(vs, t) | Decl::PatSig(vs, t) => {
+                self.p(if matches!(self.a[d], Decl::PatSig(..)) { "(pattern sig" } else { "(default sig" });
+                self.many(vs, Self::sym);
+                self.p(" :: ");
+                self.ty(t);
+            }
+            Decl::PatSyn(i) => {
+                let s = self.a.patsyn[i as usize];
+                self.p(if s.record { "(pattern record " } else { "(pattern " });
+                self.sym(s.name);
+                self.many(s.args, Self::sym);
+                self.p(match s.dir {
+                    PatDir::Both => " = ",
+                    _ => " <- ",
+                });
+                self.pat(s.pat);
+                self.nest(s.build, Self::decl);
             }
             Decl::Default(l) => {
                 self.p("(default");
@@ -376,6 +431,14 @@ impl Dumper<'_> {
                 self.p("(\\case");
                 self.nest(alts, Self::alt);
             }
+            Expr::LamCases(ds) => {
+                self.p("(\\cases");
+                self.nest(ds, Self::decl);
+            }
+            Expr::Unboxed(l) => {
+                self.p("(#tuple");
+                self.many(l, Self::expr);
+            }
             Expr::Do(ss) => {
                 self.p("(do");
                 self.nest(ss, Self::stmt);
@@ -485,6 +548,10 @@ impl Dumper<'_> {
                     self.p(" ..");
                 }
             }
+            Pat::Unboxed(l) => {
+                self.p("(#tuple");
+                self.many(l, Self::pat);
+            }
             Pat::Tuple(l) => {
                 self.p("(tuple");
                 self.many(l, Self::pat);
@@ -542,6 +609,28 @@ impl Dumper<'_> {
             Type::Bang(t) => {
                 self.p("!");
                 return self.ty(t);
+            }
+            Type::Wild => return self.p("_"),
+            Type::Lit(l) => return self.lit(l),
+            Type::Promoted(n) => {
+                self.p("'");
+                return self.name(n);
+            }
+            Type::Ops(l) => {
+                self.p("(ops");
+                self.many(l, Self::ty);
+            }
+            Type::PromotedList(l) => {
+                self.p("('list");
+                self.many(l, Self::ty);
+            }
+            Type::PromotedTuple(l) => {
+                self.p("('tuple");
+                self.many(l, Self::ty);
+            }
+            Type::Unboxed(l) => {
+                self.p("(#tuple");
+                self.many(l, Self::ty);
             }
             Type::App(f, l) => {
                 self.p("(");

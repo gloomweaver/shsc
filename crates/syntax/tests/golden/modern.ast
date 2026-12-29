@@ -1,0 +1,54 @@
+module Modern (pattern P, T(.. Q ), +, T2( P C ))
+import Data.Kind (Type)
+import Data.Seq (Seq(.. Empty ), pattern Nil)
+(fixity Right 5 :+: Has)
+(data :+: f g a
+  (con L (f a))
+  (con R (g a)))
+(data :*: a b
+  (con :*: a b))
+(class Has k v
+  (type family Key k)
+  (type instance (Key k) = Int)
+  (type family Val k)
+  (data family Store k)
+  (default sig look :: (=> (Show k) (~ k v) (-> k v)))
+  (sig look find :: (-> k v)))
+(instance (Has [a] a)
+  (type instance (Key [a]) = a)
+  (instance (newtype Store [a]
+    (con S a)
+    (deriving Show)))
+  (clause look (ops x : _) = x))
+(type family F a b closed
+  (type instance (F Int ('list)) = 'True)
+  (type instance (F (ops a :+: b) (ops x ': xs)) = ('list a b x))
+  (type instance (F _ ('list a b)) = "text"))
+(type family Open (:: a Type))
+(type instance (Open Int) = Bool)
+(data family D a +1)
+(instance (data D Int a
+  (con DI a -> (D Int a))))
+(instance (newtype D Char a
+  (con DC unDC::a)))
+(type G = (ops ('tuple Int 3) :*: "x" + ('P.Just 2)))
+(type H = (forall k (:: a k). (-> (Proxy a) (-> a (#tuple Int a)))))
+(sig f :: (forall a b. (=> (~ a b) (-> (tuple a 'A') 'B))))
+(clause f (#tuple s x#) = (case (g s)
+  (alt (#tuple) = (#tuple s 'a' x#))))
+(clause g = (\cases
+  (clause  0 (Just x)
+    | (ops x > 1) = 'x'
+    | True = 'y')
+  (clause  _ _ = (z' '\''))))
+(newtype Age
+  (con Age Int)
+  (deriving stock Show stock Eq Num via Int Ord via Int))
+(deriving Via (Semigroup Age) via (Sum Int))
+(pattern sig P :: (-> Int T))
+(pattern P x <- (view f x)
+  (patbind (P x) = (g x)))
+(pattern :> x y = (tuple x y))
+(pattern record Q a b = (tuple a b))
+(foreign cf "f" :: (-> Int (IO ())))
+(clause pattern' = (pattern 1))

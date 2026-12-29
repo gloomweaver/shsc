@@ -15,6 +15,12 @@ pub enum Tok {
     Where, Underscore,
     DotDot, DColon, Equals, Backslash, Bar, LArrow, RArrow, At, Tilde, DArrow,
     LParen, RParen, LBracket, RBracket, Comma, Semi, Backquote, LBrace, RBrace,
+    /// `'` before a promoted constructor or a quoted name.
+    Tick,
+    /// The word after the backslash in `\\cases`.
+    Cases,
+    /// `(#` and `#)`, only with UnboxedTuples or UnboxedSums.
+    LUnboxed, RUnboxed,
     // Inserted by layout.
     VLBrace, VRBrace, VSemi,
     Eof,
@@ -72,6 +78,7 @@ const RESERVED_OPS: &[(&str, Tok)] = &[
     ("..", Tok::DotDot), ("::", Tok::DColon), ("=", Tok::Equals),
     ("\\", Tok::Backslash), ("|", Tok::Bar), ("<-", Tok::LArrow),
     ("->", Tok::RArrow), ("@", Tok::At), ("~", Tok::Tilde), ("=>", Tok::DArrow),
+    ("∷", Tok::DColon), ("⇒", Tok::DArrow), ("→", Tok::RArrow), ("←", Tok::LArrow),
 ];
 
 const ASCII_ESC: &[(&str, u32)] = &[
@@ -105,6 +112,9 @@ struct Lexer<'a> {
     adj: isize,
     bol: bool,
     magic_hash: bool,
+    unboxed: bool,
+    lambda_case: bool,
+    forall: Sym,
     names: &'a mut Interner,
     reserved: &'a Reserved,
     out: Lexed,
@@ -136,6 +146,11 @@ fn is_ident_char(c: char) -> bool {
 }
 
 pub fn lex(src: &str, names: &mut Interner, reserved: &Reserved) -> Lexed {
+    lex_with(src, names, reserved, &[])
+}
+
+/// With extensions that are on without a pragma.
+pub fn lex_with(src: &str, names: &mut Interner, reserved: &Reserved, exts: &[String]) -> Lexed {
     let mut l = Lexer {
         src,
         b: src.as_bytes(),
@@ -144,11 +159,15 @@ pub fn lex(src: &str, names: &mut Interner, reserved: &Reserved) -> Lexed {
         adj: 0,
         bol: true,
         magic_hash: false,
+        unboxed: false,
+        lambda_case: false,
+        forall: names.intern("forall"),
         names,
         reserved,
         out: Lexed::default(),
     };
     l.out.toks.reserve(src.len() / 4 + 1);
+    exts.iter().for_each(|e| l.extension(e));
     if l.b.starts_with(b"\xef\xbb\xbf") {
         l.pos = 3;
         l.line_start = 3;
@@ -228,6 +247,16 @@ impl<'a> Lexer<'a> {
                 b'{' if self.at(1) == b'-' => self.block_comment(),
                 b'-' if self.line_comment() => {}
                 b'-' if self.negative_prim() => {}
+                b'(' if self.unboxed && self.at(1) == b'#' && (self.at(2) == b'#' || !is_ascii_symbol(self.at(2)) && self.at(2) != b')') => {
+                    self.special(Tok::LUnboxed);
+                    self.pos += 1;
+                    self.out.toks.last_mut().unwrap().span.hi += 1;
+                }
+                b'#' if self.unboxed && self.at(1) == b')' => {
+                    self.special(Tok::RUnboxed);
+                    self.pos += 1;
+                    self.out.toks.last_mut().unwrap().span.hi += 1;
+                }
                 b'(' => self.special(Tok::LParen),
                 b')' => self.special(Tok::RParen),
                 b'[' => self.special(Tok::LBracket),
@@ -317,13 +346,19 @@ impl<'a> Lexer<'a> {
         let split = body.find(char::is_whitespace).unwrap_or(body.len());
         if body[..split].eq_ignore_ascii_case("language") {
             for e in body[split..].split(',').map(str::trim).filter(|e| !e.is_empty()) {
-                if e == "MagicHash" {
-                    self.magic_hash = true;
-                }
-                let s = self.names.intern(e);
-                self.out.exts.push(s);
+                self.extension(e);
             }
         }
+    }
+    fn extension(&mut self, e: &str) {
+        match e {
+            "MagicHash" => self.magic_hash = true,
+            "UnboxedTuples" | "UnboxedSums" => self.unboxed = true,
+            "LambdaCase" | "GHC2024" => self.lambda_case = true,
+            _ => {}
+        }
+        let s = self.names.intern(e);
+        self.out.exts.push(s);
     }
 
     /// End offset of the identifier that starts at `i`.
@@ -369,6 +404,10 @@ impl<'a> Lexer<'a> {
                 let sym = self.names.intern(text);
                 let word = self.reserved.words.get(&sym).copied();
                 if start == lo {
+                    if self.lambda_case && text == "cases" && lo > 0 && self.b[lo - 1] == b'\\' && self.out.toks.last().is_some_and(|t| t.kind == Tok::Backslash) {
+                        self.seek(end);
+                        return self.push(Tok::Cases, lo, col, 0);
+                    }
                     self.seek(end);
                     return match word {
                         Some(k) => self.push(k, lo, col, 0),
@@ -423,6 +462,9 @@ impl<'a> Lexer<'a> {
             self.bump();
         }
         let text = &self.src[start..self.pos];
+        if text == "∀" && qual.is_none() {
+            return self.push(Tok::VarId, lo, col, self.forall.0);
+        }
         let sym = self.names.intern(text);
         let word = self.reserved.ops.get(&sym).copied();
         let con = text.starts_with(':');
@@ -557,6 +599,12 @@ impl<'a> Lexer<'a> {
     fn char_lit(&mut self) {
         let (lo, col) = (self.pos, self.col());
         self.pos += 1;
+        // Not a character: `'X`, `'[a, b]`, `''T`, `a ': b`.
+        let next = self.ch().unwrap_or(' ');
+        let closed = self.src[self.pos + next.len_utf8().min(self.b.len() - self.pos)..].starts_with('\'');
+        if !closed && (is_ident_start(next) || matches!(next, '[' | '(' | ':' | '\'' | '`')) {
+            return self.push(Tok::Tick, lo, col, 0);
+        }
         let c = match self.at(0) {
             b'\\' => self.escape(),
             b'\'' | b'\n' | 0 => None,

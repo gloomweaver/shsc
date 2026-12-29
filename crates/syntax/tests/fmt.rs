@@ -39,7 +39,9 @@ fn library() {
         let src = std::fs::read_to_string(&f).unwrap();
         // `format` compares the result with the source itself.
         if let Err(e) = format(&src) {
-            assert!(e.msg.starts_with("files that use"), "{}", e.render(&f.display().to_string(), &src));
+            // Tests may use syntax that the formatter does not have yet; it then changes nothing.
+            let new = f.components().any(|c| c.as_os_str() == "run") && e.msg.contains("does not know");
+            assert!(new || e.msg.starts_with("files that use"), "{}", e.render(&f.display().to_string(), &src));
         }
     }
 }

@@ -72,10 +72,14 @@ pub enum Expr {
     MultiIf(RhsId),
     Case(ExprId, List<AltId>),
     LamCase(List<AltId>),
+    /// `\\cases`: clauses without a name.
+    LamCases(List<DeclId>),
     Do(List<StmtId>),
     Tuple(List<ExprId>),
     /// Tuple with holes, marked by `Wild` elements.
     TupleSection(List<ExprId>),
+    /// `(# a, b #)`
+    Unboxed(List<ExprId>),
     List(List<ExprId>),
     /// from, then, to; the last two may be `NONE`.
     Seq(ExprId, ExprId, ExprId),
@@ -115,6 +119,7 @@ pub enum Pat {
     /// Field patterns; the flag records a trailing `..`.
     Rec(Name, List<FieldId>, bool),
     Tuple(List<PatId>),
+    Unboxed(List<PatId>),
     List(List<PatId>),
     As(Sym, PatId),
     Lazy(PatId),
@@ -145,6 +150,18 @@ pub enum Type {
     /// `a ~ b`
     Equal(TypeId, TypeId),
     Star,
+    /// `t0 op1 t1 ...`; operators are `Con`, `Var` or `Promoted`.
+    Ops(List<TypeId>),
+    /// `'C`
+    Promoted(Name),
+    /// `'[a, b]`, also without the tick when it has several elements.
+    PromotedList(List<TypeId>),
+    PromotedTuple(List<TypeId>),
+    /// `(# a, b #)`
+    Unboxed(List<TypeId>),
+    /// Number, string or character.
+    Lit(LitId),
+    Wild,
 }
 
 /// `field = value`, `field` alone (pun, value `NONE`) or `..` (empty name).
@@ -189,6 +206,7 @@ pub enum Strategy {
     Stock,
     Newtype,
     Anyclass,
+    Via,
 }
 
 #[derive(Clone, Copy)]
@@ -217,12 +235,62 @@ pub enum Decl {
     Class(u32),
     Instance(u32),
     /// Standalone `deriving instance ctx => head`.
-    Deriving(Strategy, TypeId),
+    /// and the type after `via`, or `NONE`.
+    Deriving(Strategy, TypeId, u32),
     Default(List<TypeId>),
     /// `foreign import`: Haskell name, entity literal or `NONE`, type.
     Foreign(Sym, u32, TypeId),
     /// `foreign export`: a function for C, its name there and its type.
     Export(Name, u32, TypeId),
+    /// `type family` or `data family`, also inside a class.
+    Family(u32),
+    /// Equation of a type family: `type instance`, in an instance, of a closed
+    /// family, or a default in a class.
+    TyInst(TypeId, TypeId),
+    /// `data instance` or `newtype instance`.
+    DataInst(u32),
+    /// `default f :: t` in a class.
+    DefaultSig(List<Sym>, TypeId),
+    PatSyn(u32),
+    /// `pattern P :: t`
+    PatSig(List<Sym>, TypeId),
+}
+
+#[derive(Clone, Copy)]
+pub struct FamDecl {
+    pub data: bool,
+    pub name: Sym,
+    pub vars: List<TypeId>,
+    /// Parameters that only the result kind shows.
+    pub more: u32,
+    pub closed: bool,
+    /// Of a closed family.
+    pub eqs: List<DeclId>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum PatDir {
+    /// `=`: also an expression, the same as the pattern.
+    Both,
+    /// `<-`: only a pattern.
+    Match,
+    /// `<- ... where`: the clauses build.
+    Explicit,
+}
+
+#[derive(Clone, Copy)]
+pub struct PatSyn {
+    pub name: Sym,
+    pub args: List<Sym>,
+    /// The arguments are fields.
+    pub record: bool,
+    pub infix: bool,
+    pub dir: PatDir,
+    pub pat: PatId,
+    /// The pattern as an expression, for `Both`.
+    pub expr: ExprId,
+    /// `PatBind`s of a constructor pattern.
+    pub build: List<DeclId>,
 }
 
 #[derive(Clone, Copy)]
@@ -230,9 +298,12 @@ pub struct DataDecl {
     pub newtype: bool,
     pub ctx: List<TypeId>,
     pub name: Sym,
+    /// Any types in a `data instance`.
     pub vars: List<TypeId>,
+    /// Parameters that only the kind signature shows.
+    pub more: u32,
     pub cons: List<ConId>,
-    /// Alternates strategy number and class type.
+    /// Triples of strategy number, class type and `via` type or `NONE`.
     pub deriv: List<u32>,
 }
 
@@ -258,6 +329,8 @@ pub enum Subs {
     None,
     All,
     Some(u32, u32),
+    /// `T (.., P)`
+    Both(u32, u32),
 }
 
 /// Import or export list entry. `Subs::Some` is a range of names in `extra`.
@@ -265,6 +338,8 @@ pub enum Subs {
 pub struct Item {
     pub name: Name,
     pub module: bool,
+    /// `pattern P`
+    pub pattern: bool,
     pub subs: Subs,
     pub span: Span,
 }
@@ -318,6 +393,8 @@ pub struct Ast {
     pub data: Vec<DataDecl>,
     pub class: Vec<ClassDecl>,
     pub inst: Vec<InstDecl>,
+    pub family: Vec<FamDecl>,
+    pub patsyn: Vec<PatSyn>,
     pub lits: Vec<Lit>,
     pub extra: Vec<u32>,
 }

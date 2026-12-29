@@ -3,8 +3,8 @@
  1:5 Str "unterminated"
 >2:1 VarId b
  2:3 Equals
- 2:5 Char '\0'
- 2:7 VarId b'
+ 2:5 Tick
+ 2:6 VarId ab'
 >3:1 VarId c
  3:3 Equals
  3:5 Str "bad  escape"
@@ -12,6 +12,5 @@
  4:3 Equals
 >5:0 Eof
 error:1:5: error: unterminated string literal
-error:2:5: error: lexical error in character literal
 error:3:11: error: lexical error in string escape
 error:4:5: error: unterminated `{-'

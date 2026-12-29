@@ -191,6 +191,11 @@ struct Renamer<'a> {
     /// Module and offset for `Index::locals`.
     probe: Option<(usize, u32)>,
     errors: Vec<(ModId, Diag)>,
+    /// Constructors used in types, and literals: each has a type constructor.
+    promoted: FxMap<DConId, TyConId>,
+    ty_lits: Vec<(Lit, TyConId)>,
+    /// Constructors exported together with a type that is not theirs.
+    bundles: Vec<(Ty, Sym, Val)>,
 }
 
 /// How text made for the prompt refers to `Shsc.Interactive`.
@@ -266,6 +271,9 @@ fn run(
         index: Index::default(),
         probe,
         errors: Vec::new(),
+        promoted: FxMap::default(),
+        ty_lits: Vec::new(),
+        bundles: Vec::new(),
     };
     for i in 0..mods.len() {
         r.module(i);
@@ -536,6 +544,7 @@ impl<'a> Renamer<'a> {
 
         self.lit_base = self.h.lits.len() as u32;
         self.h.lits.extend(src.ast.lits.iter().cloned());
+        self.unsupported();
         self.type_bodies();
         self.classes_and_instances();
         let decls = &src.ast.decls;
@@ -591,6 +600,8 @@ impl<'a> Renamer<'a> {
                 cons: ids,
                 newtype: false,
                 synonym: None,
+                fixity: None,
+                lit: None,
                 span: sp,
             });
             r.scopes[0].tops.types.insert(s, Ty::Con(id));
@@ -600,6 +611,8 @@ impl<'a> Renamer<'a> {
         add(self, "()", 0, &[("()", vec![])]);
         for n in 2..=MAX_TUPLE as usize {
             let name = format!("({})", ",".repeat(n - 1));
+            add(self, &name, n, &[(&name, vars[..n].to_vec())]);
+            let name = format!("(#{}#)", ",".repeat(n - 1));
             add(self, &name, n, &[(&name, vars[..n].to_vec())]);
         }
         // `[a]` occurs inside its own constructor; the id is the next one.
@@ -656,7 +669,7 @@ impl<'a> Renamer<'a> {
                         // A plain capitalised name is a type; hiding also hides
                         // a constructor of that name.
                         match val {
-                            Some(v @ Val::Var(_)) => {
+                            Some(v) if it.pattern || matches!(v, Val::Var(_)) => {
                                 only.vals.insert(n, v);
                                 self.note(it.span, Ref::Val(v));
                                 ok = true;
@@ -667,21 +680,21 @@ impl<'a> Renamer<'a> {
                             }
                             _ => {}
                         }
-                        if let Some(t) = ty {
+                        if let Some(t) = ty.filter(|_| !it.pattern) {
                             ok = true;
                             only.types.insert(n, t);
                             self.note(it.span, Ref::Ty(t));
                             let subs = self.children(t);
-                            match it.subs {
-                                Subs::None => {}
-                                Subs::All => {
-                                    for (s, v) in subs {
-                                        if self.scopes[dep].exports.vals.get(&s) == Some(&v) {
-                                            only.vals.insert(s, v);
-                                        }
+                            if matches!(it.subs, Subs::All | Subs::Both(..)) {
+                                for (s, v) in &subs {
+                                    if self.scopes[dep].exports.vals.get(s) == Some(v) {
+                                        only.vals.insert(*s, *v);
                                     }
                                 }
-                                Subs::Some(a, b) => {
+                            }
+                            match it.subs {
+                                Subs::None | Subs::All => {}
+                                Subs::Some(a, b) | Subs::Both(a, b) => {
                                     let l: List<Sym> = List::new(a, b);
                                     for s in src.ast.list(l) {
                                         let ex = &self.scopes[dep].exports.vals;
@@ -766,6 +779,7 @@ impl<'a> Renamer<'a> {
                 out.extend(c.methods.iter().map(|m| (self.h.var(*m).name, Val::Var(*m))));
             }
         }
+        out.extend(self.bundles.iter().filter(|b| b.0 == t).map(|b| (b.1, b.2)));
         out
     }
 
@@ -819,28 +833,34 @@ impl<'a> Renamer<'a> {
                         continue;
                     }
                     let first = self.names.str(it.name.n).chars().next().unwrap_or('_');
-                    if first.is_uppercase() || first == ':' || it.subs != Subs::None {
+                    let is_type = !it.pattern && (first.is_uppercase() || first == ':' || it.subs != Subs::None || !self.find_ty(it.name).is_empty());
+                    if is_type {
                         let Some(t) = self.tyname(it.name, it.span) else { continue };
                         ex.types.insert(it.name.n, t);
                         let subs = self.children(t);
-                        match it.subs {
-                            Subs::None => {}
-                            Subs::All => {
-                                for (s, v) in subs {
-                                    // Only what is itself in scope here.
-                                    let n = Name { q: it.name.q, n: s };
-                                    if self.find_val(n).contains(&v) {
-                                        add(&mut ex, s, v, it.span);
-                                    }
+                        if matches!(it.subs, Subs::All | Subs::Both(..)) {
+                            for (s, v) in &subs {
+                                // Only what is itself in scope here.
+                                let n = Name { q: it.name.q, n: *s };
+                                if self.find_val(n).contains(v) {
+                                    add(&mut ex, *s, *v, it.span);
                                 }
                             }
-                            Subs::Some(a, b) => {
+                        }
+                        match it.subs {
+                            Subs::None | Subs::All => {}
+                            Subs::Some(a, b) | Subs::Both(a, b) => {
                                 let l: List<Sym> = List::new(a, b);
                                 for s in src.ast.list(l) {
                                     match subs.iter().find(|(n, _)| *n == s) {
                                         Some((_, v)) => {
                                             add(&mut ex, s, *v, it.span);
                                             self.note(it.span, Ref::Val(*v));
+                                        }
+                                        None if matches!(self.find_val(Name::unqual(s))[..], [Val::Con(_)]) => {
+                                            let v = self.find_val(Name::unqual(s))[0];
+                                            add(&mut ex, s, v, it.span);
+                                            self.bundles.push((t, s, v));
                                         }
                                         None => {
                                             let m = format!(
@@ -921,6 +941,8 @@ impl<'a> Renamer<'a> {
                         cons: vec![],
                         newtype: d.newtype,
                         synonym: None,
+                        fixity: None,
+                        lit: None,
                         span,
                     });
                     self.add_type(d.name, Ty::Con(TyConId(self.h.tycons.len() as u32 - 1)), span);
@@ -933,6 +955,8 @@ impl<'a> Renamer<'a> {
                         cons: vec![],
                         newtype: false,
                         synonym: Some(TId::NONE),
+                        fixity: None,
+                        lit: None,
                         span,
                     });
                     self.add_type(name, Ty::Con(TyConId(self.h.tycons.len() as u32 - 1)), span);
@@ -960,6 +984,7 @@ impl<'a> Renamer<'a> {
                         sigs: vec![],
                         defaults: vec![],
                         deps,
+                        fixity: None,
                         span,
                     });
                     self.add_type(c.name, Ty::Class(ClassId(self.h.classes.len() as u32 - 1)), span);
@@ -1074,9 +1099,16 @@ impl<'a> Renamer<'a> {
         for d in all {
             let Decl::Fixity(assoc, prec, ops) = a[d] else { continue };
             for o in a.list(ops) {
+                let ty = self.scopes[self.m].tops.types.get(&o).copied();
+                match ty {
+                    Some(Ty::Con(c)) => self.h.tycons[c.0 as usize].fixity = Some((assoc, prec)),
+                    Some(Ty::Class(c)) => self.h.classes[c.0 as usize].fixity = Some((assoc, prec)),
+                    None => {}
+                }
                 match self.scopes[self.m].tops.vals.get(&o) {
                     Some(Val::Var(v)) => self.h.vars[v.0 as usize].fixity = Some((assoc, prec)),
                     Some(Val::Con(c)) => self.h.cons[c.0 as usize].fixity = Some((assoc, prec)),
+                    None if ty.is_some() => {}
                     None => {
                         let m = format!("fixity declaration for `{}', which is not defined here", self.names.str(o));
                         self.err(a.decl_span(d), m);
@@ -1091,6 +1123,89 @@ impl<'a> Renamer<'a> {
     fn tys(&mut self, l: List<TypeId>) -> Vec<TId> {
         let v: Vec<TypeId> = self.a.list(l).collect();
         v.into_iter().map(|t| self.ty(t)).collect()
+    }
+    /// Constraints; `(a, b)` among them stands for its parts.
+    fn context(&mut self, l: List<TypeId>) -> Vec<TId> {
+        let mut out = Vec::new();
+        for t in self.a.list(l).collect::<Vec<_>>() {
+            match self.a[t] {
+                Type::Tuple(l) => out.extend(self.context(l)),
+                Type::TupleCon(0) => {}
+                _ => out.push(self.ty(t)),
+            }
+        }
+        out
+    }
+    /// The type constructor that stands for a data constructor in types.
+    fn promote(&mut self, c: DConId, span: Span) -> TId {
+        if let Some(t) = self.promoted.get(&c) {
+            return self.t(HTy::Con(*t), span);
+        }
+        let name = format!("'{}", self.names.str(self.h.con(c).name));
+        let t = self.type_atom(&name, None);
+        self.h.tycons[t.0 as usize].fixity = self.h.con(c).fixity;
+        self.promoted.insert(c, t);
+        self.t(HTy::Con(t), span)
+    }
+    fn type_atom(&mut self, name: &str, lit: Option<Lit>) -> TyConId {
+        self.h.tycons.push(TyCon {
+            name: self.names.intern(name),
+            module: ModId(0),
+            vars: vec![],
+            cons: vec![],
+            newtype: false,
+            synonym: None,
+            fixity: None,
+            lit,
+            span: Span::default(),
+        });
+        TyConId(self.h.tycons.len() as u32 - 1)
+    }
+    fn known_con(&mut self, name: &str) -> Option<DConId> {
+        let s = self.names.intern(name);
+        match self.scopes[0].tops.vals.get(&s) {
+            Some(Val::Con(c)) => Some(*c),
+            _ => None,
+        }
+    }
+    fn promoted_name(&mut self, n: Name, span: Span) -> HTy {
+        match self.dcon(n, span) {
+            Some(c) => {
+                let t = self.promote(c, span);
+                self.h.tys[t.0 as usize]
+            }
+            None => HTy::Hole,
+        }
+    }
+    fn unboxed(l: u32) -> String {
+        match l {
+            0 => "()".into(),
+            1 => "Ret#".into(),
+            n => format!("(#{}#)", ",".repeat(n as usize - 1)),
+        }
+    }
+    /// `t0 op1 t1 ...` by the fixities of the operators.
+    fn type_ops(&mut self, l: List<TypeId>, span: Span) -> TId {
+        let mut toks = Vec::new();
+        for (i, t) in self.a.list(l).collect::<Vec<_>>().into_iter().enumerate() {
+            let t = self.ty(t);
+            toks.push(if i % 2 == 0 {
+                OpTok::Operand(t.0)
+            } else {
+                let fix = match self.h.tys[t.0 as usize] {
+                    HTy::Con(c) => self.h.tycon(c).fixity,
+                    HTy::Class(c) => self.h.class(c).fixity,
+                    _ => None,
+                };
+                OpTok::Op(t.0, fix.unwrap_or(DEFAULT_FIXITY))
+            });
+        }
+        let t = self.resolve(toks, span, |s, op, a, b| {
+            let span = s.h.tspans[a as usize].to(s.h.tspans[b as usize]);
+            let l = s.mk([a, b]);
+            s.t(HTy::App(TId(op), l), span).0
+        });
+        TId(t)
     }
     fn known_ty(&mut self, name: &str, span: Span) -> TId {
         let s = self.names.intern(name);
@@ -1110,6 +1225,8 @@ impl<'a> Renamer<'a> {
         let span = self.a.type_span(t);
         let node = match self.a[t] {
             Type::Var(s) => HTy::Var(s),
+            // Without a tick a constructor is meant when there is no such type.
+            Type::Con(n) if self.find_ty(n).is_empty() && matches!(self.find_val(n)[..], [Val::Con(_)]) => self.promoted_name(n, span),
             Type::Con(n) => match self.tyname(n, span) {
                 Some(Ty::Con(c)) => HTy::Con(c),
                 Some(Ty::Class(c)) => HTy::Class(c),
@@ -1143,7 +1260,7 @@ impl<'a> Renamer<'a> {
                 HTy::Forall(vs, self.ty(t))
             }
             Type::Qual(c, t) => {
-                let c = self.tys(c);
+                let c = self.context(c);
                 let c = self.mk(c);
                 HTy::Qual(c, self.ty(t))
             }
@@ -1153,8 +1270,63 @@ impl<'a> Renamer<'a> {
                 HTy::Equal(a, self.ty(b))
             }
             Type::Star => HTy::Star,
+            Type::Ops(l) => return self.type_ops(l, span),
+            Type::Promoted(n) => self.promoted_name(n, span),
+            Type::PromotedList(l) => {
+                let (Some(nil), Some(cons)) = (self.known_con("[]"), self.known_con(":")) else { return self.t(HTy::Hole, span) };
+                let (mut t, cons) = (self.promote(nil, span), self.promote(cons, span));
+                for x in self.a.list(l).collect::<Vec<_>>().into_iter().rev() {
+                    let x = self.ty(x);
+                    let l = self.mk([x, t]);
+                    t = self.t(HTy::App(cons, l), span);
+                }
+                return t;
+            }
+            Type::PromotedTuple(l) => {
+                let name = format!("({})", ",".repeat((l.len as usize).saturating_sub(1)));
+                let Some(c) = self.known_con(&name) else { return self.t(HTy::Hole, span) };
+                let f = self.promote(c, span);
+                let l = self.tys(l);
+                HTy::App(f, self.mk(l))
+            }
+            Type::Unboxed(l) => {
+                let f = self.known_ty(&Self::unboxed(l.len), span);
+                if l.is_empty() {
+                    return f;
+                }
+                let l = self.tys(l);
+                HTy::App(f, self.mk(l))
+            }
+            Type::Lit(l) => {
+                let lit = &self.a.lits[l.0 as usize];
+                HTy::Con(match self.ty_lits.iter().find(|x| x.0 == *lit) {
+                    Some(x) => x.1,
+                    None => {
+                        let c = self.type_atom(&syntax::dump::lit_text(lit, self.names), Some(lit.clone()));
+                        self.ty_lits.push((lit.clone(), c));
+                        c
+                    }
+                })
+            }
+            Type::Wild => HTy::Hole,
         };
         self.t(node, span)
+    }
+
+    /// Declarations that parse and that nothing after the parser knows yet.
+    fn unsupported(&mut self) {
+        let a = self.a;
+        let inner = a.class.iter().map(|c| c.decls).chain(a.inst.iter().map(|i| i.decls));
+        let all: Vec<DeclId> = a.decls.iter().copied().chain(inner.flat_map(|l| a.list(l))).collect();
+        for d in all {
+            let what = match a[d] {
+                Decl::Family(_) | Decl::TyInst(..) | Decl::DataInst(_) => "type families are",
+                Decl::DefaultSig(..) => "default signatures are",
+                Decl::PatSyn(_) | Decl::PatSig(..) => "pattern synonyms are",
+                _ => continue,
+            };
+            self.err(a.decl_span(d), format!("{what} not supported yet"));
+        }
     }
 
     fn type_bodies(&mut self) {
@@ -1168,7 +1340,7 @@ impl<'a> Renamer<'a> {
                     for (c, id) in self.a.list(d.cons).zip(ids) {
                         let c = self.a[c];
                         let args = self.tys(c.args);
-                        let ctx = self.tys(c.ctx);
+                        let ctx = self.context(c.ctx);
                         let result = (c.result != NONE).then(|| self.ty(TypeId(c.result)));
                         let con = &mut self.h.cons[id.0 as usize];
                         (con.args, con.ctx, con.result) = (args, ctx, result);
@@ -1258,7 +1430,7 @@ impl<'a> Renamer<'a> {
                 Decl::Class(i) => {
                     let c = self.a.class[i as usize];
                     let Ty::Class(cls) = self.own_type(c.name) else { continue };
-                    let supers = self.tys(c.ctx);
+                    let supers = self.context(c.ctx);
                     let mut sigs = Vec::new();
                     for d in self.a.list(c.decls) {
                         if let Decl::Sig(vs, t) = self.a[d] {
@@ -1278,12 +1450,22 @@ impl<'a> Renamer<'a> {
                     }
                     let has_ctx = matches!(self.a[head], Type::Qual(..));
                     if let Type::Qual(c, h) = self.a[head] {
-                        ctx = self.tys(c);
+                        ctx = self.context(c);
                         head = h;
                     }
-                    let (cls, args) = match self.a[head] {
-                        Type::App(f, args) => (f, args),
-                        _ => (head, List::empty()),
+                    let (cls, args): (TypeId, Vec<TypeId>) = match self.a[head] {
+                        Type::App(f, args) => match self.a[f] {
+                            Type::Ops(l) if l.len == 3 => {
+                                let v: Vec<TypeId> = self.a.list(l).collect();
+                                (v[1], [v[0], v[2]].into_iter().chain(self.a.list(args)).collect())
+                            }
+                            _ => (f, self.a.list(args).collect()),
+                        },
+                        Type::Ops(l) if l.len == 3 => {
+                            let v: Vec<TypeId> = self.a.list(l).collect();
+                            (v[1], vec![v[0], v[2]])
+                        }
+                        _ => (head, vec![]),
                     };
                     let cspan = self.a.type_span(cls);
                     let class = match self.a[cls] {
@@ -1300,7 +1482,7 @@ impl<'a> Renamer<'a> {
                             None
                         }
                     };
-                    let args = self.tys(args);
+                    let args = args.into_iter().map(|t| self.ty(t)).collect();
                     // Kept even when broken, so that bodies line up by index.
                     let class = class.unwrap_or(ClassId::NONE);
                     let n = if class == ClassId::NONE { 0 } else { self.h.class(class).methods.len() };
@@ -1640,7 +1822,7 @@ impl<'a> Renamer<'a> {
                 out.push((s, span));
                 self.pat_vars(p, out);
             }
-            Pat::Con(_, l) | Pat::Ops(l) | Pat::Tuple(l) | Pat::List(l) => {
+            Pat::Con(_, l) | Pat::Ops(l) | Pat::Tuple(l) | Pat::Unboxed(l) | Pat::List(l) => {
                 for p in self.a.list(l) {
                     self.pat_vars(p, out);
                 }
@@ -1810,6 +1992,14 @@ impl<'a> Renamer<'a> {
                 let args: Vec<PId> =
                     args.into_iter().map(|a| a.unwrap_or_else(|| self.p(HPat::Wild, span))).collect();
                 HPat::Con(c, self.mk(args))
+            }
+            Pat::Unboxed(l) => {
+                let c = self.known_con(&Self::unboxed(l.len));
+                let args = self.pats(l);
+                match c {
+                    Some(c) => self.con_pat(c, args, span),
+                    None => HPat::Wild,
+                }
             }
             Pat::Tuple(l) => {
                 let args = self.pats(l);
@@ -2068,6 +2258,23 @@ impl<'a> Renamer<'a> {
                 let e = self.do_stmts(&v, span);
                 self.restore(mark);
                 return e;
+            }
+            Expr::Unboxed(l) => {
+                let c = self.known_con(&Self::unboxed(l.len));
+                let args = self.exprs(l);
+                match c {
+                    Some(c) if args.is_empty() => HExpr::Con(c),
+                    Some(c) => return self.con_app(c, &args, span),
+                    None => HExpr::Var(VarId::NONE),
+                }
+            }
+            Expr::LamCases(ds) => {
+                let clauses: Vec<DeclId> = self.a.list(ds).collect();
+                let f = self.fresh(self.s_go, span);
+                let b = self.fun_bind(f, self.s_go, &clauses);
+                let g = self.single_group(b, false);
+                let body = self.evar(f, span);
+                HExpr::Let(self.mk([g]), body)
             }
             Expr::Tuple(l) => {
                 let args = self.exprs(l);

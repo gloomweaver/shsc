@@ -602,7 +602,7 @@ fn pat_names(a: &Ast, p: syntax::ast::PatId, out: &mut Vec<Sym>) {
             out.push(s);
             pat_names(a, p, out);
         }
-        Pat::Con(_, l) | Pat::Ops(l) | Pat::Tuple(l) | Pat::List(l) => a.list(l).for_each(|p| pat_names(a, p, out)),
+        Pat::Con(_, l) | Pat::Ops(l) | Pat::Tuple(l) | Pat::Unboxed(l) | Pat::List(l) => a.list(l).for_each(|p| pat_names(a, p, out)),
         Pat::Lazy(p) | Pat::Bang(p) | Pat::Sig(p, _) | Pat::View(_, p) | Pat::Paren(p) => pat_names(a, p, out),
         Pat::Rec(..) | Pat::Wild | Pat::Lit(_) | Pat::NegLit(_) => {}
     }

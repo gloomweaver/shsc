@@ -452,7 +452,7 @@ impl Session {
                 add(n);
                 self.pat_vars(a, q, out);
             }
-            Pat::Con(_, l) | Pat::Ops(l) | Pat::Tuple(l) | Pat::List(l) => {
+            Pat::Con(_, l) | Pat::Ops(l) | Pat::Tuple(l) | Pat::Unboxed(l) | Pat::List(l) => {
                 a.list(l).for_each(|q| self.pat_vars(a, q, out))
             }
             Pat::Rec(_, l, _) => {

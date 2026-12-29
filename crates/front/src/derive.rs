@@ -45,11 +45,13 @@ pub fn instances(a: &Ast, names: &Interner) -> Result<String, Box<Diag>> {
         match a[*d] {
             Decl::Data(i) => {
                 let data = a.data[i as usize];
-                for c in a.raw(data.deriv).to_vec().chunks(2) {
+                for c in a.raw(data.deriv).to_vec().chunks(3) {
+                    via(a, c[2])?;
                     emit(&mut out, a, names, &data, c[0], TypeId(c[1]), None)?;
                 }
             }
-            Decl::Deriving(s, t) => {
+            Decl::Deriving(s, t, v) => {
+                via(a, v)?;
                 let head = match a[t] {
                     Type::Qual(_, h) => h,
                     _ => t,
@@ -84,6 +86,13 @@ pub fn instances(a: &Ast, names: &Interner) -> Result<String, Box<Diag>> {
     Ok(out)
 }
 
+fn via(a: &Ast, t: u32) -> Result<(), Box<Diag>> {
+    match t {
+        NONE => Ok(()),
+        t => Err(Box::new(Diag::new(a.type_span(TypeId(t)), "deriving via is not supported yet"))),
+    }
+}
+
 /// Data type that a standalone deriving head is about.
 fn subject(a: &Ast, head: TypeId) -> Option<Sym> {
     let Type::App(_, args) = a[head] else { return None };
@@ -116,6 +125,31 @@ fn ty(a: &Ast, names: &Interner, t: TypeId) -> String {
         Type::Qual(c, t) => format!("(({}) => {})", many(c, ", "), go(t)),
         Type::Equal(x, y) => format!("({} ~ {})", go(x), go(y)),
         Type::Star => "*".into(),
+        // The renamer resolves the operators; the text keeps their order.
+        Type::Ops(l) => format!(
+            "({})",
+            a.list(l)
+                .enumerate()
+                .map(|(i, t)| match a[t] {
+                    _ if i % 2 == 0 => go(t),
+                    Type::Con(n) | Type::Promoted(n) => {
+                        let tick = if matches!(a[t], Type::Promoted(_)) { "'" } else { "" };
+                        let q = if n.q == Sym(0) { String::new() } else { format!("{}.", names.str(n.q)) };
+                        let n = names.str(n.n);
+                        if is_op(n) { format!("{tick}{q}{n}") } else { format!("{tick}`{q}{n}`") }
+                    }
+                    _ => format!("`{}`", go(t)),
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+        Type::Promoted(n) if n.q == Sym(0) => format!("'{}", paren_op(names.str(n.n))),
+        Type::Promoted(n) => format!("'{}.{}", names.str(n.q), names.str(n.n)),
+        Type::PromotedList(l) => format!("'[ {} ]", many(l, ", ")),
+        Type::PromotedTuple(l) => format!("'( {} )", many(l, ", ")),
+        Type::Unboxed(l) => format!("(# {} #)", many(l, ", ")),
+        Type::Lit(l) => syntax::dump::lit_text(&a.lits[l.0 as usize], names),
+        Type::Wild => "_".into(),
     }
 }
 
@@ -224,7 +258,9 @@ impl Walk<'_> {
             Type::App(f, l) => self.has(f) || a.list(l).any(|t| self.has(t)),
             Type::Fun(x, y) => self.has(x) || self.has(y),
             Type::List(x) | Type::Kinded(x, _) | Type::Bang(x) | Type::Forall(_, x) | Type::Qual(_, x) => self.has(x),
-            Type::Tuple(l) => a.list(l).any(|t| self.has(t)),
+            Type::Tuple(l) | Type::Ops(l) | Type::Unboxed(l) | Type::PromotedList(l) | Type::PromotedTuple(l) => {
+                a.list(l).any(|t| self.has(t))
+            }
             _ => false,
         }
     }

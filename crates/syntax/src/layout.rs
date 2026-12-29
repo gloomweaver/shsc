@@ -69,7 +69,7 @@ impl<'a> Layout<'a> {
             Tok::RBrace => {
                 self.ctx.pop();
             }
-            Tok::Let | Tok::Where | Tok::Do | Tok::Of => self.open = true,
+            Tok::Let | Tok::Where | Tok::Do | Tok::Of | Tok::Cases => self.open = true,
             // `\case` opens a block of alternatives.
             Tok::Case if self.next >= 2 => {
                 self.open = self.toks[self.next - 2].kind == Tok::Backslash

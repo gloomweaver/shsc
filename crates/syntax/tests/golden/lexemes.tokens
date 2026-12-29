@@ -86,6 +86,6 @@
 >12:9 VarId i
  12:11 Equals
  12:13 VarId tab
- 12:17 VarSym ∷
+ 12:17 DColon
  12:19 VarId λx
 >13:0 Eof

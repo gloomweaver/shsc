@@ -361,7 +361,8 @@ impl<'a> Loader<'a> {
     }
 
     fn add(&mut self, file: String, src: String, want: Option<Sym>, repl: Option<Context>, c: Option<Arc<CModule>>) -> Result<usize, String> {
-        let mut lexed = lexer::lex(&src, self.names, &self.reserved);
+        let exts = self.units.get(self.unit as usize).map_or(&[][..], |u| &u.exts);
+        let mut lexed = lexer::lex_with(&src, self.names, &self.reserved, exts);
         let mut ast = if self.recover {
             let (ast, errors) = parser::parse_recover(&mut lexed, self.names);
             self.errors.extend(lexed.errors.drain(..).chain(errors).map(|e| (file.clone(), e)));
@@ -387,11 +388,6 @@ impl<'a> Loader<'a> {
             self.errors.push((file.clone(), Diag::new(Span::default(), m)));
         }
         self.state.insert((self.unit, name), None);
-        if let Some(u) = self.units.get(self.unit as usize) {
-            for e in &u.exts {
-                ast.exts.push(self.names.intern(e));
-            }
-        }
         let no_prelude = ast.exts.iter().any(|e| self.names.str(*e) == "NoImplicitPrelude");
         let implicit_prelude = !no_prelude && !ast.imports.iter().any(|i| i.module == self.prelude);
         let mut deps = Vec::with_capacity(ast.imports.len() + 1);
