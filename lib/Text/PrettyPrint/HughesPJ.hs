@@ -1,8 +1,10 @@
 -- | John Hughes's and Simon Peyton Jones's pretty printer combinators.
-module Text.PrettyPrint.HughesPJ (Doc, TextDetails(..), char, text, ptext, sizedText, zeroWidthText, int, integer, float, double, rational, semi, comma, colon, space, equals, lparen, rparen, lbrack, rbrack, lbrace, rbrace, parens, brackets, braces, quotes, doubleQuotes, maybeParens, maybeBrackets, maybeBraces, maybeQuotes, maybeDoubleQuotes, empty, (<>), (<+>), hcat, hsep, ($$), ($+$), vcat, sep, cat, fsep, fcat, nest, hang, punctuate, isEmpty, render, Style(..), style, renderStyle, Mode(..), fullRender, txtPrinter) where
-import Data.String (IsString(..))
+module Text.PrettyPrint.HughesPJ (Doc, TextDetails (..), char, text, ptext, sizedText, zeroWidthText, int, integer, float, double, rational, semi, comma, colon, space, equals, lparen, rparen, lbrack, rbrack, lbrace, rbrace, parens, brackets, braces, quotes, doubleQuotes, maybeParens, maybeBrackets, maybeBraces, maybeQuotes, maybeDoubleQuotes, empty, (<>), (<+>), hcat, hsep, ($$), ($+$), vcat, sep, cat, fsep, fcat, nest, hang, punctuate, isEmpty, render, Style (..), style, renderStyle, Mode (..), fullRender, txtPrinter) where
+
+import Data.String (IsString (..))
 
 infixl 6 <+>
+
 infixl 5 $$, $+$
 
 data TextDetails = Chr Char | Str String | PStr String deriving (Eq, Show)
@@ -20,18 +22,24 @@ data Doc
   | Above Doc Bool Doc
 
 instance Semigroup Doc where p <> q = beside_ p False q
+
 instance Monoid Doc where mempty = Empty
+
 instance IsString Doc where fromString = text
+
 instance Show Doc where
   showsPrec _ d cont = fullRender (mode style) (lineLength style) (ribbonsPerLine style) txtPrinter cont d
+
 instance Eq Doc where a == b = render a == render b
 
 char :: Char -> Doc
 char c = textBeside_ (Chr c) 1 Empty
+
 text, ptext, zeroWidthText :: String -> Doc
 text s = case length s of n -> textBeside_ (Str s) n Empty
 ptext s = case length s of n -> textBeside_ (PStr s) n Empty
 zeroWidthText = sizedText 0
+
 sizedText :: Int -> String -> Doc
 sizedText n s = textBeside_ (Str s) n Empty
 
@@ -48,14 +56,19 @@ lbrack = char '['
 rbrack = char ']'
 lbrace = char '{'
 rbrace = char '}'
+
 int :: Int -> Doc
 int = text . show
+
 integer :: Integer -> Doc
 integer = text . show
+
 float :: Float -> Doc
 float = text . show
+
 double :: Double -> Doc
 double = text . show
+
 rational :: Rational -> Doc
 rational = text . show
 
@@ -65,6 +78,7 @@ doubleQuotes p = char '"' <> p <> char '"'
 parens p = char '(' <> p <> char ')'
 brackets p = char '[' <> p <> char ']'
 braces p = char '{' <> p <> char '}'
+
 maybeParens, maybeBrackets, maybeBraces, maybeQuotes, maybeDoubleQuotes :: Bool -> Doc -> Doc
 maybeParens b = if b then parens else id
 maybeBrackets b = if b then brackets else id
@@ -80,6 +94,7 @@ isEmpty _ = False
 p <+> q = beside_ p True q
 p $$ q = above_ p False q
 p $+$ q = above_ p True q
+
 hcat, hsep, vcat, sep, cat, fsep, fcat :: [Doc] -> Doc
 hcat = foldr (\p q -> beside_ p False q) empty
 hsep = foldr (\p q -> beside_ p True q) empty
@@ -88,15 +103,19 @@ sep = sepX True
 cat = sepX False
 fsep = fill True
 fcat = fill False
+
 nest :: Int -> Doc -> Doc
 nest k p = mkNest k (reduceDoc p)
+
 hang :: Doc -> Int -> Doc -> Doc
 hang d1 n d2 = sep [d1, nest n d2]
+
 punctuate :: Doc -> [Doc] -> [Doc]
 punctuate _ [] = []
 punctuate p (x : xs) = go x xs
-  where go y [] = [y]
-        go y (z : zs) = (y <> p) : go z zs
+  where
+    go y [] = [y]
+    go y (z : zs) = (y <> p) : go z zs
 
 beside_, above_ :: Doc -> Bool -> Doc -> Doc
 beside_ p _ Empty = p
@@ -113,11 +132,14 @@ mkNest _ NoDoc = NoDoc
 mkNest _ Empty = Empty
 mkNest 0 p = p
 mkNest k p = Nest k p
+
 mkUnion :: Doc -> Doc -> Doc
 mkUnion Empty _ = Empty
 mkUnion p q = Union p q
+
 nilAbove_ :: Doc -> Doc
 nilAbove_ = NilAbove
+
 textBeside_ :: TextDetails -> Int -> Doc -> Doc
 textBeside_ = TextBeside
 
@@ -147,10 +169,11 @@ aboveNest Empty _ k q = mkNest k q
 aboveNest (Nest k1 p) g k q = Nest k1 (aboveNest p g (k - k1) q)
 aboveNest (NilAbove p) g k q = nilAbove_ (aboveNest p g k q)
 aboveNest (TextBeside s sl p) g k q = TextBeside s sl rest
-  where k1 = k - sl
-        rest = case p of
-          Empty -> nilAboveNest g k1 q
-          _ -> aboveNest p g k1 q
+  where
+    k1 = k - sl
+    rest = case p of
+      Empty -> nilAboveNest g k1 q
+      _ -> aboveNest p g k1 q
 aboveNest _ _ _ _ = error "aboveNest"
 
 beside :: Doc -> Bool -> Doc -> Doc
@@ -164,15 +187,17 @@ beside p@(Beside p1 g1 q1) g2 q2
 beside p@(Above _ _ _) g q = let d = reduceDoc p in d `seq` beside d g q
 beside (NilAbove p) g q = nilAbove_ $! beside p g q
 beside (TextBeside s sl p) g q = TextBeside s sl rest
-  where rest = case p of
-          Empty -> nilBeside g q
-          _ -> beside p g q
+  where
+    rest = case p of
+      Empty -> nilBeside g q
+      _ -> beside p g q
 
 nilBeside :: Bool -> Doc -> Doc
 nilBeside _ Empty = Empty
 nilBeside g (Nest _ p) = nilBeside g p
-nilBeside g p | g = textBeside_ (Chr ' ') 1 p
-              | otherwise = p
+nilBeside g p
+  | g = textBeside_ (Chr ' ') 1 p
+  | otherwise = p
 
 sepX :: Bool -> [Doc] -> Doc
 sepX _ [] = empty
@@ -191,8 +216,10 @@ sep1 _ _ _ _ = error "sep1"
 sepNB :: Bool -> Doc -> Int -> [Doc] -> Doc
 sepNB g (Nest _ p) k ys = sepNB g p k ys
 sepNB g Empty k ys = mkUnion (oneLiner (nilBeside g (reduceDoc rest))) (nilAboveNest False k (reduceDoc (vcat ys)))
-  where rest | g = hsep ys
-             | otherwise = hcat ys
+  where
+    rest
+      | g = hsep ys
+      | otherwise = hcat ys
 sepNB g p k ys = sep1 g p k ys
 
 fill :: Bool -> [Doc] -> Doc
@@ -221,7 +248,8 @@ fillNBE :: Bool -> Int -> Doc -> [Doc] -> Doc
 fillNBE g k y ys =
   nilBeside g (fill1 g ((elideNest . oneLiner . reduceDoc) y) k' ys)
     `mkUnion` nilAboveNest False k (fill g (y : ys))
-  where k' = if g then k - 1 else k
+  where
+    k' = if g then k - 1 else k
 
 elideNest :: Doc -> Doc
 elideNest (Nest _ d) = d
@@ -256,9 +284,12 @@ best w0 r = get w0
 
 nicest :: Int -> Int -> Doc -> Doc -> Doc
 nicest w r = nicest1 w r 0
+
 nicest1 :: Int -> Int -> Int -> Doc -> Doc -> Doc
-nicest1 w r sl p q | fits ((w `min` r) - sl) p = p
-                   | otherwise = q
+nicest1 w r sl p q
+  | fits ((w `min` r) - sl) p = p
+  | otherwise = q
+
 fits :: Int -> Doc -> Bool
 fits n _ | n < 0 = False
 fits _ NoDoc = False
@@ -277,13 +308,18 @@ nonEmptySet (Nest _ p) = nonEmptySet p
 nonEmptySet _ = error "nonEmptySet"
 
 data Mode = PageMode | ZigZagMode | LeftMode | OneLineMode deriving (Eq, Show)
-data Style = Style { mode :: Mode, lineLength :: Int, ribbonsPerLine :: Float } deriving (Eq, Show)
+
+data Style = Style {mode :: Mode, lineLength :: Int, ribbonsPerLine :: Float} deriving (Eq, Show)
+
 style :: Style
-style = Style { lineLength = 100, ribbonsPerLine = 1.5, mode = PageMode }
+style = Style {lineLength = 100, ribbonsPerLine = 1.5, mode = PageMode}
+
 render :: Doc -> String
 render = renderStyle style
+
 renderStyle :: Style -> Doc -> String
 renderStyle s = fullRender (mode s) (lineLength s) (ribbonsPerLine s) txtPrinter ""
+
 txtPrinter :: TextDetails -> String -> String
 txtPrinter (Chr c) s = c : s
 txtPrinter (Str s1) s2 = s1 ++ s2
@@ -292,8 +328,10 @@ txtPrinter (PStr s1) s2 = s1 ++ s2
 fullRender :: Mode -> Int -> Float -> (TextDetails -> a -> a) -> a -> Doc -> a
 fullRender OneLineMode _ _ txt end doc = easyDisplay (Chr ' ') (\_ y -> y) txt end (reduceDoc doc)
 fullRender LeftMode _ _ txt end doc = easyDisplay (Chr '\n') first txt end (reduceDoc doc)
-  where first p q | nonEmptySet p = p
-                  | otherwise = q
+  where
+    first p q
+      | nonEmptySet p = p
+      | otherwise = q
 fullRender m lineLen ribbons txt rest doc = display m lineLen ribbonLen txt rest doc'
   where
     doc' = best bestLineLen ribbonLen (reduceDoc doc)

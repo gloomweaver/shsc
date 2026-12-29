@@ -1,10 +1,12 @@
-{-# LANGUAGE MagicHash, UnboxedTuples #-}
+{-# LANGUAGE MagicHash #-}
+{-# LANGUAGE UnboxedTuples #-}
+
 -- | What the interactive prompt wraps around its input.
 module Shsc.Interactive where
 
+import Data.Char (isAlpha, isAlphaNum, isDigit, isUpper)
 import Shsc.Base
-import Data.Char (isAlphaNum, isAlpha, isDigit, isUpper)
-import System.IO (hPutStrLn, hPutStr, hFlush, stdout, stderr, print, putStrLn)
+import System.IO (hFlush, hPutStr, hPutStrLn, print, putStrLn, stderr, stdout)
 
 foreign import prim "c:hs_repl_failed" replFailed# :: World# -> Ret# Int#
 
@@ -25,17 +27,24 @@ startColour = startWith "\ESC[0m" "\ESC[1;31m*** Exception:\ESC[0m "
 
 -- | `reset` ends a colour that the exception may have cut short.
 startWith :: String -> String -> IO a -> IO ()
-startWith reset title m = set 0 (toException NonTermination) >> set 1 (toException BlockedIndefinitelyOnMVar)
-    >> set 2 (toException BlockedIndefinitelyOnSTM) >> set 4 (toException UserInterrupt)
+startWith reset title m =
+  set 0 (toException NonTermination)
+    >> set 1 (toException BlockedIndefinitelyOnMVar)
+    >> set 2 (toException BlockedIndefinitelyOnSTM)
+    >> set 4 (toException UserInterrupt)
     >> catchAny (m >> flush) failed
   where
     set (I# i) e = IO (\w -> case setException# i e w of Ret# _ -> Ret# ())
     flush = quiet (hFlush stdout) >> quiet (hFlush stderr)
     quiet a = catchAny a (\_ -> return ())
     failed e = IO (\w -> case replFailed# w of Ret# _ -> Ret# ()) >> quiet (putStr reset) >> flush >> report e >> flush
-    report e = catchAny (case fromException e of
-      Just UserInterrupt -> hPutStrLn stderr "Interrupted."
-      _ -> hPutStr stderr title >> hPutStrLn stderr (displayException e)) report
+    report e =
+      catchAny
+        ( case fromException e of
+            Just UserInterrupt -> hPutStrLn stderr "Interrupted."
+            _ -> hPutStr stderr title >> hPutStrLn stderr (displayException e)
+        )
+        report
 
 -- | A statement whose result is not shown.
 only :: IO a -> IO ()
@@ -44,10 +53,10 @@ only m = m >> return ()
 give :: a -> IO a
 give = return
 
-display :: Show a => a -> IO ()
+display :: (Show a) => a -> IO ()
 display = print
 
-displayColour :: Show a => a -> IO ()
+displayColour :: (Show a) => a -> IO ()
 displayColour x = putStrLn (paint (show x))
 
 -- | Colours what `show` gives, lazily, as results may never end.

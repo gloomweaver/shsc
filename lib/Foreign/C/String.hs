@@ -1,5 +1,6 @@
 -- | Strings of C. Text travels as UTF-8.
 module Foreign.C.String (CString, CStringLen, peekCString, peekCStringLen, newCString, newCStringLen, withCString, withCStringLen, charIsRepresentable, castCharToCChar, castCCharToChar, castCharToCUChar, castCUCharToChar, castCharToCSChar, castCSCharToChar, peekCAString, peekCAStringLen, newCAString, newCAStringLen, withCAString, withCAStringLen, CWString, CWStringLen, peekCWString, peekCWStringLen, newCWString, newCWStringLen, withCWString, withCWStringLen) where
+
 import Data.Char (chr, ord)
 import Data.Word (Word8)
 import Foreign.C.Types
@@ -7,12 +8,16 @@ import Shsc.Base (utf8)
 import Shsc.Foreign
 
 type CString = Ptr CChar
+
 type CStringLen = (Ptr CChar, Int)
+
 type CWString = Ptr CWchar
+
 type CWStringLen = (Ptr CWchar, Int)
 
 encode :: String -> [Word8]
 encode = concatMap (map fromIntegral . utf8)
+
 -- | Bytes that are not UTF-8 become U+FFFD.
 decode :: [Word8] -> String
 decode [] = []
@@ -28,51 +33,69 @@ decode (b : bs)
     more k least start
       | length cs == k && all (\c -> c >= 0x80 && c < 0xc0) cs && r >= least && r < 0x110000 && not (r >= 0xd800 && r < 0xe000) = chr r : decode rest
       | otherwise = bad
-      where (cs, rest) = splitAt k bs
-            r = foldl (\a c -> a * 64 + fromIntegral c - 0x80) start cs
+      where
+        (cs, rest) = splitAt k bs
+        r = foldl (\a c -> a * 64 + fromIntegral c - 0x80) start cs
 
 peekCString, peekCAString :: CString -> IO String
 peekCString p = fmap decode (peekArray0 0 (castPtr p))
 peekCAString p = fmap (map castCCharToChar) (peekArray0 0 p)
+
 peekCStringLen, peekCAStringLen :: CStringLen -> IO String
 peekCStringLen (p, n) = fmap decode (peekArray n (castPtr p))
 peekCAStringLen (p, n) = fmap (map castCCharToChar) (peekArray n p)
+
 newCString, newCAString :: String -> IO CString
 newCString s = fmap castPtr (newArray0 0 (encode s))
 newCAString s = newArray0 0 (map castCharToCChar s)
+
 newCStringLen, newCAStringLen :: String -> IO CStringLen
 newCStringLen s = let b = encode s in fmap (\p -> (castPtr p, length b)) (newArray b)
 newCAStringLen s = fmap (\p -> (p, length s)) (newArray (map castCharToCChar s))
+
 withCString, withCAString :: String -> (CString -> IO a) -> IO a
 withCString s f = withArray0 0 (encode s) (f . castPtr)
 withCAString s f = withArray0 0 (map castCharToCChar s) f
+
 withCStringLen, withCAStringLen :: String -> (CStringLen -> IO a) -> IO a
 withCStringLen s f = withArrayLen (encode s) (\n p -> f (castPtr p, n))
 withCAStringLen s f = withArrayLen (map castCharToCChar s) (\n p -> f (p, n))
+
 charIsRepresentable :: Char -> IO Bool
 charIsRepresentable c = return (c < '\xd800' || c > '\xdfff')
+
 castCharToCChar :: Char -> CChar
 castCharToCChar = fromIntegral . ord
+
 castCCharToChar :: CChar -> Char
 castCCharToChar c = chr (fromIntegral (fromIntegral c :: Word8))
+
 castCharToCUChar :: Char -> CUChar
 castCharToCUChar = fromIntegral . ord
+
 castCUCharToChar :: CUChar -> Char
 castCUCharToChar = chr . fromIntegral
+
 castCharToCSChar :: Char -> CSChar
 castCharToCSChar = fromIntegral . ord
+
 castCSCharToChar :: CSChar -> Char
 castCSCharToChar c = chr (fromIntegral (fromIntegral c :: Word8))
 
 peekCWString :: CWString -> IO String
 peekCWString p = fmap (map (chr . fromIntegral)) (peekArray0 0 p)
+
 peekCWStringLen :: CWStringLen -> IO String
 peekCWStringLen (p, n) = fmap (map (chr . fromIntegral)) (peekArray n p)
+
 newCWString :: String -> IO CWString
 newCWString = newArray0 0 . map (fromIntegral . ord)
+
 newCWStringLen :: String -> IO CWStringLen
 newCWStringLen s = fmap (\p -> (p, length s)) (newArray (map (fromIntegral . ord) s))
+
 withCWString :: String -> (CWString -> IO a) -> IO a
 withCWString = withArray0 0 . map (fromIntegral . ord)
+
 withCWStringLen :: String -> (CWStringLen -> IO a) -> IO a
 withCWStringLen s f = withArrayLen (map (fromIntegral . ord) s) (\n p -> f (p, n))

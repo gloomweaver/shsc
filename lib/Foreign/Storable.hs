@@ -1,2 +1,3 @@
-module Foreign.Storable (Storable(..)) where
+module Foreign.Storable (Storable (..)) where
+
 import Shsc.Foreign

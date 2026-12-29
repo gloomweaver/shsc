@@ -1,5 +1,7 @@
 {-# LANGUAGE NoImplicitPrelude #-}
-module System.Exit (ExitCode(..), exitWith, exitFailure, exitSuccess, die) where
+
+module System.Exit (ExitCode (..), exitWith, exitFailure, exitSuccess, die) where
+
 import Shsc.Base
 
 die :: String -> IO a

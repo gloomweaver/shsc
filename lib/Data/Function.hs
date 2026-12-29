@@ -1,5 +1,7 @@
 {-# LANGUAGE NoImplicitPrelude #-}
+
 module Data.Function (id, const, (.), flip, ($), (&), on, fix, applyWhen) where
+
 import Shsc.Base
 
 applyWhen :: Bool -> (a -> a) -> a -> a

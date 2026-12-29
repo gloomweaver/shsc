@@ -1,9 +1,9 @@
-module Data.Version (Version(..), showVersion, makeVersion) where
+module Data.Version (Version (..), showVersion, makeVersion) where
 
 import Data.List (intercalate, sort)
 
 -- | The tags have no meaning and are only kept for old programs.
-data Version = Version { versionBranch :: [Int], versionTags :: [String] }
+data Version = Version {versionBranch :: [Int], versionTags :: [String]}
   deriving (Read, Show)
 
 instance Eq Version where

@@ -1,5 +1,7 @@
 {-# LANGUAGE NoImplicitPrelude #-}
+
 module Data.IORef (IORef, newIORef, readIORef, writeIORef, modifyIORef, modifyIORef', atomicModifyIORef, atomicModifyIORef', atomicWriteIORef, mkWeakIORef) where
+
 import Shsc.Base
 import System.Mem.Weak
 

@@ -1,9 +1,32 @@
 module Control.Concurrent
-  ( ThreadId, myThreadId, forkIO, forkFinally, forkIOWithUnmask, killThread, throwTo, forkOn, forkOnWithUnmask
-  , getNumCapabilities, setNumCapabilities, threadCapability, yield, threadDelay
-  , module Control.Concurrent.MVar, module Control.Concurrent.Chan, module Control.Concurrent.QSem, module Control.Concurrent.QSemN
-  , rtsSupportsBoundThreads, forkOS, forkOSWithUnmask, isCurrentThreadBound, runInBoundThread, runInUnboundThread, mkWeakThreadId
-  ) where
+  ( ThreadId,
+    myThreadId,
+    forkIO,
+    forkFinally,
+    forkIOWithUnmask,
+    killThread,
+    throwTo,
+    forkOn,
+    forkOnWithUnmask,
+    getNumCapabilities,
+    setNumCapabilities,
+    threadCapability,
+    yield,
+    threadDelay,
+    module Control.Concurrent.MVar,
+    module Control.Concurrent.Chan,
+    module Control.Concurrent.QSem,
+    module Control.Concurrent.QSemN,
+    rtsSupportsBoundThreads,
+    forkOS,
+    forkOSWithUnmask,
+    isCurrentThreadBound,
+    runInBoundThread,
+    runInUnboundThread,
+    mkWeakThreadId,
+  )
+where
+
 import Control.Concurrent.Chan
 import Control.Concurrent.MVar
 import Control.Concurrent.QSem
@@ -13,24 +36,34 @@ import System.Mem.Weak
 
 forkOn :: Int -> IO () -> IO ThreadId
 forkOn _ = forkIO
+
 forkOnWithUnmask :: Int -> ((forall a. IO a -> IO a) -> IO ()) -> IO ThreadId
 forkOnWithUnmask _ io = forkIOWithUnmask io
+
 forkOS :: IO () -> IO ThreadId
 forkOS = forkIO
+
 forkOSWithUnmask :: ((forall a. IO a -> IO a) -> IO ()) -> IO ThreadId
 forkOSWithUnmask io = forkIOWithUnmask io
+
 getNumCapabilities :: IO Int
 getNumCapabilities = return 1
+
 setNumCapabilities :: Int -> IO ()
 setNumCapabilities _ = return ()
+
 threadCapability :: ThreadId -> IO (Int, Bool)
 threadCapability _ = return (0, False)
+
 rtsSupportsBoundThreads :: Bool
 rtsSupportsBoundThreads = False
+
 isCurrentThreadBound :: IO Bool
 isCurrentThreadBound = return False
+
 runInBoundThread, runInUnboundThread :: IO a -> IO a
 runInBoundThread io = io
 runInUnboundThread io = io
+
 mkWeakThreadId :: ThreadId -> IO (Weak ThreadId)
 mkWeakThreadId t = mkWeakPtr t Nothing
