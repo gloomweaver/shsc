@@ -4,4 +4,5 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+front = { path = "../front" }
 syntax = { path = "../syntax" }

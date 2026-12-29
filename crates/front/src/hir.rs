@@ -1,0 +1,344 @@
+//! Renamed program. All modules share one set of arenas, every name is an id,
+//! operators are resolved, and `do`, comprehensions, sections, records and
+//! deriving are already gone.
+use syntax::ast::{Assoc, List, NONE};
+use syntax::intern::Sym;
+use syntax::lexer::Lit;
+use syntax::span::Span;
+
+macro_rules! ids {
+    ($($n:ident),*) => {$(
+        #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+        pub struct $n(pub u32);
+        impl From<u32> for $n { fn from(i: u32) -> $n { $n(i) } }
+        impl From<$n> for u32 { fn from(i: $n) -> u32 { i.0 } }
+        impl $n {
+            pub const NONE: $n = $n(NONE);
+            pub fn some(self) -> Option<$n> { (self.0 != NONE).then_some(self) }
+        }
+    )*};
+}
+ids!(VarId, DConId, TyConId, ClassId, InstId, ModId, EId, PId, TId, MatchId, RId, BindId, GroupId, SId);
+
+/// A value name: top-level function, method, field selector or local.
+#[derive(Clone, Debug)]
+pub struct Var {
+    pub name: Sym,
+    pub module: ModId,
+    pub kind: VarKind,
+    pub fixity: Option<(Assoc, u32)>,
+    pub span: Span,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum VarKind {
+    Local,
+    Top,
+    Method(ClassId, u32),
+    Selector(TyConId),
+    /// `foreign import`; index into `Hir::foreigns`.
+    Foreign(u32),
+}
+
+pub struct DCon {
+    pub name: Sym,
+    pub module: ModId,
+    pub tycon: TyConId,
+    pub tag: u32,
+    pub args: Vec<TId>,
+    pub strict: Vec<bool>,
+    /// One selector per argument for records.
+    pub fields: Vec<VarId>,
+    pub ex_vars: Vec<Sym>,
+    pub ctx: Vec<TId>,
+    /// Explicit GADT result.
+    pub result: Option<TId>,
+    pub infix: bool,
+    pub fixity: Option<(Assoc, u32)>,
+}
+
+pub struct TyCon {
+    pub name: Sym,
+    pub module: ModId,
+    pub vars: Vec<Sym>,
+    pub cons: Vec<DConId>,
+    pub newtype: bool,
+    pub synonym: Option<TId>,
+    pub span: Span,
+}
+
+pub struct Class {
+    pub name: Sym,
+    pub module: ModId,
+    pub vars: Vec<Sym>,
+    pub supers: Vec<TId>,
+    pub methods: Vec<VarId>,
+    pub sigs: Vec<TId>,
+    pub defaults: Vec<Option<BindId>>,
+    /// Pairs of variable positions: these determine those.
+    pub deps: Vec<(Vec<u32>, Vec<u32>)>,
+    pub span: Span,
+}
+
+pub struct Inst {
+    pub class: ClassId,
+    pub module: ModId,
+    pub ctx: Vec<TId>,
+    pub args: Vec<TId>,
+    /// One slot per class method.
+    pub methods: Vec<Option<BindId>>,
+    /// From a `deriving` clause: the context has to be inferred.
+    pub infer_ctx: bool,
+    /// Reuse the dictionary of the represented type.
+    pub via_newtype: bool,
+    pub span: Span,
+}
+
+pub struct Foreign {
+    pub var: VarId,
+    pub entity: String,
+    /// `prim` imports name a primitive operation; the rest are C functions.
+    pub prim: bool,
+    pub ty: TId,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum HExpr {
+    Var(VarId),
+    Con(DConId),
+    Lit(u32),
+    App(EId, List<EId>),
+    Lam(List<PId>, EId),
+    Let(List<GroupId>, EId),
+    If(EId, EId, EId),
+    Case(EId, List<MatchId>),
+    /// Guards without a scrutinee (`if | ...`).
+    Guarded(RId),
+    Sig(EId, TId),
+    TyApp(EId, TId),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum HPat {
+    Wild,
+    Var(VarId),
+    /// The flag is true for a negated literal.
+    Lit(u32, bool),
+    Con(DConId, List<PId>),
+    As(VarId, PId),
+    Lazy(PId),
+    Bang(PId),
+    Sig(PId, TId),
+    View(EId, PId),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum HTy {
+    Var(Sym),
+    Con(TyConId),
+    /// Class used as a type constructor in a context.
+    Class(ClassId),
+    App(TId, List<TId>),
+    Fun(TId, TId),
+    Forall(List<Sym>, TId),
+    Qual(List<TId>, TId),
+    Equal(TId, TId),
+    Star,
+    /// `_` or anything else to be inferred.
+    Hole,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum HStmt {
+    Bind(PId, EId),
+    Let(List<GroupId>),
+    Guard(EId),
+}
+
+/// One equation or case alternative.
+#[derive(Clone, Copy, Debug)]
+pub struct Match {
+    pub pats: List<PId>,
+    pub rhs: RId,
+}
+
+/// Triples of guard-list start, length and body, under `wheres`.
+#[derive(Clone, Copy, Debug)]
+pub struct HRhs {
+    pub guards: List<u32>,
+    pub wheres: List<GroupId>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum BindKind {
+    /// All equations have the same number of patterns, possibly zero.
+    Fun(VarId, List<MatchId>),
+    Pat(PId, RId),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Bind {
+    pub kind: BindKind,
+    pub module: ModId,
+}
+
+/// Strongly connected set of bindings, counting every use. `parts` splits it
+/// further for type checking, where a use of a variable with a signature does
+/// not count: each part is a count followed by that many binding ids.
+#[derive(Clone, Copy, Debug)]
+pub struct Group {
+    pub parts: List<u32>,
+    pub rec: bool,
+}
+
+pub struct Module {
+    pub name: Sym,
+    pub file: String,
+    pub src: String,
+}
+
+pub struct Hir {
+    pub modules: Vec<Module>,
+    pub vars: Vec<Var>,
+    pub cons: Vec<DCon>,
+    pub tycons: Vec<TyCon>,
+    pub classes: Vec<Class>,
+    pub insts: Vec<Inst>,
+    pub foreigns: Vec<Foreign>,
+    /// Declared types of variables that have a signature.
+    pub sigs: syntax::intern::FxMap<VarId, TId>,
+    /// Top-level binding groups, in dependency order.
+    pub top: Vec<GroupId>,
+    /// `default (...)` declarations by module.
+    pub defaults: Vec<(ModId, Vec<TId>)>,
+
+    pub exprs: Vec<HExpr>,
+    pub espans: Vec<Span>,
+    pub pats: Vec<HPat>,
+    pub pspans: Vec<Span>,
+    pub tys: Vec<HTy>,
+    pub tspans: Vec<Span>,
+    pub stmts: Vec<HStmt>,
+    pub matches: Vec<Match>,
+    pub mspans: Vec<Span>,
+    pub rhss: Vec<HRhs>,
+    pub binds: Vec<Bind>,
+    pub groups: Vec<Group>,
+    pub lits: Vec<Lit>,
+    pub extra: Vec<u32>,
+    pub known: Known,
+}
+
+impl Hir {
+    #[inline]
+    pub fn raw<T>(&self, l: List<T>) -> &[u32] {
+        &self.extra[l.start as usize..(l.start + l.len) as usize]
+    }
+    #[inline]
+    pub fn list<T: From<u32>>(
+        &self,
+        l: List<T>,
+    ) -> impl DoubleEndedIterator<Item = T> + ExactSizeIterator + '_ {
+        self.raw(l).iter().map(|i| T::from(*i))
+    }
+    #[inline]
+    pub fn nth<T: From<u32>>(&self, l: List<T>, i: u32) -> T {
+        debug_assert!(i < l.len);
+        T::from(self.extra[(l.start + i) as usize])
+    }
+    pub fn var(&self, v: VarId) -> &Var {
+        &self.vars[v.0 as usize]
+    }
+    pub fn con(&self, c: DConId) -> &DCon {
+        &self.cons[c.0 as usize]
+    }
+    pub fn tycon(&self, c: TyConId) -> &TyCon {
+        &self.tycons[c.0 as usize]
+    }
+    pub fn class(&self, c: ClassId) -> &Class {
+        &self.classes[c.0 as usize]
+    }
+    pub fn bind(&self, b: BindId) -> Bind {
+        self.binds[b.0 as usize]
+    }
+    pub fn group(&self, g: GroupId) -> Group {
+        self.groups[g.0 as usize]
+    }
+    /// The type-checking parts of a group.
+    pub fn parts(&self, g: GroupId) -> Vec<Vec<BindId>> {
+        let raw = self.raw(self.group(g).parts);
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < raw.len() {
+            let n = raw[i] as usize;
+            out.push(raw[i + 1..i + 1 + n].iter().map(|b| BindId(*b)).collect());
+            i += 1 + n;
+        }
+        out
+    }
+    pub fn guards(&self, r: HRhs) -> impl Iterator<Item = (List<SId>, EId)> + '_ {
+        self.raw(r.guards).chunks(3).map(|c| (List::new(c[0], c[1]), EId(c[2])))
+    }
+}
+
+macro_rules! known {
+    (vars { $($v:ident $vs:literal,)* } cons { $($c:ident $cs:literal,)* }
+     types { $($t:ident $ts:literal,)* } classes { $($k:ident $ks:literal,)* }) => {
+        /// Entities the compiler itself refers to, all defined in `Hs2.Base`.
+        #[derive(Clone)]
+        pub struct Known {
+            $(pub $v: VarId,)* $(pub $c: DConId,)* $(pub $t: TyConId,)* $(pub $k: ClassId,)*
+        }
+        impl Default for Known {
+            fn default() -> Known {
+                Known {
+                    $($v: VarId::NONE,)* $($c: DConId::NONE,)*
+                    $($t: TyConId::NONE,)* $($k: ClassId::NONE,)*
+                }
+            }
+        }
+        impl Known {
+            /// Fills in every entity by name; returns the names that are missing.
+            pub fn fill(
+                &mut self,
+                mut var: impl FnMut(&str) -> Option<VarId>,
+                mut con: impl FnMut(&str) -> Option<DConId>,
+                mut ty: impl FnMut(&str) -> Option<TyConId>,
+                mut class: impl FnMut(&str) -> Option<ClassId>,
+            ) -> Vec<&'static str> {
+                let mut missing = Vec::new();
+                $(match var($vs) { Some(x) => self.$v = x, None => missing.push($vs) })*
+                $(match con($cs) { Some(x) => self.$c = x, None => missing.push($cs) })*
+                $(match ty($ts) { Some(x) => self.$t = x, None => missing.push($ts) })*
+                $(match class($ks) { Some(x) => self.$k = x, None => missing.push($ks) })*
+                missing
+            }
+        }
+    };
+}
+known! {
+    vars {
+        bind ">>=", then ">>", fail "fail", negate "negate", minus "-", eq "==", ge ">=",
+        from_integer "fromInteger", from_rational "fromRational", from_string "fromString",
+        enum_from "enumFrom", enum_from_then "enumFromThen", enum_from_to "enumFromTo",
+        enum_from_then_to "enumFromThenTo", apply "$",
+        pat_error "patError", sel_error "recSelError", con_error "recConError",
+        no_method "noMethodError", unpack "unpackCString#", unpack_utf8 "unpackCStringUtf8#",
+        eq_string "eqString", mk_ratio "mkRationalLit", big_lit "integerFromWords#",
+        main_wrapper "runMainIO",
+    }
+    cons {
+        nil "[]", cons ":", unit "()", true_ "True", false_ "False", i_hash "I#", c_hash "C#",
+        d_hash "D#", f_hash "F#", w_hash "W#", integer_small "IS",
+    }
+    types {
+        list "[]", t_unit "()", fun "->", bool "Bool", char "Char", int "Int", integer "Integer",
+        double "Double", float "Float", word "Word", io "IO",
+        int_h "Int#", word_h "Word#", char_h "Char#", double_h "Double#", float_h "Float#",
+        addr_h "Addr#",
+    }
+    classes {
+        c_eq "Eq", c_ord "Ord", c_show "Show", c_num "Num", c_integral "Integral",
+        c_fractional "Fractional", c_monad "Monad", c_enum "Enum", c_is_string "IsString",
+    }
+}

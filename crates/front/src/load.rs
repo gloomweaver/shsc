@@ -1,0 +1,118 @@
+//! Finds, reads and parses the modules a program needs, in dependency order.
+use crate::derive;
+use std::path::{Path, PathBuf};
+use syntax::ast::Ast;
+use syntax::intern::{FxMap, Interner, Sym};
+use syntax::lexer::{self, Reserved};
+use syntax::parser;
+
+pub struct Source {
+    pub name: Sym,
+    pub file: String,
+    pub src: String,
+    /// The module itself, then the instances generated for its `deriving`s.
+    pub ast: Ast,
+    pub derived: Option<Ast>,
+    /// Indices of imported modules, one for each entry of `ast.imports`.
+    pub deps: Vec<usize>,
+    pub implicit_prelude: bool,
+}
+
+pub struct Loader<'a> {
+    pub names: &'a mut Interner,
+    reserved: Reserved,
+    /// Searched in order. The last one is the bundled library.
+    dirs: Vec<PathBuf>,
+    pub mods: Vec<Source>,
+    state: FxMap<Sym, Option<usize>>,
+    base: Sym,
+    prelude: Sym,
+    main: Sym,
+}
+
+pub const BASE: &str = "Hs2.Base";
+
+impl<'a> Loader<'a> {
+    pub fn new(names: &'a mut Interner, dirs: Vec<PathBuf>) -> Loader<'a> {
+        let reserved = Reserved::new(names);
+        let (base, prelude, main) =
+            (names.intern(BASE), names.intern("Prelude"), names.intern("Main"));
+        Loader {
+            names,
+            reserved,
+            dirs,
+            mods: Vec::new(),
+            state: FxMap::default(),
+            base,
+            prelude,
+            main,
+        }
+    }
+
+    /// Loads `file` and everything it imports. `Hs2.Base` always comes first.
+    pub fn program(&mut self, file: &Path) -> Result<(), String> {
+        self.module(self.base, "<command line>")?;
+        self.file(file, None)?;
+        Ok(())
+    }
+
+    fn module(&mut self, name: Sym, from: &str) -> Result<usize, String> {
+        match self.state.get(&name) {
+            Some(Some(i)) => return Ok(*i),
+            Some(None) => {
+                return Err(format!("{from}: error: module imports form a cycle through `{}'", self.names.str(name)))
+            }
+            None => {}
+        }
+        let rel = self.names.str(name).replace('.', "/") + ".hs";
+        for d in &self.dirs {
+            let p = d.join(&rel);
+            if p.is_file() {
+                return self.file(&p, Some(name));
+            }
+        }
+        Err(format!("{from}: error: could not find module `{}'", self.names.str(name)))
+    }
+
+    fn file(&mut self, path: &Path, want: Option<Sym>) -> Result<usize, String> {
+        let file = path.display().to_string();
+        let src = std::fs::read_to_string(path).map_err(|e| format!("{file}: error: {e}"))?;
+        let mut lexed = lexer::lex(&src, self.names, &self.reserved);
+        if let Some(e) = lexed.errors.first() {
+            return Err(e.render(&file, &src));
+        }
+        let mut ast = parser::parse(&mut lexed, self.names).map_err(|e| e.render(&file, &src))?;
+        if ast.name == Sym(0) {
+            ast.name = self.main;
+        }
+        let name = ast.name;
+        if want.is_some_and(|w| w != name) {
+            return Err(format!("{file}:1:1: error: file defines module `{}'", self.names.str(name)));
+        }
+        self.state.insert(name, None);
+        let no_prelude = ast.exts.iter().any(|e| self.names.str(*e) == "NoImplicitPrelude");
+        let implicit_prelude = !no_prelude && !ast.imports.iter().any(|i| i.module == self.prelude);
+        let mut deps = Vec::with_capacity(ast.imports.len() + 1);
+        for i in &ast.imports {
+            let (l, c) = syntax::span::line_col(&src, i.span.lo);
+            deps.push(self.module(i.module, &format!("{file}:{l}:{c}"))?);
+        }
+        if implicit_prelude {
+            deps.push(self.module(self.prelude, &file)?);
+        }
+        let derived = match derive::instances(&ast, self.names) {
+            Err(e) => return Err(e.render(&file, &src)),
+            Ok(text) if text.is_empty() => None,
+            Ok(text) => {
+                let mut lexed = lexer::lex(&text, self.names, &self.reserved);
+                let a = parser::parse(&mut lexed, self.names)
+                    .map_err(|e| format!("internal error in derived code: {}", e.render(&file, &text)))?;
+                Some(a)
+            }
+        };
+        let i = self.mods.len();
+        self.mods.push(Source { name, file, src, ast, derived, deps, implicit_prelude });
+        self.state.insert(name, Some(i));
+        Ok(i)
+    }
+}

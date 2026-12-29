@@ -3,9 +3,17 @@
 version = 4
 
 [[package]]
+name = "front"
+version = "0.1.0"
+dependencies = [
+ "syntax",
+]
+
+[[package]]
 name = "hs2"
 version = "0.1.0"
 dependencies = [
+ "front",
  "syntax",
 ]
 

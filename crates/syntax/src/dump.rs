@@ -2,7 +2,7 @@
 //! declarations, alternatives and statements indented below.
 use crate::ast::*;
 use crate::intern::{Interner, Sym};
-use crate::lexer::Lit;
+use crate::lexer::{Lit, Tok};
 
 pub struct Dumper<'a> {
     a: &'a Ast,
@@ -23,6 +23,8 @@ pub fn lit_text(l: &Lit, names: &Interner) -> String {
         Lit::BigInt(s) => format!("0x{}", names.str(*s)),
         Lit::Frac(s) => names.str(*s).to_string(),
         Lit::Char(c) => format!("{:?}", char::from_u32(*c).unwrap_or('\u{fffd}')),
+        Lit::Prim(Tok::WordHash | Tok::DoubleHash, l) => lit_text(l, names) + "##",
+        Lit::Prim(_, l) => lit_text(l, names) + "#",
         Lit::Str(s) => {
             format!("{:?}", s.iter().map(|c| char::from_u32(*c).unwrap_or('\u{fffd}')).collect::<String>())
         }

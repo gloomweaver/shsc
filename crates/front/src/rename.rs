@@ -1,0 +1,2315 @@
+//! Renamer and module resolver: loaded modules to HIR.
+//!
+//! Modules arrive in dependency order. Names from imports are looked up on
+//! demand, so importing a large module costs nothing per unused name.
+use crate::derive::BASE_QUAL;
+use crate::hir::*;
+use crate::load::Source;
+use syntax::ast::*;
+use syntax::intern::{FxMap, FxSet, Interner, Sym};
+use syntax::lexer::Lit;
+use syntax::span::{Diag, Span};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Val {
+    Var(VarId),
+    Con(DConId),
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ty {
+    Con(TyConId),
+    Class(ClassId),
+}
+
+/// The names a module defines, exports or takes from an import.
+#[derive(Default)]
+struct Names {
+    vals: FxMap<Sym, Val>,
+    types: FxMap<Sym, Ty>,
+}
+
+enum Filter {
+    All,
+    Only(Names),
+    Hiding(FxSet<Sym>, FxSet<Sym>),
+}
+
+struct Imp {
+    dep: usize,
+    qual: Sym,
+    qualified: bool,
+    filter: Filter,
+}
+
+#[derive(Default)]
+struct Scope {
+    tops: Names,
+    exports: Names,
+    imports: Vec<Imp>,
+}
+
+#[derive(Clone, Copy)]
+enum OpTok {
+    Operand(u32),
+    Op(u32, (Assoc, u32)),
+    Neg(Span),
+}
+
+/// What a comprehension continues with once its generators run dry.
+#[derive(Clone, Copy)]
+enum Tail {
+    Nil,
+    Go(VarId, VarId),
+}
+
+enum RawBind {
+    Fun(Sym, Vec<DeclId>),
+    Pat(DeclId),
+}
+
+pub struct Output {
+    pub hir: Hir,
+    pub errors: Vec<(ModId, Diag)>,
+    pub warnings: Vec<(ModId, Diag)>,
+    /// `main` of the last module.
+    pub main: Option<VarId>,
+}
+
+struct Renamer<'a> {
+    h: Hir,
+    names: &'a mut Interner,
+    scopes: Vec<Scope>,
+    mods: &'a [Source],
+    m: usize,
+    a: &'a Ast,
+    lit_base: u32,
+    in_derived: bool,
+    val_cache: FxMap<Name, Option<Val>>,
+    ty_cache: FxMap<Name, Option<Ty>>,
+    local: FxMap<Sym, VarId>,
+    undo: Vec<(Sym, Option<VarId>)>,
+    /// Every variable use so far, for dependency analysis.
+    uses: Vec<VarId>,
+    base_qual: Sym,
+    empty: Sym,
+    s_go: Sym,
+    s_v: Sym,
+    s_newtype: Sym,
+    warn_shadowing: bool,
+    errors: Vec<(ModId, Diag)>,
+    warnings: Vec<(ModId, Diag)>,
+}
+
+const MAX_TUPLE: u32 = 15;
+const DEFAULT_FIXITY: (Assoc, u32) = (Assoc::Left, 9);
+
+pub fn rename(mods: &[Source], names: &mut Interner, warn_shadowing: bool) -> Output {
+    let hir = Hir {
+        modules: Vec::new(),
+        vars: Vec::new(),
+        cons: Vec::new(),
+        tycons: Vec::new(),
+        classes: Vec::new(),
+        insts: Vec::new(),
+        foreigns: Vec::new(),
+        sigs: FxMap::default(),
+        top: Vec::new(),
+        defaults: Vec::new(),
+        exprs: Vec::new(),
+        espans: Vec::new(),
+        pats: Vec::new(),
+        pspans: Vec::new(),
+        tys: Vec::new(),
+        tspans: Vec::new(),
+        stmts: Vec::new(),
+        matches: Vec::new(),
+        mspans: Vec::new(),
+        rhss: Vec::new(),
+        binds: Vec::new(),
+        groups: Vec::new(),
+        lits: Vec::new(),
+        extra: Vec::new(),
+        known: Known::default(),
+    };
+    let base_qual = names.intern(BASE_QUAL);
+    let (s_go, s_v) = (names.intern("go"), names.intern("v"));
+    let s_newtype = names.intern("newtype'deriving");
+    let mut r = Renamer {
+        h: hir,
+        names,
+        scopes: Vec::new(),
+        mods,
+        m: 0,
+        a: &mods[0].ast,
+        lit_base: 0,
+        in_derived: false,
+        val_cache: FxMap::default(),
+        ty_cache: FxMap::default(),
+        local: FxMap::default(),
+        undo: Vec::new(),
+        uses: Vec::new(),
+        base_qual,
+        empty: Sym(0),
+        s_go,
+        s_v,
+        s_newtype,
+        warn_shadowing,
+        errors: Vec::new(),
+        warnings: Vec::new(),
+    };
+    for i in 0..mods.len() {
+        r.module(i);
+    }
+    let s_main = r.names.intern("main");
+    let main = match r.scopes.last().and_then(|s| s.tops.vals.get(&s_main)) {
+        Some(Val::Var(v)) => Some(*v),
+        _ => None,
+    };
+    Output { hir: r.h, errors: r.errors, warnings: r.warnings, main }
+}
+
+impl<'a> Renamer<'a> {
+    fn err(&mut self, span: Span, msg: impl Into<String>) {
+        let msg = msg.into();
+        if self.in_derived {
+            let m = format!("in derived code: {msg}");
+            self.errors.push((self.mid(), Diag::new(Span::default(), m)));
+        } else {
+            self.errors.push((self.mid(), Diag::new(span, msg)));
+        }
+    }
+    fn mid(&self) -> ModId {
+        ModId(self.m as u32)
+    }
+
+    // ----- arena helpers -----
+
+    fn mk<T>(&mut self, items: impl IntoIterator<Item = impl Into<u32>>) -> List<T> {
+        let start = self.h.extra.len() as u32;
+        self.h.extra.extend(items.into_iter().map(Into::into));
+        List::new(start, self.h.extra.len() as u32 - start)
+    }
+    fn e(&mut self, n: HExpr, span: Span) -> EId {
+        self.h.exprs.push(n);
+        self.h.espans.push(span);
+        EId(self.h.exprs.len() as u32 - 1)
+    }
+    fn p(&mut self, n: HPat, span: Span) -> PId {
+        self.h.pats.push(n);
+        self.h.pspans.push(span);
+        PId(self.h.pats.len() as u32 - 1)
+    }
+    fn t(&mut self, n: HTy, span: Span) -> TId {
+        self.h.tys.push(n);
+        self.h.tspans.push(span);
+        TId(self.h.tys.len() as u32 - 1)
+    }
+    fn evar(&mut self, v: VarId, span: Span) -> EId {
+        self.uses.push(v);
+        self.e(HExpr::Var(v), span)
+    }
+    fn app(&mut self, f: EId, args: &[EId], span: Span) -> EId {
+        let l = self.mk(args.iter().copied());
+        self.e(HExpr::App(f, l), span)
+    }
+    fn call(&mut self, f: VarId, args: &[EId], span: Span) -> EId {
+        let f = self.evar(f, span);
+        self.app(f, args, span)
+    }
+    fn con_app(&mut self, c: DConId, args: &[EId], span: Span) -> EId {
+        let f = self.e(HExpr::Con(c), span);
+        if args.is_empty() { f } else { self.app(f, args, span) }
+    }
+    fn string(&mut self, s: &str, span: Span) -> EId {
+        self.h.lits.push(Lit::Str(s.chars().map(|c| c as u32).collect()));
+        self.e(HExpr::Lit(self.h.lits.len() as u32 - 1), span)
+    }
+    fn plain_rhs(&mut self, e: EId) -> RId {
+        let guards = self.mk([0, 0, e.0]);
+        self.h.rhss.push(HRhs { guards, wheres: List::empty() });
+        RId(self.h.rhss.len() as u32 - 1)
+    }
+    fn mtch(&mut self, pats: &[PId], rhs: RId, span: Span) -> MatchId {
+        let pats = self.mk(pats.iter().copied());
+        self.h.matches.push(Match { pats, rhs });
+        self.h.mspans.push(span);
+        MatchId(self.h.matches.len() as u32 - 1)
+    }
+    fn arm(&mut self, pats: &[PId], e: EId, span: Span) -> MatchId {
+        let r = self.plain_rhs(e);
+        self.mtch(pats, r, span)
+    }
+    fn new_bind(&mut self, kind: BindKind) -> BindId {
+        self.h.binds.push(Bind { kind, module: self.mid() });
+        BindId(self.h.binds.len() as u32 - 1)
+    }
+    fn single_group(&mut self, b: BindId, rec: bool) -> GroupId {
+        let parts = self.mk([1, b.0]);
+        self.h.groups.push(Group { parts, rec });
+        GroupId(self.h.groups.len() as u32 - 1)
+    }
+    fn new_var(&mut self, name: Sym, kind: VarKind, span: Span) -> VarId {
+        self.h.vars.push(Var { name, module: self.mid(), kind, fixity: None, span });
+        VarId(self.h.vars.len() as u32 - 1)
+    }
+    fn fresh(&mut self, name: Sym, span: Span) -> VarId {
+        self.new_var(name, VarKind::Local, span)
+    }
+
+    // ----- scopes -----
+
+    fn declare(&mut self, name: Sym, span: Span) -> VarId {
+        let v = self.new_var(name, VarKind::Local, span);
+        if self.warn_shadowing && !self.in_derived {
+            let old = self.local.get(&name).copied().or_else(|| {
+                match self.scopes[self.m].tops.vals.get(&name) {
+                    Some(Val::Var(v)) => Some(*v),
+                    _ => None,
+                }
+            });
+            if old.is_some() {
+                let m = format!("`{}' shadows an existing binding", self.names.str(name));
+                self.warnings.push((self.mid(), Diag::new(span, m)));
+            }
+        }
+        let old = self.local.insert(name, v);
+        self.undo.push((name, old));
+        v
+    }
+    fn restore(&mut self, mark: usize) {
+        while self.undo.len() > mark {
+            let (n, old) = self.undo.pop().unwrap();
+            match old {
+                Some(v) => self.local.insert(n, v),
+                None => self.local.remove(&n),
+            };
+        }
+    }
+
+    fn find_val(&self, n: Name) -> Vec<Val> {
+        self.find(n, |s, n| s.vals.get(&n).copied(), |v, _| v)
+    }
+    fn find_ty(&self, n: Name) -> Vec<Ty> {
+        self.find(n, |s, n| s.types.get(&n).copied(), |_, t| t)
+    }
+    fn find<T: PartialEq + Copy>(
+        &self,
+        n: Name,
+        get: impl Fn(&Names, Sym) -> Option<T>,
+        hidden: impl for<'x> Fn(&'x FxSet<Sym>, &'x FxSet<Sym>) -> &'x FxSet<Sym>,
+    ) -> Vec<T> {
+        let mut out: Vec<T> = Vec::new();
+        let sc = &self.scopes[self.m];
+        if n.q == self.base_qual {
+            return get(&self.scopes[0].tops, n.n).into_iter().collect();
+        }
+        if n.q == Sym(0) || n.q == self.mods[self.m].name {
+            out.extend(get(&sc.tops, n.n));
+        }
+        for i in &sc.imports {
+            if if n.q == Sym(0) { i.qualified } else { i.qual != n.q } {
+                continue;
+            }
+            let found = match &i.filter {
+                Filter::All => get(&self.scopes[i.dep].exports, n.n),
+                Filter::Only(only) => get(only, n.n),
+                Filter::Hiding(v, t) if hidden(v, t).contains(&n.n) => None,
+                Filter::Hiding(..) => get(&self.scopes[i.dep].exports, n.n),
+            };
+            if let Some(f) = found {
+                if !out.contains(&f) {
+                    out.push(f);
+                }
+            }
+        }
+        out
+    }
+
+    fn show_name(&self, n: Name) -> String {
+        if n.q == Sym(0) {
+            self.names.str(n.n).to_string()
+        } else {
+            format!("{}.{}", self.names.str(n.q), self.names.str(n.n))
+        }
+    }
+
+    /// Global value by name, with an error when missing or ambiguous.
+    fn global(&mut self, n: Name, span: Span, what: &str) -> Option<Val> {
+        if let Some(r) = self.val_cache.get(&n) {
+            if r.is_some() {
+                return *r;
+            }
+        }
+        let mut found = self.find_val(n);
+        if found.is_empty() && n.q == Sym(0) {
+            // Built-in syntax is in scope everywhere.
+            found.extend(self.builtin_con(n.n).map(Val::Con));
+        }
+        if found.len() > 1 {
+            self.err(span, format!("ambiguous occurrence `{}'", self.show_name(n)));
+        } else if found.is_empty() {
+            self.err(span, format!("{what} not in scope: `{}'", self.show_name(n)));
+        }
+        let r = found.first().copied();
+        self.val_cache.insert(n, r);
+        r
+    }
+    fn builtin_con(&self, n: Sym) -> Option<DConId> {
+        let s = self.names.str(n);
+        if s == ":" || s.starts_with('(') {
+            if let Some(Val::Con(c)) = self.scopes[0].tops.vals.get(&n) {
+                return Some(*c);
+            }
+        }
+        None
+    }
+    fn dcon(&mut self, n: Name, span: Span) -> Option<DConId> {
+        match self.global(n, span, "data constructor")? {
+            Val::Con(c) => Some(c),
+            Val::Var(_) => None,
+        }
+    }
+    fn tyname(&mut self, n: Name, span: Span) -> Option<Ty> {
+        if let Some(Some(r)) = self.ty_cache.get(&n) {
+            return Some(*r);
+        }
+        let found = self.find_ty(n);
+        if found.len() > 1 {
+            self.err(span, format!("ambiguous occurrence `{}'", self.show_name(n)));
+        } else if found.is_empty() {
+            let m = format!("type constructor or class not in scope: `{}'", self.show_name(n));
+            self.err(span, m);
+        }
+        let r = found.first().copied();
+        self.ty_cache.insert(n, r);
+        r
+    }
+
+    // ----- modules -----
+
+    fn module(&mut self, i: usize) {
+        let src = &self.mods[i];
+        self.m = i;
+        self.a = &src.ast;
+        self.in_derived = false;
+        self.val_cache.clear();
+        self.ty_cache.clear();
+        self.uses.clear();
+        self.h.modules.push(Module {
+            name: src.name,
+            file: src.file.clone(),
+            src: src.src.clone(),
+        });
+        self.scopes.push(Scope::default());
+        if i == 0 {
+            self.builtins();
+        }
+        self.imports(src);
+        self.top_types();
+        self.top_values();
+        if i == 0 {
+            self.fill_known();
+        }
+        self.exports();
+        self.fixities();
+
+        self.lit_base = self.h.lits.len() as u32;
+        self.h.lits.extend(src.ast.lits.iter().cloned());
+        self.type_bodies();
+        self.classes_and_instances();
+        let decls = &src.ast.decls;
+        self.bindings(decls, true);
+        self.instance_bodies();
+        if let Some(d) = &src.derived {
+            self.a = d;
+            self.in_derived = true;
+            self.lit_base = self.h.lits.len() as u32;
+            self.h.lits.extend(d.lits.iter().cloned());
+            self.classes_and_instances();
+            self.instance_bodies();
+        }
+    }
+
+    /// Types with syntax of their own: lists, tuples, unit and functions.
+    fn builtins(&mut self) {
+        let sp = Span::default();
+        let tv: Vec<Sym> = (0..MAX_TUPLE).map(|i| self.names.intern(&format!("t{i}"))).collect();
+        let vars: Vec<TId> = tv.iter().map(|v| self.t(HTy::Var(*v), sp)).collect();
+        let add = |r: &mut Self, name: &str, n: usize, cons: &[(&str, Vec<TId>)]| {
+            let s = r.names.intern(name);
+            let id = TyConId(r.h.tycons.len() as u32);
+            let mut ids = Vec::new();
+            for (tag, (c, args)) in cons.iter().enumerate() {
+                let cs = r.names.intern(c);
+                let cid = DConId(r.h.cons.len() as u32);
+                r.h.cons.push(DCon {
+                    name: cs,
+                    module: ModId(0),
+                    tycon: id,
+                    tag: tag as u32,
+                    strict: vec![false; args.len()],
+                    args: args.clone(),
+                    fields: vec![],
+                    ex_vars: vec![],
+                    ctx: vec![],
+                    result: None,
+                    infix: *c == ":",
+                    fixity: (*c == ":").then_some((Assoc::Right, 5)),
+                });
+                r.scopes[0].tops.vals.insert(cs, Val::Con(cid));
+                ids.push(cid);
+            }
+            r.h.tycons.push(TyCon {
+                name: s,
+                module: ModId(0),
+                vars: tv[..n].to_vec(),
+                cons: ids,
+                newtype: false,
+                synonym: None,
+                span: sp,
+            });
+            r.scopes[0].tops.types.insert(s, Ty::Con(id));
+            id
+        };
+        add(self, "->", 2, &[]);
+        add(self, "()", 0, &[("()", vec![])]);
+        for n in 2..=MAX_TUPLE as usize {
+            let name = format!("({})", ",".repeat(n - 1));
+            add(self, &name, n, &[(&name, vars[..n].to_vec())]);
+        }
+        // `[a]` occurs inside its own constructor; the id is the next one.
+        let list = self.t(HTy::Con(TyConId(self.h.tycons.len() as u32)), sp);
+        let args = self.mk([vars[0]]);
+        let tail = self.t(HTy::App(list, args), sp);
+        add(self, "[]", 1, &[("[]", vec![]), (":", vec![vars[0], tail])]);
+    }
+
+    fn fill_known(&mut self) {
+        let mut k = std::mem::take(&mut self.h.known);
+        let names = std::cell::RefCell::new(&mut *self.names);
+        let tops = &self.scopes[0].tops;
+        let val = |s: &str| tops.vals.get(&names.borrow_mut().intern(s)).copied();
+        let ty = |s: &str| tops.types.get(&names.borrow_mut().intern(s)).copied();
+        let missing = k.fill(
+            |s| match val(s) {
+                Some(Val::Var(v)) => Some(v),
+                _ => None,
+            },
+            |s| match val(s) {
+                Some(Val::Con(v)) => Some(v),
+                _ => None,
+            },
+            |s| match ty(s) {
+                Some(Ty::Con(v)) => Some(v),
+                _ => None,
+            },
+            |s| match ty(s) {
+                Some(Ty::Class(v)) => Some(v),
+                _ => None,
+            },
+        );
+        self.h.known = k;
+        if !missing.is_empty() {
+            self.err(Span::default(), format!("Hs2.Base does not define: {}", missing.join(", ")));
+        }
+    }
+
+    fn imports(&mut self, src: &Source) {
+        for (k, i) in src.ast.imports.iter().enumerate() {
+            let dep = src.deps[k];
+            let filter = match &i.items {
+                None => Filter::All,
+                Some(items) => {
+                    let mut only = Names::default();
+                    for it in items {
+                        let n = it.name.n;
+                        let ex = &self.scopes[dep].exports;
+                        let val = ex.vals.get(&n).copied();
+                        let ty = ex.types.get(&n).copied();
+                        let mut ok = false;
+                        // A plain capitalised name is a type; hiding also hides
+                        // a constructor of that name.
+                        match val {
+                            Some(v @ Val::Var(_)) => {
+                                only.vals.insert(n, v);
+                                ok = true;
+                            }
+                            Some(v) if i.hiding => {
+                                only.vals.insert(n, v);
+                                ok = true;
+                            }
+                            _ => {}
+                        }
+                        if let Some(t) = ty {
+                            ok = true;
+                            only.types.insert(n, t);
+                            let subs = self.children(t);
+                            match it.subs {
+                                Subs::None => {}
+                                Subs::All => {
+                                    for (s, v) in subs {
+                                        if self.scopes[dep].exports.vals.get(&s) == Some(&v) {
+                                            only.vals.insert(s, v);
+                                        }
+                                    }
+                                }
+                                Subs::Some(a, b) => {
+                                    let l: List<Sym> = List::new(a, b);
+                                    for s in src.ast.list(l) {
+                                        match subs.iter().find(|(n, _)| *n == s) {
+                                            Some((_, v)) => {
+                                                only.vals.insert(s, *v);
+                                            }
+                                            None if i.hiding => {}
+                                            None => {
+                                                let m = format!(
+                                                    "`{}' does not export `{}' under `{}'",
+                                                    self.names.str(i.module),
+                                                    self.names.str(s),
+                                                    self.names.str(n)
+                                                );
+                                                self.err(it.span, m);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if !ok && !i.hiding {
+                            let m = format!(
+                                "module `{}' does not export `{}'",
+                                self.names.str(i.module),
+                                self.names.str(n)
+                            );
+                            self.err(it.span, m);
+                        }
+                    }
+                    if i.hiding {
+                        Filter::Hiding(
+                            only.vals.keys().copied().collect(),
+                            only.types.keys().copied().collect(),
+                        )
+                    } else {
+                        Filter::Only(only)
+                    }
+                }
+            };
+            let qual = i.alias.unwrap_or(i.module);
+            self.scopes[self.m].imports.push(Imp { dep, qual, qualified: i.qualified, filter });
+        }
+        if src.implicit_prelude {
+            let dep = *src.deps.last().unwrap();
+            let qual = self.mods[dep].name;
+            self.scopes[self.m].imports.push(Imp { dep, qual, qualified: false, filter: Filter::All });
+        }
+    }
+
+    /// Constructors and fields of a type, or methods of a class.
+    fn children(&self, t: Ty) -> Vec<(Sym, Val)> {
+        let mut out = Vec::new();
+        match t {
+            Ty::Con(t) => {
+                for c in &self.h.tycon(t).cons {
+                    let c0 = self.h.con(*c);
+                    out.push((c0.name, Val::Con(*c)));
+                    out.extend(c0.fields.iter().map(|f| (self.h.var(*f).name, Val::Var(*f))));
+                }
+            }
+            Ty::Class(c) => {
+                let c = self.h.class(c);
+                out.extend(c.methods.iter().map(|m| (self.h.var(*m).name, Val::Var(*m))));
+            }
+        }
+        out
+    }
+
+    fn exports(&mut self) {
+        let src = &self.mods[self.m];
+        let mut ex = Names::default();
+        let mut clash = Vec::new();
+        let mut add = |ex: &mut Names, s: Sym, v: Val, span: Span| {
+            if ex.vals.insert(s, v).is_some_and(|o| o != v) {
+                clash.push((s, span));
+            }
+        };
+        match &src.ast.exports {
+            None => {
+                let t = &self.scopes[self.m].tops;
+                ex.vals = t.vals.clone();
+                ex.types = t.types.clone();
+            }
+            Some(items) => {
+                for it in items {
+                    if it.module {
+                        let q = it.name.n;
+                        let sc = &self.scopes[self.m];
+                        if q == src.name {
+                            for (s, v) in &sc.tops.vals {
+                                add(&mut ex, *s, *v, it.span);
+                            }
+                            ex.types.extend(&sc.tops.types);
+                        }
+                        // Names in scope both as `x` and as `M.x`.
+                        for i in sc.imports.iter().filter(|i| i.qual == q && !i.qualified) {
+                            let from = match &i.filter {
+                                Filter::Only(n) => n,
+                                _ => &self.scopes[i.dep].exports,
+                            };
+                            let hide = match &i.filter {
+                                Filter::Hiding(v, t) => Some((v, t)),
+                                _ => None,
+                            };
+                            for (s, v) in &from.vals {
+                                if hide.is_none_or(|h| !h.0.contains(s)) {
+                                    add(&mut ex, *s, *v, it.span);
+                                }
+                            }
+                            for (s, t) in &from.types {
+                                if hide.is_none_or(|h| !h.1.contains(s)) {
+                                    ex.types.insert(*s, *t);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    let first = self.names.str(it.name.n).chars().next().unwrap_or('_');
+                    if first.is_uppercase() || first == ':' || it.subs != Subs::None {
+                        let Some(t) = self.tyname(it.name, it.span) else { continue };
+                        ex.types.insert(it.name.n, t);
+                        let subs = self.children(t);
+                        match it.subs {
+                            Subs::None => {}
+                            Subs::All => {
+                                for (s, v) in subs {
+                                    // Only what is itself in scope here.
+                                    let n = Name { q: it.name.q, n: s };
+                                    if self.find_val(n).contains(&v) {
+                                        add(&mut ex, s, v, it.span);
+                                    }
+                                }
+                            }
+                            Subs::Some(a, b) => {
+                                let l: List<Sym> = List::new(a, b);
+                                for s in src.ast.list(l) {
+                                    match subs.iter().find(|(n, _)| *n == s) {
+                                        Some((_, v)) => add(&mut ex, s, *v, it.span),
+                                        None => {
+                                            let m = format!(
+                                                "`{}' is not a constructor, field or method of `{}'",
+                                                self.names.str(s),
+                                                self.show_name(it.name)
+                                            );
+                                            self.err(it.span, m);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if let Some(v) = self.global(it.name, it.span, "exported variable") {
+                        add(&mut ex, it.name.n, v, it.span);
+                    }
+                }
+            }
+        }
+        for (s, span) in clash {
+            self.err(span, format!("conflicting exports for `{}'", self.names.str(s)));
+        }
+        self.scopes[self.m].exports = ex;
+    }
+
+    // ----- collecting top-level names -----
+
+    fn add_type(&mut self, name: Sym, t: Ty, span: Span) {
+        if self.scopes[self.m].tops.types.insert(name, t).is_some() {
+            self.err(span, format!("multiple declarations of `{}'", self.names.str(name)));
+        }
+    }
+    fn add_val(&mut self, name: Sym, v: Val, span: Span) {
+        if self.scopes[self.m].tops.vals.insert(name, v).is_some() {
+            self.err(span, format!("multiple declarations of `{}'", self.names.str(name)));
+        }
+    }
+
+    fn binder_syms(&self, l: List<TypeId>) -> Vec<Sym> {
+        self.a
+            .list(l)
+            .map(|t| match self.a[t] {
+                Type::Var(s) => s,
+                Type::Kinded(t, _) => match self.a[t] {
+                    Type::Var(s) => s,
+                    _ => Sym(0),
+                },
+                _ => Sym(0),
+            })
+            .collect()
+    }
+
+    fn top_types(&mut self) {
+        let module = self.mid();
+        for d in &self.a.decls {
+            let span = self.a.decl_span(*d);
+            match self.a[*d] {
+                Decl::Data(i) => {
+                    let d = self.a.data[i as usize];
+                    self.h.tycons.push(TyCon {
+                        name: d.name,
+                        module,
+                        vars: self.binder_syms(d.vars),
+                        cons: vec![],
+                        newtype: d.newtype,
+                        synonym: None,
+                        span,
+                    });
+                    self.add_type(d.name, Ty::Con(TyConId(self.h.tycons.len() as u32 - 1)), span);
+                }
+                Decl::TypeSyn(name, vars, _) => {
+                    self.h.tycons.push(TyCon {
+                        name,
+                        module,
+                        vars: self.binder_syms(vars),
+                        cons: vec![],
+                        newtype: false,
+                        synonym: Some(TId::NONE),
+                        span,
+                    });
+                    self.add_type(name, Ty::Con(TyConId(self.h.tycons.len() as u32 - 1)), span);
+                }
+                Decl::Class(i) => {
+                    let c = self.a.class[i as usize];
+                    let vars = self.binder_syms(c.vars);
+                    let raw: Vec<u32> = self.a.raw(c.deps).to_vec();
+                    let mut deps = Vec::new();
+                    let mut k = 0;
+                    while k < raw.len() {
+                        let (n, m) = (raw[k] as usize, raw[k + 1] as usize);
+                        let pos = |s: &u32| vars.iter().position(|v| v.0 == *s).unwrap_or(0) as u32;
+                        let from = raw[k + 2..k + 2 + n].iter().map(pos).collect();
+                        let to = raw[k + 2 + n..k + 2 + n + m].iter().map(pos).collect();
+                        deps.push((from, to));
+                        k += 2 + n + m;
+                    }
+                    self.h.classes.push(Class {
+                        name: c.name,
+                        module,
+                        vars,
+                        supers: vec![],
+                        methods: vec![],
+                        sigs: vec![],
+                        defaults: vec![],
+                        deps,
+                        span,
+                    });
+                    self.add_type(c.name, Ty::Class(ClassId(self.h.classes.len() as u32 - 1)), span);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn own_type(&self, n: Sym) -> Ty {
+        self.scopes[self.m].tops.types[&n]
+    }
+
+    fn top_values(&mut self) {
+        let mut last_clause = None;
+        for d in &self.a.decls {
+            let span = self.a.decl_span(*d);
+            let prev = last_clause.take();
+            match self.a[*d] {
+                Decl::Data(i) => {
+                    let d = self.a.data[i as usize];
+                    let Ty::Con(tc) = self.own_type(d.name) else { continue };
+                    let mut selectors: FxMap<Sym, VarId> = FxMap::default();
+                    for (tag, c) in self.a.list(d.cons).enumerate() {
+                        let span = self.a.con_span(c);
+                        let c = self.a[c];
+                        let mut fields = Vec::new();
+                        for l in self.a.list(c.labels) {
+                            if let Some(v) = selectors.get(&l) {
+                                if fields.contains(v) {
+                                    self.err(span, format!("duplicate field `{}'", self.names.str(l)));
+                                }
+                                fields.push(*v);
+                                continue;
+                            }
+                            let v = self.new_var(l, VarKind::Selector(tc), span);
+                            self.add_val(l, Val::Var(v), span);
+                            selectors.insert(l, v);
+                            fields.push(v);
+                        }
+                        let id = DConId(self.h.cons.len() as u32);
+                        self.h.cons.push(DCon {
+                            name: c.name,
+                            module: self.mid(),
+                            tycon: tc,
+                            tag: tag as u32,
+                            args: vec![],
+                            strict: self
+                                .a
+                                .list(c.args)
+                                .map(|t| matches!(self.a[t], Type::Bang(_)))
+                                .collect(),
+                            fields,
+                            ex_vars: self.binder_syms(c.forall),
+                            ctx: vec![],
+                            result: None,
+                            infix: c.infix,
+                            fixity: None,
+                        });
+                        self.h.tycons[tc.0 as usize].cons.push(id);
+                        self.add_val(c.name, Val::Con(id), span);
+                    }
+                }
+                Decl::Class(i) => {
+                    let c = self.a.class[i as usize];
+                    let Ty::Class(cls) = self.own_type(c.name) else { continue };
+                    for d in self.a.list(c.decls) {
+                        let Decl::Sig(vs, _) = self.a[d] else { continue };
+                        for v in self.a.list(vs) {
+                            let k = self.h.class(cls).methods.len() as u32;
+                            let span = self.a.decl_span(d);
+                            let id = self.new_var(v, VarKind::Method(cls, k), span);
+                            let c = &mut self.h.classes[cls.0 as usize];
+                            c.methods.push(id);
+                            c.defaults.push(None);
+                            self.add_val(v, Val::Var(id), span);
+                        }
+                    }
+                }
+                Decl::Clause(f, pats, _) => {
+                    // Later equations of the same function.
+                    if prev != Some(f) || pats.is_empty() {
+                        let v = self.new_var(f, VarKind::Top, span);
+                        self.add_val(f, Val::Var(v), span);
+                    }
+                    last_clause = Some(f);
+                }
+                Decl::PatBind(p, _) => {
+                    let mut vs = Vec::new();
+                    self.pat_vars(p, &mut vs);
+                    for (s, span) in vs {
+                        let v = self.new_var(s, VarKind::Top, span);
+                        self.add_val(s, Val::Var(v), span);
+                    }
+                }
+                Decl::Foreign(n, ..) => {
+                    let v = self.new_var(n, VarKind::Foreign(0), span);
+                    self.add_val(n, Val::Var(v), span);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn fixities(&mut self) {
+        let a = self.a;
+        let mut all: Vec<DeclId> = a.decls.clone();
+        for c in &a.class {
+            all.extend(a.list(c.decls));
+        }
+        for d in all {
+            let Decl::Fixity(assoc, prec, ops) = a[d] else { continue };
+            for o in a.list(ops) {
+                match self.scopes[self.m].tops.vals.get(&o) {
+                    Some(Val::Var(v)) => self.h.vars[v.0 as usize].fixity = Some((assoc, prec)),
+                    Some(Val::Con(c)) => self.h.cons[c.0 as usize].fixity = Some((assoc, prec)),
+                    None => {
+                        let m = format!("fixity declaration for `{}', which is not defined here", self.names.str(o));
+                        self.err(a.decl_span(d), m);
+                    }
+                }
+            }
+        }
+    }
+
+    // ----- types -----
+
+    fn tys(&mut self, l: List<TypeId>) -> Vec<TId> {
+        let v: Vec<TypeId> = self.a.list(l).collect();
+        v.into_iter().map(|t| self.ty(t)).collect()
+    }
+    fn known_ty(&mut self, name: &str, span: Span) -> TId {
+        let s = self.names.intern(name);
+        match self.scopes[0].tops.types.get(&s) {
+            Some(Ty::Con(c)) => self.t(HTy::Con(*c), span),
+            _ => {
+                self.err(span, format!("unsupported type `{name}'"));
+                self.t(HTy::Hole, span)
+            }
+        }
+    }
+    fn tuple_ty(&mut self, n: u32, span: Span) -> TId {
+        let name = format!("({})", ",".repeat(n.saturating_sub(1) as usize));
+        self.known_ty(&name, span)
+    }
+    fn ty(&mut self, t: TypeId) -> TId {
+        let span = self.a.type_span(t);
+        let node = match self.a[t] {
+            Type::Var(s) => HTy::Var(s),
+            Type::Con(n) => match self.tyname(n, span) {
+                Some(Ty::Con(c)) => HTy::Con(c),
+                Some(Ty::Class(c)) => HTy::Class(c),
+                None => HTy::Hole,
+            },
+            Type::App(f, l) => {
+                let f = self.ty(f);
+                let l = self.tys(l);
+                HTy::App(f, self.mk(l))
+            }
+            Type::Fun(a, b) => {
+                let a = self.ty(a);
+                HTy::Fun(a, self.ty(b))
+            }
+            Type::List(e) => {
+                let f = self.known_ty("[]", span);
+                let e = self.ty(e);
+                HTy::App(f, self.mk([e]))
+            }
+            Type::Tuple(l) => {
+                let f = self.tuple_ty(l.len, span);
+                let l = self.tys(l);
+                HTy::App(f, self.mk(l))
+            }
+            Type::ListCon => return self.known_ty("[]", span),
+            Type::FunCon => return self.known_ty("->", span),
+            Type::TupleCon(n) => return self.tuple_ty(n, span),
+            Type::Forall(vs, t) => {
+                let vs = self.binder_syms(vs);
+                let vs = self.mk(vs.into_iter().map(|s| s.0));
+                HTy::Forall(vs, self.ty(t))
+            }
+            Type::Qual(c, t) => {
+                let c = self.tys(c);
+                let c = self.mk(c);
+                HTy::Qual(c, self.ty(t))
+            }
+            Type::Kinded(t, _) | Type::Bang(t) => return self.ty(t),
+            Type::Equal(a, b) => {
+                let a = self.ty(a);
+                HTy::Equal(a, self.ty(b))
+            }
+            Type::Star => HTy::Star,
+        };
+        self.t(node, span)
+    }
+
+    fn type_bodies(&mut self) {
+        for d in &self.a.decls {
+            let span = self.a.decl_span(*d);
+            match self.a[*d] {
+                Decl::Data(i) => {
+                    let d = self.a.data[i as usize];
+                    let Ty::Con(tc) = self.own_type(d.name) else { continue };
+                    let ids = self.h.tycon(tc).cons.clone();
+                    for (c, id) in self.a.list(d.cons).zip(ids) {
+                        let c = self.a[c];
+                        let args = self.tys(c.args);
+                        let ctx = self.tys(c.ctx);
+                        let result = (c.result != NONE).then(|| self.ty(TypeId(c.result)));
+                        let con = &mut self.h.cons[id.0 as usize];
+                        (con.args, con.ctx, con.result) = (args, ctx, result);
+                        if d.newtype && (con.args.len() != 1 || d.cons.len != 1) {
+                            self.err(span, "a newtype needs one constructor with one field");
+                        }
+                    }
+                    self.selectors(tc, span);
+                }
+                Decl::TypeSyn(name, _, t) => {
+                    let Ty::Con(tc) = self.own_type(name) else { continue };
+                    let t = self.ty(t);
+                    self.h.tycons[tc.0 as usize].synonym = Some(t);
+                }
+                Decl::Foreign(n, entity, t) => {
+                    let Some(Val::Var(v)) = self.scopes[self.m].tops.vals.get(&n).copied() else {
+                        continue;
+                    };
+                    let ty = self.ty(t);
+                    let entity = match self.a.lits.get(entity as usize) {
+                        Some(Lit::Str(s)) => s.iter().filter_map(|c| char::from_u32(*c)).collect(),
+                        _ => self.names.str(n).to_string(),
+                    };
+                    // Primitive operations are written `foreign import prim`.
+                    let text = &self.mods[self.m].src[span.lo as usize..span.hi as usize];
+                    let prim = text.split_whitespace().nth(2) == Some("prim");
+                    let k = self.h.foreigns.len() as u32;
+                    self.h.vars[v.0 as usize].kind = VarKind::Foreign(k);
+                    self.h.sigs.insert(v, ty);
+                    self.h.foreigns.push(Foreign { var: v, entity, prim, ty });
+                }
+                Decl::Default(l) => {
+                    let l = self.tys(l);
+                    self.h.defaults.push((self.mid(), l));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// `x (C _ v _) = v` for every constructor with the field.
+    fn selectors(&mut self, tc: TyConId, span: Span) {
+        let cons = self.h.tycon(tc).cons.clone();
+        let mut done: Vec<VarId> = Vec::new();
+        for c in &cons {
+            for f in self.h.con(*c).fields.clone() {
+                if done.contains(&f) {
+                    continue;
+                }
+                done.push(f);
+                let mut arms = Vec::new();
+                for c in &cons {
+                    let con = self.h.con(*c);
+                    let Some(at) = con.fields.iter().position(|x| *x == f) else { continue };
+                    let n = con.args.len();
+                    let v = self.fresh(self.s_v, span);
+                    let pats: Vec<PId> = (0..n)
+                        .map(|i| self.p(if i == at { HPat::Var(v) } else { HPat::Wild }, span))
+                        .collect();
+                    let pats = self.mk(pats);
+                    let p = self.p(HPat::Con(*c, pats), span);
+                    let e = self.evar(v, span);
+                    arms.push(self.arm(&[p], e, span));
+                }
+                if arms.len() < cons.len() {
+                    let w = self.p(HPat::Wild, span);
+                    let msg = format!("No match in record selector {}", self.names.str(self.h.var(f).name));
+                    let s = self.string(&msg, span);
+                    let e = self.call(self.h.known.sel_error, &[s], span);
+                    arms.push(self.arm(&[w], e, span));
+                }
+                let arms = self.mk(arms);
+                let b = self.new_bind(BindKind::Fun(f, arms));
+                let g = self.single_group(b, false);
+                self.h.top.push(g);
+            }
+        }
+    }
+
+    // ----- classes and instances -----
+
+    fn classes_and_instances(&mut self) {
+        for d in &self.a.decls {
+            let span = self.a.decl_span(*d);
+            match self.a[*d] {
+                Decl::Class(i) => {
+                    let c = self.a.class[i as usize];
+                    let Ty::Class(cls) = self.own_type(c.name) else { continue };
+                    let supers = self.tys(c.ctx);
+                    let mut sigs = Vec::new();
+                    for d in self.a.list(c.decls) {
+                        if let Decl::Sig(vs, t) = self.a[d] {
+                            for _ in 0..vs.len {
+                                sigs.push(self.ty(t));
+                            }
+                        }
+                    }
+                    let c = &mut self.h.classes[cls.0 as usize];
+                    (c.supers, c.sigs) = (supers, sigs);
+                }
+                Decl::Instance(i) => {
+                    let inst = self.a.inst[i as usize];
+                    let (mut ctx, mut head) = (vec![], inst.head);
+                    while let Type::Forall(_, t) = self.a[head] {
+                        head = t;
+                    }
+                    let has_ctx = matches!(self.a[head], Type::Qual(..));
+                    if let Type::Qual(c, h) = self.a[head] {
+                        ctx = self.tys(c);
+                        head = h;
+                    }
+                    let (cls, args) = match self.a[head] {
+                        Type::App(f, args) => (f, args),
+                        _ => (head, List::empty()),
+                    };
+                    let cspan = self.a.type_span(cls);
+                    let class = match self.a[cls] {
+                        Type::Con(n) => match self.tyname(n, cspan) {
+                            Some(Ty::Class(c)) => Some(c),
+                            Some(_) => {
+                                self.err(cspan, format!("`{}' is not a class", self.show_name(n)));
+                                None
+                            }
+                            None => None,
+                        },
+                        _ => {
+                            self.err(cspan, "malformed instance head");
+                            None
+                        }
+                    };
+                    let args = self.tys(args);
+                    // Kept even when broken, so that bodies line up by index.
+                    let class = class.unwrap_or(ClassId::NONE);
+                    let n = if class == ClassId::NONE { 0 } else { self.h.class(class).methods.len() };
+                    self.h.insts.push(Inst {
+                        class,
+                        module: self.mid(),
+                        ctx,
+                        args,
+                        methods: vec![None; n],
+                        infer_ctx: self.in_derived && !has_ctx,
+                        via_newtype: false,
+                        span,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn instance_bodies(&mut self) {
+        let count = self.a.inst.len();
+        let mut next = self.h.insts.len() - count;
+        for d in &self.a.decls {
+            match self.a[*d] {
+                Decl::Class(i) => {
+                    let c = self.a.class[i as usize];
+                    let Ty::Class(cls) = self.own_type(c.name) else { continue };
+                    let decls: Vec<DeclId> = self.a.list(c.decls).collect();
+                    for (slot, b) in self.method_binds(cls, &decls, "$dm") {
+                        self.h.classes[cls.0 as usize].defaults[slot] = Some(b);
+                    }
+                }
+                Decl::Instance(i) => {
+                    let id = next;
+                    next += 1;
+                    let class = self.h.insts[id].class;
+                    if class == ClassId::NONE {
+                        continue;
+                    }
+                    let decls: Vec<DeclId> = self.a.list(self.a.inst[i as usize].decls).collect();
+                    if let [d] = decls[..] {
+                        if matches!(self.a[d], Decl::Clause(f, ..) if f == self.s_newtype) {
+                            self.h.insts[id].via_newtype = true;
+                            continue;
+                        }
+                    }
+                    for (slot, b) in self.method_binds(class, &decls, "$c") {
+                        self.h.insts[id].methods[slot] = Some(b);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn method_binds(&mut self, cls: ClassId, decls: &[DeclId], prefix: &str) -> Vec<(usize, BindId)> {
+        let mut out: Vec<(usize, BindId)> = Vec::new();
+        for raw in self.raw_binds(decls) {
+            let (f, clauses) = match raw {
+                RawBind::Fun(f, c) => (f, c),
+                RawBind::Pat(d) => {
+                    self.err(self.a.decl_span(d), "pattern binding in a class or instance body");
+                    continue;
+                }
+            };
+            let span = self.a.decl_span(clauses[0]);
+            let methods = &self.h.class(cls).methods;
+            let Some(slot) = methods.iter().position(|m| self.h.var(*m).name == f) else {
+                let m = format!(
+                    "`{}' is not a method of class `{}'",
+                    self.names.str(f),
+                    self.names.str(self.h.class(cls).name)
+                );
+                self.err(span, m);
+                continue;
+            };
+            if out.iter().any(|(s, _)| *s == slot) {
+                self.err(span, format!("conflicting definitions for `{}'", self.names.str(f)));
+                continue;
+            }
+            let name = self.names.intern(&format!("{prefix}{}", self.names.str(f)));
+            let v = self.new_var(name, VarKind::Top, span);
+            let b = self.fun_bind(v, f, &clauses);
+            out.push((slot, b));
+        }
+        out
+    }
+
+    // ----- bindings -----
+
+    /// Groups adjacent equations and reports misplaced declarations.
+    fn raw_binds(&mut self, decls: &[DeclId]) -> Vec<RawBind> {
+        let mut out: Vec<RawBind> = Vec::new();
+        let mut open = false;
+        for d in decls {
+            match self.a[*d] {
+                Decl::Clause(f, pats, _) => {
+                    if let (true, Some(RawBind::Fun(g, v))) = (open && !pats.is_empty(), out.last_mut()) {
+                        if *g == f {
+                            v.push(*d);
+                            continue;
+                        }
+                    }
+                    out.push(RawBind::Fun(f, vec![*d]));
+                    open = !pats.is_empty();
+                    continue;
+                }
+                Decl::PatBind(..) => out.push(RawBind::Pat(*d)),
+                _ => {}
+            }
+            open = false;
+        }
+        out
+    }
+
+    fn fun_bind(&mut self, v: VarId, name: Sym, clauses: &[DeclId]) -> BindId {
+        let mut arms = Vec::new();
+        let mut arity = None;
+        for d in clauses {
+            let Decl::Clause(_, pats, rhs) = self.a[*d] else { unreachable!() };
+            let span = self.a.decl_span(*d);
+            if *arity.get_or_insert(pats.len) != pats.len {
+                let m = format!("equations for `{}' have different numbers of arguments", self.names.str(name));
+                self.err(span, m);
+                continue;
+            }
+            let mark = self.undo.len();
+            let ps = self.bind_pats(pats);
+            let r = self.rhs(rhs);
+            self.restore(mark);
+            arms.push(self.mtch(&ps, r, span));
+        }
+        let arms = self.mk(arms);
+        self.new_bind(BindKind::Fun(v, arms))
+    }
+
+    /// Renames one declaration list. Its variables are declared here for local
+    /// lists; the caller restores the scope. Top-level ones exist already.
+    fn bindings(&mut self, decls: &[DeclId], top: bool) -> Vec<GroupId> {
+        let raw = self.raw_binds(decls);
+        let mut syms: Vec<(Sym, Span)> = Vec::new();
+        // Binder ranges of each binding in `vars`.
+        let mut starts = Vec::with_capacity(raw.len() + 1);
+        for b in &raw {
+            starts.push(syms.len());
+            match b {
+                RawBind::Fun(f, c) => syms.push((*f, self.a.decl_span(c[0]))),
+                RawBind::Pat(d) => {
+                    let Decl::PatBind(p, _) = self.a[*d] else { unreachable!() };
+                    self.pat_vars(p, &mut syms);
+                }
+            }
+        }
+        starts.push(syms.len());
+        let vars: Vec<VarId> = if top {
+            syms.iter()
+                .map(|(s, _)| match self.scopes[self.m].tops.vals.get(s) {
+                    Some(Val::Var(v)) => *v,
+                    _ => VarId::NONE,
+                })
+                .collect()
+        } else {
+            self.check_distinct(&syms);
+            syms.iter().map(|(s, sp)| self.declare(*s, *sp)).collect()
+        };
+
+        for d in decls {
+            let span = self.a.decl_span(*d);
+            match self.a[*d] {
+                Decl::Sig(vs, t) => {
+                    for s in self.a.list(vs) {
+                        let Some(i) = syms.iter().position(|x| x.0 == s) else {
+                            let m = format!("type signature for `{}' lacks a binding", self.names.str(s));
+                            self.err(span, m);
+                            continue;
+                        };
+                        let t = self.ty(t);
+                        if self.h.sigs.insert(vars[i], t).is_some() {
+                            let m = format!("duplicate type signature for `{}'", self.names.str(s));
+                            self.err(span, m);
+                        }
+                    }
+                }
+                Decl::Fixity(a, p, ops) if !top => {
+                    for o in self.a.list(ops) {
+                        if let Some(i) = syms.iter().position(|x| x.0 == o) {
+                            self.h.vars[vars[i].0 as usize].fixity = Some((a, p));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // Rename the bodies and note which siblings each one uses.
+        let mut owner: FxMap<VarId, usize> = FxMap::default();
+        for (i, w) in starts.windows(2).enumerate() {
+            for v in &vars[w[0]..w[1]] {
+                owner.insert(*v, i);
+            }
+        }
+        let mut ids = Vec::with_capacity(raw.len());
+        let mut all: Vec<Vec<usize>> = Vec::with_capacity(raw.len());
+        let mut typed: Vec<Vec<usize>> = Vec::with_capacity(raw.len());
+        for (i, b) in raw.iter().enumerate() {
+            let mark = self.uses.len();
+            ids.push(match b {
+                RawBind::Fun(f, c) => self.fun_bind(vars[starts[i]], *f, c),
+                RawBind::Pat(d) => {
+                    let Decl::PatBind(p, r) = self.a[*d] else { unreachable!() };
+                    let p = self.pat(p);
+                    let r = self.rhs(r);
+                    self.new_bind(BindKind::Pat(p, r))
+                }
+            });
+            let mut used = Vec::new();
+            let mut used_t = Vec::new();
+            for v in &self.uses[mark..] {
+                if let Some(o) = owner.get(v) {
+                    used.push(*o);
+                    if !self.h.sigs.contains_key(v) {
+                        used_t.push(*o);
+                    }
+                }
+            }
+            if top {
+                self.uses.clear();
+            }
+            for u in [&mut used, &mut used_t] {
+                u.sort_unstable();
+                u.dedup();
+            }
+            all.push(used);
+            typed.push(used_t);
+        }
+
+        let mut out = Vec::new();
+        for comp in scc(&all, &(0..raw.len()).collect::<Vec<_>>()) {
+            let rec = comp.len() > 1 || all[comp[0]].contains(&comp[0]);
+            let mut parts = Vec::new();
+            for part in scc(&typed, &comp) {
+                parts.push(part.len() as u32);
+                parts.extend(part.iter().map(|i| ids[*i].0));
+            }
+            let parts = self.mk(parts);
+            self.h.groups.push(Group { parts, rec });
+            out.push(GroupId(self.h.groups.len() as u32 - 1));
+        }
+        if top {
+            self.h.top.extend(out.iter().copied());
+        }
+        out
+    }
+
+    fn local_binds(&mut self, l: List<DeclId>) -> List<GroupId> {
+        if l.is_empty() {
+            return List::empty();
+        }
+        let v: Vec<DeclId> = self.a.list(l).collect();
+        let g = self.bindings(&v, false);
+        self.mk(g)
+    }
+
+    fn rhs(&mut self, r: RhsId) -> RId {
+        let r = self.a[r];
+        let mark = self.undo.len();
+        let wheres = self.local_binds(r.wheres);
+        let mut out = Vec::new();
+        let alts: Vec<_> = self.a.guards(r).collect();
+        for (g, e) in alts {
+            let mark = self.undo.len();
+            let mut ss = Vec::new();
+            for s in self.a.list(g) {
+                let s = match self.a[s] {
+                    Stmt::Expr(e) => HStmt::Guard(self.expr(e)),
+                    Stmt::Let(ds) => HStmt::Let(self.local_binds(ds)),
+                    Stmt::Bind(p, e) => {
+                        let e = self.expr(e);
+                        let p = self.bind_pat(p);
+                        HStmt::Bind(p, e)
+                    }
+                };
+                self.h.stmts.push(s);
+                ss.push(self.h.stmts.len() as u32 - 1);
+            }
+            let ss: List<SId> = self.mk(ss);
+            let e = self.expr(e);
+            self.restore(mark);
+            out.extend([ss.start, ss.len, e.0]);
+        }
+        self.restore(mark);
+        let guards = self.mk(out);
+        self.h.rhss.push(HRhs { guards, wheres });
+        RId(self.h.rhss.len() as u32 - 1)
+    }
+
+    // ----- patterns -----
+
+    fn pat_vars(&self, p: PatId, out: &mut Vec<(Sym, Span)>) {
+        let span = self.a.pat_span(p);
+        match self.a[p] {
+            Pat::Var(s) => out.push((s, span)),
+            Pat::As(s, p) => {
+                out.push((s, span));
+                self.pat_vars(p, out);
+            }
+            Pat::Con(_, l) | Pat::Ops(l) | Pat::Tuple(l) | Pat::List(l) => {
+                for p in self.a.list(l) {
+                    self.pat_vars(p, out);
+                }
+            }
+            Pat::Rec(c, fs, rest) => {
+                for f in self.a.list(fs) {
+                    let span = self.a.field_span(f);
+                    let f = self.a[f];
+                    if f.val == NONE {
+                        out.push((f.name.n, span));
+                    } else {
+                        self.pat_vars(PatId(f.val), out);
+                    }
+                }
+                if rest {
+                    out.extend(self.wildcard_fields(c, fs).into_iter().map(|(s, _)| (s, span)));
+                }
+            }
+            Pat::Lazy(p) | Pat::Bang(p) | Pat::Sig(p, _) | Pat::View(_, p) | Pat::Paren(p) => {
+                self.pat_vars(p, out)
+            }
+            Pat::Wild | Pat::Lit(_) | Pat::NegLit(_) => {}
+        }
+    }
+    /// Fields that `..` stands for, with their positions.
+    fn wildcard_fields(&self, c: Name, given: List<FieldId>) -> Vec<(Sym, usize)> {
+        let Some(Val::Con(c)) = self.find_val(c).first().copied() else { return vec![] };
+        let given: Vec<Sym> = self.a.list(given).map(|f| self.a[f].name.n).collect();
+        let fields = &self.h.con(c).fields;
+        let names = fields.iter().map(|f| self.h.var(*f).name).enumerate();
+        names.filter(|(_, n)| !given.contains(n)).map(|(i, n)| (n, i)).collect()
+    }
+    fn check_distinct(&mut self, vs: &[(Sym, Span)]) {
+        let mut sorted: Vec<_> = vs.to_vec();
+        sorted.sort_by_key(|(s, sp)| (*s, sp.lo));
+        for w in sorted.windows(2) {
+            if w[0].0 == w[1].0 {
+                self.err(w[1].1, format!("conflicting definitions for `{}'", self.names.str(w[0].0)));
+            }
+        }
+    }
+    fn bind_pats(&mut self, l: List<PatId>) -> Vec<PId> {
+        let ps: Vec<PatId> = self.a.list(l).collect();
+        let mut vs = Vec::new();
+        for p in &ps {
+            self.pat_vars(*p, &mut vs);
+        }
+        if vs.len() > 1 {
+            self.check_distinct(&vs);
+        }
+        for (s, sp) in vs {
+            self.declare(s, sp);
+        }
+        ps.into_iter().map(|p| self.pat(p)).collect()
+    }
+    fn bind_pat(&mut self, p: PatId) -> PId {
+        let mut vs = Vec::new();
+        self.pat_vars(p, &mut vs);
+        self.check_distinct(&vs);
+        for (s, sp) in vs {
+            self.declare(s, sp);
+        }
+        self.pat(p)
+    }
+    /// The variable a pattern binds, which has been declared before.
+    fn binder(&self, s: Sym) -> VarId {
+        if let Some(v) = self.local.get(&s) {
+            return *v;
+        }
+        match self.scopes[self.m].tops.vals.get(&s) {
+            Some(Val::Var(v)) => *v,
+            _ => unreachable!("undeclared pattern variable"),
+        }
+    }
+    fn pats(&mut self, l: List<PatId>) -> Vec<PId> {
+        let v: Vec<PatId> = self.a.list(l).collect();
+        v.into_iter().map(|p| self.pat(p)).collect()
+    }
+    fn con_pat(&mut self, c: DConId, args: Vec<PId>, span: Span) -> HPat {
+        let want = self.h.con(c).args.len().max(self.h.con(c).strict.len());
+        if want != args.len() {
+            let m = format!(
+                "constructor `{}' should have {want} arguments, but has been given {}",
+                self.names.str(self.h.con(c).name),
+                args.len()
+            );
+            self.err(span, m);
+            return HPat::Wild;
+        }
+        HPat::Con(c, self.mk(args))
+    }
+    fn tuple_con(&mut self, n: u32, span: Span) -> Option<DConId> {
+        let s = self.names.intern(&format!("({})", ",".repeat(n.saturating_sub(1) as usize)));
+        self.dcon(Name::unqual(s), span)
+    }
+
+    fn pat(&mut self, p: PatId) -> PId {
+        let span = self.a.pat_span(p);
+        let node = match self.a[p] {
+            Pat::Wild => HPat::Wild,
+            Pat::Var(s) => HPat::Var(self.binder(s)),
+            Pat::Lit(l) => HPat::Lit(self.lit_base + l.0, false),
+            Pat::NegLit(l) => HPat::Lit(self.lit_base + l.0, true),
+            Pat::Con(n, l) => {
+                let args = self.pats(l);
+                match self.dcon(n, span) {
+                    Some(c) => self.con_pat(c, args, span),
+                    None => HPat::Wild,
+                }
+            }
+            Pat::Ops(l) => {
+                let v: Vec<PatId> = self.a.list(l).collect();
+                let mut toks = Vec::new();
+                for (i, p) in v.iter().enumerate() {
+                    if i % 2 == 0 {
+                        toks.push(OpTok::Operand(self.pat(*p).0));
+                    } else {
+                        let sp = self.a.pat_span(*p);
+                        let Pat::Con(n, _) = self.a[*p] else { unreachable!() };
+                        let c = self.dcon(n, sp);
+                        let fix = c.and_then(|c| self.h.con(c).fixity).unwrap_or(DEFAULT_FIXITY);
+                        toks.push(OpTok::Op(c.map_or(NONE, |c| c.0), fix));
+                    }
+                }
+                let r = self.resolve(toks, span, |r, op, a, b| {
+                    let sp = r.h.pspans[a as usize].to(r.h.pspans[b as usize]);
+                    let node = if op == NONE {
+                        HPat::Wild
+                    } else {
+                        r.con_pat(DConId(op), vec![PId(a), PId(b)], sp)
+                    };
+                    r.p(node, sp).0
+                });
+                return PId(r);
+            }
+            Pat::Rec(n, fs, rest) => {
+                let Some(c) = self.dcon(n, span) else { return self.p(HPat::Wild, span) };
+                let arity = self.h.con(c).args.len();
+                let mut args: Vec<Option<PId>> = vec![None; arity];
+                for f in self.a.list(fs) {
+                    let fspan = self.a.field_span(f);
+                    let f = self.a[f];
+                    let Some(at) = self.field_index(c, f.name, fspan) else { continue };
+                    let p = if f.val == NONE {
+                        self.p(HPat::Var(self.binder(f.name.n)), fspan)
+                    } else {
+                        self.pat(PatId(f.val))
+                    };
+                    args[at] = Some(p);
+                }
+                if rest {
+                    for (s, at) in self.wildcard_fields(n, fs) {
+                        args[at] = Some(self.p(HPat::Var(self.binder(s)), span));
+                    }
+                }
+                let args: Vec<PId> =
+                    args.into_iter().map(|a| a.unwrap_or_else(|| self.p(HPat::Wild, span))).collect();
+                HPat::Con(c, self.mk(args))
+            }
+            Pat::Tuple(l) => {
+                let args = self.pats(l);
+                match self.tuple_con(l.len, span) {
+                    Some(c) => HPat::Con(c, self.mk(args)),
+                    None => HPat::Wild,
+                }
+            }
+            Pat::List(l) => {
+                let args = self.pats(l);
+                let mut p = self.p(HPat::Con(self.h.known.nil, List::empty()), span);
+                for a in args.into_iter().rev() {
+                    let l = self.mk([a, p]);
+                    p = self.p(HPat::Con(self.h.known.cons, l), span);
+                }
+                return p;
+            }
+            Pat::As(s, p) => {
+                let v = self.binder(s);
+                HPat::As(v, self.pat(p))
+            }
+            Pat::Lazy(p) => HPat::Lazy(self.pat(p)),
+            Pat::Bang(p) => HPat::Bang(self.pat(p)),
+            Pat::Sig(p, t) => {
+                let p = self.pat(p);
+                HPat::Sig(p, self.ty(t))
+            }
+            Pat::View(e, p) => {
+                let e = self.expr(e);
+                HPat::View(e, self.pat(p))
+            }
+            Pat::Paren(p) => return self.pat(p),
+        };
+        self.p(node, span)
+    }
+
+    /// Whether matching can neither fail nor needs a fallback.
+    fn irrefutable(&self, p: PId) -> bool {
+        match self.h.pats[p.0 as usize] {
+            HPat::Wild | HPat::Var(_) | HPat::Lazy(_) => true,
+            HPat::As(_, p) | HPat::Bang(p) | HPat::Sig(p, _) => self.irrefutable(p),
+            HPat::Con(c, l) => {
+                let tc = self.h.con(c).tycon;
+                self.h.tycon(tc).cons.len() == 1 && self.h.list(l).all(|p| self.irrefutable(p))
+            }
+            HPat::Lit(..) | HPat::View(..) => false,
+        }
+    }
+
+    // ----- operators -----
+
+    fn op_fixity(&self, op: EId) -> (Assoc, u32) {
+        match self.h.exprs[op.0 as usize] {
+            HExpr::Var(v) => self.h.var(v).fixity,
+            HExpr::Con(c) => self.h.con(c).fixity,
+            _ => None,
+        }
+        .unwrap_or(DEFAULT_FIXITY)
+    }
+
+    /// Resolution by fixity: the algorithm of section 10.6 of the report.
+    fn resolve(
+        &mut self,
+        toks: Vec<OpTok>,
+        span: Span,
+        bin: fn(&mut Self, u32, u32, u32) -> u32,
+    ) -> u32 {
+        let mut pos = 0;
+        match self.parse_neg(&toks, &mut pos, (Assoc::None, -1), bin) {
+            Some(r) => r,
+            None => {
+                self.err(span, "cannot mix these operators without parentheses (conflicting fixities)");
+                toks.iter()
+                    .find_map(|t| match t {
+                        OpTok::Operand(e) => Some(*e),
+                        _ => None,
+                    })
+                    .unwrap()
+            }
+        }
+    }
+    fn parse_neg(
+        &mut self,
+        toks: &[OpTok],
+        pos: &mut usize,
+        op1: (Assoc, i32),
+        bin: fn(&mut Self, u32, u32, u32) -> u32,
+    ) -> Option<u32> {
+        let mut left = match toks[*pos] {
+            OpTok::Neg(span) => {
+                if op1.1 >= 6 {
+                    return None;
+                }
+                *pos += 1;
+                let r = self.parse_neg(toks, pos, (Assoc::Left, 6), bin)?;
+                let sp = span.to(self.h.espans[r as usize]);
+                self.negated(EId(r), sp).0
+            }
+            OpTok::Operand(e) => {
+                *pos += 1;
+                e
+            }
+            OpTok::Op(..) => unreachable!(),
+        };
+        while let Some(OpTok::Op(op, (assoc, prec))) = toks.get(*pos).copied() {
+            let prec = prec as i32;
+            if op1.1 == prec && (op1.0 != assoc || op1.0 == Assoc::None) {
+                return None;
+            }
+            if op1.1 > prec || op1.1 == prec && op1.0 == Assoc::Left {
+                break;
+            }
+            *pos += 1;
+            let right = self.parse_neg(toks, pos, (assoc, prec), bin)?;
+            left = bin(self, op, left, right);
+        }
+        Some(left)
+    }
+
+    /// `- 5` becomes a negative literal through `negate`, which the type
+    /// checker folds when the type is known.
+    fn negated(&mut self, e: EId, span: Span) -> EId {
+        self.call(self.h.known.negate, &[e], span)
+    }
+
+    fn binary(&mut self, op: EId, a: EId, b: EId) -> EId {
+        let span = self.h.espans[a.0 as usize].to(self.h.espans[b.0 as usize]);
+        // `f $ x` is `f x`, also for polymorphic arguments as in `runST $ do`.
+        if matches!(self.h.exprs[op.0 as usize], HExpr::Var(v) if v == self.h.known.apply) {
+            return self.app(a, &[b], span);
+        }
+        self.app(op, &[a, b], span)
+    }
+
+    // ----- expressions -----
+
+    fn exprs(&mut self, l: List<ExprId>) -> Vec<EId> {
+        let v: Vec<ExprId> = self.a.list(l).collect();
+        v.into_iter().map(|e| self.expr(e)).collect()
+    }
+
+    fn var(&mut self, n: Name, span: Span) -> HExpr {
+        if n.q == Sym(0) {
+            if let Some(v) = self.local.get(&n.n) {
+                self.uses.push(*v);
+                return HExpr::Var(*v);
+            }
+        }
+        match self.global(n, span, "variable") {
+            Some(Val::Var(v)) => {
+                self.uses.push(v);
+                HExpr::Var(v)
+            }
+            Some(Val::Con(c)) => HExpr::Con(c),
+            None => HExpr::Var(VarId::NONE),
+        }
+    }
+
+    fn expr(&mut self, e: ExprId) -> EId {
+        let span = self.a.expr_span(e);
+        let node = match self.a[e] {
+            Expr::Var(n) => self.var(n, span),
+            Expr::Con(n) => match self.dcon(n, span) {
+                Some(c) => HExpr::Con(c),
+                None => HExpr::Var(VarId::NONE),
+            },
+            Expr::Lit(l) => HExpr::Lit(self.lit_base + l.0),
+            Expr::Paren(e) => return self.expr(e),
+            Expr::App(f, args) => {
+                let mut f = self.expr(f);
+                let mut run = Vec::new();
+                let v: Vec<ExprId> = self.a.list(args).collect();
+                for a in v {
+                    if let Expr::TyArg(t) = self.a[a] {
+                        if !run.is_empty() {
+                            f = self.app(f, &std::mem::take(&mut run), span);
+                        }
+                        let t = self.ty(t);
+                        f = self.e(HExpr::TyApp(f, t), span);
+                    } else {
+                        run.push(self.expr(a));
+                    }
+                }
+                if run.is_empty() {
+                    return f;
+                }
+                HExpr::App(f, self.mk(run))
+            }
+            Expr::Ops(l) => {
+                let v: Vec<ExprId> = self.a.list(l).collect();
+                let mut toks = Vec::with_capacity(v.len());
+                let mut operand = true;
+                for x in v {
+                    if let Expr::NegMark = self.a[x] {
+                        toks.push(OpTok::Neg(self.a.expr_span(x)));
+                        continue;
+                    }
+                    let e = self.expr(x);
+                    toks.push(if operand {
+                        OpTok::Operand(e.0)
+                    } else {
+                        OpTok::Op(e.0, self.op_fixity(e))
+                    });
+                    operand = !operand;
+                }
+                return EId(self.resolve(toks, span, |r, op, a, b| r.binary(EId(op), EId(a), EId(b)).0));
+            }
+            Expr::Lam(ps, b) => {
+                let mark = self.undo.len();
+                let ps = self.bind_pats(ps);
+                let b = self.expr(b);
+                self.restore(mark);
+                HExpr::Lam(self.mk(ps), b)
+            }
+            Expr::Let(ds, b) => {
+                let mark = self.undo.len();
+                let g = self.local_binds(ds);
+                let b = self.expr(b);
+                self.restore(mark);
+                if g.is_empty() {
+                    return b;
+                }
+                HExpr::Let(g, b)
+            }
+            Expr::If(c, t, f) => {
+                let c = self.expr(c);
+                let t = self.expr(t);
+                HExpr::If(c, t, self.expr(f))
+            }
+            Expr::MultiIf(r) => HExpr::Guarded(self.rhs(r)),
+            Expr::Case(s, alts) => {
+                let s = self.expr(s);
+                HExpr::Case(s, self.alts(alts))
+            }
+            Expr::LamCase(alts) => {
+                let v = self.fresh(self.s_v, span);
+                let s = self.evar(v, span);
+                let alts = self.alts(alts);
+                let c = self.e(HExpr::Case(s, alts), span);
+                let p = self.p(HPat::Var(v), span);
+                HExpr::Lam(self.mk([p]), c)
+            }
+            Expr::Do(ss) => {
+                let v: Vec<StmtId> = self.a.list(ss).collect();
+                let mark = self.undo.len();
+                let e = self.do_stmts(&v, span);
+                self.restore(mark);
+                return e;
+            }
+            Expr::Tuple(l) => {
+                let args = self.exprs(l);
+                match self.tuple_con(l.len, span) {
+                    Some(c) => return self.con_app(c, &args, span),
+                    None => HExpr::Var(VarId::NONE),
+                }
+            }
+            Expr::TupleSection(l) => {
+                let Some(c) = self.tuple_con(l.len, span) else {
+                    return self.e(HExpr::Var(VarId::NONE), span);
+                };
+                let mut ps = Vec::new();
+                let mut args = Vec::new();
+                let v: Vec<ExprId> = self.a.list(l).collect();
+                for x in v {
+                    if let Expr::Wild = self.a[x] {
+                        let v = self.fresh(self.s_v, span);
+                        ps.push(self.p(HPat::Var(v), span));
+                        args.push(self.evar(v, span));
+                    } else {
+                        args.push(self.expr(x));
+                    }
+                }
+                let b = self.con_app(c, &args, span);
+                HExpr::Lam(self.mk(ps), b)
+            }
+            Expr::List(l) => {
+                let args = self.exprs(l);
+                let mut e = self.e(HExpr::Con(self.h.known.nil), span);
+                for a in args.into_iter().rev() {
+                    let sp = self.h.espans[a.0 as usize];
+                    e = self.con_app(self.h.known.cons, &[a, e], sp);
+                }
+                return e;
+            }
+            Expr::Seq(a, b, c) => {
+                let k = &self.h.known;
+                let f = match (b.0 == NONE, c.0 == NONE) {
+                    (true, true) => k.enum_from,
+                    (false, true) => k.enum_from_then,
+                    (true, false) => k.enum_from_to,
+                    (false, false) => k.enum_from_then_to,
+                };
+                let args: Vec<EId> =
+                    [a, b, c].into_iter().filter(|e| e.0 != NONE).map(|e| self.expr(e)).collect();
+                return self.call(f, &args, span);
+            }
+            Expr::ListComp(e, ss) => {
+                let v: Vec<StmtId> = self.a.list(ss).collect();
+                let mark = self.undo.len();
+                let e = self.comprehension(e, &v, Tail::Nil, span);
+                self.restore(mark);
+                return e;
+            }
+            Expr::SectionL(a, op) => {
+                let a = self.expr(a);
+                let op = self.expr(op);
+                return self.app(op, &[a], span);
+            }
+            Expr::SectionR(op, b) => {
+                let op = self.expr(op);
+                let b = self.expr(b);
+                let v = self.fresh(self.s_v, span);
+                let x = self.evar(v, span);
+                let p = self.p(HPat::Var(v), span);
+                if matches!(self.h.exprs[b.0 as usize], HExpr::Var(_) | HExpr::Lit(_) | HExpr::Con(_)) {
+                    let body = self.app(op, &[x, b], span);
+                    HExpr::Lam(self.mk([p]), body)
+                } else {
+                    // The operand is evaluated once for all uses of the section.
+                    let w = self.fresh(self.s_v, span);
+                    let y = self.evar(w, span);
+                    let q = self.p(HPat::Var(w), span);
+                    let body = self.app(op, &[x, y], span);
+                    let ps = self.mk([q, p]);
+                    let f = self.e(HExpr::Lam(ps, body), span);
+                    return self.app(f, &[b], span);
+                }
+            }
+            Expr::RecCon(n, fs) => return self.record_con(n, fs, span),
+            Expr::RecUpd(e, fs) => return self.record_update(e, fs, span),
+            Expr::Sig(e, t) => {
+                let e = self.expr(e);
+                HExpr::Sig(e, self.ty(t))
+            }
+            Expr::Wild => {
+                self.err(span, "found hole: `_'");
+                HExpr::Var(VarId::NONE)
+            }
+            Expr::NegMark | Expr::TyArg(_) | Expr::As(..) | Expr::Lazy(_) | Expr::Bang(_)
+            | Expr::View(..) => {
+                self.err(span, "pattern syntax in an expression");
+                HExpr::Var(VarId::NONE)
+            }
+        };
+        self.e(node, span)
+    }
+
+    fn alts(&mut self, l: List<AltId>) -> List<MatchId> {
+        let v: Vec<AltId> = self.a.list(l).collect();
+        let mut out = Vec::new();
+        for a in v {
+            let span = self.a.alt_span(a);
+            let a = self.a[a];
+            let mark = self.undo.len();
+            let p = self.bind_pat(a.pat);
+            let r = self.rhs(a.rhs);
+            self.restore(mark);
+            out.push(self.mtch(&[p], r, span));
+        }
+        self.mk(out)
+    }
+
+    fn do_stmts(&mut self, ss: &[StmtId], span: Span) -> EId {
+        let Some((first, rest)) = ss.split_first() else {
+            self.err(span, "empty `do' block");
+            return self.e(HExpr::Var(VarId::NONE), span);
+        };
+        let sp = self.a.stmt_span(*first);
+        if rest.is_empty() {
+            return match self.a[*first] {
+                Stmt::Expr(e) => self.expr(e),
+                _ => {
+                    self.err(sp, "the last statement in a `do' block must be an expression");
+                    self.e(HExpr::Var(VarId::NONE), sp)
+                }
+            };
+        }
+        match self.a[*first] {
+            Stmt::Expr(e) => {
+                let e = self.expr(e);
+                let r = self.do_stmts(rest, span);
+                self.call(self.h.known.then, &[e, r], sp)
+            }
+            Stmt::Let(ds) => {
+                let g = self.local_binds(ds);
+                let r = self.do_stmts(rest, span);
+                if g.is_empty() { r } else { self.e(HExpr::Let(g, r), sp) }
+            }
+            Stmt::Bind(p, e) => {
+                let e = self.expr(e);
+                let pspan = self.a.pat_span(p);
+                let p = self.bind_pat(p);
+                let r = self.do_stmts(rest, span);
+                let ok = self.irrefutable(p);
+                let f = if ok {
+                    let ps = self.mk([p]);
+                    self.e(HExpr::Lam(ps, r), sp)
+                } else {
+                    let v = self.fresh(self.s_v, sp);
+                    let x = self.evar(v, sp);
+                    let loc = self.location(pspan);
+                    let s = self.string(&format!("Pattern match failure in do expression at {loc}"), sp);
+                    let fail = self.call(self.h.known.fail, &[s], sp);
+                    let w = self.p(HPat::Wild, sp);
+                    let arms = [self.arm(&[p], r, sp), self.arm(&[w], fail, sp)];
+                    let arms = self.mk(arms);
+                    let c = self.e(HExpr::Case(x, arms), sp);
+                    let q = self.p(HPat::Var(v), sp);
+                    let ps = self.mk([q]);
+                    self.e(HExpr::Lam(ps, c), sp)
+                };
+                self.call(self.h.known.bind, &[e, f], sp)
+            }
+        }
+    }
+
+    /// `file:line:col-col` as GHC prints it.
+    fn location(&self, span: Span) -> String {
+        location(&self.mods[self.m].file, &self.mods[self.m].src, span)
+    }
+
+    /// Comprehensions become local recursive functions, one for each
+    /// generator, so no intermediate lists are built.
+    fn comprehension(&mut self, e: ExprId, ss: &[StmtId], tail: Tail, span: Span) -> EId {
+        let Some((first, rest)) = ss.split_first() else {
+            let e = self.expr(e);
+            let t = self.tail(tail, span);
+            return self.con_app(self.h.known.cons, &[e, t], span);
+        };
+        let sp = self.a.stmt_span(*first);
+        match self.a[*first] {
+            Stmt::Expr(g) => {
+                let g = self.expr(g);
+                let a = self.comprehension(e, rest, tail, span);
+                let b = self.tail(tail, span);
+                self.e(HExpr::If(g, a, b), sp)
+            }
+            Stmt::Let(ds) => {
+                let g = self.local_binds(ds);
+                let b = self.comprehension(e, rest, tail, span);
+                if g.is_empty() { b } else { self.e(HExpr::Let(g, b), sp) }
+            }
+            Stmt::Bind(p, l) => {
+                let l = self.expr(l);
+                let go = self.fresh(self.s_go, sp);
+                let us = self.fresh(self.s_v, sp);
+                let cons = self.h.known.cons;
+                let nil = self.p(HPat::Con(self.h.known.nil, List::empty()), sp);
+                let end = self.tail(tail, span);
+                let mut arms = vec![self.arm(&[nil], end, sp)];
+                let mark = self.undo.len();
+                let p = self.bind_pat(p);
+                let body = self.comprehension(e, rest, Tail::Go(go, us), span);
+                self.restore(mark);
+                let usp = self.p(HPat::Var(us), sp);
+                let l1 = self.mk([p, usp]);
+                let p1 = self.p(HPat::Con(cons, l1), sp);
+                arms.push(self.arm(&[p1], body, sp));
+                if !self.irrefutable(p) {
+                    let us = self.fresh(self.s_v, sp);
+                    let w = self.p(HPat::Wild, sp);
+                    let usp = self.p(HPat::Var(us), sp);
+                    let l2 = self.mk([w, usp]);
+                    let p2 = self.p(HPat::Con(cons, l2), sp);
+                    let skip = self.tail(Tail::Go(go, us), sp);
+                    arms.push(self.arm(&[p2], skip, sp));
+                }
+                let arms = self.mk(arms);
+                let b = self.new_bind(BindKind::Fun(go, arms));
+                let g = self.single_group(b, true);
+                let call = self.call(go, &[l], sp);
+                let gs = self.mk([g]);
+                self.e(HExpr::Let(gs, call), sp)
+            }
+        }
+    }
+    fn tail(&mut self, t: Tail, span: Span) -> EId {
+        match t {
+            Tail::Nil => self.e(HExpr::Con(self.h.known.nil), span),
+            Tail::Go(f, x) => {
+                let x = self.evar(x, span);
+                self.call(f, &[x], span)
+            }
+        }
+    }
+
+    // ----- records -----
+
+    fn field_var(&mut self, n: Name, span: Span) -> Option<VarId> {
+        match self.global(n, span, "record field")? {
+            Val::Var(v) if matches!(self.h.var(v).kind, VarKind::Selector(_)) => Some(v),
+            _ => {
+                self.err(span, format!("`{}' is not a record field", self.show_name(n)));
+                None
+            }
+        }
+    }
+    fn field_index(&mut self, c: DConId, n: Name, span: Span) -> Option<usize> {
+        let v = self.field_var(n, span)?;
+        let at = self.h.con(c).fields.iter().position(|f| *f == v);
+        if at.is_none() {
+            let m = format!(
+                "constructor `{}' does not have field `{}'",
+                self.names.str(self.h.con(c).name),
+                self.show_name(n)
+            );
+            self.err(span, m);
+        }
+        at
+    }
+
+    fn record_con(&mut self, n: Name, fs: List<FieldId>, span: Span) -> EId {
+        let Some(c) = self.dcon(n, span) else { return self.e(HExpr::Var(VarId::NONE), span) };
+        let arity = self.h.con(c).strict.len();
+        let mut args: Vec<Option<EId>> = vec![None; arity];
+        let v: Vec<FieldId> = self.a.list(fs).collect();
+        for f in v {
+            let fspan = self.a.field_span(f);
+            let f = self.a[f];
+            if f.name.n == self.empty {
+                for (s, at) in self.wildcard_fields(n, fs) {
+                    // Only fields with a local or otherwise shadowing variable.
+                    if let Some(v) = self.local.get(&s).copied() {
+                        args[at] = Some(self.evar(v, fspan));
+                    }
+                }
+                continue;
+            }
+            let Some(at) = self.field_index(c, f.name, fspan) else { continue };
+            let e = if f.val == NONE {
+                let node = self.var(Name::unqual(f.name.n), fspan);
+                self.e(node, fspan)
+            } else {
+                self.expr(ExprId(f.val))
+            };
+            if args[at].replace(e).is_some() {
+                self.err(fspan, "duplicate field in record construction");
+            }
+        }
+        let mut out = Vec::new();
+        for (i, a) in args.into_iter().enumerate() {
+            out.push(match a {
+                Some(a) => a,
+                None => {
+                    if self.h.con(c).strict[i] {
+                        self.err(span, "missing strict field in record construction");
+                    }
+                    let fname = self.h.con(c).fields.get(i).map_or("", |f| self.names.str(self.h.var(*f).name));
+                    let loc = self.location(span);
+                    let s = self.string(&format!("{loc}: Missing field in record construction {fname}"), span);
+                    self.call(self.h.known.con_error, &[s], span)
+                }
+            });
+        }
+        self.con_app(c, &out, span)
+    }
+
+    /// `e { f = x }` becomes a case over the constructors that have every
+    /// updated field.
+    fn record_update(&mut self, e: ExprId, fs: List<FieldId>, span: Span) -> EId {
+        let e = self.expr(e);
+        let v: Vec<FieldId> = self.a.list(fs).collect();
+        let mut ups: Vec<(VarId, EId)> = Vec::new();
+        for f in v {
+            let fspan = self.a.field_span(f);
+            let f = self.a[f];
+            let Some(s) = self.field_var(f.name, fspan) else { continue };
+            let x = if f.val == NONE {
+                let node = self.var(Name::unqual(f.name.n), fspan);
+                self.e(node, fspan)
+            } else {
+                self.expr(ExprId(f.val))
+            };
+            ups.push((s, x));
+        }
+        let Some((first, _)) = ups.first() else {
+            self.err(span, "empty record update");
+            return e;
+        };
+        let VarKind::Selector(tc) = self.h.var(*first).kind else { unreachable!() };
+        let all = self.h.tycon(tc).cons.clone();
+        let cons: Vec<DConId> = all
+            .iter()
+            .copied()
+            .filter(|c| ups.iter().all(|(f, _)| self.h.con(*c).fields.contains(f)))
+            .collect();
+        if cons.is_empty() {
+            self.err(span, "no constructor has all these fields");
+            return e;
+        }
+        // Several constructors would copy the new values, so name them first.
+        let mut outer = None;
+        if cons.len() > 1 {
+            let vars: Vec<VarId> = ups.iter().map(|_| self.fresh(self.s_v, span)).collect();
+            let args: Vec<EId> = ups.iter().map(|(_, x)| *x).collect();
+            outer = Some((vars.clone(), args));
+        }
+        let mut arms = Vec::new();
+        for c in &cons {
+            let fields = self.h.con(*c).fields.clone();
+            let mut ps = Vec::new();
+            let mut args = Vec::new();
+            for f in fields {
+                if let Some(i) = ups.iter().position(|(g, _)| *g == f) {
+                    ps.push(self.p(HPat::Wild, span));
+                    args.push(match &outer {
+                        Some((vs, _)) => self.evar(vs[i], span),
+                        None => ups[i].1,
+                    });
+                } else {
+                    let v = self.fresh(self.s_v, span);
+                    ps.push(self.p(HPat::Var(v), span));
+                    args.push(self.evar(v, span));
+                }
+            }
+            let ps = self.mk(ps);
+            let p = self.p(HPat::Con(*c, ps), span);
+            let b = self.con_app(*c, &args, span);
+            arms.push(self.arm(&[p], b, span));
+        }
+        let arms = self.mk(arms);
+        let case = self.e(HExpr::Case(e, arms), span);
+        match outer {
+            None => case,
+            Some((vs, args)) => {
+                let ps: Vec<PId> = vs.iter().map(|v| self.p(HPat::Var(*v), span)).collect();
+                let ps = self.mk(ps);
+                let f = self.e(HExpr::Lam(ps, case), span);
+                self.app(f, &args, span)
+            }
+        }
+    }
+}
+
+/// `file:line:col-col`, or `file:(l,c)-(l,c)` over several lines, like GHC.
+pub fn location(file: &str, src: &str, span: Span) -> String {
+    let (l1, c1) = syntax::span::line_col(src, span.lo);
+    let (l2, c2) = syntax::span::line_col(src, span.hi);
+    let c2 = c2.saturating_sub(1);
+    if l1 != l2 {
+        format!("{file}:({l1},{c1})-({l2},{c2})")
+    } else if c1 >= c2 {
+        format!("{file}:{l1}:{c1}")
+    } else {
+        format!("{file}:{l1}:{c1}-{c2}")
+    }
+}
+
+/// Tarjan's algorithm over the nodes in `only`; components come out with
+/// dependencies first, and each lists its nodes in source order.
+fn scc(edges: &[Vec<usize>], only: &[usize]) -> Vec<Vec<usize>> {
+    const NEW: u32 = u32::MAX;
+    let mut index = vec![NEW; edges.len()];
+    let mut low = vec![0u32; edges.len()];
+    let mut on = vec![false; edges.len()];
+    let mut inside = vec![false; edges.len()];
+    for i in only {
+        inside[*i] = true;
+    }
+    let mut stack = Vec::new();
+    let mut out = Vec::new();
+    let mut next = 0;
+    let mut work: Vec<(usize, usize)> = Vec::new();
+    for root in only {
+        if index[*root] != NEW {
+            continue;
+        }
+        work.push((*root, 0));
+        while let Some((v, i)) = work.pop() {
+            if i == 0 {
+                index[v] = next;
+                low[v] = next;
+                next += 1;
+                stack.push(v);
+                on[v] = true;
+            }
+            if let Some(w) = edges[v].get(i).copied() {
+                work.push((v, i + 1));
+                if inside[w] && index[w] == NEW {
+                    work.push((w, 0));
+                } else if inside[w] && on[w] {
+                    low[v] = low[v].min(index[w]);
+                }
+                continue;
+            }
+            if low[v] == index[v] {
+                let mut comp = Vec::new();
+                loop {
+                    let w = stack.pop().unwrap();
+                    on[w] = false;
+                    comp.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                comp.sort_unstable();
+                out.push(comp);
+            }
+            if let Some((p, _)) = work.last() {
+                low[*p] = low[*p].min(low[v]);
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn scc_orders_dependencies_first() {
+    let e = vec![vec![1], vec![2, 3], vec![1], vec![], vec![0, 4]];
+    assert_eq!(scc(&e, &[0, 1, 2, 3, 4]), vec![vec![3], vec![1, 2], vec![0], vec![4]]);
+    assert_eq!(scc(&e, &[1, 3]), vec![vec![3], vec![1]]);
+}

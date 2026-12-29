@@ -43,6 +43,8 @@ pub enum Lit {
     Char(u32),
     /// Code points. Not a `String`: Haskell allows lone surrogates.
     Str(Box<[u32]>),
+    /// Unboxed literal; the token kind says which sort.
+    Prim(Tok, Box<Lit>),
 }
 
 #[derive(Default)]
@@ -205,6 +207,8 @@ impl<'a> Lexer<'a> {
     }
     fn push_lit(&mut self, kind: Tok, lo: usize, col: u32, lit: Lit) {
         let val = self.out.lits.len() as u32;
+        let boxed = matches!(kind, Tok::Int | Tok::Frac | Tok::Char | Tok::Str);
+        let lit = if boxed { lit } else { Lit::Prim(kind, Box::new(lit)) };
         self.out.lits.push(lit);
         self.push(kind, lo, col, val);
     }
@@ -648,17 +652,7 @@ impl Lexed {
                 format!("{}.{}", names.str(q), names.str(n))
             }
             Int | Frac | Char | Str | IntHash | WordHash | DoubleHash | FloatHash | CharHash
-            | StrHash => match &self.lits[t.val as usize] {
-                Lit::Int(n) => n.to_string(),
-                Lit::BigInt(s) => format!("0x{}", names.str(*s)),
-                Lit::Frac(s) => names.str(*s).to_string(),
-                Lit::Char(c) => format!("{:?}", char::from_u32(*c).unwrap_or('\u{fffd}')),
-                Lit::Str(s) => {
-                    let s: String =
-                        s.iter().map(|c| char::from_u32(*c).unwrap_or('\u{fffd}')).collect();
-                    format!("{s:?}")
-                }
-            },
+            | StrHash => crate::dump::lit_text(&self.lits[t.val as usize], names),
             _ => String::new(),
         }
     }

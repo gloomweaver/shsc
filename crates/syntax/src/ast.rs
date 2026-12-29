@@ -27,6 +27,11 @@ impl<T> Clone for List<T> {
     }
 }
 impl<T> Copy for List<T> {}
+impl<T> std::fmt::Debug for List<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}+{}", self.start, self.len)
+    }
+}
 impl<T> List<T> {
     pub fn new(start: u32, len: u32) -> List<T> {
         List { start, len, _t: std::marker::PhantomData }
