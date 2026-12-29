@@ -708,6 +708,9 @@ impl<'a> Parser<'a> {
 
     /// `[ctx =>] T a b`, also for infix heads.
     fn type_head(&mut self) -> P<(List<TypeId>, Sym, List<TypeId>)> {
+        if self.at_word(self.known.forall) {
+            self.binders()?;
+        }
         let t = self.ty()?;
         let (ctx, t) = match self.a[t] {
             Type::Qual(c, t) => (c, t),
@@ -797,6 +800,9 @@ impl<'a> Parser<'a> {
         let l = self.optype()?;
         self.expect(Tok::Equals, "`='")?;
         let r = self.ty()?;
+        if self.eat(Tok::DColon) {
+            self.ty()?;
+        }
         let d = self.decl(Decl::TyInst(l, r), self.since(lo));
         self.save(d);
         Ok(())
@@ -804,8 +810,13 @@ impl<'a> Parser<'a> {
     /// Whether `F a = t` follows, and not `F a :: k` or `F a = r | r -> a`.
     fn is_equation(&self) -> bool {
         let at = |n| self.l.peek_at(n);
-        let mut n = 0;
-        while !matches!(at(n).kind, Tok::Equals | Tok::DColon | Tok::Eof) && !at(n).bol {
+        let (mut n, mut depth) = (0, 0);
+        while !(depth == 0 && matches!(at(n).kind, Tok::Equals | Tok::DColon)) && at(n).kind != Tok::Eof && !at(n).bol {
+            match at(n).kind {
+                Tok::LParen | Tok::LBracket => depth += 1,
+                Tok::RParen | Tok::RBracket => depth -= 1,
+                _ => {}
+            }
             n += 1;
         }
         at(n).kind == Tok::Equals && at(n + 2).kind != Tok::Bar
@@ -1218,11 +1229,24 @@ impl<'a> Parser<'a> {
         } else {
             let mut first = self.con_btype()?;
             first = self.ops_after(first)?;
-            if self.eat(Tok::DArrow) {
-                ctx = self.context(first)?;
+            let mut all: Vec<u32> = Vec::new();
+            loop {
+                if self.eat(Tok::Tilde) {
+                    let r = self.btype()?;
+                    let r = self.ops_after(r)?;
+                    first = self.mkty(Type::Equal(first, r), self.since(lo));
+                }
+                if !self.eat(Tok::DArrow) {
+                    break;
+                }
+                let c = self.context(first)?;
+                all.extend(self.a.raw(c));
                 first = self.con_btype()?;
                 first = self.ops_after(first)?;
             }
+            let m = self.mark();
+            self.scratch.extend(all);
+            ctx = self.list(m);
             let m = self.mark();
             while self.eat(Tok::RArrow) {
                 self.save(first);
@@ -1467,7 +1491,8 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        if !self.at_sym(Tok::VarSym, self.known.dot) {
+        // `forall k -> t` is only for kinds, which are not checked.
+        if !self.at_sym(Tok::VarSym, self.known.dot) && !self.at(Tok::RArrow) {
             return self.unexpected("`.' after forall");
         }
         self.next();
@@ -1541,7 +1566,7 @@ impl<'a> Parser<'a> {
         }
         let t = self.cur();
         let name = match t.kind {
-            Tok::VarSym if [self.known.percent, self.known.heq, self.known.bang, self.known.dot].contains(&Sym(t.val)) => return Ok(None),
+            Tok::VarSym if [self.known.percent, self.known.heq, self.known.bang].contains(&Sym(t.val)) => return Ok(None),
             Tok::VarSym | Tok::ConSym | Tok::QVarSym | Tok::QConSym => {
                 self.next();
                 self.qual(t)

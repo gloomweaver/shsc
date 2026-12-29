@@ -6,6 +6,7 @@
 use crate::foreign::Reader;
 use crate::hir::*;
 use crate::solve::{InstTy, Scope, Wanted};
+use crate::families::{Equation, Family};
 use crate::types::*;
 use syntax::ast::List;
 use syntax::intern::{FxMap, Interner, Sym};
@@ -113,11 +114,18 @@ pub struct Checker<'a> {
     /// What a skolem equals in the current scope, from a given equality.
     pub tv_is: Vec<Option<Ty>>,
     pub active: Vec<TvId>,
+    /// What stuck family applications equal in the current scope.
+    pub fam_is: Vec<(Ty, Ty)>,
+    /// Where the types that are being compared come from.
+    pub span: Span,
+    /// Converting the left side of an equation: `_` is any type.
+    wild: bool,
     pub scope: ScopeId,
     pub scopes: Vec<Scope>,
     pub wanted: Vec<Wanted>,
     pub closed: FxMap<Ty, EvId>,
     pub by_class: Vec<Vec<InstId>>,
+    pub eq_classes: Vec<bool>,
     /// Type variables in scope by name, innermost last.
     tvs: Vec<(Sym, TvId)>,
     synonyms: FxMap<TyConId, (Vec<TvId>, Ty)>,
@@ -197,11 +205,15 @@ pub fn check(h: &Hir, names: &mut Interner, main: Option<VarId>) -> (Typed, Vec<
         tv_level: Vec::new(),
         tv_is: Vec::new(),
         active: Vec::new(),
+        fam_is: Vec::new(),
+        span: Span::default(),
+        wild: false,
         scope: ScopeId(0),
-        scopes: vec![Scope { parent: ScopeId(0), givens: Vec::new(), eqs: Vec::new(), any_eq: false }],
+        scopes: vec![Scope { parent: ScopeId(0), givens: Vec::new(), eqs: Vec::new(), fams: Vec::new(), any_eq: false }],
         wanted: Vec::new(),
         closed: FxMap::default(),
         by_class: vec![Vec::new(); h.classes.len()],
+        eq_classes: Vec::new(),
         tvs: Vec::new(),
         synonyms: FxMap::default(),
         module: ModId(0),
@@ -256,8 +268,39 @@ impl<'a> Checker<'a> {
             }
         }
     }
+    /// Whether the current scope has equalities.
+    pub fn given_eqs(&self) -> bool {
+        !self.active.is_empty() || !self.fam_is.is_empty()
+    }
     /// `zonk`, and given equalities applied everywhere.
     pub fn norm(&mut self, t: Ty) -> Ty {
+        if self.fam_is.is_empty() || !self.t.tys.has_fam(t) && self.active.is_empty() && !self.t.tys.has_meta(t) {
+            return self.norm_vars(t);
+        }
+        let mut t = self.norm_vars(t);
+        if !self.t.tys.has_fam(t) {
+            return t;
+        }
+        let mut givens: Vec<(Ty, Ty)> = Vec::new();
+        for (a, b) in self.fam_is.clone() {
+            givens.push((self.norm_vars(a), b));
+        }
+        // An equality may apply within the left side of another one.
+        for i in 0..givens.len() {
+            let rest = [&givens[..i], &givens[i + 1..]].concat();
+            givens[i].0 = rewrite(&mut self.t.tys, &rest, givens[i].0);
+        }
+        for _ in 0..8 {
+            let u = rewrite(&mut self.t.tys, &givens, t);
+            let u = self.norm_vars(u);
+            if u == t {
+                break;
+            }
+            t = u;
+        }
+        t
+    }
+    pub fn norm_vars(&mut self, t: Ty) -> Ty {
         let mut t = self.zonk(t);
         if self.active.is_empty() {
             return t;
@@ -278,7 +321,14 @@ impl<'a> Checker<'a> {
     pub fn shape(&mut self, t: Ty) -> (Ty, TyNode) {
         let t = self.head(t);
         match self.t.tys.node(t) {
-            TyNode::App(f, a) if self.t.tys.has_meta(f) || !self.active.is_empty() => {
+            TyNode::Fam(..) if self.t.tys.has_meta(t) || self.given_eqs() => {
+                let u = self.norm(t);
+                if u == t {
+                    return (t, self.t.tys.node(t));
+                }
+                self.shape(u)
+            }
+            TyNode::App(f, a) if self.t.tys.has_meta(f) || self.given_eqs() => {
                 let f2 = self.shape(f).0;
                 if f2 == f {
                     return (t, TyNode::App(f, a));
@@ -304,8 +354,43 @@ impl<'a> Checker<'a> {
         match (na, nb) {
             // The unreduced side: a given equality ends with its scope.
             (TyNode::Meta(m), TyNode::Meta(_)) => self.solve_meta(m, b),
-            (TyNode::Meta(m), _) => self.solve_meta(m, if self.active.is_empty() { b } else { b0 }),
-            (_, TyNode::Meta(m)) => self.solve_meta(m, if self.active.is_empty() { a } else { a0 }),
+            (TyNode::Meta(m), _) | (_, TyNode::Meta(m)) => {
+                let (t, t0) = if matches!(na, TyNode::Meta(_)) { (b, b0) } else { (a, a0) };
+                // A family may lose what is in the way when it is reduced.
+                self.solve_meta(m, if self.given_eqs() { t0 } else { t }) || self.t.tys.has_fam(t) && self.solve_around(m, t, a, b)
+            }
+            (TyNode::Fam(c, xs), TyNode::Fam(d, ys)) if c == d && xs.len == ys.len && self.t.tys.is_data_fam(c) => {
+                let (xs, ys) = (self.t.tys.vec(xs), self.t.tys.vec(ys));
+                xs.into_iter().zip(ys).all(|(x, y)| self.unify(x, y))
+            }
+            (TyNode::Fam(c, _), n) | (n, TyNode::Fam(c, _)) if self.t.tys.is_data_fam(c) => {
+                let (f, t) = if matches!(na, TyNode::Fam(d, _) if d == c) { (a, b) } else { (b, a) };
+                match n {
+                    TyNode::Con(r, l) => {
+                        let l = self.t.tys.vec(l);
+                        self.t.tys.unrep(r, &l).is_some_and(|(d, xs)| {
+                            // The same family, stuck for its variables only.
+                            let TyNode::Fam(_, ys) = self.t.tys.node(f) else { unreachable!() };
+                            let ys = self.t.tys.vec(ys);
+                            c == d && xs.len() == ys.len() && xs.into_iter().zip(ys).all(|(x, y)| self.unify(x, y))
+                        })
+                    }
+                    TyNode::App(g, x) => {
+                        let TyNode::Fam(_, ys) = self.t.tys.node(f) else { unreachable!() };
+                        let ys = self.t.tys.vec(ys);
+                        let Some((y, init)) = ys.split_last() else { return false };
+                        let h = self.t.tys.fam(c, init);
+                        self.unify(g, h) && self.unify(x, *y)
+                    }
+                    TyNode::Fam(d, _) if !self.t.tys.is_data_fam(d) => {
+                        (self.t.tys.has_meta(f) || self.t.tys.has_meta(t)) && self.defer(a, b)
+                    }
+                    _ => false,
+                }
+            }
+            (TyNode::Fam(..), _) | (_, TyNode::Fam(..)) => {
+                (self.t.tys.has_meta(a) || self.t.tys.has_meta(b)) && self.defer(a, b)
+            }
             (TyNode::Con(c, xs), TyNode::Con(d, ys)) => {
                 c == d && xs.len == ys.len && {
                     let (xs, ys) = (self.t.tys.vec(xs), self.t.tys.vec(ys));
@@ -352,6 +437,51 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// `?m ~ T (F ?m)` is `?m ~ T ?n` and `F ?m ~ ?n`.
+    fn solve_around(&mut self, m: u32, t: Ty, a: Ty, b: Ty) -> bool {
+        let t = self.zonk(t);
+        if matches!(self.t.tys.node(t), TyNode::Fam(..)) {
+            return self.defer(a, b);
+        }
+        let mut out = Vec::new();
+        let u = self.pull_fams(m, t, &mut out);
+        if out.is_empty() || !self.solve_meta(m, u) {
+            return self.defer(a, b);
+        }
+        for (f, n) in out {
+            self.defer(f, n);
+        }
+        true
+    }
+    fn pull_fams(&mut self, m: u32, t: Ty, out: &mut Vec<(Ty, Ty)>) -> Ty {
+        let mut ms = Vec::new();
+        self.free_metas(t, &mut ms);
+        if !ms.contains(&m) || !self.t.tys.has_fam(t) {
+            return t;
+        }
+        match self.t.tys.node(t) {
+            TyNode::Fam(..) => {
+                let n = self.fresh();
+                out.push((t, n));
+                n
+            }
+            TyNode::Con(c, l) => {
+                let l: Vec<Ty> = self.t.tys.vec(l).into_iter().map(|x| self.pull_fams(m, x, out)).collect();
+                self.t.tys.con(c, &l)
+            }
+            TyNode::App(f, x) => {
+                let (f, x) = (self.pull_fams(m, f, out), self.pull_fams(m, x, out));
+                self.t.tys.app(f, x)
+            }
+            _ => t,
+        }
+    }
+    /// Leaves an equality for when more is known.
+    fn defer(&mut self, a: Ty, b: Ty) -> bool {
+        let p = self.t.tys.eq(a, b);
+        self.want(p, self.span);
+        true
+    }
     fn solve_meta(&mut self, m: u32, t: Ty) -> bool {
         let level = self.t.metas[m as usize].level;
         if !self.adjust(m, level, t) {
@@ -378,7 +508,7 @@ impl<'a> Checker<'a> {
                 self.tv_level[v.0 as usize] <= level
                     || self.tv_is[v.0 as usize].is_some_and(|s| self.adjust(m, level, s))
             }
-            TyNode::Con(_, l) | TyNode::Dict(_, l) => {
+            TyNode::Con(_, l) | TyNode::Dict(_, l) | TyNode::Fam(_, l) => {
                 (0..l.len).all(|i| {
                     let c = self.t.tys.list(l).nth(i as usize).unwrap();
                     self.adjust(m, level, c)
@@ -396,6 +526,7 @@ impl<'a> Checker<'a> {
     }
 
     fn expect(&mut self, got: Ty, want: Ty, span: Span) {
+        self.span = span;
         if !self.unify(got, want) {
             let (g, w) = (self.show(got), self.show(want));
             self.err(span, format!("couldn't match expected type `{w}' with actual type `{g}'"));
@@ -526,6 +657,10 @@ impl<'a> Checker<'a> {
                 self.err(span, "kind `*' used as a type");
                 self.fresh()
             }
+            HTy::Hole if self.wild => {
+                let v = self.new_tv(self.s_t);
+                self.t.tys.var(v)
+            }
             HTy::Hole => self.fresh(),
         }
     }
@@ -548,6 +683,11 @@ impl<'a> Checker<'a> {
         let v = l.iter().map(|t| self.ty(*t)).collect();
         self.flatten(v)
     }
+    fn too_deep(&mut self, span: Span) {
+        if std::mem::take(&mut self.t.tys.fams.too_deep) {
+            self.err(span, "a type family does not stop reducing");
+        }
+    }
     fn dict_ty(&mut self, c: ClassId, args: Vec<Ty>, span: Span) -> Ty {
         if self.h.class(c).vars.len() != args.len() {
             let m = format!("wrong number of arguments for class `{}'", self.names.str(self.h.class(c).name));
@@ -558,6 +698,19 @@ impl<'a> Checker<'a> {
     fn con_ty(&mut self, c: TyConId, args: Vec<Ty>, span: Span) -> Ty {
         let tc = self.h.tycon(c);
         let n = tc.vars.len();
+        if let Some(f) = tc.family {
+            if !f.data && args.len() < n {
+                let m = format!("type family `{}' should have {n} arguments", self.names.str(tc.name));
+                self.err(span, m);
+                return self.fresh();
+            }
+            if self.wild {
+                self.err(span, "a type family cannot be used in the head of an equation");
+            }
+            let t = self.t.tys.fam(c, &args);
+            self.too_deep(span);
+            return t;
+        }
         let Some(body) = tc.synonym else {
             // Primitive types may take fewer parameters than declared.
             if args.len() > n && !tc.cons.is_empty() {
@@ -599,9 +752,131 @@ impl<'a> Checker<'a> {
 
     // ----- declarations -----
 
+    /// Equations of type families, and data family instances as equations.
+    fn families(&mut self) {
+        let h = self.h;
+        for (i, c) in h.tycons.iter().enumerate() {
+            if let Some(f) = c.family {
+                let f = Family { data: f.data, arity: c.vars.len(), closed: f.closed, eqs: vec![] };
+                self.t.tys.fams.map.insert(TyConId(i as u32), f);
+            }
+        }
+        if self.t.tys.fams.map.is_empty() {
+            return;
+        }
+        let mut spans: FxMap<(TyConId, usize), (ModId, Span)> = FxMap::default();
+        for e in &h.eqns {
+            self.module = e.module;
+            let mut free = Vec::new();
+            for t in &e.lhs {
+                self.free_names(*t, &mut Vec::new(), &mut free);
+            }
+            let mut tvs = Vec::new();
+            for s in free {
+                let v = self.new_tv(s);
+                self.tvs.push((s, v));
+                tvs.push(v);
+            }
+            self.wild = true;
+            let mut lhs: Vec<Ty> = e.lhs.iter().map(|t| self.ty(*t)).collect();
+            self.wild = false;
+            let rhs = match e.rhs {
+                EqnRhs::Ty(t) => self.ty(t),
+                EqnRhs::Data(c) => {
+                    // `D Int a = R a` is `D Int = R`, which also covers the
+                    // family without its last arguments.
+                    while let Some(v) = tvs.last() {
+                        let v = self.t.tys.var(*v);
+                        let Some((last, rest)) = lhs.split_last() else { break };
+                        let mut free = Vec::new();
+                        rest.iter().for_each(|t| self.t.tys.free_vars(*t, &mut free));
+                        if *last != v || free.iter().any(|w| self.t.tys.var(*w) == v) {
+                            break;
+                        }
+                        lhs.pop();
+                        tvs.pop();
+                    }
+                    let vs: Vec<Ty> = tvs.iter().map(|v| self.t.tys.var(*v)).collect();
+                    let n = self.t.tys.fams.map[&e.fam].eqs.len() as u32;
+                    self.t.tys.fams.reps.insert(c, (e.fam, n));
+                    self.t.tys.con(c, &vs)
+                }
+            };
+            self.tvs.clear();
+            if e.default {
+                self.default_type(e, tvs, lhs, rhs, &mut spans);
+                continue;
+            }
+            let f = self.t.tys.fams.map.get_mut(&e.fam).unwrap();
+            spans.insert((e.fam, f.eqs.len()), (e.module, e.span));
+            f.eqs.push(Equation { tvs, lhs, rhs, after: vec![] });
+        }
+        // Synonyms were expanded with families that had no equations.
+        self.synonyms.clear();
+        for (c, i) in self.t.tys.families_ready() {
+            let (m, span) = spans[&(c, i)];
+            self.module = m;
+            let m = format!("conflicting instances of the family `{}'", self.names.str(h.tycon(c).name));
+            self.err(span, m);
+        }
+    }
+    /// An equation from a class, for the instances without one of their own.
+    fn default_type(
+        &mut self,
+        e: &TyEqn,
+        tvs: Vec<TvId>,
+        lhs: Vec<Ty>,
+        rhs: Ty,
+        spans: &mut FxMap<(TyConId, usize), (ModId, Span)>,
+    ) {
+        let h = self.h;
+        let fam = h.tycon(e.fam);
+        let class = fam.family.unwrap().class;
+        for (i, inst) in h.insts.iter().enumerate() {
+            let own = |x: &TyEqn| x.inst == Some(InstId(i as u32)) && x.fam == e.fam;
+            if inst.class != class || inst.args.len() != h.class(class).vars.len() || h.eqns.iter().any(own) {
+                continue;
+            }
+            self.module = inst.module;
+            let mut free = Vec::new();
+            for t in &inst.args {
+                self.free_names(*t, &mut Vec::new(), &mut free);
+            }
+            let mut new = Vec::new();
+            for s in free {
+                let v = self.new_tv(s);
+                self.tvs.push((s, v));
+                new.push(v);
+            }
+            let args: Vec<Ty> = inst.args.iter().map(|t| self.ty(*t)).collect();
+            self.tvs.clear();
+            let mut s: Vec<(TvId, Ty)> = Vec::new();
+            for (x, name) in lhs.iter().zip(&fam.vars) {
+                let TyNode::Var(v) = self.t.tys.node(*x) else { continue };
+                if let Some(j) = h.class(class).vars.iter().position(|c| c == name) {
+                    s.push((v, args[j]));
+                }
+            }
+            for v in &tvs {
+                if !s.iter().any(|x| x.0 == *v) {
+                    let w = self.new_tv(self.t.tys.tv_names[v.0 as usize]);
+                    new.push(w);
+                    s.push((*v, self.t.tys.var(w)));
+                }
+            }
+            let l: Vec<Ty> = lhs.iter().map(|t| self.t.tys.subst(*t, &s)).collect();
+            let r = self.t.tys.subst(rhs, &s);
+            let f = self.t.tys.fams.map.get_mut(&e.fam).unwrap();
+            spans.insert((e.fam, f.eqs.len()), (inst.module, inst.span));
+            f.eqs.push(Equation { tvs: new, lhs: l, rhs: r, after: vec![] });
+        }
+    }
+
     fn program(&mut self, main: Option<VarId>) {
+        self.families();
         self.data_types();
         self.class_types();
+        self.find_eq_classes();
         self.instance_heads();
         let mut order: Vec<_> = self.h.sigs.iter().map(|(v, t)| (*v, *t)).collect();
         order.sort_unstable_by_key(|(v, _)| *v);
@@ -660,6 +935,7 @@ impl<'a> Checker<'a> {
                 }
             }
             self.finish_module();
+            self.too_deep(Span::default());
         }
     }
 
@@ -1153,6 +1429,8 @@ impl<'a> Checker<'a> {
         self.push_givens(&dicts, &quantified);
         for (p, w) in preds {
             match self.by_given(p) {
+                // An equality is given as it is, and leaves no evidence.
+                None if matches!(self.t.tys.node(p), TyNode::Eq(..)) => {}
                 Some(ev) => self.t.evs[w.ev.0 as usize] = Ev::Same(ev),
                 None => rest.push(w),
             }
@@ -1193,7 +1471,7 @@ impl<'a> Checker<'a> {
                 None if !out.contains(&m) => out.push(m),
                 None => {}
             },
-            TyNode::Con(_, l) | TyNode::Dict(_, l) => self.t.tys.list(l).for_each(|t| self.free_metas(t, out)),
+            TyNode::Con(_, l) | TyNode::Dict(_, l) | TyNode::Fam(_, l) => self.t.tys.list(l).for_each(|t| self.free_metas(t, out)),
             TyNode::App(a, b) | TyNode::Eq(a, b) => {
                 self.free_metas(a, out);
                 self.free_metas(b, out);
@@ -1219,7 +1497,7 @@ impl<'a> Checker<'a> {
                 let t = self.shape(t).0;
                 self.t.tys.as_fun(t)
             }
-            TyNode::Meta(_) | TyNode::App(..) => {
+            TyNode::Meta(_) | TyNode::App(..) | TyNode::Fam(..) => {
                 let (a, b) = (self.fresh(), self.fresh());
                 let f = self.t.tys.func(a, b);
                 self.unify(t, f).then_some((a, b))
@@ -1526,7 +1804,11 @@ impl<'a> Checker<'a> {
                 if let Some(w) = want {
                     self.expect(r, w, span);
                 }
-                for (a, t) in args.into_iter().zip(tys) {
+                // Arguments with a type of their own last: what their contexts
+                // are about may come from the others.
+                let own = |s: &Self, t: Ty| matches!(s.t.tys.node(s.head(t)), TyNode::Forall(_, ps, _) if ps.len > 0);
+                let (late, early): (Vec<_>, Vec<_>) = args.into_iter().zip(tys).partition(|x| own(self, x.1));
+                for (a, t) in early.into_iter().chain(late) {
                     self.check_sigma(a, t);
                 }
                 self.t.expr_ty[e.0 as usize] = r;
@@ -1628,6 +1910,15 @@ impl<'a> Checker<'a> {
 enum LitKind {
     Mono(Ty),
     Over(ClassId),
+}
+
+/// Replaces stuck families by what they are known to equal.
+fn rewrite(tys: &mut Types, givens: &[(Ty, Ty)], t: Ty) -> Ty {
+    if !tys.has_fam(t) {
+        return t;
+    }
+    let t = tys.map_children(t, &mut |tys, c| rewrite(tys, givens, c));
+    givens.iter().find(|g| g.0 == t).map_or(t, |g| g.1)
 }
 
 /// Replaces solved metavariables everywhere in `t`.

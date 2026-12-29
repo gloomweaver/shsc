@@ -5,6 +5,9 @@
   ghc_suite.py run [NAME...]       run them and print a summary
   ghc_suite.py all                 also those that turn extensions on in the
                                    file or import GHC's own modules
+  ghc_suite.py dir DIR...          every test of these directories that needs no
+                                   special setup, also those that only have to
+                                   compile or that have to be rejected
 
 A test is selected when GHC compiles it with -XHaskell2010 and nothing else, it
 needs no packages besides base, array and containers, and the program GHC builds
@@ -42,18 +45,18 @@ class Env(dict):
         return getattr(builtins, k) if hasattr(builtins, k) else Any()
 
 
-def tests():
+def tests(kinds=("compile_and_run",)):
     out = []
     for f in sorted(glob.glob(TESTS + "/**/all.T", recursive=True)):
-        run = object()
+        hows = {k: object() for k in kinds}
         def test(name, setup, how, args, d=os.path.dirname(f)):
-            if how is run:
+            for kind in [k for k in hows if how is hows[k]]:
                 codes = [s[1] for s in flat(setup) if isinstance(s, tuple) and s[0] == "exit"]
                 opts = " ".join(str(a) for a in args if isinstance(a, str))
                 skip = any(s == "skip" for s in flat(setup))
                 if not skip:
-                    out.append(dict(name=name, dir=os.path.relpath(d, TESTS), code=(codes or [0])[0], opts=opts))
-        env = Env(test=test, compile_and_run=run, exit_code=lambda n: ("exit", n), skip="skip")
+                    out.append(dict(name=name, dir=os.path.relpath(d, TESTS), code=(codes or [0])[0], opts=opts, kind=kind))
+        env = Env(test=test, **hows, exit_code=lambda n: ("exit", n), skip="skip")
         try:
             exec(compile(open(f).read(), f, "exec"), env)
         except Exception as e:
@@ -187,6 +190,38 @@ def check(t, tmp):
         shutil.rmtree(d, ignore_errors=True)
 
 
+def accepts(t, tmp):
+    d = workdir(t, tmp)
+    try:
+        flags = [o for o in t["opts"].split() if o.startswith("-X")]
+        r = subprocess.run([SHSC, "dump", "types", *flags, os.path.basename(source(t))], cwd=d, capture_output=True, timeout=60)
+        msg = r.stderr.decode("utf-8", "replace")
+        if r.returncode not in (0, 1):
+            return "crash", msg[-300:]
+        if t["kind"] == "compile":
+            return ("ok", "") if r.returncode == 0 else ("compile", msg)
+        return ("accepted", "") if r.returncode == 0 else ("ok", "")
+    except subprocess.TimeoutExpired:
+        return "crash", "timeout"
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def directories(dirs):
+    ts = [t for t in tests(("compile_and_run", "compile", "compile_fail")) if t["dir"].split("/")[0] in dirs and source(t)]
+    ts = [t for t in ts if all(o.startswith(("-X", "-W", "-w", "-O", "-v0")) for o in t["opts"].split())]
+    done = every(lambda t, tmp: (check if t["kind"] == "compile_and_run" else accepts)(t, tmp), ts)
+    for d in dirs:
+        for kind in ("compile_and_run", "compile", "compile_fail"):
+            some = [(t, r) for t, r in done if t["dir"].split("/")[0] == d and t["kind"] == kind]
+            good = sum(r[0] == "ok" for _, r in some)
+            if some:
+                print("== %s %s: %d of %d" % (d, kind, good, len(some)))
+            for t, (r, msg) in some:
+                if r != "ok":
+                    print("%-8s %s: %s" % (r, t["name"], msg.strip().replace("\n", " | ")[:200]))
+
+
 def every(f, ts):
     with tempfile.TemporaryDirectory() as tmp, cf.ThreadPoolExecutor(JOBS) as ex:
         return list(zip(ts, ex.map(lambda t: f(t, tmp), ts)))
@@ -207,6 +242,8 @@ def main():
             why[r or "selected"] = why.get(r or "selected", 0) + 1
         print(len(ts), "compile_and_run tests:", why)
         return
+    if sys.argv[1:2] == ["dir"]:
+        return directories(sys.argv[2:])
     names = set(sys.argv[2:])
     everything = sys.argv[1] == "all"
     ts = [t for t in json.load(open(LIST)) if (t["name"] in names if names else everything or t["plain"])]

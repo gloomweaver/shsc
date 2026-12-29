@@ -1,0 +1,22 @@
+data F a
+data Loop a
+data D a
+data D
+  A
+  B
+x :: F Int
+x = (3 :: Int)
+f :: F a -> Int
+f _ = 1
+g :: a -> F a -> Int
+g a_9 x_10 = (f x_10)
+y :: Loop Int
+y = []
+z :: F Bool -> Int
+z b_11 = b_11
+h :: D Bool -> Int
+h A = 1
+k :: F a ~ Int => a -> F a -> Int
+k _ n_12 = n_12
+l = (k True (1 :: Int))
+main = (return ())

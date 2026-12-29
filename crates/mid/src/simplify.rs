@@ -1899,7 +1899,7 @@ impl Simp<'_, '_> {
     }
     fn ty_depth(&self, t: Ty) -> u32 {
         match self.c.tys.node(t) {
-            TyNode::Con(_, l) | TyNode::Dict(_, l) => {
+            TyNode::Con(_, l) | TyNode::Dict(_, l) | TyNode::Fam(_, l) => {
                 1 + self.c.tys.list(l).map(|t| self.ty_depth(t)).max().unwrap_or(0)
             }
             TyNode::App(a, b) => 1 + self.ty_depth(a).max(self.ty_depth(b)),

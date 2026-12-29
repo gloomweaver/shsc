@@ -34,12 +34,14 @@ pub enum TyNode {
     Forall(List<TvId>, List<Ty>, Ty),
     /// Equality constraint.
     Eq(Ty, Ty),
+    /// Application of a type or data family that cannot be reduced yet.
+    Fam(TyConId, List<Ty>),
 }
-
 
 const META: u8 = 1;
 const VAR: u8 = 2;
 const FORALL: u8 = 4;
+const FAM: u8 = 8;
 
 #[derive(Default)]
 pub struct Types {
@@ -55,6 +57,7 @@ pub struct Types {
     any: Option<Ty>,
     /// `->`, set once at the start.
     pub fun: u32,
+    pub fams: crate::families::Families,
 }
 
 impl Types {
@@ -80,6 +83,9 @@ impl Types {
     }
     pub fn has_forall(&self, t: Ty) -> bool {
         self.flags[t.0 as usize] & FORALL != 0
+    }
+    pub fn has_fam(&self, t: Ty) -> bool {
+        self.flags[t.0 as usize] & FAM != 0
     }
     pub fn count(&self) -> usize {
         self.nodes.len()
@@ -139,12 +145,47 @@ impl Types {
         let n = self.key.len();
         self.intern(0, |s| TyNode::Dict(c, s.store(2..n)), 2..n)
     }
+    fn fam_key(&mut self, c: TyConId, args: &[Ty]) {
+        self.key.clear();
+        self.key.extend([7, c.0]);
+        self.key.extend(args.iter().map(|t| t.0));
+    }
+    /// What `fam` found out before.
+    pub(crate) fn known_fam(&mut self, c: TyConId, args: &[Ty]) -> Option<Ty> {
+        self.fam_key(c, args);
+        self.map.get(&self.key[..]).copied()
+    }
+    pub(crate) fn remember_fam(&mut self, c: TyConId, args: &[Ty], t: Ty) {
+        self.fam_key(c, args);
+        self.map.insert(self.key.clone().into_boxed_slice(), t);
+    }
+    pub(crate) fn stuck_fam(&mut self, c: TyConId, args: &[Ty]) -> Ty {
+        self.fam_key(c, args);
+        let n = self.key.len();
+        self.intern(FAM, |s| TyNode::Fam(c, s.store(2..n)), 2..n)
+    }
+    pub(crate) fn forget_fams(&mut self) {
+        self.map.retain(|k, _| k[0] != 7);
+    }
     /// Application, kept in the `Con` form when the head is a constructor.
     pub fn app(&mut self, f: Ty, a: Ty) -> Ty {
-        if let TyNode::Con(c, l) = self.node(f) {
-            let mut v = self.vec(l);
-            v.push(a);
-            return self.con(c, &v);
+        match self.node(f) {
+            TyNode::Con(c, l) => {
+                let mut v = self.vec(l);
+                v.push(a);
+                return self.con(c, &v);
+            }
+            TyNode::Dict(c, l) => {
+                let mut v = self.vec(l);
+                v.push(a);
+                return self.dict(c, &v);
+            }
+            TyNode::Fam(c, l) if self.is_data_fam(c) => {
+                let mut v = self.vec(l);
+                v.push(a);
+                return self.fam(c, &v);
+            }
+            _ => {}
         }
         self.key.clear();
         self.key.extend([2, f.0, a.0]);
@@ -228,6 +269,11 @@ impl Types {
                 let (a, b) = (f(self, a), f(self, b));
                 self.eq(a, b)
             }
+            TyNode::Fam(c, l) => {
+                let v: Vec<Ty> = self.vec(l);
+                let w: Vec<Ty> = v.iter().map(|x| f(self, *x)).collect();
+                self.fam(c, &w)
+            }
             TyNode::Forall(vs, ps, b) => {
                 let vs = self.vec(vs);
                 let ps: Vec<Ty> = self.vec(ps).into_iter().map(|p| f(self, p)).collect();
@@ -259,7 +305,7 @@ impl Types {
                     out.push(v);
                 }
             }
-            TyNode::Con(_, l) | TyNode::Dict(_, l) => self.list(l).for_each(|t| self.free_vars(t, out)),
+            TyNode::Con(_, l) | TyNode::Dict(_, l) | TyNode::Fam(_, l) => self.list(l).for_each(|t| self.free_vars(t, out)),
             TyNode::App(a, b) | TyNode::Eq(a, b) => {
                 self.free_vars(a, out);
                 self.free_vars(b, out);
@@ -287,13 +333,14 @@ pub struct TyPrinter<'a> {
     pub hir: &'a Hir,
     pub names: &'a Interner,
     seen: Vec<TvId>,
+    sub: Vec<(TvId, Ty)>,
     /// Leave out `forall` and write contexts as tuples, for the prompt.
     pub plain: bool,
 }
 
 impl<'a> TyPrinter<'a> {
     pub fn new(tys: &'a Types, hir: &'a Hir, names: &'a Interner) -> TyPrinter<'a> {
-        TyPrinter { tys, hir, names, seen: Vec::new(), plain: false }
+        TyPrinter { tys, hir, names, seen: Vec::new(), sub: Vec::new(), plain: false }
     }
     pub fn show(&mut self, t: Ty) -> String {
         self.go(t, 0)
@@ -311,7 +358,26 @@ impl<'a> TyPrinter<'a> {
     pub fn go(&mut self, t: Ty, prec: u32) -> String {
         let par = |s: String, p: u32| if prec > p { format!("({s})") } else { s };
         match self.tys.node(t) {
-            TyNode::Var(v) => self.tv(v),
+            TyNode::Var(v) => match self.sub.iter().rfind(|(w, _)| *w == v) {
+                Some((_, t)) => self.go(*t, prec),
+                None => self.tv(v),
+            },
+            TyNode::Fam(c, l) => {
+                let args: Vec<Ty> = self.tys.vec(l);
+                self.head(self.names.str(self.hir.tycon(c).name), &args, prec)
+            }
+            // The instance of a data family.
+            TyNode::Con(c, l) if self.tys.fams.reps.contains_key(&c) => {
+                let (f, i) = self.tys.fams.reps[&c];
+                let e = &self.tys.fams.map[&f].eqs[i as usize];
+                let args: Vec<Ty> = self.tys.vec(l);
+                let n = self.sub.len();
+                self.sub.extend(e.tvs.iter().copied().zip(args.iter().copied()));
+                let shown: Vec<Ty> = e.lhs.iter().copied().chain(args.into_iter().skip(e.tvs.len())).collect();
+                let s = self.head(self.names.str(self.hir.tycon(f).name), &shown, prec);
+                self.sub.truncate(n);
+                s
+            }
             // Never determined, so it does not matter which type it is.
             TyNode::Meta(_) if self.plain => "()".into(),
             TyNode::Meta(m) => format!("?{m}"),

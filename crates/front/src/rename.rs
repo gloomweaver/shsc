@@ -196,6 +196,12 @@ struct Renamer<'a> {
     ty_lits: Vec<(Lit, TyConId)>,
     /// Constructors exported together with a type that is not theirs.
     bundles: Vec<(Ty, Sym, Val)>,
+    /// Types declared in classes.
+    assoc: Vec<(ClassId, Sym, Ty)>,
+    /// Data families with the types of their instances.
+    fam_reps: Vec<(TyConId, TyConId)>,
+    /// The same types by declaration, in this module.
+    data_insts: FxMap<DeclId, TyConId>,
 }
 
 /// How text made for the prompt refers to `Shsc.Interactive`.
@@ -225,6 +231,7 @@ fn run(
         tycons: Vec::new(),
         classes: Vec::new(),
         insts: Vec::new(),
+        eqns: Vec::new(),
         foreigns: Vec::new(),
         sigs: FxMap::default(),
         top: Vec::new(),
@@ -274,6 +281,9 @@ fn run(
         promoted: FxMap::default(),
         ty_lits: Vec::new(),
         bundles: Vec::new(),
+        assoc: Vec::new(),
+        fam_reps: Vec::new(),
+        data_insts: FxMap::default(),
     };
     for i in 0..mods.len() {
         r.module(i);
@@ -604,6 +614,7 @@ impl<'a> Renamer<'a> {
                 synonym: None,
                 fixity: None,
                 lit: None,
+                family: None,
                 span: sp,
             });
             r.scopes[0].tops.types.insert(s, Ty::Con(id));
@@ -693,12 +704,21 @@ impl<'a> Renamer<'a> {
                                         only.vals.insert(*s, *v);
                                     }
                                 }
+                                for (s, t) in self.assoc_types(t) {
+                                    if self.scopes[dep].exports.types.get(&s) == Some(&t) {
+                                        only.types.insert(s, t);
+                                    }
+                                }
                             }
                             match it.subs {
                                 Subs::None | Subs::All => {}
                                 Subs::Some(a, b) | Subs::Both(a, b) => {
                                     let l: List<Sym> = List::new(a, b);
                                     for s in src.ast.list(l) {
+                                        if let Some(t) = self.assoc_types(t).into_iter().find(|x| x.0 == s) {
+                                            only.types.insert(s, t.1);
+                                            continue;
+                                        }
                                         let ex = &self.scopes[dep].exports.vals;
                                         match subs.iter().find(|(n, v)| *n == s && ex.get(n) == Some(v)) {
                                             Some((_, v)) => {
@@ -775,6 +795,9 @@ impl<'a> Renamer<'a> {
                     out.push((c0.name, Val::Con(*c)));
                     out.extend(c0.fields.iter().map(|f| (self.h.var(*f).name, Val::Var(*f))));
                 }
+                for (_, r) in self.fam_reps.iter().filter(|r| r.0 == t) {
+                    out.extend(self.children(Ty::Con(*r)));
+                }
             }
             Ty::Class(c) => {
                 let c = self.h.class(c);
@@ -783,6 +806,12 @@ impl<'a> Renamer<'a> {
         }
         out.extend(self.bundles.iter().filter(|b| b.0 == t).map(|b| (b.1, b.2)));
         out
+    }
+
+    /// Types that belong to a class.
+    fn assoc_types(&self, t: Ty) -> Vec<(Sym, Ty)> {
+        let Ty::Class(c) = t else { return vec![] };
+        self.assoc.iter().filter(|a| a.0 == c).map(|a| (a.1, a.2)).collect()
     }
 
     fn exports(&mut self) {
@@ -848,12 +877,21 @@ impl<'a> Renamer<'a> {
                                     add(&mut ex, *s, *v, it.span);
                                 }
                             }
+                            for (s, t) in self.assoc_types(t) {
+                                if self.find_ty(Name { q: it.name.q, n: s }).contains(&t) {
+                                    ex.types.insert(s, t);
+                                }
+                            }
                         }
                         match it.subs {
                             Subs::None | Subs::All => {}
                             Subs::Some(a, b) | Subs::Both(a, b) => {
                                 let l: List<Sym> = List::new(a, b);
                                 for s in src.ast.list(l) {
+                                    if let Some(t) = self.assoc_types(t).into_iter().find(|x| x.0 == s) {
+                                        ex.types.insert(s, t.1);
+                                        continue;
+                                    }
                                     match subs.iter().find(|(n, _)| *n == s) {
                                         Some((_, v)) => {
                                             add(&mut ex, s, *v, it.span);
@@ -929,22 +967,101 @@ impl<'a> Renamer<'a> {
             .collect()
     }
 
+    /// The parameters that only a kind signature shows get names too.
+    fn more_syms(&mut self, l: List<TypeId>, more: u32) -> Vec<Sym> {
+        let mut v = self.binder_syms(l);
+        for i in 0..more {
+            let s = self.names.intern(&format!("t'{i}"));
+            v.push(s);
+        }
+        v
+    }
+    /// Type variables of `t` in order of appearance.
+    fn type_vars(&self, t: TypeId, out: &mut Vec<Sym>) {
+        let many = |l: List<TypeId>, out: &mut Vec<Sym>| self.a.list(l).for_each(|t| self.type_vars(t, out));
+        match self.a[t] {
+            Type::Var(s) => {
+                if !out.contains(&s) {
+                    out.push(s);
+                }
+            }
+            Type::App(f, l) => {
+                self.type_vars(f, out);
+                many(l, out);
+            }
+            Type::Fun(a, b) | Type::Equal(a, b) => {
+                self.type_vars(a, out);
+                self.type_vars(b, out);
+            }
+            Type::List(t) | Type::Kinded(t, _) | Type::Bang(t) => self.type_vars(t, out),
+            Type::Tuple(l) | Type::Ops(l) | Type::PromotedList(l) | Type::PromotedTuple(l) | Type::Unboxed(l) => many(l, out),
+            Type::Forall(..) | Type::Qual(..) => {}
+            Type::Con(_) | Type::ListCon | Type::FunCon | Type::TupleCon(_) | Type::Star | Type::Promoted(_) | Type::Lit(_) | Type::Wild => {}
+        }
+    }
+    fn family(&mut self, i: u32, class: ClassId, span: Span) {
+        let f = self.a.family[i as usize];
+        let vars = self.binder_syms(f.vars);
+        self.h.tycons.push(TyCon {
+            name: f.name,
+            module: self.mid(),
+            vars,
+            cons: vec![],
+            newtype: false,
+            synonym: None,
+            fixity: None,
+            lit: None,
+            family: Some(FamInfo { data: f.data, closed: f.closed, class }),
+            span,
+        });
+        let t = Ty::Con(TyConId(self.h.tycons.len() as u32 - 1));
+        self.add_type(f.name, t, span);
+        if class != ClassId::NONE {
+            self.assoc.push((class, f.name, t));
+        }
+    }
+    /// The type of a data family's instance.
+    fn data_inst(&mut self, d: DeclId, i: u32) {
+        let data = self.a.data[i as usize];
+        let mut vars = Vec::new();
+        self.a.list(data.vars).for_each(|t| self.type_vars(t, &mut vars));
+        for i in 0..data.more {
+            vars.push(self.names.intern(&format!("t'{i}")));
+        }
+        self.h.tycons.push(TyCon {
+            name: data.name,
+            module: self.mid(),
+            vars,
+            cons: vec![],
+            newtype: data.newtype,
+            synonym: None,
+            fixity: None,
+            lit: None,
+            family: None,
+            span: self.a.decl_span(d),
+        });
+        self.data_insts.insert(d, TyConId(self.h.tycons.len() as u32 - 1));
+    }
+
     fn top_types(&mut self) {
         let module = self.mid();
+        self.data_insts.clear();
         for d in &self.a.decls {
             let span = self.a.decl_span(*d);
             match self.a[*d] {
                 Decl::Data(i) => {
                     let d = self.a.data[i as usize];
+                    let vars = self.more_syms(d.vars, d.more);
                     self.h.tycons.push(TyCon {
                         name: d.name,
                         module,
-                        vars: self.binder_syms(d.vars),
+                        vars,
                         cons: vec![],
                         newtype: d.newtype,
                         synonym: None,
                         fixity: None,
                         lit: None,
+                        family: None,
                         span,
                     });
                     self.add_type(d.name, Ty::Con(TyConId(self.h.tycons.len() as u32 - 1)), span);
@@ -959,6 +1076,7 @@ impl<'a> Renamer<'a> {
                         synonym: Some(TId::NONE),
                         fixity: None,
                         lit: None,
+                        family: None,
                         span,
                     });
                     self.add_type(name, Ty::Con(TyConId(self.h.tycons.len() as u32 - 1)), span);
@@ -990,7 +1108,22 @@ impl<'a> Renamer<'a> {
                         fixity: None,
                         span,
                     });
-                    self.add_type(c.name, Ty::Class(ClassId(self.h.classes.len() as u32 - 1)), span);
+                    let id = ClassId(self.h.classes.len() as u32 - 1);
+                    self.add_type(c.name, Ty::Class(id), span);
+                    for d in self.a.list(c.decls) {
+                        if let Decl::Family(i) = self.a[d] {
+                            self.family(i, id, self.a.decl_span(d));
+                        }
+                    }
+                }
+                Decl::Family(i) => self.family(i, ClassId::NONE, span),
+                Decl::DataInst(i) => self.data_inst(*d, i),
+                Decl::Instance(i) => {
+                    for d in self.a.list(self.a.inst[i as usize].decls) {
+                        if let Decl::DataInst(i) = self.a[d] {
+                            self.data_inst(d, i);
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -999,6 +1132,57 @@ impl<'a> Renamer<'a> {
 
     fn own_type(&self, n: Sym) -> Ty {
         self.scopes[self.m].tops.types[&n]
+    }
+
+    fn inst_cons(&mut self, d: DeclId, i: u32) {
+        let (tc, data) = (self.data_insts[&d], self.a.data[i as usize]);
+        self.data_cons(data, tc);
+        if let Some(Ty::Con(f)) = self.tyname(Name::unqual(data.name), self.a.decl_span(d)) {
+            self.fam_reps.push((f, tc));
+        }
+    }
+    fn data_cons(&mut self, d: DataDecl, tc: TyConId) {
+        let mut selectors: FxMap<Sym, VarId> = FxMap::default();
+        for (tag, c) in self.a.list(d.cons).enumerate() {
+            let span = self.a.con_span(c);
+            let c = self.a[c];
+            let mut fields = Vec::new();
+            for l in self.a.list(c.labels) {
+                if let Some(v) = selectors.get(&l) {
+                    if fields.contains(v) {
+                        self.err(span, format!("duplicate field `{}'", self.names.str(l)));
+                    }
+                    fields.push(*v);
+                    continue;
+                }
+                let v = self.new_var(l, VarKind::Selector(tc), span);
+                self.add_val(l, Val::Var(v), span);
+                selectors.insert(l, v);
+                fields.push(v);
+            }
+            let id = DConId(self.h.cons.len() as u32);
+            self.h.cons.push(DCon {
+                name: c.name,
+                module: self.mid(),
+                tycon: tc,
+                tag: tag as u32,
+                args: vec![],
+                strict: self
+                    .a
+                    .list(c.args)
+                    .map(|t| matches!(self.a[t], Type::Bang(_)))
+                    .collect(),
+                fields,
+                ex_vars: self.binder_syms(c.forall),
+                ctx: vec![],
+                result: None,
+                infix: c.infix,
+                fixity: None,
+                span,
+            });
+            self.h.tycons[tc.0 as usize].cons.push(id);
+            self.add_val(c.name, Val::Con(id), span);
+        }
     }
 
     fn top_values(&mut self) {
@@ -1010,46 +1194,14 @@ impl<'a> Renamer<'a> {
                 Decl::Data(i) => {
                     let d = self.a.data[i as usize];
                     let Ty::Con(tc) = self.own_type(d.name) else { continue };
-                    let mut selectors: FxMap<Sym, VarId> = FxMap::default();
-                    for (tag, c) in self.a.list(d.cons).enumerate() {
-                        let span = self.a.con_span(c);
-                        let c = self.a[c];
-                        let mut fields = Vec::new();
-                        for l in self.a.list(c.labels) {
-                            if let Some(v) = selectors.get(&l) {
-                                if fields.contains(v) {
-                                    self.err(span, format!("duplicate field `{}'", self.names.str(l)));
-                                }
-                                fields.push(*v);
-                                continue;
-                            }
-                            let v = self.new_var(l, VarKind::Selector(tc), span);
-                            self.add_val(l, Val::Var(v), span);
-                            selectors.insert(l, v);
-                            fields.push(v);
+                    self.data_cons(d, tc);
+                }
+                Decl::DataInst(i) => self.inst_cons(*d, i),
+                Decl::Instance(i) => {
+                    for d in self.a.list(self.a.inst[i as usize].decls) {
+                        if let Decl::DataInst(i) = self.a[d] {
+                            self.inst_cons(d, i);
                         }
-                        let id = DConId(self.h.cons.len() as u32);
-                        self.h.cons.push(DCon {
-                            name: c.name,
-                            module: self.mid(),
-                            tycon: tc,
-                            tag: tag as u32,
-                            args: vec![],
-                            strict: self
-                                .a
-                                .list(c.args)
-                                .map(|t| matches!(self.a[t], Type::Bang(_)))
-                                .collect(),
-                            fields,
-                            ex_vars: self.binder_syms(c.forall),
-                            ctx: vec![],
-                            result: None,
-                            infix: c.infix,
-                            fixity: None,
-                            span,
-                        });
-                        self.h.tycons[tc.0 as usize].cons.push(id);
-                        self.add_val(c.name, Val::Con(id), span);
                     }
                 }
                 Decl::Class(i) => {
@@ -1161,6 +1313,7 @@ impl<'a> Renamer<'a> {
             synonym: None,
             fixity: None,
             lit,
+            family: None,
             span: Span::default(),
         });
         TyConId(self.h.tycons.len() as u32 - 1)
@@ -1230,7 +1383,7 @@ impl<'a> Renamer<'a> {
         let node = match self.a[t] {
             Type::Var(s) => HTy::Var(s),
             // Without a tick a constructor is meant when there is no such type.
-            Type::Con(n) if self.find_ty(n).is_empty() && matches!(self.find_val(n)[..], [Val::Con(_)]) => self.promoted_name(n, span),
+            Type::Con(n) if self.find_ty(n).is_empty() && (matches!(self.find_val(n)[..], [Val::Con(_)]) || self.builtin_con(n.n).is_some()) => self.promoted_name(n, span),
             Type::Con(n) => match self.tyname(n, span) {
                 Some(Ty::Con(c)) => HTy::Con(c),
                 Some(Ty::Class(c)) => HTy::Class(c),
@@ -1324,12 +1477,87 @@ impl<'a> Renamer<'a> {
         let all: Vec<DeclId> = a.decls.iter().copied().chain(inner.flat_map(|l| a.list(l))).collect();
         for d in all {
             let what = match a[d] {
-                Decl::Family(_) | Decl::TyInst(..) | Decl::DataInst(_) => "type families are",
                 Decl::PatSyn(_) | Decl::PatSig(..) => "pattern synonyms are",
                 _ => continue,
             };
             self.err(a.decl_span(d), format!("{what} not supported yet"));
         }
+    }
+
+    fn con_bodies(&mut self, d: DataDecl, tc: TyConId, span: Span) {
+        let ids = self.h.tycon(tc).cons.clone();
+        for (c, id) in self.a.list(d.cons).zip(ids) {
+            let c = self.a[c];
+            let args = self.tys(c.args);
+            let ctx = self.context(c.ctx);
+            let result = (c.result != NONE).then(|| self.ty(TypeId(c.result)));
+            let con = &mut self.h.cons[id.0 as usize];
+            (con.args, con.ctx, con.result) = (args, ctx, result);
+            if d.newtype && (con.args.len() != 1 || d.cons.len != 1) {
+                self.err(span, "a newtype needs one constructor with one field");
+            }
+        }
+        self.selectors(tc, span);
+    }
+    /// Head and arguments of `F a b`, `a `F` b` and `(a `F` b) c`.
+    fn split_head(&self, t: TypeId) -> (TypeId, Vec<TypeId>) {
+        let (mut head, mut args) = (t, Vec::new());
+        loop {
+            match self.a[head] {
+                Type::App(f, l) => {
+                    args.splice(0..0, self.a.list(l));
+                    head = f;
+                }
+                Type::Ops(l) if l.len == 3 => {
+                    let v: Vec<TypeId> = self.a.list(l).collect();
+                    args.splice(0..0, [v[0], v[2]]);
+                    head = v[1];
+                }
+                Type::Kinded(t, _) => head = t,
+                _ => return (head, args),
+            }
+        }
+    }
+    /// An equation of a type family or an instance of a data family.
+    fn type_inst(&mut self, d: DeclId, inst: Option<InstId>, default: bool) {
+        let span = self.a.decl_span(d);
+        let in_closed = !default && inst.is_none() && !self.a.decls.contains(&d);
+        let (head, args, rhs) = match self.a[d] {
+            Decl::TyInst(l, r) => {
+                let (head, args) = self.split_head(l);
+                let Type::Con(n) = self.a[head] else {
+                    self.err(self.a.type_span(l), "malformed type family equation");
+                    return;
+                };
+                (n, args, EqnRhs::Ty(self.ty(r)))
+            }
+            Decl::DataInst(i) => {
+                let (data, tc) = (self.a.data[i as usize], self.data_insts[&d]);
+                self.con_bodies(data, tc, span);
+                (Name::unqual(data.name), self.a.list(data.vars).collect(), EqnRhs::Data(tc))
+            }
+            _ => return,
+        };
+        let Some(t) = self.tyname(head, span) else { return };
+        let fam = match t {
+            Ty::Con(c) if self.h.tycon(c).family.is_some_and(|f| f.data == matches!(rhs, EqnRhs::Data(_))) => c,
+            _ => {
+                let what = if matches!(rhs, EqnRhs::Data(_)) { "data" } else { "type" };
+                self.err(span, format!("`{}' is not a {what} family", self.show_name(head)));
+                return;
+            }
+        };
+        if self.h.tycon(fam).family.is_some_and(|f| f.closed) && !in_closed {
+            self.err(span, format!("`{}' is a closed family, which takes no more instances", self.show_name(head)));
+            return;
+        }
+        let n = self.h.tycon(fam).vars.len();
+        if matches!(rhs, EqnRhs::Ty(_)) && args.len() != n {
+            self.err(span, format!("an equation of `{}' needs {n} arguments", self.show_name(head)));
+            return;
+        }
+        let lhs = args.into_iter().map(|t| self.ty(t)).collect();
+        self.h.eqns.push(TyEqn { fam, lhs, rhs, inst, default, module: self.mid(), span });
     }
 
     fn type_bodies(&mut self) {
@@ -1339,20 +1567,14 @@ impl<'a> Renamer<'a> {
                 Decl::Data(i) => {
                     let d = self.a.data[i as usize];
                     let Ty::Con(tc) = self.own_type(d.name) else { continue };
-                    let ids = self.h.tycon(tc).cons.clone();
-                    for (c, id) in self.a.list(d.cons).zip(ids) {
-                        let c = self.a[c];
-                        let args = self.tys(c.args);
-                        let ctx = self.context(c.ctx);
-                        let result = (c.result != NONE).then(|| self.ty(TypeId(c.result)));
-                        let con = &mut self.h.cons[id.0 as usize];
-                        (con.args, con.ctx, con.result) = (args, ctx, result);
-                        if d.newtype && (con.args.len() != 1 || d.cons.len != 1) {
-                            self.err(span, "a newtype needs one constructor with one field");
-                        }
-                    }
-                    self.selectors(tc, span);
+                    self.con_bodies(d, tc, span);
                 }
+                Decl::Family(i) => {
+                    for d in self.a.list(self.a.family[i as usize].eqs) {
+                        self.type_inst(d, None, false);
+                    }
+                }
+                Decl::TyInst(..) | Decl::DataInst(_) => self.type_inst(*d, None, false),
                 Decl::TypeSyn(name, _, t) => {
                     let Ty::Con(tc) = self.own_type(name) else { continue };
                     let t = self.ty(t);
@@ -1456,6 +1678,9 @@ impl<'a> Renamer<'a> {
                             }
                         }
                     }
+                    for d in self.a.list(c.decls) {
+                        self.type_inst(d, None, true);
+                    }
                     let c = &mut self.h.classes[cls.0 as usize];
                     (c.supers, c.sigs) = (supers, sigs);
                 }
@@ -1470,21 +1695,7 @@ impl<'a> Renamer<'a> {
                         ctx = self.context(c);
                         head = h;
                     }
-                    let (mut cls, mut args) = (head, Vec::new());
-                    loop {
-                        match self.a[cls] {
-                            Type::App(f, l) => {
-                                args.splice(0..0, self.a.list(l));
-                                cls = f;
-                            }
-                            Type::Ops(l) if l.len == 3 => {
-                                let v: Vec<TypeId> = self.a.list(l).collect();
-                                args.splice(0..0, [v[0], v[2]]);
-                                cls = v[1];
-                            }
-                            _ => break,
-                        }
-                    }
+                    let (cls, args) = self.split_head(head);
                     let cspan = self.a.type_span(cls);
                     let class = match self.a[cls] {
                         Type::Con(n) => match self.tyname(n, cspan) {
@@ -1515,6 +1726,10 @@ impl<'a> Renamer<'a> {
                         via: None,
                         span,
                     });
+                    let id = InstId(self.h.insts.len() as u32 - 1);
+                    for d in self.a.list(inst.decls) {
+                        self.type_inst(d, Some(id), false);
+                    }
                 }
                 _ => {}
             }

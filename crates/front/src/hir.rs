@@ -68,7 +68,36 @@ pub struct TyCon {
     pub fixity: Option<(Assoc, u32)>,
     /// A number, string or character in a type.
     pub lit: Option<Lit>,
+    pub family: Option<FamInfo>,
     pub span: Span,
+}
+
+#[derive(Clone, Copy)]
+pub struct FamInfo {
+    pub data: bool,
+    pub closed: bool,
+    /// The class that it is declared in.
+    pub class: ClassId,
+}
+
+/// `F a b = t`, or an instance of a data family.
+pub struct TyEqn {
+    pub fam: TyConId,
+    pub lhs: Vec<TId>,
+    pub rhs: EqnRhs,
+    /// The instance it is part of.
+    pub inst: Option<InstId>,
+    /// In a class, for instances that do not say.
+    pub default: bool,
+    pub module: ModId,
+    pub span: Span,
+}
+
+#[derive(Clone, Copy)]
+pub enum EqnRhs {
+    Ty(TId),
+    /// The type of a data family's instance.
+    Data(TyConId),
 }
 
 pub struct Class {
@@ -217,6 +246,7 @@ pub struct Hir {
     pub tycons: Vec<TyCon>,
     pub classes: Vec<Class>,
     pub insts: Vec<Inst>,
+    pub eqns: Vec<TyEqn>,
     pub foreigns: Vec<Foreign>,
     /// Declared types of variables that have a signature.
     pub sigs: syntax::intern::FxMap<VarId, TId>,

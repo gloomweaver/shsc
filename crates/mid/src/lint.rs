@@ -88,7 +88,12 @@ impl Lint<'_, '_> {
                     self.eq(x, y, depth + 1)
                 }
             }
-            (x, y) => [x, y].iter().any(|t| matches!(t, TyNode::Var(v) if self.c.tys.loose[v.0 as usize])),
+            // Stuck families may be equal by a context.
+            (x, y) => [x, y].iter().any(|t| match t {
+                TyNode::Var(v) => self.c.tys.loose[v.0 as usize],
+                TyNode::Fam(..) => true,
+                _ => false,
+            }),
         }
     }
     fn bind(&mut self, v: V, kind: u8) {

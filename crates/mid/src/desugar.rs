@@ -189,6 +189,10 @@ impl Ds<'_> {
                 let (a, b) = (self.ty0(a), self.ty0(b));
                 self.c.tys.eq(a, b)
             }
+            TyNode::Fam(c, l) => {
+                let v: Vec<Ty> = self.c.tys.vec(l).into_iter().map(|x| self.ty0(x)).collect();
+                self.c.tys.fam(c, &v)
+            }
             TyNode::Var(_) => t,
         };
         self.memo[i] = r.0;

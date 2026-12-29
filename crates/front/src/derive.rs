@@ -44,9 +44,12 @@ pub fn instances(a: &Ast, names: &Interner) -> Result<(String, Vec<(u32, Span)>)
     let mut out = String::new();
     let mut from = Vec::new();
     let mut standalone: Vec<((Strategy, u32), TypeId, DataDecl)> = Vec::new();
-    for d in &a.decls {
+    // Instances of data families may be in class instances.
+    let inner = a.inst.iter().flat_map(|i| a.list(i.decls)).filter(|d| matches!(a[*d], Decl::DataInst(_)));
+    let all: Vec<DeclId> = a.decls.iter().copied().chain(inner).collect();
+    for d in &all {
         match a[*d] {
-            Decl::Data(i) => {
+            Decl::Data(i) | Decl::DataInst(i) => {
                 let data = a.data[i as usize];
                 for c in a.raw(data.deriv).to_vec().chunks(3) {
                     from.push((out.len() as u32, a.type_span(TypeId(c[1]))));
@@ -59,8 +62,11 @@ pub fn instances(a: &Ast, names: &Interner) -> Result<(String, Vec<(u32, Span)>)
                     _ => t,
                 };
                 let data = subject(a, head).and_then(|n| {
-                    a.decls.iter().find_map(|d| match a[*d] {
+                    all.iter().find_map(|d| match a[*d] {
                         Decl::Data(i) if a.data[i as usize].name == n => Some(a.data[i as usize]),
+                        Decl::DataInst(i) if a.data[i as usize].name == n && same_args(a, names, head, &a.data[i as usize]) => {
+                            Some(a.data[i as usize])
+                        }
                         _ => None,
                     })
                 });
@@ -89,6 +95,13 @@ pub fn instances(a: &Ast, names: &Interner) -> Result<(String, Vec<(u32, Span)>)
         emit(&mut out, a, names, &d, (s.0 as u32, s.1), cls, Some((ctx, class, ty(a, names, arg))))?;
     }
     Ok((out, from))
+}
+
+/// Whether a standalone deriving head is about this instance of a family.
+fn same_args(a: &Ast, names: &Interner, head: TypeId, d: &DataDecl) -> bool {
+    let Type::App(_, args) = a[head] else { return false };
+    let Type::App(_, args) = a[a.list(args).last().unwrap()] else { return true };
+    a.list(args).zip(a.list(d.vars)).all(|(x, y)| matches!(a[x], Type::Var(_)) || ty(a, names, x) == ty(a, names, y))
 }
 
 /// Data type that a standalone deriving head is about.

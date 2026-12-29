@@ -1,0 +1,9 @@
+famerrors.hs:24:18: error: a type family cannot be used in the head of an equation
+famerrors.hs:5:1: error: conflicting instances of the family `F'
+famerrors.hs:13:6: error: a type family does not stop reducing
+famerrors.hs:7:5: error: couldn't match expected type `Bool' with actual type `Int'
+famerrors.hs:16:7: error: couldn't match expected type `Int' with actual type `F Bool'
+famerrors.hs:20:3: error: couldn't match expected type `D Bool' with actual type `D Int'
+famerrors.hs:23:13: error: couldn't match expected type `F Bool' with actual type `Int'
+famerrors.hs:11:11: error: couldn't match type `F a' with `F ?6693'
+famerrors.hs:23:5: error: couldn't match type `F Bool' with `Int'

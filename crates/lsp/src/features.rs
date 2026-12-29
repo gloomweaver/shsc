@@ -60,7 +60,7 @@ fn metas(t: &front::typecheck::Typed, x: Ty, out: &mut Vec<u32>) {
                 out.push(m)
             }
         }
-        TyNode::Con(_, l) | TyNode::Dict(_, l) => t.tys.list(l).for_each(|y| metas(t, y, out)),
+        TyNode::Con(_, l) | TyNode::Dict(_, l) | TyNode::Fam(_, l) => t.tys.list(l).for_each(|y| metas(t, y, out)),
         TyNode::App(a, b) | TyNode::Eq(a, b) => {
             metas(t, a, out);
             metas(t, b, out);
