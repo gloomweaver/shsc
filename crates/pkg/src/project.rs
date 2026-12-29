@@ -12,8 +12,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-pub use crate::lock::{From, Lock, Locked, LockedC, LOCK};
-pub use crate::manifest::{package_name, Bin, Manifest, Require, FILE};
+pub use crate::lock::{From, Lock, Locked, LockedC, Pin, LOCK};
+use crate::clib::{CLib, How, Origin};
+pub use crate::manifest::{repo_name, package_name, Bin, Manifest, Require, FILE};
 
 /// Packages that come with the compiler, with the versions GHC 9.10.3 has.
 /// Hackage's copies of those marked `true` cannot replace them. The others are used
@@ -166,7 +167,7 @@ pub enum Update<'a> {
 
 /// Chooses versions for everything and fetches it.
 pub fn resolve(home: &Home, m: &Manifest, old: Option<&Lock>, up: Update) -> Result<Lock, String> {
-    let c_libs = c_libs(m, old.filter(|_| up != Update::All))?;
+    let c_libs = c_libs(home, m, old.filter(|_| up != Update::All))?;
     let lock = match resolve_once(home, m, old, up) {
         // The answer may be in packages published since the index was fetched.
         Err(e) if e.contains("fit together") && !fetch::offline() && age(home) > 3600 => {
@@ -180,9 +181,16 @@ pub fn resolve(home: &Home, m: &Manifest, old: Option<&Lock>, up: Update) -> Res
 
 /// The C libraries for the lockfile. Those in the old one stay as they are, even if
 /// this machine has another version.
-fn c_libs(m: &Manifest, old: Option<&Lock>) -> Result<Vec<LockedC>, String> {
-    let known = |n: &str| old.and_then(|o| o.c_libs.iter().find(|l| l.name == n)).cloned();
-    m.links.iter().map(|l| known(&l.name).map_or_else(|| Ok(LockedC::new(l, &l.find(&m.dir)?)), Ok)).collect()
+fn c_libs(home: &Home, m: &Manifest, old: Option<&Lock>) -> Result<Vec<LockedC>, String> {
+    m.links.iter().filter(|l| !matches!(l.origin, Origin::Path(_))).map(|l| old.and_then(|o| o.c_lib(l)).cloned().map_or_else(|| lock_c(home, &m.dir, l), Ok)).collect()
+}
+/// Looks at one for the lockfile: which version is here, or which commit is meant.
+pub fn lock_c(home: &Home, dir: &Path, l: &CLib) -> Result<LockedC, String> {
+    let Origin::Github { repo, at } = &l.origin else { return Ok(LockedC::new(l, &l.find(dir)?)) };
+    let commit = repo.commit(Some(at))?.0;
+    let tree = repo.fetch(home, &commit)?.tree;
+    let pin = Pin { repo: repo.clone(), at: at.clone(), commit, tree };
+    Ok(LockedC { name: l.name.clone(), version: None, how: How::Built, pin: Some(pin) })
 }
 
 fn age(home: &Home) -> u64 {
@@ -297,7 +305,7 @@ fn resolve_once(home: &Home, m: &Manifest, old: Option<&Lock>, up: Update) -> Re
 }
 
 /// Runs `f` for a few items at a time.
-fn parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> Result<R, String> + Sync) -> Result<Vec<R>, String> {
+pub(crate) fn parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> Result<R, String> + Sync) -> Result<Vec<R>, String> {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let out = std::sync::Mutex::new(Vec::new());
     std::thread::scope(|s| {
@@ -352,7 +360,7 @@ pub struct Settled {
 /// where it has to, keeps the others, and writes the lockfile, or fails if `locked`.
 pub fn settle(home: &Home, m: &Manifest, locked: bool) -> Result<Settled, String> {
     let old = Lock::read(&m.dir)?;
-    if old.is_none() && m.requires.is_empty() && m.links.is_empty() {
+    if old.is_none() && m.requires.is_empty() && m.links.iter().all(|l| matches!(l.origin, Origin::Path(_))) {
         let lock = Lock::default();
         return Ok(Settled { units: units(home, m, &lock)?, lock, was: None });
     }
@@ -364,7 +372,7 @@ pub fn settle(home: &Home, m: &Manifest, locked: bool) -> Result<Settled, String
                 if locked {
                     return Err(would_change(&why));
                 }
-                let lock = Lock { c_libs: c_libs(m, Some(l))?, ..l.clone() };
+                let lock = Lock { c_libs: c_libs(home, m, Some(l))?, ..l.clone() };
                 lock.save(&m.dir)?;
                 return Ok(Settled { lock, units, was: Some((old, why)) });
             }

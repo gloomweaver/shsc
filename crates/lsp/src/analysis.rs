@@ -38,8 +38,14 @@ pub struct Engine {
 
 /// A project with a `shsc.yaml`, and when that and the lockfile were changed.
 struct Project {
-    stamp: [Option<std::time::SystemTime>; 2],
+    stamp: Stamps,
     units: Vec<Unit>,
+}
+type Stamps = Vec<Option<std::time::SystemTime>>;
+impl Project {
+    fn watch(&self) -> &[PathBuf] {
+        self.units.first().map_or(&[], |u| &u.c_watch)
+    }
 }
 
 pub struct Analysis {
@@ -121,14 +127,15 @@ impl Engine {
             }
             return (vec![Unit::default()], 0);
         };
-        let stamp = stamps(&dir);
-        let p = self.projects.get(&dir).filter(|p| p.stamp == stamp);
+        let p = self.projects.get(&dir).filter(|p| p.stamp == stamps(&dir, p.watch()));
         let units = p.map(|p| p.units.clone()).unwrap_or_else(|| {
             let units = (self.units)(&dir).unwrap_or_else(|e| {
                 self.notes.push(e);
                 Vec::new()
             });
-            self.projects.insert(dir, Project { stamp, units: units.clone() });
+            let mut p = Project { stamp: Vec::new(), units: units.clone() };
+            p.stamp = stamps(&dir, p.watch());
+            self.projects.insert(dir, p);
             units
         });
         (if units.is_empty() { vec![Unit::default()] } else { units }, 0)
@@ -136,7 +143,7 @@ impl Engine {
 
     /// Has the project of an open file changed on disk?
     pub fn moved(&self) -> bool {
-        self.projects.iter().any(|(d, p)| p.stamp != stamps(d) && self.open.keys().any(|f| f.starts_with(d)))
+        self.projects.iter().any(|(d, p)| p.stamp != stamps(d, p.watch()) && self.open.keys().any(|f| f.starts_with(d)))
     }
     /// Looks again for C libraries that were missing.
     pub fn retry(&mut self) {
@@ -326,7 +333,7 @@ impl Engine {
     pub fn analyse(&mut self, file: &Path, at: Option<u32>) -> Result<Analysis, String> {
         let lines = self.text(file).map_or(0, |t| t.lines().count());
         let (units, unit) = self.project(file);
-        let ((libs, bad), own) = (units.first().map(|u| (u.libs.clone(), !u.c_errors.is_empty())).unwrap_or_default(), unit != front::load::LIB);
+        let ((libs, built, bad), own) = (units.first().map(|u| (u.libs.clone(), u.c_dirs.clone(), !u.c_errors.is_empty())).unwrap_or_default(), unit != front::load::LIB);
         let (r, first, tail) = self.with(file, |mods, m, mut errors, names| {
             let out = rename::rename_indexed(mods, names, at.map(|o| (m, o)));
             let (typed, wrong) = typecheck::check(&out.hir, names, out.main);
@@ -349,7 +356,7 @@ impl Engine {
             errors.retain(|(f, d)| !d.msg.starts_with("ambiguous type variable") || !gaps.contains(f));
             if own && !bad {
                 let of = &mods[m].file;
-                errors.extend(unlinked(mods, &out, m, &libs, names).into_iter().map(|d| (of.clone(), d)));
+                errors.extend(unlinked(mods, &out, m, &libs, &built, names).into_iter().map(|d| (of.clone(), d)));
             }
             let whole = lines == mods[m].src.lines().count();
             let found = if errors.is_empty() && whole { lint::lint(mods, &out, m, names) } else { Vec::new() };
@@ -419,8 +426,9 @@ impl Engine {
     }
 }
 
-fn stamps(dir: &Path) -> [Option<std::time::SystemTime>; 2] {
-    ["shsc.yaml", "shsc.lock"].map(|f| std::fs::metadata(dir.join(f)).and_then(|m| m.modified()).ok())
+fn stamps(dir: &Path, more: &[PathBuf]) -> Stamps {
+    let files = ["shsc.yaml", "shsc.lock"].iter().map(|f| dir.join(f)).chain(more.iter().cloned());
+    files.map(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok()).collect()
 }
 
 /// The C header behind a name or module, and its declaration there.
@@ -438,10 +446,14 @@ pub fn header<'a>(out: &'a rename::Output, r: Ref, names: &Interner) -> Option<(
 }
 
 /// C functions that `m` uses and no linked library has, on the imports.
-fn unlinked(mods: &[Source], out: &rename::Output, m: usize, libs: &[String], names: &Interner) -> Vec<Diag> {
+fn unlinked(mods: &[Source], out: &rename::Output, m: usize, libs: &[String], built: &[PathBuf], names: &Interner) -> Vec<Diag> {
     let mut found = Vec::new();
     for (k, (i, d)) in mods[m].ast.imports.iter().zip(&mods[m].deps).enumerate() {
         let Some(c) = mods[*d].c.as_ref().filter(|_| !mods[m].deps[..k].contains(d)) else { continue };
+        // With a file of the project, the program is linked with what it says by then.
+        if c.files.first().is_some_and(|f| built.iter().any(|d| f.starts_with(d))) {
+            continue;
+        }
         let used = out.index.refs.iter().filter(|r| r.0 .0 as usize == m && matches!(r.2, Ref::Val(Val::Var(_))));
         let used: std::collections::HashSet<Ref2> = used.map(|r| Ref2(r.2)).collect();
         let used = used.into_iter().filter_map(|r| header(out, r.0, names)).filter(|(h, _)| std::ptr::eq(*h, &**c));

@@ -1,6 +1,6 @@
 //! `shsc.lock`, which shsc writes: one entry for each package, by name, with what it
 //! was made from and what it needs. In the shape of Cargo's lockfile, as YAML.
-use crate::clib::{valid_name, CLib, Found, How};
+use crate::clib::{valid_name, CLib, Found, How, Origin};
 use crate::github::{is_commit, Repo};
 use crate::manifest::{package_name, Manifest, Require, FILE};
 use crate::project::{builtin, fixed};
@@ -31,21 +31,45 @@ pub struct Locked {
     pub deps: Vec<String>,
 }
 
-/// A C library as it was when it was linked. shsc cannot install it, so this only
-/// says what the project was made with; the ranges in the project's file decide.
+/// The files of a repository, as exactly as those of a package.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pin {
+    pub repo: Repo,
+    pub at: String,
+    pub commit: String,
+    pub tree: String,
+}
+
+/// A C library as it was when it was linked. shsc cannot install one of the system, so
+/// this only says what the project was made with; the ranges in the project's file
+/// decide. One that is built from a repository is pinned. One in the project itself is
+/// not listed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LockedC {
     pub name: String,
     pub version: Option<String>,
     pub how: How,
+    pub pin: Option<Pin>,
 }
 
 impl LockedC {
     pub fn new(l: &CLib, f: &Found) -> LockedC {
-        LockedC { name: l.name.clone(), version: f.version.clone(), how: f.how }
+        LockedC { name: l.name.clone(), version: f.version.clone(), how: f.how, pin: None }
     }
     pub fn version(&self) -> &str {
+        if let Some(p) = &self.pin {
+            return &p.at;
+        }
         self.version.as_deref().unwrap_or(UNKNOWN)
+    }
+    /// Is it this one, whatever its version?
+    fn is(&self, l: &CLib) -> bool {
+        let same = match (&l.origin, &self.pin) {
+            (Origin::Github { repo, at }, Some(p)) => *repo == p.repo && *at == p.at,
+            (Origin::System, None) => true,
+            _ => false,
+        };
+        same && self.name == l.name
     }
     /// What to say when this machine has another version.
     pub fn differs(&self, f: &Found) -> Option<String> {
@@ -146,22 +170,31 @@ impl Lock {
             list(&mut s, "    ", &p.deps);
         }
         if !self.c_libs.is_empty() {
-            s.push_str("\n# From the system; another version there is only a warning.\nc-libs:\n");
+            s.push_str("\nc-libs:\n");
         }
         let mut l: Vec<&LockedC> = self.c_libs.iter().collect();
         l.sort_by_key(|l| &l.name);
         for l in l {
-            s.push_str(&format!("  - name: {}\n    version: {}\n    source: {}\n", quote(&l.name), quote(l.version()), l.how.word()));
+            s.push_str(&format!("  - name: {}\n", quote(&l.name)));
+            match &l.pin {
+                Some(p) => s.push_str(&format!("    source: {}\n    ref: {}\n    commit: {}\n    checksum: {}\n", p.repo.url(), quote(&p.at), quote(&p.commit), quote(&p.tree))),
+                None => s.push_str(&format!("    version: {}\n    source: {}\n", quote(l.version()), l.how.word())),
+            }
         }
         s
     }
 
-    /// Whether these are the project's C libraries, whatever their versions.
+    /// The entry for a C library, whatever its version.
+    pub fn c_lib(&self, l: &CLib) -> Option<&LockedC> {
+        self.c_libs.iter().find(|x| x.is(l))
+    }
+    /// Whether these are the project's C libraries.
     pub fn fits_c(&self, m: &Manifest) -> Result<(), String> {
-        if let Some(l) = m.links.iter().find(|l| !self.c_libs.iter().any(|x| x.name == l.name)) {
-            return Err(format!("the C library {} is new in {FILE}", l.name));
+        let here = || m.links.iter().filter(|l| !matches!(l.origin, Origin::Path(_)));
+        if let Some(l) = here().find(|l| self.c_lib(l).is_none()) {
+            return Err(format!("the C library {} is new in {FILE}", l.address()));
         }
-        match self.c_libs.iter().find(|l| !m.links.iter().any(|x| x.name == l.name)) {
+        match self.c_libs.iter().find(|x| !here().any(|l| x.is(l))) {
             Some(l) => Err(format!("the C library {} is not in {FILE} any more", l.name)),
             None => Ok(()),
         }
@@ -217,23 +250,39 @@ fn flag_text(f: &Flags) -> String {
 }
 
 fn c_lib(n: &Node) -> Result<LockedC, String> {
-    n.only(&["name", "version", "source"])?;
-    let (name, version, source) = (need(n, "name")?, need(n, "version")?, need(n, "source")?);
+    n.only(&["name", "version", "source", "ref", "commit", "checksum"])?;
+    let (name, source) = (need(n, "name")?, need(n, "source")?);
     if !valid_name(name.word()?) {
         return at(name.line, "bad name of a C library");
     }
+    let name = name.word()?.to_string();
+    if source.word()?.starts_with("github.com/") {
+        return Ok(LockedC { name, version: None, how: How::Built, pin: Some(pin(n, source)?) });
+    }
+    let version = need(n, "version")?.word()?;
     let how = How::ALL.into_iter().find(|h| source.word() == Ok(h.word())).map_or_else(|| at(source.line, "bad source of a C library"), Ok)?;
-    let version = Some(version.word()?.to_string()).filter(|v| v != UNKNOWN);
-    Ok(LockedC { name: name.word()?.into(), version, how })
+    Ok(LockedC { name, version: Some(version.to_string()).filter(|v| v != UNKNOWN), how, pin: None })
+}
+
+fn hash(n: &Node, k: &str) -> Result<String, String> {
+    let h = need(n, k)?;
+    match h.word()? {
+        w if w.len() == 64 && w.bytes().all(|c| c.is_ascii_hexdigit()) => Ok(w.to_string()),
+        _ => at(h.line, format!("`{k}' is not a hash")),
+    }
+}
+fn pin(n: &Node, source: &Node) -> Result<Pin, String> {
+    let (repo, _) = Repo::parse(source.word()?).or_else(|e| at(source.line, e))?;
+    let commit = need(n, "commit")?;
+    if !is_commit(commit.word()?) {
+        return at(commit.line, "`commit' is not a commit");
+    }
+    Ok(Pin { repo, at: need(n, "ref")?.word()?.into(), commit: commit.word()?.into(), tree: hash(n, "checksum")? })
 }
 
 fn package(n: &Node) -> Result<Locked, String> {
     n.only(&["name", "version", "source", "checksum", "revision", "cabal-checksum", "ref", "commit", "flags", "dependencies"])?;
     // These become parts of file names and addresses.
-    let hash = |k: &str| need(n, k).and_then(|h| match h.word()? {
-        w if w.len() == 64 && w.bytes().all(|c| c.is_ascii_hexdigit()) => Ok(w.to_string()),
-        _ => at(h.line, format!("`{k}' is not a hash")),
-    });
     let name = need(n, "name")?;
     if !package_name(name.word()?) {
         return at(name.line, "bad package name");
@@ -242,14 +291,10 @@ fn package(n: &Node) -> Result<Locked, String> {
     let source = need(n, "source")?;
     let from = if source.word()? == "hackage" {
         let r = need(n, "revision")?;
-        From::Hackage { archive: hash("checksum")?, cabal: hash("cabal-checksum")?, revision: r.word()?.parse().or_else(|_| at(r.line, "bad revision"))? }
+        From::Hackage { archive: hash(n, "checksum")?, cabal: hash(n, "cabal-checksum")?, revision: r.word()?.parse().or_else(|_| at(r.line, "bad revision"))? }
     } else {
-        let (repo, _) = Repo::parse(source.word()?).or_else(|e| at(source.line, e))?;
-        let commit = need(n, "commit")?;
-        if !is_commit(commit.word()?) {
-            return at(commit.line, "`commit' is not a commit");
-        }
-        From::Github { repo, at: need(n, "ref")?.word()?.into(), commit: commit.word()?.into(), tree: hash("checksum")? }
+        let p = pin(n, source)?;
+        From::Github { repo: p.repo, at: p.at, commit: p.commit, tree: p.tree }
     };
     Ok(Locked {
         name: name.word()?.into(),
@@ -274,8 +319,9 @@ mod tests {
                 Locked { name: "split".into(), version: Version(vec![0, 2]), from: From::Hackage { archive: h.clone(), cabal: h, revision: 3 }, flags: [("x".into(), true), ("y".into(), false)].into(), deps: vec![] },
             ],
             c_libs: vec![
-                LockedC { name: "raylib".into(), version: None, how: How::Linker },
-                LockedC { name: "sqlite3".into(), version: Some("3.40".into()), how: How::PkgConfig },
+                LockedC { name: "raylib".into(), version: None, how: How::Linker, pin: None },
+                LockedC { name: "sqlite3".into(), version: Some("3.40".into()), how: How::PkgConfig, pin: None },
+                LockedC { name: "x".into(), version: None, how: How::Built, pin: Some(Pin { repo: Repo { path: "a/x".into(), dir: String::new() }, at: "5.5".into(), commit: "2".repeat(40), tree: "3".repeat(64) }) },
             ],
         }
     }

@@ -1,7 +1,9 @@
 //! The commands for packages, and what they change about compiling: with a
 //! `shsc.yaml` around, a program sees the packages that it lists.
 use front::load;
-use pkg::clib::{self, CLib, How};
+use pkg::cbuild;
+use pkg::clib::{self, CLib, How, Origin};
+use pkg::github::Repo;
 use pkg::project::{self, Lock, LockedC, Manifest, Require, Settled, Update};
 use pkg::store::{self, Home};
 use pkg::version::{Range, Version};
@@ -21,6 +23,8 @@ projects (shsc.yaml says what a project is and needs, shsc.lock the exact versio
        shsc install PACKAGE@none        remove one
        shsc link LIB[@RANGE]...         use a C library, for `import C \"x.h\" as X'
        shsc link [LIB] --cflags FLAGS --libs FLAGS   say where it is
+       shsc link FILE.c... | FOLDER | github.com/USER/REPO[@REF]   build it from source
+           [--sources \"FILE.c ...\"] [-DOPTION=VALUE for cmake]
        shsc link | shsc unlink LIB...   show what is linked; remove some
        shsc build [--bin NAME] [--release] [--locked] [-o OUT]
        shsc run [--bin NAME] [--release] [--locked] [ARGS]
@@ -139,7 +143,7 @@ fn install(args: &[&str]) -> Res<()> {
     if !up && names.is_empty() {
         let m = manifest()?;
         let s = settle(&home, &m, locked)?;
-        return done(&m, &s.lock, &s.units);
+        return done(&home, &m, &s.lock, &s.units);
     }
     let targets = names.iter().map(|n| project::target(n)).collect::<Res<Vec<_>>>()?;
     let mut m = match Manifest::find(&here()?)? {
@@ -200,19 +204,22 @@ fn install(args: &[&str]) -> Res<()> {
     changes(old.as_ref(), &lock).iter().for_each(|c| println!("{c}"));
     m.save()?;
     lock.save(&m.dir)?;
-    done(&m, &lock, &project::units(&home, &m, &lock)?)
+    done(&home, &m, &lock, &project::units(&home, &m, &lock)?)
 }
 
-/// Finds all C libraries of the project, and says where they are not as locked.
-fn c_libs(m: &Manifest, lock: &Lock) -> Res<clib::Found> {
+/// Finds all C libraries of the project, builds those that come as source, and says
+/// where they are not as locked.
+fn c_libs(home: &Home, m: &Manifest, lock: &Lock) -> Res<clib::Found> {
     let (mut all, mut lost) = (clib::Found::default(), Vec::new());
     for l in &m.links {
-        match l.find(&m.dir) {
+        let locked = lock.c_lib(l);
+        match cbuild::find(home, &m.dir, l, locked.and_then(|x| x.pin.as_ref()), true) {
             Ok(f) => {
-                let note = lock.c_libs.iter().find(|x| x.name == l.name).and_then(|x| x.differs(&f));
+                let note = locked.filter(|x| x.pin.is_none()).and_then(|x| x.differs(&f));
                 note.iter().for_each(|n| eprintln!("note: {n}"));
                 all.cflags.extend(f.cflags);
                 all.libs.extend(f.libs);
+                all.files.extend(f.files);
             }
             Err(e) => lost.push(e),
         }
@@ -220,77 +227,145 @@ fn c_libs(m: &Manifest, lock: &Lock) -> Res<clib::Found> {
     if lost.is_empty() { Ok(all) } else { Err(lost.join("\n")) }
 }
 
-/// Installing cannot bring C libraries, but says which ones are missing.
-fn done(m: &Manifest, lock: &Lock, units: &[project::Unit]) -> Res<()> {
+/// Installing cannot bring C libraries of the system, but says which ones are missing.
+fn done(home: &Home, m: &Manifest, lock: &Lock, units: &[project::Unit]) -> Res<()> {
     unlinked(m, units).iter().for_each(|w| eprintln!("note: {w}"));
     for u in units {
         u.warnings.iter().for_each(|w| eprintln!("note: {} {w}, so it may not compile", u.name));
     }
     match lock.packages.len() {
-        0 => println!("Nothing to install: {} asks for no packages", project::FILE),
+        0 if m.links.is_empty() => println!("Nothing to install: {} asks for no packages", project::FILE),
+        0 => {}
         1 => println!("1 package installed"),
         n => println!("{n} packages installed"),
     }
-    c_libs(m, lock).map(|_| ())
+    c_libs(home, m, lock).map(|_| ())
 }
 
-/// Adds C libraries to the project, once they are found.
+/// What `shsc link` was asked for: a repository, a folder, or a name. C files are
+/// collected by the caller, as they make one library together.
+fn asked(name: &str, dir: &Path, old: &[CLib]) -> Res<CLib> {
+    let mut l = CLib::default();
+    if name.contains("github.com/") {
+        let (url, at) = name.rsplit_once('@').map_or((name, None), |(u, a)| (u, Some(a.to_string())));
+        let (repo, inner) = Repo::parse(url)?;
+        l.name = project::repo_name(&repo);
+        let at = at.or(inner).filter(|a| a != "latest");
+        let at = repo.commit(at.as_deref())?.1;
+        l.origin = Origin::Github { repo, at };
+        return Ok(l);
+    }
+    if name.contains('/') || name == "." || name == ".." {
+        let p = std::fs::canonicalize(name).map_err(|e| store::io(Path::new(name), e))?;
+        l.name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        l.origin = Origin::Path(relative(&p, dir));
+        return Ok(l);
+    }
+    // A range stays until another one is given.
+    match name.split_once('@') {
+        Some((n, r)) => (l.name, l.range) = (n.into(), clib::range(r)?),
+        None => {
+            l.name = name.into();
+            l.range = old.iter().find(|x| x.name == l.name).map(|x| x.range.clone()).unwrap_or_default();
+        }
+    }
+    Ok(l)
+}
+
+/// The way from `dir` to `p`, both without links.
+fn relative(p: &Path, dir: &Path) -> String {
+    let up = dir.ancestors().position(|d| p.starts_with(d)).unwrap_or(0);
+    let base = dir.ancestors().nth(up).unwrap_or(dir);
+    let mut out = "../".repeat(up);
+    out += &p.strip_prefix(base).unwrap_or(p).to_string_lossy();
+    if out.is_empty() { ".".into() } else { out.trim_end_matches('/').into() }
+}
+
+/// Adds C libraries to the project, once they are found or built.
 fn link(args: &[&str]) -> Res<()> {
     let (mut names, mut custom, mut given) = (Vec::new(), CLib::default(), false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
-        let (key, value) = a.split_once('=').map_or((*a, None), |(k, v)| (k, Some(v)));
-        let to = match key {
-            "--cflags" => &mut custom.cflags,
-            "--libs" => &mut custom.libs,
-            _ if a.starts_with('-') => return Err(format!("unknown option `{a}'; put flags in --cflags or --libs")),
-            _ => {
-                names.push(*a);
-                continue;
-            }
+        let (key, value) = match a.strip_prefix("-D") {
+            Some("") => ("-D", None),
+            Some(o) => ("-D", Some(o)),
+            None => a.split_once('=').filter(|x| x.0.starts_with("--")).map_or((*a, None), |(k, v)| (k, Some(v))),
         };
+        if !["--cflags", "--libs", "--sources", "-D"].contains(&key) {
+            if a.starts_with('-') {
+                return Err(format!("unknown option `{a}'; put flags in --cflags or --libs"));
+            }
+            names.push(*a);
+            continue;
+        }
         given = true;
         let v = value.or_else(|| it.next().copied()).ok_or_else(|| format!("{key} needs a value"))?;
-        to.extend(clib::words(v)?);
-    }
-    let libs: Vec<CLib> = if given {
-        custom.name = match names[..] {
-            [n] => n.to_string(),
-            [] => custom.libs.iter().find_map(|l| l.strip_prefix("-l").filter(|n| clib::valid_name(n))).ok_or("name the library: shsc link NAME --cflags ... --libs ...")?.to_string(),
-            _ => return Err("--cflags and --libs are for one library at a time".into()),
-        };
-        vec![custom]
-    } else {
-        names.iter().map(|n| CLib { name: n.to_string(), ..CLib::default() }).collect()
-    };
-    let old = Manifest::find(&here()?)?;
-    let mut libs = libs;
-    for l in &mut libs {
-        // A range stays until another one is given.
-        l.range = match l.name.split_once('@').map(|(n, r)| (n.to_string(), r.to_string())) {
-            Some((n, r)) => {
-                l.name = n;
-                clib::range(&r)?
+        match key {
+            "--cflags" => custom.cflags.extend(clib::words(v)?),
+            "--libs" => custom.libs.extend(clib::words(v)?),
+            "--sources" => custom.sources.extend(clib::words(v)?),
+            _ => {
+                let (k, v) = v.split_once('=').ok_or_else(|| format!("write -D{v}=VALUE"))?;
+                custom.cmake.push((k.split(':').next().unwrap().into(), v.into()));
             }
-            None => old.iter().flat_map(|m| &m.links).find(|x| x.name == l.name).map(|x| x.range.clone()).unwrap_or_default(),
-        };
+        }
+    }
+    let home = Home::find()?;
+    let old = Manifest::find(&here()?)?;
+    let dir = old.as_ref().map_or_else(|| std::fs::canonicalize(here()?).map_err(|e| e.to_string()), |m| Ok(m.dir.clone()))?;
+    let known = old.as_ref().map_or(&[][..], |m| &m.links);
+    // C files that are given together belong together.
+    let (files, names): (Vec<&str>, Vec<&str>) = names.into_iter().partition(|n| cbuild::source(Path::new(n)) && !n.contains("github.com/"));
+    let mut libs = names.iter().map(|n| asked(n, &dir, known)).collect::<Res<Vec<_>>>()?;
+    if let Some(f) = files.first() {
+        let mut l = CLib { origin: Origin::Path(String::new()), ..CLib::default() };
+        for f in &files {
+            let p = std::fs::canonicalize(f).map_err(|e| store::io(Path::new(f), e))?;
+            l.sources.push(relative(&p, &dir));
+        }
+        let one = |p: Option<&std::ffi::OsStr>| p.unwrap_or_default().to_string_lossy().into_owned();
+        let first = dir.join(&l.sources[0]);
+        let folder = first.parent().filter(|d| *d != dir);
+        l.name = if files.len() == 1 { one(Path::new(f).file_stem()) } else { one(folder.map_or(first.file_stem(), Path::file_name)) };
+        libs.push(l);
+    }
+    if given {
+        if libs.is_empty() {
+            let name = custom.libs.iter().find_map(|l| l.strip_prefix("-l").filter(|n| clib::valid_name(n)));
+            libs.push(CLib { name: name.ok_or("name the library: shsc link NAME --cflags ... --libs ...")?.into(), ..CLib::default() });
+        }
+        let [l] = &mut libs[..] else { return Err("options are for one library at a time".into()) };
+        if l.origin == Origin::System && (!custom.sources.is_empty() || !custom.cmake.is_empty()) {
+            return Err("--sources and -D are for a folder or a repository, such as `shsc link ./FOLDER'".into());
+        }
+        (l.cflags, l.libs, l.cmake) = (custom.cflags, custom.libs, custom.cmake);
+        l.sources.extend(custom.sources);
     }
     if libs.is_empty() {
         let m = manifest()?;
+        let lock = Lock::read(&m.dir)?.unwrap_or_default();
         for l in &m.links {
-            match l.find(&m.dir) {
+            match cbuild::find(&home, &m.dir, l, lock.c_lib(l).and_then(|x| x.pin.as_ref()), false) {
                 Ok(f) => println!("{}", linked(l, &f)),
                 Err(e) => println!("{}  {e}", l.name),
             }
         }
         return Ok(());
     }
-    let dir = old.as_ref().map_or(here()?, |m| m.dir.clone());
-    // Look for all of them before the file changes.
-    let mut found = Vec::new();
+    // All of them have to work before the file changes.
+    let (mut found, mut now) = (Vec::new(), Vec::new());
     for l in &libs {
         l.check()?;
-        found.push(l.find(&dir)?);
+        let locked = match l.origin {
+            Origin::Github { .. } => Some(project::lock_c(&home, &dir, l)?),
+            _ => None,
+        };
+        let f = cbuild::find(&home, &dir, l, locked.as_ref().and_then(|x| x.pin.as_ref()), true)?;
+        if l.origin == Origin::System {
+            now.push(LockedC::new(l, &f));
+        }
+        now.extend(locked);
+        found.push(f);
     }
     let mut m = match old {
         Some(m) => m,
@@ -299,7 +374,6 @@ fn link(args: &[&str]) -> Res<()> {
             manifest()?
         }
     };
-    let now: Vec<LockedC> = libs.iter().zip(&found).map(|(l, f)| LockedC::new(l, f)).collect();
     for (l, f) in libs.into_iter().zip(found) {
         println!("Linked {}", linked(&l, &f));
         m.set_link(&l.name.clone(), Some(l))?;
@@ -309,8 +383,17 @@ fn link(args: &[&str]) -> Res<()> {
 }
 
 fn linked(l: &CLib, f: &clib::Found) -> String {
+    let own = match &l.origin {
+        Origin::System => None,
+        Origin::Github { repo, at } => Some(format!("{} {at}", repo.url())),
+        Origin::Path(p) if !l.sources.is_empty() => Some(l.sources.iter().map(|s| Path::new(p).join(s).display().to_string()).collect::<Vec<_>>().join(" ")),
+        Origin::Path(p) => Some(p.clone()),
+    };
+    if let Some(o) = own {
+        return format!("{}, built from {o}", l.name);
+    }
     let how = match f.how {
-        How::Flags => "flags given by hand",
+        How::Flags | How::Built => "flags given by hand",
         How::PkgConfig => "pkg-config",
         How::Linker => "found by the linker",
     };
@@ -326,10 +409,11 @@ fn lock_c(m: &Manifest, now: Vec<LockedC>) -> Res<()> {
         return Ok(());
     }
     let mut lock = old.clone().unwrap_or_default();
-    lock.c_libs.retain(|l| m.links.iter().any(|x| x.name == l.name) && !now.iter().any(|x| x.name == l.name));
+    let kept: Vec<LockedC> = m.links.iter().filter_map(|l| old.as_ref()?.c_lib(l).cloned()).collect();
+    lock.c_libs = kept.into_iter().filter(|l| !now.iter().any(|x| x.name == l.name)).collect();
     lock.c_libs.extend(now);
     lock.c_libs.sort_by(|a, b| a.name.cmp(&b.name));
-    if old.as_ref() == Some(&lock) { Ok(()) } else { lock.save(&m.dir) }
+    if old.unwrap_or_default() == lock { Ok(()) } else { lock.save(&m.dir) }
 }
 
 fn unlink(names: &[&str]) -> Res<()> {
@@ -338,7 +422,9 @@ fn unlink(names: &[&str]) -> Res<()> {
         return Err("name a library".into());
     }
     for n in names {
-        if !m.set_link(n, None)? {
+        let is = |l: &&CLib| matches!(&l.origin, Origin::Github { repo, .. } if Repo::parse(n).is_ok_and(|r| r.0 == *repo));
+        let name = m.links.iter().find(is).map_or(n.to_string(), |l| l.name.clone());
+        if !m.set_link(&name, None)? {
             return Err(format!("{} does not link `{n}'", project::FILE));
         }
     }
@@ -353,7 +439,7 @@ fn unlink(names: &[&str]) -> Res<()> {
 fn unlinked(m: &Manifest, us: &[project::Unit]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for u in us {
-        for l in u.c_libs.iter().filter(|l| !clib::always(l) && !m.links.iter().any(|x| x.name.eq_ignore_ascii_case(l))) {
+        for l in u.c_libs.iter().filter(|l| !clib::always(l) && !m.links.iter().any(|x| x.name.eq_ignore_ascii_case(l) || matches!(&x.origin, Origin::Github { repo, .. } if l.split('@').next() == Some(&repo.url())))) {
             out.push(format!("{} needs the C library {l}; add it with `shsc link {l}'", u.name));
         }
     }
@@ -408,7 +494,7 @@ fn verify() -> Res<()> {
 
 fn clean() -> Res<()> {
     let home = Home::find()?;
-    for d in ["build", "store", "archives", "cabal"] {
+    for d in ["build", "c", "store", "archives", "cabal"] {
         let d = home.dir.join(d);
         if d.exists() {
             std::fs::remove_dir_all(&d).map_err(|e| store::io(&d, e))?;
@@ -444,13 +530,15 @@ impl Project {
         let Settled { lock, units, .. } = settle(&home, &m, locked)?;
         let unlinked = unlinked(&m, &units);
         let units: Vec<load::Unit> = units.into_iter().map(unit).collect();
-        let plan = format!("{units:?} {:?}", m.links);
+        // What is in a folder is not known by its files, since there may be new ones.
+        let folders = m.links.iter().filter(|l| l.sources.is_empty()).filter_map(|l| if let Origin::Path(p) = &l.origin { Some(cbuild::stamp_all(&m.dir.join(p))) } else { None });
+        let plan = format!("{units:?} {:?} {:?} {:?}", m.links, lock.c_libs, folders.collect::<Vec<_>>());
         Ok(Some(Project { m, home, units, plan, unlinked, lock, c_libs: Default::default() }))
     }
 
     /// Finds the C libraries of the project.
     pub fn c_libs(&self) -> Res<&clib::Found> {
-        self.c_libs.get_or_init(|| c_libs(&self.m, &self.lock)).as_ref().map_err(String::clone)
+        self.c_libs.get_or_init(|| c_libs(&self.home, &self.m, &self.lock)).as_ref().map_err(String::clone)
     }
 
     pub fn units(&self, main: &Path, extra: &[PathBuf]) -> Vec<load::Unit> {
@@ -538,8 +626,11 @@ pub fn watch(inputs: &Inputs) -> load::Watch {
 
 /// What the C libraries of the project here need, if there is one.
 pub fn c_flags() -> Res<(Vec<String>, Vec<String>)> {
-    let Some(m) = Manifest::find(Path::new("."))? else { return Ok(Default::default()) };
-    clib::find_all(&m.links, &m.dir).map(|f| (f.cflags, f.libs))
+    let Some(m) = Manifest::find(Path::new("."))?.filter(|m| !m.links.is_empty()) else { return Ok(Default::default()) };
+    let home = Home::find()?;
+    let lock = Lock::read(&m.dir)?.unwrap_or_default();
+    let lock = if lock.fits_c(&m).is_ok() { lock } else { settle(&home, &m, false)?.lock };
+    c_libs(&home, &m, &lock).map(|f| (f.cflags, f.libs))
 }
 
 /// The units of the project in `dir`. An editor must not wait for the network or
@@ -550,10 +641,12 @@ pub fn for_editor(dir: &Path) -> Res<Vec<load::Unit>> {
     let mut us: Vec<load::Unit> = project::units(&home, &m, &lock)?.into_iter().map(unit).collect();
     // One that is missing is a problem of the imports that need it.
     for l in &m.links {
-        match l.find(&m.dir) {
+        match cbuild::find(&home, &m.dir, l, lock.c_lib(l).and_then(|x| x.pin.as_ref()), false) {
             Ok(f) => {
                 us[0].cflags.extend(f.cflags);
                 us[0].libs.extend(f.libs);
+                us[0].c_dirs.extend(f.dirs);
+                us[0].c_watch.extend(f.watch);
             }
             Err(e) => us[0].c_errors.push(e),
         }

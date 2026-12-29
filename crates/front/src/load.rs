@@ -68,6 +68,11 @@ pub struct Unit {
     pub libs: Vec<String>,
     /// C libraries that are not there.
     pub c_errors: Vec<String>,
+    /// Folders with C that is built from source. A function that is declared there
+    /// may just not have been built yet.
+    pub c_dirs: Vec<PathBuf>,
+    /// Files that change when a C library is built again.
+    pub c_watch: Vec<PathBuf>,
 }
 
 /// Name, parameters if it takes any, and what replaces it.

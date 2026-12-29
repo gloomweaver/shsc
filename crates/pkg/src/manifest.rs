@@ -20,13 +20,15 @@
 //! c-libs:
 //!   sqlite3: ">=3.40"
 //!   mine: {cflags: -I/opt/mine/include, libs: -L/opt/mine/lib -lmine}
+//!   vec: {sources: [cbits/vec.c]}
+//!   github.com/raysan5/raylib: "5.5"
 //!
 //! profiles:
 //!   release:
 //!     optimize: true
 //! ```
 use crate::cabal;
-use crate::clib::{self, CLib};
+use crate::clib::{self, CLib, Origin};
 use crate::github::Repo;
 use crate::solve::Flags;
 use crate::store::{io, write_file};
@@ -244,21 +246,25 @@ impl Manifest {
     pub fn set_link(&mut self, name: &str, new: Option<CLib>) -> Result<bool, String> {
         let i = self.links.iter().position(|l| l.name == name);
         let mut want = self.links.clone();
-        let entry = new.as_ref().map(library_entry);
-        let text = match (i, new) {
+        let mut text = self.text.clone();
+        match (i, new) {
             (None, None) => return Ok(false),
-            (Some(i), new) => {
-                match new {
-                    Some(l) => want[i] = l,
-                    None => drop(want.remove(i)),
+            (Some(i), Some(l)) if library_entry(&l).0 == library_entry(&want[i]).0 => {
+                text = yaml::change(&text, "c-libs", i, Some(&library_entry(&l).1))?;
+                want[i] = l;
+            }
+            (i, new) => {
+                if let Some(i) = i {
+                    want.remove(i);
+                    text = yaml::change(&text, "c-libs", i, None)?;
                 }
-                yaml::change(&self.text, "c-libs", i, entry.as_deref())?
+                if let Some(l) = new {
+                    let (k, v) = library_entry(&l);
+                    text = yaml::add(&text, "c-libs", &format!("{}: {v}", yaml::quote(&k)), false)?;
+                    want.push(l);
+                }
             }
-            (None, Some(l)) => {
-                want.push(l);
-                yaml::add(&self.text, "c-libs", &format!("{}: {}", yaml::quote(name), entry.unwrap()), false)?
-            }
-        };
+        }
         let m = Manifest::parse(&self.dir, text).ok().filter(|m| m.links == want);
         let m = m.ok_or_else(|| format!("cannot change the c-libs in {FILE} the way they are written there; please do it by hand"))?;
         *self = Manifest { assume: std::mem::take(&mut self.assume), ..m };
@@ -316,52 +322,115 @@ impl Manifest {
                 Require::Github { .. } => None,
             })
             .collect();
-        // Only names: flags are for the project itself to choose.
-        let links: Vec<&str> = self.links.iter().map(|l| l.name.as_str()).collect();
+        // Only names: flags are for the project itself to choose, and what to build.
+        let links: Vec<String> = self.links.iter().filter(|l| !matches!(l.origin, Origin::Path(_))).map(CLib::address).collect();
+        let c: Vec<&str> = self.links.iter().filter(|l| matches!(l.origin, Origin::Path(_))).map(|l| l.name.as_str()).collect();
         let dirs: Vec<String> = dirs.iter().map(|d| d.strip_prefix(&self.dir).unwrap().display().to_string()).map(|d| if d.is_empty() { ".".into() } else { d }).collect();
         Ok(format!(
-            "name: {}\nversion: {}\nlibrary\n  build-depends: {}\n  hs-source-dirs: {}\n  default-extensions: {}\n  extra-libraries: {}\n  exposed-modules: {}\n",
-            self.name, self.version, deps.join(", "), dirs.join(", "), self.extensions.join(", "), links.join(", "), mods.join(", ")
+            "name: {}\nversion: {}\nlibrary\n  build-depends: {}\n  hs-source-dirs: {}\n  default-extensions: {}\n  extra-libraries: {}\n  c-sources: {}\n  exposed-modules: {}\n",
+            self.name, self.version, deps.join(", "), dirs.join(", "), self.extensions.join(", "), links.join(", "), c.join(", "), mods.join(", ")
         ))
     }
 }
 
-/// `NAME: RANGE`, or `NAME: {version: RANGE, cflags: FLAGS, libs: FLAGS}`.
+/// `NAME: RANGE`, `github.com/USER/REPO: REF`, or a map with more to say.
 fn library(k: &Node, v: &Node) -> Result<CLib, String> {
     let mut l = CLib { name: k.word()?.into(), ..CLib::default() };
     let range = |v: &Node| clib::range(v.word()?).or_else(|e| at(v.line, e));
+    let github = l.name.starts_with("github.com/");
+    let mut r = None;
     if v.map().is_err() {
-        l.range = range(v)?;
+        match github {
+            true => r = Some(v),
+            false => l.range = range(v)?,
+        }
     }
+    let mut path = None;
+    let mut build = None;
     for (k, v) in v.map().unwrap_or_default() {
         let words = || clib::words(v.word()?).or_else(|e| at(v.line, e));
         match k.word()? {
-            "version" => l.range = range(v)?,
+            "version" if !github => l.range = range(v)?,
+            "ref" if github => r = Some(v),
+            "path" if !github => match v.word()? {
+                w if w.is_empty() || w.starts_with('-') => return at(v.line, "write the folder of the library"),
+                w => path = Some(w.to_string()),
+            },
+            "sources" => {
+                l.sources = v.words()?.into_iter().map(str::to_string).collect();
+                build = Some((k, l.sources.is_empty()));
+            }
+            "cmake" => {
+                for (k, v) in v.map()? {
+                    l.cmake.push((k.word()?.into(), v.word()?.into()));
+                }
+                build = Some((k, true));
+            }
             "cflags" => l.cflags = words()?,
             "libs" => l.libs = words()?,
-            w => return at(k.line, format!("unknown key `{w}'; there are version, cflags, libs")),
+            w => return at(k.line, format!("unknown key `{w}'; there are {}, sources, cmake, cflags, libs", if github { "ref" } else { "version, path" })),
         }
+    }
+    if github {
+        let (repo, None) = Repo::parse(&l.name).or_else(|e| at(k.line, e))? else {
+            return at(k.line, "write the tag, branch or commit behind the colon");
+        };
+        let r = match r.map(Node::word) {
+            Some(Ok(w)) if !w.is_empty() && !w.contains(char::is_whitespace) => w.to_string(),
+            _ => return at(v.line, format!("write one tag, branch or commit for {}", l.name)),
+        };
+        l.name = repo_name(&repo);
+        l.origin = Origin::Github { repo, at: r };
+    } else if let Some(p) = path.or_else(|| build.filter(|b| !b.1).map(|_| String::new())) {
+        l.origin = Origin::Path(p);
+    } else if let Some((k, _)) = build {
+        return at(k.line, format!("say with `path' where the source of {} is", l.name));
     }
     l.check().or_else(|e| at(k.line, e))?;
     Ok(l)
 }
-fn library_entry(l: &CLib) -> String {
-    let range = if l.range.is_empty() { "*" } else { &l.range };
-    if l.cflags.is_empty() && l.libs.is_empty() {
-        return yaml::quote(range);
-    }
+/// What a library from a repository is called.
+pub fn repo_name(r: &Repo) -> String {
+    r.dir.rsplit('/').next().filter(|d| !d.is_empty()).or(r.path.split('/').nth(1)).unwrap_or("").into()
+}
+/// Key and value under `c-libs`.
+fn library_entry(l: &CLib) -> (String, String) {
+    // In a flow map a comma would end a value, so most have quotes.
+    let text = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
     let mut s = Vec::new();
-    if !l.range.is_empty() {
-        s.push(format!("version: {}", yaml::quote(range)));
+    let (key, short) = match &l.origin {
+        Origin::Github { repo, at } => {
+            s.push(format!("ref: {}", text(at)));
+            (repo.url(), yaml::quote(at))
+        }
+        Origin::Path(p) => {
+            if !p.is_empty() {
+                s.push(format!("path: {}", text(p)));
+            }
+            (l.name.clone(), String::new())
+        }
+        Origin::System => {
+            if !l.range.is_empty() {
+                s.push(format!("version: {}", yaml::quote(&l.range)));
+            }
+            (l.name.clone(), yaml::quote(if l.range.is_empty() { "*" } else { &l.range }))
+        }
+    };
+    if !short.is_empty() && [l.cflags.len(), l.libs.len(), l.sources.len(), l.cmake.len()] == [0; 4] {
+        return (key, short);
+    }
+    if !l.sources.is_empty() {
+        s.push(format!("sources: [{}]", l.sources.iter().map(|w| if w.contains([',', ' ']) { text(w) } else { yaml::quote(w) }).collect::<Vec<_>>().join(", ")));
+    }
+    if !l.cmake.is_empty() {
+        s.push(format!("cmake: {{{}}}", l.cmake.iter().map(|(k, v)| format!("{k}: {}", text(v))).collect::<Vec<_>>().join(", ")));
     }
     for (k, f) in [("cflags", &l.cflags), ("libs", &l.libs)] {
         if !f.is_empty() {
-            // Quoted always, as a comma would end it.
-            let f = clib::join(f).replace('\\', "\\\\").replace('"', "\\\"");
-            s.push(format!("{k}: \"{f}\""));
+            s.push(format!("{k}: {}", text(&clib::join(f))));
         }
     }
-    format!("{{{}}}", s.join(", "))
+    (key, format!("{{{}}}", s.join(", ")))
 }
 
 fn named(n: &Node, ok: fn(&str) -> bool, what: &str) -> Result<String, String> {
@@ -448,7 +517,7 @@ mod tests {
         let src = "name: a\nc-libs:\n  sqlite3: \">=3.40\" # the database\n  mine:\n    libs: -L/l -lmine\n";
         let mut m = Manifest::parse(Path::new("/p"), src.into()).unwrap();
         assert_eq!((m.links[0].range.as_str(), &m.links[1].libs[..]), (">=3.40", &["-L/l".to_string(), "-lmine".into()][..]));
-        let odd = CLib { name: "odd".into(), range: String::new(), cflags: vec!["-I/a b, \"c\"".into(), "-DX={1}".into()], libs: vec!["-lodd".into()] };
+        let odd = CLib { name: "odd".into(), cflags: vec!["-I/a b, \"c\"".into(), "-DX={1}".into()], libs: vec!["-lodd".into()], ..CLib::default() };
         let any = CLib { name: "any".into(), ..CLib::default() };
         assert_eq!((m.set_link("odd", Some(odd.clone())), m.set_link("any", Some(any.clone()))), (Ok(false), Ok(false)));
         assert_eq!(m.links[2..], [odd, any]);
@@ -467,11 +536,34 @@ mod tests {
             ("{x: {cflags: -fplugin=e.so}}", "2: the flag `-fplugin=e.so' is not accepted"),
             ("{x: {libs: '-Wl,-plugin,e.so'}}", "2: the flag"),
             ("{x: {flags: y}}", "2: unknown key `flags'"),
+            ("{x: {cmake: {A: 1}}}", "2: say with `path'"),
+            ("{x: {sources: [-o.c]}}", "2: `-o.c' is not a C file"),
+            ("{x: {sources: [a.c], version: '>1'}}", "2: `version' is for"),
+            ("{x: {path: a, cmake: {'A B': 1}}}", "2: `A B' is not the name"),
+            ("{github.com/a/b: }", "2: write one tag"),
+            ("{github.com/a: v1}", "2: `github.com/a' is not"),
+            ("{github.com/a/b: v1, b: '*'}", "2: `b' is there twice"),
             ("[x]", "2: `name: value' is expected"),
         ] {
             let e = Manifest::parse(Path::new("/p"), format!("name: a\nc-libs: {bad}")).unwrap_err();
             assert!(e.starts_with(why), "{bad}: {e}");
         }
+    }
+
+    #[test]
+    fn libraries_from_source() {
+        let mut m = Manifest::parse(Path::new("/p"), "name: a\n".into()).unwrap();
+        let repo = Repo::parse("github.com/raysan5/raylib").unwrap().0;
+        let git = |at: &str| CLib { name: "raylib".into(), origin: Origin::Github { repo: repo.clone(), at: at.into() }, ..CLib::default() };
+        let vec = CLib { name: "vec".into(), origin: Origin::Path(String::new()), sources: vec!["cbits/vec.c".into(), "a b.c".into()], ..CLib::default() };
+        let dir = CLib { name: "dir".into(), origin: Origin::Path("../x, y".into()), cmake: vec![("A".into(), "ON".into()), ("B".into(), "\"q\", 1".into())], ..CLib::default() };
+        for l in [&CLib { name: "raylib".into(), ..CLib::default() }, &git("5.0"), &git("5.5"), &vec, &dir] {
+            m.set_link(&l.name, Some(l.clone())).unwrap();
+        }
+        assert_eq!(m.links, [git("5.5"), vec, dir]);
+        assert!(m.text.contains("\nc-libs:\n  github.com/raysan5/raylib: \"5.5\"\n  vec: {sources: [cbits/vec.c, \"a b.c\"]}\n"), "{}", m.text);
+        assert_eq!((m.set_link("vec", None), m.set_link("raylib", None), m.set_link("dir", None)), (Ok(true), Ok(true), Ok(true)));
+        assert!(m.links.is_empty());
     }
 
     #[test]

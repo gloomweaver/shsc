@@ -253,7 +253,11 @@ pub fn lost(errors: &str) -> Vec<String> {
 }
 /// `raylib` for `raylib.h`: a guess at the library.
 pub fn stem(header: &str) -> &str {
-    header.rsplit('/').next().unwrap_or("").trim_end_matches(".h")
+    header.rsplit('/').next().unwrap_or("").trim_end_matches(".h").trim_end_matches(".c")
+}
+/// `import C "x.c"`: the file itself becomes part of the program.
+pub(crate) fn is_source(header: &str) -> bool {
+    header.ends_with(".c")
 }
 
 pub(crate) struct Macro {
@@ -272,11 +276,13 @@ fn read(clang: &Path, header: &str, flags: &[String], dir: &Path) -> Result<CMod
     });
     let ((ast, errors, ok), (pre, ..)) = (ast.map_err(other)?, pre.map_err(other)?);
     if !ok {
-        let first = errors.lines().find(|l| l.contains("error: ")).unwrap_or("it gave no reason");
+        let all: Vec<String> = errors.lines().filter(|l| l.contains("error: ")).map(|l| l.replacen("fatal error", "error", 1)).collect();
+        let first = all.first().map_or("it gave no reason", |s| s);
         if first.contains(&format!("'{header}' file not found")) {
             return Err(Error::Missing);
         }
-        return Err(other(format!("clang cannot read `{header}': {}", first.replacen("fatal error", "error", 1))));
+        let more: String = all.iter().skip(1).take(4).map(|l| format!("\n  {l}")).collect();
+        return Err(other(format!("clang cannot read `{header}': {first}{more}")));
     }
     let tree = Reader::new(&ast).next().map_err(other)?.unwrap_or_default();
     drop(ast);
@@ -297,12 +303,12 @@ fn read(clang: &Path, header: &str, flags: &[String], dir: &Path) -> Result<CMod
             values.insert(n.name, v);
         }
     }
-    let mut m = CModule { header: header.into(), dir: dir.into(), flags: flags.to_vec(), ..Default::default() };
+    let files = files.into_iter().map(PathBuf::from).collect();
+    let mut m = CModule { header: header.into(), files, dir: dir.into(), flags: flags.to_vec(), ..Default::default() };
     g.module(&values, &mut m);
-    if !m.shim.is_empty() {
+    if !m.shim.is_empty() || is_source(header) {
         m.shim.insert_str(0, &src);
     }
-    m.files = files.into_iter().map(PathBuf::from).collect();
     Ok(m)
 }
 
@@ -364,6 +370,12 @@ impl CModule {
     /// What to do when a library is missing, with an example of a function.
     pub fn advice(&self, c: &str) -> String {
         let h = &self.header;
+        let near = self.files.first().map(|f| f.with_extension("c")).filter(|f| f.is_file() && !is_source(h));
+        if let Some(f) = near {
+            let here = std::env::current_dir().ok().and_then(|d| Some(f.strip_prefix(d).ok()?.to_path_buf())).unwrap_or(f);
+            let here = here.strip_prefix(".").unwrap_or(&here);
+            return format!("`{h}' declares `{c}', but nothing that is linked has it; add the C file next to it with `shsc link ./{}'", here.display());
+        }
         format!("`{h}' declares `{c}', but no linked library has it; add the library with `shsc link LIBRARY', such as `shsc link {}'", stem(h))
     }
 
@@ -381,7 +393,9 @@ impl CModule {
         let decls: String = names.iter().map(|n| format!("extern char {n}[] __asm__(US \"{n}\");\n")).collect();
         let src = format!("#ifdef __APPLE__\n#define US \"_\"\n#else\n#define US\n#endif\n{decls}char *shsc_all[] = {{ {} 0 }};\nint main(void) {{ return !shsc_all[0]; }}\n", names.iter().map(|n| format!("{n}, ")).collect::<String>());
         let mut args = vec!["-fno-builtin", "-o", "/dev/null"];
-        let libs: Vec<&str> = libs.iter().map(String::as_str).collect();
+        let own = if is_source(&self.header) { self.object(false).ok().flatten() } else { None };
+        let own = own.map(|p| p.display().to_string());
+        let libs: Vec<&str> = own.iter().chain(libs).map(String::as_str).collect();
         // The libraries come behind the code that needs them.
         let tail: Vec<&str> = ["-", "-x", "none"].into_iter().chain(libs).chain(["-lm"]).collect();
         args.extend(tail);
@@ -411,7 +425,7 @@ impl CModule {
         std::fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
         let tmp = self.dir.join(format!("shim.{}", std::process::id()));
         let (clang, name) = (clang()?, tmp.display().to_string());
-        let mut args = vec!["-O1", "-fPIC", "-ffunction-sections", "-ferror-limit=0", "-o", &name];
+        let mut args = vec![if is_source(&self.header) { "-O2" } else { "-O1" }, "-fPIC", "-ffunction-sections", "-ferror-limit=0", "-o", &name];
         if shared {
             let undefined = if cfg!(target_os = "macos") { "-Wl,-undefined,dynamic_lookup" } else { "-Wl,-z,lazy" };
             args.extend(["-shared", undefined]);

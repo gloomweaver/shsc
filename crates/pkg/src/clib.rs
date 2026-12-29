@@ -5,19 +5,37 @@
 //! but its flags never reach a compiler or linker. Names and flags are arguments
 //! of processes, no shell sees them, and flags that could load code into the
 //! compiler or write files are refused, because an editor uses them as well.
+use crate::github::Repo;
 use crate::manifest::FILE;
 use std::cmp::Ordering;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// Where a library comes from.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Origin {
+    /// Installed on this machine.
+    #[default]
+    System,
+    /// A folder to build, or for `""` the project's own.
+    Path(String),
+    Github { repo: Repo, at: String },
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CLib {
     pub name: String,
     /// The versions that will do, such as `>=3.40 && <4`; empty for any.
     pub range: String,
-    /// Given by hand. Without either, the library is looked for.
+    /// Given by hand. Without either, a library of the system is looked for. For one
+    /// that is built, they are added to what it needs.
     pub cflags: Vec<String>,
     pub libs: Vec<String>,
+    pub origin: Origin,
+    /// To compile, instead of what the folder itself says.
+    pub sources: Vec<String>,
+    /// Options for cmake.
+    pub cmake: Vec<(String, String)>,
 }
 
 /// What the compiler and the linker need.
@@ -28,6 +46,12 @@ pub struct Found {
     /// Only pkg-config knows it.
     pub version: Option<String>,
     pub how: How,
+    /// Of the project, that went into it.
+    pub files: Vec<PathBuf>,
+    /// Folders whose headers belong to it, though it may not be built yet.
+    pub dirs: Vec<PathBuf>,
+    /// Files that change when it is built again.
+    pub watch: Vec<PathBuf>,
 }
 
 /// How a library was found.
@@ -39,6 +63,8 @@ pub enum How {
     Linker,
     /// It was not looked for: the project gives its flags.
     Flags,
+    /// From source, by shsc.
+    Built,
 }
 
 impl How {
@@ -49,6 +75,7 @@ impl How {
             How::PkgConfig => "pkg-config",
             How::Linker => "linker",
             How::Flags => "flags",
+            How::Built => "source",
         }
     }
 }
@@ -173,7 +200,7 @@ pub fn join(l: &[String]) -> String {
 /// Flags whose value may be the next word.
 const TAKES: [&str; 11] = ["-I", "-D", "-U", "-L", "-l", "-F", "-isystem", "-iquote", "-idirafter", "-include", "-framework"];
 
-fn harmless(w: &str, linking: bool) -> bool {
+pub(crate) fn harmless(w: &str, linking: bool) -> bool {
     let starts = |l: &[&str]| l.iter().any(|p| w.starts_with(p));
     if linking {
         let file = |e: &str| w.ends_with(e) || w.contains(&format!("{e}."));
@@ -222,18 +249,39 @@ impl CLib {
             return Err(format!("`{}' cannot be the name of a C library", self.name));
         }
         tests(&self.range)?;
+        if self.origin != Origin::System && !self.range.is_empty() {
+            return Err(format!("`version' is for libraries of the system; {} is built from source", self.name));
+        }
+        if let Some((k, _)) = self.cmake.iter().find(|(k, _)| k.is_empty() || !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) {
+            return Err(format!("`{k}' is not the name of a cmake option"));
+        }
+        if let Some(s) = self.sources.iter().find(|s| s.starts_with('-') || !crate::cbuild::source(Path::new(s))) {
+            return Err(format!("`{s}' is not a C file"));
+        }
         check(&self.cflags, false)?;
         check(&self.libs, true)
     }
-    /// Finds the library: as given, with pkg-config, or as `-lNAME`. Paths that
+    /// The flags given by hand.
+    pub fn given(&self, dir: &Path) -> (Vec<String>, Vec<String>) {
+        (absolute(&self.cflags, dir), absolute(&self.libs, dir))
+    }
+    /// What a person writes for it.
+    pub fn address(&self) -> String {
+        match &self.origin {
+            Origin::Github { repo, at } => format!("{}@{at}", repo.url()),
+            _ => self.name.clone(),
+        }
+    }
+
+    /// Finds a library of the system: as given, with pkg-config, or as `-lNAME`. Paths that
     /// were given are relative to the project in `dir`.
     pub fn find(&self, dir: &Path) -> Result<Found, String> {
         let name = &self.name;
         let found = if !self.cflags.is_empty() || !self.libs.is_empty() {
-            let f = |l: &[String]| absolute(l, dir);
-            Found { cflags: f(&self.cflags), libs: f(&self.libs), version: None, how: How::Flags }
+            let (cflags, libs) = self.given(dir);
+            Found { cflags, libs, how: How::Flags, ..Found::default() }
         } else {
-            pkg_config(name).or_else(|| probe(name)).ok_or_else(|| format!("Could not find C library '{name}' via pkg-config or -l{name}"))?
+            pkg_config(&[name], &[]).or_else(|| probe(name)).ok_or_else(|| format!("Could not find C library '{name}' via pkg-config or -l{name}"))?
         };
         let want = tests(&self.range)?;
         match &found.version {
@@ -271,20 +319,23 @@ fn absolute(l: &[String], dir: &Path) -> Vec<String> {
     out
 }
 
-/// Flags of all libraries together, for one compiler call.
-pub fn find_all(l: &[CLib], dir: &Path) -> Result<Found, String> {
-    let mut all = Found::default();
-    for f in l {
-        let f = f.find(dir)?;
-        all.cflags.extend(f.cflags);
-        all.libs.extend(f.libs);
+/// Asks pkg-config about libraries. Descriptions in `dirs` are of static ones, which
+/// need more to link with.
+pub(crate) fn pkg_config(names: &[&str], dirs: &[PathBuf]) -> Option<Found> {
+    let command = || {
+        let mut c = Command::new("pkg-config");
+        if !dirs.is_empty() {
+            let old = std::env::var_os("PKG_CONFIG_PATH").unwrap_or_default();
+            let all = dirs.iter().cloned().chain(std::env::split_paths(&old));
+            c.arg("--static").env("PKG_CONFIG_PATH", std::env::join_paths(all).unwrap_or_default());
+        }
+        c
+    };
+    if names.is_empty() {
+        return None;
     }
-    Ok(all)
-}
-
-fn pkg_config(name: &str) -> Option<Found> {
     let ask = |what: &str, linking: bool| -> Option<Vec<String>> {
-        let o = Command::new("pkg-config").args([what, name]).output().ok()?;
+        let o = command().arg(what).args(names).output().ok()?;
         if !o.status.success() {
             return None;
         }
@@ -300,9 +351,9 @@ fn pkg_config(name: &str) -> Option<Found> {
         Some(out)
     };
     let (cflags, libs) = (ask("--cflags", false)?, ask("--libs", true)?);
-    let v = Command::new("pkg-config").args(["--modversion", name]).output().ok().and_then(|o| String::from_utf8(o.stdout).ok());
+    let v = command().arg("--modversion").arg(names[0]).output().ok().and_then(|o| String::from_utf8(o.stdout).ok());
     let version = v.map(|v| v.trim().to_string()).filter(|v| version_word(v));
-    Some(Found { cflags, libs, version, how: How::PkgConfig })
+    Some(Found { cflags, libs, version, how: How::PkgConfig, ..Found::default() })
 }
 
 /// Tries to link an empty program with the library.
@@ -323,7 +374,7 @@ fn probe(name: &str) -> Option<Found> {
             let libs = if p == "/usr" { vec![l.clone()] } else { vec![format!("-L{lib}"), l.clone()] };
             if (p == "/usr" || Path::new(&lib).is_dir()) && try_it(&libs) {
                 let cflags = if p != "/usr" && Path::new(&inc).is_dir() { vec![format!("-I{inc}")] } else { vec![] };
-                found = Some(Found { cflags, libs, version: None, how: How::Linker });
+                found = Some(Found { cflags, libs, ..Found::default() });
                 break;
             }
         }

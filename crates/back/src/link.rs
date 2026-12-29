@@ -80,7 +80,15 @@ pub fn shared(out: &Path, helpers: &[PathBuf], libs: &[String]) -> Result<(), St
     } else {
         cc.arg("-Wl,--no-as-needed");
     }
-    run(cc.args(libs).args(rpaths(libs)))
+    // All of an archive, as nobody knows yet what will be used.
+    for l in libs {
+        match (l.ends_with(".a"), cfg!(target_os = "macos")) {
+            (false, _) => cc.arg(l),
+            (_, true) => cc.arg(format!("-Wl,-force_load,{l}")),
+            _ => cc.args(["-Wl,--whole-archive", l, "-Wl,--no-whole-archive"]),
+        };
+    }
+    run(cc.args(rpaths(libs)))
 }
 /// Libraries outside of the system's directories are found when it runs, too.
 fn rpaths(libs: &[String]) -> impl Iterator<Item = String> + '_ {

@@ -297,7 +297,12 @@ fn program(what: &str, file: &str, project: &Option<packages::Project>, dirs: &[
     let units = match project {
         Some(p) => {
             let mut us = p.units(path, dirs);
-            us[0].cflags = p.c_libs()?.cflags.clone();
+            let c = p.c_libs()?;
+            us[0].cflags = c.cflags.clone();
+            if let Some(i) = inputs {
+                let mut w = packages::watch(i);
+                c.files.iter().for_each(|f| w(f, std::fs::read(f).ok().as_deref()));
+            }
             us
         }
         None => vec![load::Unit { dirs: [&[dir], dirs].concat(), ..Default::default() }],

@@ -391,8 +391,11 @@ impl Gen {
             }
         }
 
+        // What a C file keeps to itself.
+        let own = m.files.first().filter(|_| crate::is_source(&m.header)).cloned();
+        let private = |n: &Node| n.storage == "static" && own.as_ref().is_some_and(|f| std::path::Path::new(&*n.loc.file) == f);
         // Functions, those whose name needs no change first.
-        let mut functions: Vec<&Node> = nodes.iter().filter(|n| n.kind == "FunctionDecl" && !hidden(&n.name) && !n.implicit).collect();
+        let mut functions: Vec<&Node> = nodes.iter().filter(|n| n.kind == "FunctionDecl" && !hidden(&n.name) && !n.implicit && !private(n)).collect();
         functions.sort_by_key(|n| lower(&n.name) != n.name);
         let mut done = HashSet::new();
         let mut callbacks: Vec<(String, Type, &Node)> = Vec::new();
@@ -426,7 +429,7 @@ impl Gen {
                 }
             }
         }
-        for n in nodes.iter().filter(|n| n.kind == "VarDecl" && n.storage == "extern" && !hidden(&n.name)) {
+        for n in nodes.iter().filter(|n| n.kind == "VarDecl" && (n.storage == "extern" || own.is_some() && !private(n)) && !hidden(&n.name)) {
             if !done.insert(&n.name) {
                 continue;
             }
