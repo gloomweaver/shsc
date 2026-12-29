@@ -1,0 +1,7 @@
+synnames.hs:4:1: error: signature for the pattern synonym `Gone', which is not defined here
+synnames.hs:5:1: error: the right-hand side of a pattern synonym does not bind `y'
+synnames.hs:6:22: error: `z' is not an argument of the pattern synonym
+synnames.hs:8:3: error: expected an equation for `Where' with 1 arguments
+synnames.hs:7:1: error: a pattern synonym with `where' needs an equation there
+synnames.hs:9:5: error: the pattern synonym `One' cannot be used in an expression
+synnames.hs:10:4: error: constructor `One' should have 1 arguments, but has been given 2

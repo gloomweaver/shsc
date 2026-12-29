@@ -466,6 +466,7 @@ impl Session {
                 }
             }
             Pat::Lazy(q) | Pat::Bang(q) | Pat::Sig(q, _) | Pat::View(_, q) | Pat::Paren(q) => self.pat_vars(a, q, out),
+            Pat::TyArg(_) => {}
             Pat::Wild | Pat::Lit(_) | Pat::NegLit(_) => {}
         }
     }

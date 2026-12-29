@@ -570,6 +570,11 @@ impl Dumper<'_> {
                 self.p("(~ ");
                 self.pat(p);
             }
+            Pat::TyArg(t) => {
+                self.p("(@ ");
+                self.ty(t);
+                self.p(")");
+            }
             Pat::Bang(p) => {
                 self.p("(! ");
                 self.pat(p);

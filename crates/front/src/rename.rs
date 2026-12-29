@@ -123,6 +123,8 @@ enum Tail {
 enum RawBind {
     Fun(Sym, Vec<DeclId>),
     Pat(DeclId),
+    /// A pattern synonym's matcher (0), builder (1) and fields.
+    Syn(u32, u32),
 }
 
 /// What a place in the source refers to.
@@ -202,6 +204,8 @@ struct Renamer<'a> {
     fam_reps: Vec<(TyConId, TyConId)>,
     /// The same types by declaration, in this module.
     data_insts: FxMap<DeclId, TyConId>,
+    /// Where this module's part of `Hir::syns` starts.
+    syn_base: u32,
 }
 
 /// How text made for the prompt refers to `Shsc.Interactive`.
@@ -232,6 +236,9 @@ fn run(
         classes: Vec::new(),
         insts: Vec::new(),
         eqns: Vec::new(),
+        syns: Vec::new(),
+        pat_tys: FxMap::default(),
+        syn_of: FxMap::default(),
         foreigns: Vec::new(),
         sigs: FxMap::default(),
         top: Vec::new(),
@@ -284,6 +291,7 @@ fn run(
         assoc: Vec::new(),
         fam_reps: Vec::new(),
         data_insts: FxMap::default(),
+        syn_base: 0,
     };
     for i in 0..mods.len() {
         r.module(i);
@@ -500,6 +508,38 @@ impl<'a> Renamer<'a> {
             Val::Var(_) => None,
         }
     }
+    /// A constructor in a pattern or record; for a pattern synonym the one that
+    /// holds its parts.
+    fn syn_or_con(&mut self, n: Name, span: Span) -> Option<DConId> {
+        if let Some(Val::Var(v)) = self.global(n, span, "data constructor") {
+            let s = *self.h.syn_of.get(&v)?;
+            self.note(span, Ref::Val(Val::Var(v)));
+            return Some(self.h.syns[s as usize].con);
+        }
+        self.dcon(n, span)
+    }
+    fn syn_of_con(&self, c: DConId) -> Option<usize> {
+        self.h.syns.binary_search_by_key(&c.0, |s| s.con.0).ok()
+    }
+    /// `c args`, or the pattern synonym's function in place of `c`.
+    fn build(&mut self, c: DConId, args: &[EId], span: Span) -> EId {
+        let Some(s) = self.syn_of_con(c) else { return self.con_app(c, args, span) };
+        let s = &self.h.syns[s];
+        let (both, v) = (s.both, s.builder);
+        if !both {
+            self.one_way(v, span);
+        }
+        self.uses.push(v);
+        let f = self.evar(v, span);
+        if args.is_empty() { f } else { self.app(f, args, span) }
+    }
+    fn one_way(&mut self, v: VarId, span: Span) {
+        let m = format!("the pattern synonym `{}' cannot be used in an expression", self.names.str(self.h.var(v).name));
+        self.err(span, m);
+    }
+    fn is_syn(&self, v: Val) -> bool {
+        matches!(v, Val::Var(v) if self.h.syn_of.contains_key(&v))
+    }
     fn tyname(&mut self, n: Name, span: Span) -> Option<Ty> {
         if let Some(Some(r)) = self.ty_cache.get(&n).copied() {
             self.note(span, Ref::Ty(r));
@@ -554,8 +594,8 @@ impl<'a> Renamer<'a> {
 
         self.lit_base = self.h.lits.len() as u32;
         self.h.lits.extend(src.ast.lits.iter().cloned());
-        self.unsupported();
         self.type_bodies();
+        self.synonym_types();
         self.classes_and_instances();
         let decls = &src.ast.decls;
         self.bindings(decls, true);
@@ -682,7 +722,7 @@ impl<'a> Renamer<'a> {
                         // A plain capitalised name is a type; hiding also hides
                         // a constructor of that name.
                         match val {
-                            Some(v) if it.pattern || matches!(v, Val::Var(_)) => {
+                            Some(v) if it.pattern || matches!(v, Val::Var(_)) && !(self.is_syn(v) && ty.is_some()) => {
                                 only.vals.insert(n, v);
                                 self.note(it.span, Ref::Val(v));
                                 ok = true;
@@ -897,7 +937,7 @@ impl<'a> Renamer<'a> {
                                             add(&mut ex, s, *v, it.span);
                                             self.note(it.span, Ref::Val(*v));
                                         }
-                                        None if matches!(self.find_val(Name::unqual(s))[..], [Val::Con(_)]) => {
+                                        None if matches!(self.find_val(Name::unqual(s))[..], [v] if matches!(v, Val::Con(_)) || self.is_syn(v)) => {
                                             let v = self.find_val(Name::unqual(s))[0];
                                             add(&mut ex, s, v, it.span);
                                             self.bundles.push((t, s, v));
@@ -1185,8 +1225,274 @@ impl<'a> Renamer<'a> {
         }
     }
 
+    /// Declares the pattern synonyms with all that belongs to them.
+    fn synonyms(&mut self) {
+        self.syn_base = self.h.syns.len() as u32;
+        let spans: Vec<(u32, Span)> = self
+            .a
+            .decls
+            .iter()
+            .filter_map(|d| if let Decl::PatSyn(i) = self.a[*d] { Some((i, self.a.decl_span(*d))) } else { None })
+            .collect();
+        for (i, s) in self.a.patsyn.iter().enumerate() {
+            let span = spans.iter().find(|x| x.0 == i as u32).map_or(Span::default(), |x| x.1);
+            let id = self.h.syns.len() as u32;
+            let args: Vec<Sym> = self.a.list(s.args).collect();
+            let text = self.names.str(s.name).to_string();
+            let [matcher, none] = ["$m", "$n"].map(|p| self.names.intern(&format!("{p}{text}")));
+            self.h.tycons.push(TyCon {
+                name: self.names.intern(&format!("$r{text}")),
+                module: self.mid(),
+                vars: args.clone(),
+                cons: vec![],
+                newtype: false,
+                synonym: None,
+                fixity: None,
+                lit: None,
+                family: None,
+                span,
+            });
+            let tycon = TyConId(self.h.tycons.len() as u32 - 1);
+            let builder = self.new_var(s.name, VarKind::Top, span);
+            let matcher = self.new_var(matcher, VarKind::Top, span);
+            let mut fields = Vec::new();
+            if s.record {
+                for f in &args {
+                    let v = self.new_var(*f, VarKind::Top, span);
+                    self.add_val(*f, Val::Var(v), span);
+                    self.h.syn_of.insert(v, id);
+                    fields.push(v);
+                }
+            }
+            let con = DConId(self.h.cons.len() as u32);
+            for (tag, name) in [s.name, none].into_iter().enumerate() {
+                let n = if tag == 0 { args.len() } else { 0 };
+                self.h.cons.push(DCon {
+                    name,
+                    module: self.mid(),
+                    tycon,
+                    tag: tag as u32,
+                    args: vec![],
+                    strict: vec![false; n],
+                    fields: std::mem::take(&mut fields),
+                    ex_vars: vec![],
+                    ctx: vec![],
+                    result: None,
+                    infix: s.infix && tag == 0,
+                    fixity: None,
+                    span,
+                });
+            }
+            let none = DConId(con.0 + 1);
+            self.h.tycons[tycon.0 as usize].cons = vec![con, none];
+            self.add_val(s.name, Val::Var(builder), span);
+            self.h.syn_of.insert(builder, id);
+            self.h.syns.push(crate::hir::PatSyn { builder, matcher, con, none, both: s.dir != PatDir::Match });
+        }
+    }
+    /// Types of the parts, from the signatures.
+    fn synonym_types(&mut self) {
+        for (i, s) in self.a.patsyn.iter().enumerate() {
+            let con = self.h.syns[self.syn_base as usize + i].con;
+            let span = self.h.con(con).span;
+            // Without a signature each argument has a type variable to itself.
+            let args: Vec<TId> = self.a.list(s.args).collect::<Vec<Sym>>().into_iter().map(|v| self.t(HTy::Var(v), span)).collect();
+            self.h.cons[con.0 as usize].args = args;
+        }
+        for d in &self.a.decls {
+            let Decl::PatSig(names, t) = self.a[*d] else { continue };
+            let span = self.a.decl_span(*d);
+            for n in self.a.list(names).collect::<Vec<Sym>>() {
+                match self.a.patsyn.iter().position(|s| s.name == n) {
+                    Some(i) => self.synonym_type(i, t, span),
+                    None => {
+                        let m = format!("signature for the pattern synonym `{}', which is not defined here", self.names.str(n));
+                        self.err(span, m);
+                    }
+                }
+            }
+        }
+    }
+    /// `pattern P :: forall univ. needed => forall ex. given => a -> b -> t`
+    fn synonym_type(&mut self, i: usize, mut t: TypeId, span: Span) {
+        let s = &self.h.syns[self.syn_base as usize + i];
+        let (builder, matcher, con, both) = (s.builder, s.matcher, s.con, s.both);
+        let (mut univ, mut ex, mut need, mut give) = (None, vec![], List::empty(), List::empty());
+        if let Type::Forall(vs, r) = self.a[t] {
+            (univ, t) = (Some(self.binder_syms(vs)), r);
+        }
+        if let Type::Qual(c, r) = self.a[t] {
+            (need, t) = (c, r);
+        }
+        if let Type::Forall(vs, r) = self.a[t] {
+            (ex, t) = (self.binder_syms(vs), r);
+        }
+        if let Type::Qual(c, r) = self.a[t] {
+            (give, t) = (c, r);
+        }
+        let mut args = Vec::new();
+        for _ in 0..self.a.patsyn[i].args.len {
+            let Type::Fun(a, r) = self.a[t] else {
+                let m = format!("the type of the pattern synonym `{}' has too few arguments", self.names.str(self.h.var(builder).name));
+                self.err(span, m);
+                return;
+            };
+            args.push(a);
+            t = r;
+        }
+        let univ = univ.unwrap_or_else(|| {
+            let mut vs = Vec::new();
+            self.type_vars(t, &mut vs);
+            self.a.list(need).for_each(|c| self.type_vars(c, &mut vs));
+            let mut all = vs.clone();
+            args.iter().copied().chain(self.a.list(give)).for_each(|c| self.type_vars(c, &mut all));
+            ex.extend(all.into_iter().filter(|v| !vs.contains(v)).filter(|v| !ex.contains(v)).collect::<Vec<_>>());
+            vs
+        });
+        let (need, give) = (self.context(need), self.context(give));
+        let args: Vec<TId> = args.into_iter().map(|a| self.ty(a)).collect();
+        let scrut = self.ty(t);
+        let tycon = self.h.con(con).tycon;
+        self.h.tycons[tycon.0 as usize].vars = univ.clone();
+        let c = &mut self.h.cons[con.0 as usize];
+        (c.args, c.ex_vars, c.ctx) = (args.clone(), ex.clone(), give.clone());
+        let sigma = |r: &mut Self, vs: &[Sym], ctx: Vec<TId>, t: TId| {
+            let t = if ctx.is_empty() { t } else {
+                let ctx = r.mk(ctx);
+                r.t(HTy::Qual(ctx, t), span)
+            };
+            let vs = r.mk(vs.iter().map(|v| v.0));
+            r.t(HTy::Forall(vs, t), span)
+        };
+        let vars: Vec<TId> = univ.iter().map(|v| self.t(HTy::Var(*v), span)).collect();
+        let mut res = self.t(HTy::Con(tycon), span);
+        if !vars.is_empty() {
+            let vars = self.mk(vars);
+            res = self.t(HTy::App(res, vars), span);
+        }
+        let f = self.t(HTy::Fun(scrut, res), span);
+        let f = sigma(self, &univ, need.clone(), f);
+        if self.h.sigs.insert(matcher, f).is_some() {
+            let m = format!("duplicate type signature for `{}'", self.names.str(self.h.var(builder).name));
+            self.err(span, m);
+        }
+        if both {
+            let mut f = scrut;
+            for a in args.into_iter().rev() {
+                f = self.t(HTy::Fun(a, f), span);
+            }
+            let all: Vec<Sym> = univ.into_iter().chain(ex).collect();
+            let ctx = need.into_iter().chain(give).collect();
+            let f = sigma(self, &all, ctx, f);
+            self.h.sigs.insert(builder, f);
+        }
+    }
+    fn synonym_bind(&mut self, i: u32, part: u32) -> BindId {
+        let syn = self.a.patsyn[i as usize];
+        let s = &self.h.syns[(self.syn_base + i) as usize];
+        let (builder, matcher, con, none) = (s.builder, s.matcher, s.con, s.none);
+        let span = self.h.con(con).span;
+        let args: Vec<Sym> = self.a.list(syn.args).collect();
+        let mark = self.undo.len();
+        let (var, arms) = match part {
+            0 => {
+                let mut bound = Vec::new();
+                self.pat_vars(syn.pat, &mut bound);
+                let p = self.bind_pat(syn.pat);
+                let mut parts = Vec::new();
+                for a in &args {
+                    if bound.iter().any(|b| b.0 == *a) {
+                        let v = self.binder(*a);
+                        parts.push(self.evar(v, span));
+                    } else {
+                        self.err(span, format!("the right-hand side of a pattern synonym does not bind `{}'", self.names.str(*a)));
+                        parts.push(self.e(HExpr::Var(VarId::NONE), span));
+                    }
+                }
+                for (b, span) in bound {
+                    if !args.contains(&b) {
+                        self.err(span, format!("`{}' is not an argument of the pattern synonym", self.names.str(b)));
+                    }
+                }
+                let yes = self.con_app(con, &parts, span);
+                let no = self.con_app(none, &[], span);
+                let w = self.p(HPat::Wild, span);
+                (matcher, vec![self.arm(&[p], yes, span), self.arm(&[w], no, span)])
+            }
+            1 if syn.dir == PatDir::Both => {
+                let ps: Vec<PId> = args
+                    .iter()
+                    .map(|a| {
+                        let v = self.declare(*a, span);
+                        self.p(HPat::Var(v), span)
+                    })
+                    .collect();
+                let e = self.expr(syn.expr);
+                (builder, vec![self.arm(&ps, e, span)])
+            }
+            1 => (builder, self.builder_arms(syn.name, syn.build, args.len(), span)),
+            k => {
+                let k = k as usize - 2;
+                let v = self.fresh(self.s_v, span);
+                let ps = (0..args.len()).map(|j| self.p(if j == k { HPat::Var(v) } else { HPat::Wild }, span)).collect();
+                let p = self.con_pat(con, ps, span);
+                let p = self.p(p, span);
+                let e = self.evar(v, span);
+                let w = self.p(HPat::Wild, span);
+                let s = self.string(&format!("No match in record selector {}", self.names.str(args[k])), span);
+                let no = self.call(self.h.known.sel_error, &[s], span);
+                (self.h.con(con).fields[k], vec![self.arm(&[p], e, span), self.arm(&[w], no, span)])
+            }
+        };
+        self.restore(mark);
+        let arms = self.mk(arms);
+        self.new_bind(BindKind::Fun(var, arms))
+    }
+    /// The clauses in `pattern P x <- p where P x = e`, which look like
+    /// pattern bindings.
+    fn builder_arms(&mut self, name: Sym, l: List<DeclId>, n: usize, span: Span) -> Vec<MatchId> {
+        let (mut out, mut arity) = (Vec::new(), None);
+        for d in self.a.list(l) {
+            let span = self.a.decl_span(d);
+            let Decl::PatBind(mut p, r) = self.a[d] else {
+                self.err(span, "expected an equation for the pattern synonym");
+                continue;
+            };
+            let (head, ps) = loop {
+                match self.a[p] {
+                    Pat::Paren(q) => p = q,
+                    Pat::Con(c, l) => break (c.n, self.a.list(l).collect::<Vec<PatId>>()),
+                    Pat::Ops(l) if l.len == 3 => {
+                        let v: Vec<PatId> = self.a.list(l).collect();
+                        let Pat::Con(c, _) = self.a[v[1]] else { break (Sym(0), vec![]) };
+                        break (c.n, vec![v[0], v[2]]);
+                    }
+                    _ => break (Sym(0), vec![]),
+                }
+            };
+            // `P = f` leaves out arguments like any function.
+            if head != name || ps.len() > n || *arity.get_or_insert(ps.len()) != ps.len() {
+                let m = format!("expected an equation for `{}' with {n} arguments", self.names.str(name));
+                self.err(span, m);
+                continue;
+            }
+            let mark = self.undo.len();
+            let ps = self.bind_all(ps);
+            let r = self.rhs(r);
+            self.restore(mark);
+            out.push(self.mtch(&ps, r, span));
+        }
+        if out.is_empty() {
+            self.err(span, "a pattern synonym with `where' needs an equation there");
+            let e = self.e(HExpr::Var(VarId::NONE), span);
+            out.push(self.arm(&[], e, span));
+        }
+        out
+    }
+
     fn top_values(&mut self) {
         let mut last_clause = None;
+        self.synonyms();
         for d in &self.a.decls {
             let span = self.a.decl_span(*d);
             let prev = last_clause.take();
@@ -1262,7 +1568,15 @@ impl<'a> Renamer<'a> {
                     None => {}
                 }
                 match self.scopes[self.m].tops.vals.get(&o) {
-                    Some(Val::Var(v)) => self.h.vars[v.0 as usize].fixity = Some((assoc, prec)),
+                    Some(Val::Var(v)) => {
+                        self.h.vars[v.0 as usize].fixity = Some((assoc, prec));
+                        if let Some(s) = self.h.syn_of.get(v) {
+                            let s = &self.h.syns[*s as usize];
+                            if s.builder == *v {
+                                self.h.cons[s.con.0 as usize].fixity = Some((assoc, prec));
+                            }
+                        }
+                    }
                     Some(Val::Con(c)) => self.h.cons[c.0 as usize].fixity = Some((assoc, prec)),
                     None if ty.is_some() => {}
                     None => {
@@ -1468,20 +1782,6 @@ impl<'a> Renamer<'a> {
             Type::Wild => HTy::Hole,
         };
         self.t(node, span)
-    }
-
-    /// Declarations that parse and that nothing after the parser knows yet.
-    fn unsupported(&mut self) {
-        let a = self.a;
-        let inner = a.class.iter().map(|c| c.decls).chain(a.inst.iter().map(|i| i.decls));
-        let all: Vec<DeclId> = a.decls.iter().copied().chain(inner.flat_map(|l| a.list(l))).collect();
-        for d in all {
-            let what = match a[d] {
-                Decl::PatSyn(_) | Decl::PatSig(..) => "pattern synonyms are",
-                _ => continue,
-            };
-            self.err(a.decl_span(d), format!("{what} not supported yet"));
-        }
     }
 
     fn con_bodies(&mut self, d: DataDecl, tc: TyConId, span: Span) {
@@ -1814,6 +2114,7 @@ impl<'a> Renamer<'a> {
                     self.err(self.a.decl_span(d), "pattern binding in a class or instance body");
                     continue;
                 }
+                RawBind::Syn(..) => continue,
             };
             let span = self.a.decl_span(clauses[0]);
             let methods = &self.h.class(cls).methods;
@@ -1860,6 +2161,16 @@ impl<'a> Renamer<'a> {
                     continue;
                 }
                 Decl::PatBind(..) => out.push(RawBind::Pat(*d)),
+                Decl::PatSyn(i) => {
+                    let s = self.a.patsyn[i as usize];
+                    out.push(RawBind::Syn(i, 0));
+                    if s.dir != PatDir::Match {
+                        out.push(RawBind::Syn(i, 1));
+                    }
+                    if s.record {
+                        out.extend((0..s.args.len).map(|k| RawBind::Syn(i, k + 2)));
+                    }
+                }
                 _ => {}
             }
             open = false;
@@ -1896,6 +2207,7 @@ impl<'a> Renamer<'a> {
         let mut syms: Vec<(Sym, Span)> = Vec::new();
         // Binder ranges of each binding in `vars`.
         let mut starts = Vec::with_capacity(raw.len() + 1);
+        let mut matchers = Vec::new();
         for b in &raw {
             starts.push(syms.len());
             match b {
@@ -1904,10 +2216,20 @@ impl<'a> Renamer<'a> {
                     let Decl::PatBind(p, _) = self.a[*d] else { unreachable!() };
                     self.pat_vars(p, &mut syms);
                 }
+                RawBind::Syn(i, k) => {
+                    let s = &self.h.syns[(self.syn_base + i) as usize];
+                    let v = match k {
+                        0 => s.matcher,
+                        1 => s.builder,
+                        k => self.h.con(s.con).fields[*k as usize - 2],
+                    };
+                    matchers.push((syms.len(), v));
+                    syms.push((self.h.var(v).name, self.h.var(v).span));
+                }
             }
         }
         starts.push(syms.len());
-        let vars: Vec<VarId> = if top {
+        let mut vars: Vec<VarId> = if top {
             syms.iter()
                 .map(|(s, _)| match self.scopes[self.m].tops.vals.get(s) {
                     Some(Val::Var(v)) => *v,
@@ -1918,6 +2240,9 @@ impl<'a> Renamer<'a> {
             self.check_distinct(&syms);
             syms.iter().map(|(s, sp)| self.declare(*s, *sp)).collect()
         };
+        for (i, v) in matchers {
+            vars[i] = v;
+        }
 
         for d in decls {
             let span = self.a.decl_span(*d);
@@ -1971,6 +2296,7 @@ impl<'a> Renamer<'a> {
                     let r = self.rhs(r);
                     self.new_bind(BindKind::Pat(p, r))
                 }
+                RawBind::Syn(i, k) => self.synonym_bind(*i, *k),
             });
             let mut used = Vec::new();
             let mut used_t = Vec::new();
@@ -2111,12 +2437,16 @@ impl<'a> Renamer<'a> {
             Pat::Lazy(p) | Pat::Bang(p) | Pat::Sig(p, _) | Pat::View(_, p) | Pat::Paren(p) => {
                 self.pat_vars(p, out)
             }
-            Pat::Wild | Pat::Lit(_) | Pat::NegLit(_) => {}
+            Pat::Wild | Pat::Lit(_) | Pat::NegLit(_) | Pat::TyArg(_) => {}
         }
     }
     /// Fields that `..` stands for, with their positions.
     fn wildcard_fields(&self, c: Name, given: List<FieldId>) -> Vec<(Sym, usize)> {
-        let Some(Val::Con(c)) = self.find_val(c).first().copied() else { return vec![] };
+        let c = match self.find_val(c).first().copied() {
+            Some(Val::Con(c)) => c,
+            Some(Val::Var(v)) if self.is_syn(Val::Var(v)) => self.h.syns[self.h.syn_of[&v] as usize].con,
+            _ => return vec![],
+        };
         let given: Vec<Sym> = self.a.list(given).map(|f| self.a[f].name.n).collect();
         let fields = &self.h.con(c).fields;
         let names = fields.iter().map(|f| self.h.var(*f).name).enumerate();
@@ -2132,7 +2462,9 @@ impl<'a> Renamer<'a> {
         }
     }
     fn bind_pats(&mut self, l: List<PatId>) -> Vec<PId> {
-        let ps: Vec<PatId> = self.a.list(l).collect();
+        self.bind_all(self.a.list(l).collect())
+    }
+    fn bind_all(&mut self, ps: Vec<PatId>) -> Vec<PId> {
         let mut vs = Vec::new();
         for p in &ps {
             self.pat_vars(*p, &mut vs);
@@ -2179,7 +2511,12 @@ impl<'a> Renamer<'a> {
             self.err(span, m);
             return HPat::Wild;
         }
-        HPat::Con(c, self.mk(args))
+        let node = HPat::Con(c, self.mk(args));
+        let Some(s) = self.syn_of_con(c) else { return node };
+        let m = self.h.syns[s].matcher;
+        self.uses.push(m);
+        let e = self.evar(m, span);
+        HPat::View(e, self.p(node, span))
     }
     fn tuple_con(&mut self, n: u32, span: Span) -> Option<DConId> {
         let s = self.names.intern(&format!("({})", ",".repeat(n.saturating_sub(1) as usize)));
@@ -2194,8 +2531,9 @@ impl<'a> Renamer<'a> {
             Pat::Lit(l) => HPat::Lit(self.lit_base + l.0, false),
             Pat::NegLit(l) => HPat::Lit(self.lit_base + l.0, true),
             Pat::Con(n, l) => {
-                let args = self.pats(l);
-                if let Some(Val::Var(v)) = self.global(n, span, "data constructor") {
+                let (types, l): (Vec<PatId>, Vec<PatId>) = self.a.list(l).partition(|p| matches!(self.a[*p], Pat::TyArg(_)));
+                let args: Vec<PId> = l.into_iter().map(|p| self.pat(p)).collect();
+                if let Some(Val::Var(v)) = self.global(n, span, "data constructor").filter(|v| !self.is_syn(*v)) {
                     // A constant of a C header: `((== c) -> True)`.
                     if !args.is_empty() {
                         self.err(span, format!("the constant `{}' has no arguments", self.show_name(n)));
@@ -2206,7 +2544,22 @@ impl<'a> Renamer<'a> {
                     let yes = self.p(HPat::Con(self.h.known.true_, List::empty()), span);
                     return self.p(HPat::View(e, yes), span);
                 }
-                match self.dcon(n, span) {
+                match self.syn_or_con(n, span) {
+                    Some(c) if !types.is_empty() => {
+                        let types: Vec<TId> = types
+                            .into_iter()
+                            .map(|p| {
+                                let Pat::TyArg(t) = self.a[p] else { unreachable!() };
+                                self.ty(t)
+                            })
+                            .collect();
+                        let node = self.con_pat(c, args, span);
+                        // The constructor may be inside of a pattern synonym's view.
+                        let inner = if let HPat::View(_, p) = node { Some(p) } else { None };
+                        let p = self.p(node, span);
+                        self.h.pat_tys.insert(inner.unwrap_or(p), types);
+                        return p;
+                    }
                     Some(c) => self.con_pat(c, args, span),
                     None => HPat::Wild,
                 }
@@ -2220,7 +2573,7 @@ impl<'a> Renamer<'a> {
                     } else {
                         let sp = self.a.pat_span(*p);
                         let Pat::Con(n, _) = self.a[*p] else { unreachable!() };
-                        let c = self.dcon(n, sp);
+                        let c = self.syn_or_con(n, sp);
                         let fix = c.and_then(|c| self.h.con(c).fixity).unwrap_or(DEFAULT_FIXITY);
                         toks.push(OpTok::Op(c.map_or(NONE, |c| c.0), fix));
                     }
@@ -2237,7 +2590,7 @@ impl<'a> Renamer<'a> {
                 return PId(r);
             }
             Pat::Rec(n, fs, rest) => {
-                let Some(c) = self.dcon(n, span) else { return self.p(HPat::Wild, span) };
+                let Some(c) = self.syn_or_con(n, span) else { return self.p(HPat::Wild, span) };
                 let arity = self.h.con(c).args.len();
                 let mut args: Vec<Option<PId>> = vec![None; arity];
                 for f in self.a.list(fs) {
@@ -2258,7 +2611,7 @@ impl<'a> Renamer<'a> {
                 }
                 let args: Vec<PId> =
                     args.into_iter().map(|a| a.unwrap_or_else(|| self.p(HPat::Wild, span))).collect();
-                HPat::Con(c, self.mk(args))
+                self.con_pat(c, args, span)
             }
             Pat::Unboxed(l) => {
                 let c = self.known_con(&Self::unboxed(l.len));
@@ -2299,6 +2652,10 @@ impl<'a> Renamer<'a> {
                 HPat::View(e, self.pat(p))
             }
             Pat::Paren(p) => return self.pat(p),
+            Pat::TyArg(_) => {
+                self.err(span, "a type argument needs a constructor");
+                HPat::Wild
+            }
         };
         self.p(node, span)
     }
@@ -2436,8 +2793,14 @@ impl<'a> Renamer<'a> {
             Expr::Var(n) => self.var(n, span),
             Expr::Con(n) => match self.global(n, span, "data constructor") {
                 Some(Val::Con(_)) => self.dcon(n, span).map_or(HExpr::Var(VarId::NONE), HExpr::Con),
-                // A constant of a C header.
+                // A pattern synonym or a constant of a C header.
                 Some(Val::Var(v)) => {
+                    if let Some(s) = self.h.syn_of.get(&v) {
+                        if !self.h.syns[*s as usize].both {
+                            self.one_way(v, span);
+                        }
+                        self.uses.push(v);
+                    }
                     self.note(span, Ref::Val(Val::Var(v)));
                     HExpr::Var(v)
                 }
@@ -2802,7 +3165,7 @@ impl<'a> Renamer<'a> {
 
     fn field_var(&mut self, n: Name, span: Span) -> Option<VarId> {
         match self.global(n, span, "record field")? {
-            Val::Var(v) if matches!(self.h.var(v).kind, VarKind::Selector(_)) => {
+            Val::Var(v) if matches!(self.h.var(v).kind, VarKind::Selector(_)) || self.is_syn(Val::Var(v)) => {
                 self.note(span, Ref::Val(Val::Var(v)));
                 Some(v)
             }
@@ -2827,7 +3190,7 @@ impl<'a> Renamer<'a> {
     }
 
     fn record_con(&mut self, n: Name, fs: List<FieldId>, span: Span) -> EId {
-        let Some(c) = self.dcon(n, span) else { return self.e(HExpr::Var(VarId::NONE), span) };
+        let Some(c) = self.syn_or_con(n, span) else { return self.e(HExpr::Var(VarId::NONE), span) };
         let arity = self.h.con(c).strict.len();
         let mut args: Vec<Option<EId>> = vec![None; arity];
         let v: Vec<FieldId> = self.a.list(fs).collect();
@@ -2869,7 +3232,7 @@ impl<'a> Renamer<'a> {
                 }
             });
         }
-        self.con_app(c, &out, span)
+        self.build(c, &out, span)
     }
 
     /// `e { f = x }` becomes a case over the constructors that have every
@@ -2894,8 +3257,10 @@ impl<'a> Renamer<'a> {
             self.err(span, "empty record update");
             return e;
         };
-        let VarKind::Selector(tc) = self.h.var(*first).kind else { unreachable!() };
-        let all = self.h.tycon(tc).cons.clone();
+        let all = match self.h.var(*first).kind {
+            VarKind::Selector(tc) => self.h.tycon(tc).cons.clone(),
+            _ => vec![self.h.syns[self.h.syn_of[first] as usize].con],
+        };
         let cons: Vec<DConId> = all
             .iter()
             .copied()
@@ -2930,9 +3295,9 @@ impl<'a> Renamer<'a> {
                     args.push(self.evar(v, span));
                 }
             }
-            let ps = self.mk(ps);
-            let p = self.p(HPat::Con(*c, ps), span);
-            let b = self.con_app(*c, &args, span);
+            let p = self.con_pat(*c, ps, span);
+            let p = self.p(p, span);
+            let b = self.build(*c, &args, span);
             arms.push(self.arm(&[p], b, span));
         }
         let arms = self.mk(arms);

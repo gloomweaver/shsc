@@ -1,0 +1,29 @@
+data $rOne x
+  One x
+  $nOne
+data $rFew
+  Few Int Int
+  $nFew
+data $rBad
+  Bad Int
+  $nBad
+data $rNum2 a
+  Num2 a
+  $nNum2
+$mOne (Just x_11) = (One x_11)
+$mOne _ = $nOne
+$mFew :: forall. (,,) Int Int Int -> $rFew
+$mFew ((,,) a_12 b_13 0) = (Few a_12 b_13)
+$mFew _ = $nFew
+Few :: forall. Int -> Int -> (,,) Int Int Int
+Few a_14 b_15 = ((,,) a_14 b_15 0)
+$mBad :: forall. Bool -> $rBad
+$mBad (Just a_16) = (Bad a_16)
+$mBad _ = $nBad
+$mNum2 ((,) a_17 'c') = (Num2 a_17)
+$mNum2 _ = $nNum2
+Num2 a_18 = ((,) a_18 'c')
+h = (+ (Few 1 'c') 1)
+k ($mNum2 -> (Num2 a_19)) = (not a_19)
+k ($mNum2 -> (Num2 'c')) = True
+main = (return ())

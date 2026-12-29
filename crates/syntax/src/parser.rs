@@ -470,7 +470,8 @@ impl<'a> Parser<'a> {
                 out.push(Item { name: n, module: true, pattern: false, subs: Subs::None, span: self.since(lo) });
             } else {
                 self.eat(Tok::Type);
-                let pattern = self.at_word(self.known.pattern) && matches!(self.l.peek_raw().kind, Tok::ConId | Tok::QConId | Tok::LParen);
+                let pattern = (self.at_word(self.known.pattern) || self.at(Tok::Data))
+                    && matches!(self.l.peek_raw().kind, Tok::ConId | Tok::QConId | Tok::LParen);
                 if pattern {
                     self.next();
                 }
@@ -2365,6 +2366,7 @@ impl<'a> Parser<'a> {
             Expr::As(n, e) => Pat::As(n, self.to_pat(e)?),
             Expr::Lazy(e) => Pat::Lazy(self.to_pat(e)?),
             Expr::Bang(e) => Pat::Bang(self.to_pat(e)?),
+            Expr::TyArg(t) => Pat::TyArg(t),
             Expr::Sig(e, t) => Pat::Sig(self.to_pat(e)?, t),
             Expr::View(f, e) => Pat::View(f, self.to_pat(e)?),
             Expr::Paren(e) => Pat::Paren(self.to_pat(e)?),

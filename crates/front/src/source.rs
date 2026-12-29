@@ -110,7 +110,7 @@ impl Cpp {
         let mut lines = src.lines().enumerate();
         while let Some((n, l)) = lines.next() {
             let on = ifs.last().is_none_or(|i| i.0);
-            let Some(d) = l.strip_prefix('#').filter(|_| !l.starts_with("#!")) else {
+            let Some(d) = l.strip_prefix('#').filter(|d| d.trim_start().starts_with(|c| ident(c)) || d.trim().is_empty()) else {
                 if on {
                     out.push_str(&self.expand(l, 0));
                 }

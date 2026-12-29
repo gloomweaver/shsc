@@ -239,7 +239,24 @@ pub struct Module {
     pub c: Option<std::sync::Arc<cimport::CModule>>,
 }
 
+/// A pattern synonym `P`. The pattern `P x y` is `(matcher -> con x y)`, where
+/// `con` belongs to a type of its own whose other constructor means no match.
+pub struct PatSyn {
+    /// `P` as a function; it also stands for the synonym in scopes.
+    pub builder: VarId,
+    pub matcher: VarId,
+    pub con: DConId,
+    pub none: DConId,
+    /// Whether `P` can be used in expressions.
+    pub both: bool,
+}
+
 pub struct Hir {
+    pub syns: Vec<PatSyn>,
+    /// Types given to constructors in patterns, `C @t x`.
+    pub pat_tys: syntax::intern::FxMap<PId, Vec<TId>>,
+    /// Builders and fields of pattern synonyms.
+    pub syn_of: syntax::intern::FxMap<VarId, u32>,
     pub modules: Vec<Module>,
     pub vars: Vec<Var>,
     pub cons: Vec<DCon>,

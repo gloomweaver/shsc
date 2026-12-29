@@ -127,6 +127,8 @@ pub enum Pat {
     Sig(PatId, TypeId),
     View(ExprId, PatId),
     Paren(PatId),
+    /// `@t` among the arguments of a constructor.
+    TyArg(TypeId),
 }
 
 #[derive(Clone, Copy)]

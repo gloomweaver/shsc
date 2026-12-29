@@ -128,6 +128,8 @@ pub struct Checker<'a> {
     pub eq_classes: Vec<bool>,
     /// Type variables in scope by name, innermost last.
     tvs: Vec<(Sym, TvId)>,
+    /// Type variables that patterns bind, with what they stand for.
+    tv_alias: Vec<(TvId, Ty)>,
     synonyms: FxMap<TyConId, (Vec<TvId>, Ty)>,
     pub module: ModId,
     pub errors: Vec<(ModId, Diag)>,
@@ -215,6 +217,7 @@ pub fn check(h: &Hir, names: &mut Interner, main: Option<VarId>) -> (Typed, Vec<
         by_class: vec![Vec::new(); h.classes.len()],
         eq_classes: Vec::new(),
         tvs: Vec::new(),
+        tv_alias: Vec::new(),
         synonyms: FxMap::default(),
         module: ModId(0),
         errors: Vec::new(),
@@ -605,7 +608,10 @@ impl<'a> Checker<'a> {
         let span = self.h.tspans[t.0 as usize];
         match self.h.tys[t.0 as usize] {
             HTy::Var(s) => match self.tv_named(s) {
-                Some(v) => self.t.tys.var(v),
+                Some(v) => match self.tv_alias.iter().rev().find(|a| a.0 == v) {
+                    Some(a) => a.1,
+                    None => self.t.tys.var(v),
+                },
                 None => {
                     let m = format!("type variable not in scope: `{}'", self.names.str(s));
                     self.err(span, m);
@@ -1314,7 +1320,7 @@ impl<'a> Checker<'a> {
                         self.t.var_ty[v.0 as usize] = self.fresh();
                         binders.push(v);
                     }
-                    restricted |= self.h.matches[self.h.nth(ms, 0).0 as usize].pats.is_empty();
+                    restricted |= !self.h.syn_of.contains_key(&v) && self.h.matches[self.h.nth(ms, 0).0 as usize].pats.is_empty();
                 }
                 BindKind::Pat(p, _) => {
                     let mut vs = Vec::new();
@@ -1531,10 +1537,12 @@ impl<'a> Checker<'a> {
     fn match_(&mut self, m: MatchId, args: &[Ty], res: Ty) {
         let m = self.h.matches[m.0 as usize];
         let (scope, level) = (self.scope, self.level);
+        let mark = self.tvs.len();
         for (p, a) in self.h.list(m.pats).zip(args) {
             self.pat(p, *a);
         }
         self.rhs(m.rhs, res);
+        self.tvs.truncate(mark);
         self.set_scope(scope);
         self.level = level;
     }
@@ -1546,6 +1554,7 @@ impl<'a> Checker<'a> {
         }
         for (g, e) in self.h.guards(r) {
             let (scope, level) = (self.scope, self.level);
+            let mark = self.tvs.len();
             for s in self.h.list(g) {
                 match self.h.stmts[s.0 as usize] {
                     HStmt::Guard(e) => {
@@ -1559,6 +1568,7 @@ impl<'a> Checker<'a> {
                 }
             }
             self.check_sigma(e, res);
+            self.tvs.truncate(mark);
             self.set_scope(scope);
             self.level = level;
         }
@@ -1578,15 +1588,7 @@ impl<'a> Checker<'a> {
             }
             HPat::Lazy(p) | HPat::Bang(p) => self.pat(p, t),
             HPat::Sig(p, s) => {
-                // Unknown variables name whatever they match.
-                let mut free = Vec::new();
-                self.free_names(s, &mut Vec::new(), &mut free);
-                for s in free {
-                    let v = self.new_tv(s);
-                    self.tv_level[v.0 as usize] = 0;
-                    self.tvs.push((s, v));
-                    self.err(span, "pattern signatures cannot bind type variables yet");
-                }
+                self.bind_types(s);
                 let s = self.ty(s);
                 self.expect(t, s, span);
                 self.pat(p, s);
@@ -1636,12 +1638,34 @@ impl<'a> Checker<'a> {
                     abs.dicts = self.dict_vars(&ctx);
                     self.push_givens(&abs.dicts, &ctx);
                 }
+                if let Some(ts) = self.h.pat_tys.get(&p) {
+                    if ts.len() > s.len() {
+                        self.err(span, "too many type arguments for the constructor");
+                    }
+                    for (t, (_, have)) in ts.iter().zip(s.clone()) {
+                        self.bind_types(*t);
+                        let t = self.ty(*t);
+                        self.expect(have, t, span);
+                    }
+                }
                 self.t.con_pats.insert(p, (inst, abs));
                 for (q, f) in self.h.list(l).zip(fields) {
                     let f = self.t.tys.subst(f, &s);
                     self.pat(q, f);
                 }
             }
+        }
+    }
+    /// Unknown type variables in a pattern name whatever they match.
+    fn bind_types(&mut self, t: TId) {
+        let mut free = Vec::new();
+        self.free_names(t, &mut Vec::new(), &mut free);
+        for s in free {
+            let v = self.new_tv(s);
+            self.tv_level[v.0 as usize] = 0;
+            let t = self.fresh();
+            self.tvs.push((s, v));
+            self.tv_alias.push((v, t));
         }
     }
     fn bind_var(&mut self, v: VarId, t: Ty, span: Span) {
@@ -1818,6 +1842,7 @@ impl<'a> Checker<'a> {
                 let mut t = want.unwrap_or_else(|| self.fresh());
                 let whole = t;
                 let (scope, level) = (self.scope, self.level);
+                let mark = self.tvs.len();
                 for p in self.h.list(ps) {
                     match self.split_fun(t) {
                         Some((a, r)) => {
@@ -1832,6 +1857,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 self.check_sigma(b, t);
+                self.tvs.truncate(mark);
                 self.set_scope(scope);
                 self.level = level;
                 whole
