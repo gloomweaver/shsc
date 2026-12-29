@@ -93,7 +93,10 @@ pub fn finish(root: &Path, shown: &Path, mut p: Project) -> Res<()> {
         return Ok(());
     }
     let run = p.packages.iter().find(|k| !k.m.bins.is_empty());
-    let Some(k) = run else { return Ok(()) };
+    let Some(k) = run else {
+        eprintln!("shsc can compile all modules; there is no program to run");
+        return Ok(());
+    };
     let to = at(k);
     let cd = if to.as_os_str().is_empty() { String::new() } else { format!("cd {} && ", init::shell(&to.to_string_lossy())) };
     eprintln!("Next: {cd}shsc run{}", if k.m.bins.len() > 1 { format!(" --bin {}", k.m.bins[0].name) } else { String::new() });

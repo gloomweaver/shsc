@@ -584,6 +584,21 @@ fn auto_import_c() {
     assert!(e.after(&a[0]["edit"], "Main.hs").starts_with("import C \"vec.h\" as V\n\nmain"));
 }
 
+/// A program's own settings count for its files and not for the others.
+#[test]
+fn programs_apart() {
+    let yaml = "name: a\nsource: src\nextensions: [NoImplicitPrelude]\nbins:\n  - {name: a, main: app/Main.hs, extensions: []}\n";
+    let mut e = Editor::new("apart", &[
+        ("shsc.yaml", yaml), ("app/Main.hs", "import Near\nimport Lib ()\nmain = print near\n"),
+        ("app/Near.hs", "module Near where\nnear = length \"ab\"\n"), ("src/Lib.hs", "module Lib where\nlib = length \"ab\"\n"),
+    ]);
+    e.open("app/Near.hs");
+    assert_eq!(e.problems("app/Near.hs"), [""; 0]);
+    e.open("src/Lib.hs");
+    let p = e.problems("src/Lib.hs");
+    assert!(p.len() == 1 && p[0].contains("`length'"), "{p:?}");
+}
+
 /// The editor may have less open than the project, and need not say what changes on disk.
 #[test]
 fn projects() {
