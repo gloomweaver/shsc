@@ -410,6 +410,12 @@ macro_rules! arenas {
             #[inline]
             pub fn $span(&self, i: $id) -> Span { self.$field.spans[i.0 as usize] }
         })*
+        impl Ast {
+            /// Moves every node to another position.
+            pub fn relocate(&mut self, f: impl Fn(Span) -> Span) {
+                $(self.$field.spans.iter_mut().for_each(|s| *s = f(*s));)*
+            }
+        }
     };
 }
 arenas! {

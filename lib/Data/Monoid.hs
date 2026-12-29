@@ -20,7 +20,7 @@ instance Semigroup Any where Any a <> Any b = Any (a || b)
 
 instance Monoid Any where mempty = Any False
 
-newtype Sum a = Sum {getSum :: a} deriving (Eq, Ord, Read, Show, Bounded)
+newtype Sum a = Sum {getSum :: a} deriving (Eq, Ord, Read, Show, Bounded, Num)
 
 instance (Num a) => Semigroup (Sum a) where Sum a <> Sum b = Sum (a + b)
 
@@ -28,7 +28,7 @@ instance (Num a) => Monoid (Sum a) where mempty = Sum 0
 
 instance Functor Sum where fmap f (Sum a) = Sum (f a)
 
-newtype Product a = Product {getProduct :: a} deriving (Eq, Ord, Read, Show, Bounded)
+newtype Product a = Product {getProduct :: a} deriving (Eq, Ord, Read, Show, Bounded, Num)
 
 instance (Num a) => Semigroup (Product a) where Product a <> Product b = Product (a * b)
 

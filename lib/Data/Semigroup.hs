@@ -3,13 +3,13 @@ module Data.Semigroup (Semigroup (..), Min (..), Max (..), First (..), Last (..)
 import Data.Monoid (All (..), Any (..), Dual (..), Endo (..), Product (..), Sum (..))
 import Shsc.Base (NonEmpty (..), Semigroup (..))
 
-newtype Min a = Min {getMin :: a} deriving (Eq, Ord, Read, Show, Bounded)
+newtype Min a = Min {getMin :: a} deriving (Eq, Ord, Read, Show, Bounded, Num)
 
 instance (Ord a) => Semigroup (Min a) where Min a <> Min b = Min (min a b)
 
 instance (Ord a, Bounded a) => Monoid (Min a) where mempty = maxBound
 
-newtype Max a = Max {getMax :: a} deriving (Eq, Ord, Read, Show, Bounded)
+newtype Max a = Max {getMax :: a} deriving (Eq, Ord, Read, Show, Bounded, Num)
 
 instance (Ord a) => Semigroup (Max a) where Max a <> Max b = Max (max a b)
 

@@ -30,6 +30,7 @@ pub struct InstTy {
     pub supers: Vec<EvId>,
     /// Newtype deriving: constraint on the represented type and its evidence.
     pub rep: Option<(Ty, EvId)>,
+    pub via: Option<Ty>,
 }
 
 enum Outcome {
@@ -70,7 +71,8 @@ impl Checker<'_> {
             self.add_given(p, ev, &mut givens);
         }
         let mark = self.active.len();
-        for p in preds {
+        let more = givens.iter().flat_map(|(p, _)| self.super_eqs(*p)).collect::<Vec<_>>();
+        for p in preds.iter().chain(&more) {
             if let TyNode::Eq(a, b) = self.t.tys.node(*p) {
                 self.assume(a, b);
             }
@@ -138,6 +140,16 @@ impl Checker<'_> {
             // Anything else can never hold: the code is unreachable.
             _ => {}
         }
+    }
+    /// Equalities that a class constraint implies directly.
+    fn super_eqs(&mut self, p: Ty) -> Vec<Ty> {
+        let TyNode::Dict(c, args) = self.t.tys.node(p) else { return vec![] };
+        let ct = &self.t.classes[c.0 as usize];
+        if ct.eqs.is_empty() {
+            return vec![];
+        }
+        let s: Vec<(TvId, Ty)> = ct.tvs.iter().copied().zip(self.t.tys.vec(args)).collect();
+        ct.eqs.clone().into_iter().map(|p| self.t.tys.subst(p, &s)).collect()
     }
     fn add_given(&mut self, p: Ty, ev: EvId, out: &mut Vec<(Ty, EvId)>) {
         if out.iter().any(|(q, _)| *q == p) {
@@ -210,7 +222,163 @@ impl Checker<'_> {
             }
         }
         self.wanted.extend(left);
-        progress
+        self.improve_pairs(mark) || progress
+    }
+
+    /// Functional dependencies between a constraint and what could prove it.
+    fn improve(&mut self, c: ClassId, args: &[Ty], span: Span) -> bool {
+        let h = self.h;
+        let mut any = false;
+        for (from, to) in &h.class(c).deps {
+            let mut found = None;
+            let mut s = self.scope;
+            while s.0 != 0 && found.is_none() {
+                for i in 0..self.scopes[s.0 as usize].givens.len() {
+                    let g = self.scopes[s.0 as usize].givens[i].0;
+                    let TyNode::Dict(d, _) = self.t.tys.node(g) else { continue };
+                    if d != c {
+                        continue;
+                    }
+                    let g = self.norm(g);
+                    let TyNode::Dict(_, l) = self.t.tys.node(g) else { continue };
+                    let l = self.t.tys.vec(l);
+                    if from.iter().all(|i| l[*i as usize] == args[*i as usize]) {
+                        found = Some(l);
+                        break;
+                    }
+                }
+                s = self.scopes[s.0 as usize].parent;
+            }
+            for i in 0..self.by_class[c.0 as usize].len() {
+                if found.is_some() {
+                    break;
+                }
+                let it = &self.t.inst_tys[self.by_class[c.0 as usize][i].0 as usize];
+                let mut s = Vec::new();
+                if from.iter().all(|i| self.match_ty(it.args[*i as usize], args[*i as usize], &mut s) == Some(true)) {
+                    let (tvs, l) = (it.tvs.clone(), it.args.clone());
+                    for v in tvs {
+                        if !s.iter().any(|(w, _)| *w == v) {
+                            s.push((v, self.fresh()));
+                        }
+                    }
+                    found = Some(l.into_iter().map(|t| self.t.tys.subst(t, &s)).collect());
+                }
+            }
+            if let Some(l) = found {
+                any = true;
+                self.determine(to, &l, args, span);
+            }
+        }
+        any
+    }
+    fn determine(&mut self, to: &[u32], l: &[Ty], args: &[Ty], span: Span) {
+        for i in to {
+            let (a, b) = (l[*i as usize], args[*i as usize]);
+            if !self.unify(b, a) {
+                let (a, b) = (self.show(a), self.show(b));
+                self.err(span, format!("couldn't match type `{b}' with `{a}', which a functional dependency asks for"));
+            }
+        }
+    }
+    /// The same between constraints that are left.
+    fn improve_pairs(&mut self, mark: usize) -> bool {
+        let h = self.h;
+        let mut any = false;
+        for j in mark..self.wanted.len() {
+            let TyNode::Dict(c, _) = self.t.tys.node(self.wanted[j].pred) else { continue };
+            for (from, to) in &h.class(c).deps {
+                for i in 0..j {
+                    let (p, q) = (self.wanted[i].pred, self.wanted[j].pred);
+                    if !matches!(self.t.tys.node(p), TyNode::Dict(d, _) if d == c) {
+                        continue;
+                    }
+                    let (p, q) = (self.zonk(p), self.zonk(q));
+                    let (TyNode::Dict(_, l), TyNode::Dict(_, m)) = (self.t.tys.node(p), self.t.tys.node(q)) else { continue };
+                    let (l, m) = (self.t.tys.vec(l), self.t.tys.vec(m));
+                    let same = |k: &[u32]| k.iter().all(|i| l[*i as usize] == m[*i as usize]);
+                    if same(from) && !same(to) {
+                        any = true;
+                        self.determine(to, &l, &m, self.wanted[j].span);
+                    }
+                }
+            }
+        }
+        any
+    }
+
+    /// Whether values of `a` and `b` look the same at run time. `Some(false)`
+    /// when that is not known yet.
+    fn coercible(&mut self, a: Ty, b: Ty, last: bool, fuel: u32) -> Option<bool> {
+        let ((a, na), (b, nb)) = (self.shape(a), self.shape(b));
+        if a == b {
+            return Some(true);
+        }
+        if fuel == 0 {
+            return None;
+        }
+        let c = self.h.known.c_coercible;
+        for (x, y) in [(a, b), (b, a)] {
+            let p = self.t.tys.dict(c, &[x, y]);
+            let p = self.norm(p);
+            if self.by_given(p).is_some() {
+                return Some(true);
+            }
+        }
+        match (na, nb) {
+            (TyNode::Meta(_), _) | (_, TyNode::Meta(_)) => return if last { self.unify(a, b).then_some(true) } else { Some(false) },
+            (TyNode::Con(c, xs), TyNode::Con(d, ys)) if c == d && xs.len == ys.len => {
+                let (xs, ys) = (self.t.tys.vec(xs), self.t.tys.vec(ys));
+                let mut all = Some(true);
+                for (x, y) in xs.into_iter().zip(ys) {
+                    all = match (all, self.coercible(x, y, last, fuel - 1)) {
+                        (Some(p), Some(q)) => Some(p && q),
+                        _ => None,
+                    };
+                }
+                if all.is_some() || !self.h.tycon(c).newtype {
+                    return all;
+                }
+            }
+            (TyNode::App(f, x), TyNode::App(g, y)) => {
+                let (p, q) = (self.coercible(f, g, last, fuel - 1)?, self.coercible(x, y, last, fuel - 1)?);
+                return Some(p && q);
+            }
+            (TyNode::Forall(..), TyNode::Forall(..)) => return self.unify(a, b).then_some(true),
+            _ => {}
+        }
+        if let Some(a) = self.unwrapped(a) {
+            return self.coercible(a, b, last, fuel - 1);
+        }
+        if let Some(b) = self.unwrapped(b) {
+            return self.coercible(a, b, last, fuel - 1);
+        }
+        match (na, nb) {
+            (TyNode::App(f, x), TyNode::Con(c, ys)) | (TyNode::Con(c, ys), TyNode::App(f, x)) => {
+                let ys = self.t.tys.vec(ys);
+                let (y, init) = ys.split_last()?;
+                let g = self.t.tys.con(c, init);
+                let (p, q) = (self.coercible(f, g, last, fuel - 1)?, self.coercible(x, *y, last, fuel - 1)?);
+                Some(p && q)
+            }
+            _ => None,
+        }
+    }
+    /// What a newtype stands for.
+    fn unwrapped(&mut self, t: Ty) -> Option<Ty> {
+        let TyNode::Con(c, l) = self.t.tys.node(t) else { return None };
+        if !self.h.tycon(c).newtype {
+            return None;
+        }
+        let ct = &self.t.cons[self.h.tycon(c).cons.first()?.0 as usize];
+        let (n, f) = (ct.univ.len(), ct.fields[0]);
+        let args = self.t.tys.vec(l);
+        if args.len() < n {
+            return None;
+        }
+        let s: Vec<(TvId, Ty)> = ct.univ.iter().copied().zip(args.iter().copied()).collect();
+        let f = self.t.tys.subst(f, &s);
+        Some(self.t.tys.apps(f, &args[n..]))
     }
 
     fn solve_one(&mut self, w: &Wanted, last: bool) -> Outcome {
@@ -241,11 +409,31 @@ impl Checker<'_> {
             self.t.evs[w.ev.0 as usize] = Ev::Same(e);
             return Outcome::Done;
         }
-        let (c, args) = match self.t.tys.node(p) {
+        let mut p = p;
+        let (c, mut args) = match self.t.tys.node(p) {
             TyNode::Dict(c, l) => (c, self.t.tys.vec(l)),
             TyNode::Eq(a, b) => return if self.unify(a, b) { Outcome::Done } else { Outcome::Impossible },
             _ => return Outcome::Impossible,
         };
+        if c == self.h.known.c_coercible {
+            return match self.coercible(args[0], args[1], last, 50) {
+                Some(true) => {
+                    self.t.evs[w.ev.0 as usize] = Ev::Coercible(p);
+                    Outcome::Done
+                }
+                Some(false) => Outcome::Stuck,
+                None => Outcome::Impossible,
+            };
+        }
+        if !self.h.class(c).deps.is_empty() && self.t.tys.has_meta(p) && self.improve(c, &args, w.span) {
+            p = self.norm(p);
+            let TyNode::Dict(_, l) = self.t.tys.node(p) else { unreachable!() };
+            args = self.t.tys.vec(l);
+            if let Some(e) = self.by_given(p) {
+                self.t.evs[w.ev.0 as usize] = Ev::Same(e);
+                return Outcome::Done;
+            }
+        }
         if c == self.h.known.c_typeable {
             return self.typeable(w, c, args[0]);
         }
@@ -345,7 +533,31 @@ impl Checker<'_> {
                 return;
             }
         }
+        self.consistent(i, c);
         self.by_class[c.0 as usize].push(i);
+    }
+
+    /// Two instances must agree on what a functional dependency determines.
+    fn consistent(&mut self, i: InstId, c: ClassId) {
+        let h = self.h;
+        for (from, to) in &h.class(c).deps {
+            for j in self.by_class[c.0 as usize].clone() {
+                let [a, b] = [i, j].map(|i| {
+                    let it = &self.t.inst_tys[i.0 as usize];
+                    let (tvs, args) = (it.tvs.clone(), it.args.clone());
+                    let s: Vec<(TvId, Ty)> = tvs.into_iter().map(|v| (v, self.fresh())).collect();
+                    args.into_iter().map(|t| self.t.tys.subst(t, &s)).collect::<Vec<_>>()
+                });
+                let mut agree = |l: &[u32]| l.iter().all(|k| self.unify(a[*k as usize], b[*k as usize]));
+                if agree(from) && !agree(to) {
+                    let args = self.t.inst_tys[i.0 as usize].args.clone();
+                    let p = self.t.tys.dict(c, &args);
+                    let m = format!("the instance `{}' conflicts with another one on a functional dependency", self.show(p));
+                    self.err(self.h.insts[i.0 as usize].span, m);
+                    return;
+                }
+            }
+        }
     }
 
     fn match_inst(&self, i: InstId, args: &[Ty]) -> Match {
@@ -484,10 +696,31 @@ impl Checker<'_> {
     // ----- deriving -----
 
     /// The constraint `C rep` for a newtype-derived `C (T ..)`.
+    /// `deriving via`: the two types have to look the same at run time.
+    pub fn want_via(&mut self, i: InstId, via: Ty, span: Span) {
+        let Some(mut t) = self.t.inst_tys[i.0 as usize].args.last().copied() else { return };
+        let mut via = via;
+        // Both sides get the parameters that the class's argument lacks.
+        if let TyNode::Con(c, l) = self.t.tys.node(t) {
+            for v in self.h.tycon(c).vars.iter().skip(l.len as usize) {
+                let v = self.new_tv(*v);
+                let v = self.t.tys.var(v);
+                (t, via) = (self.t.tys.apps(t, &[v]), self.t.tys.apps(via, &[v]));
+            }
+        }
+        let p = self.t.tys.dict(self.h.known.c_coercible, &[t, via]);
+        self.want(p, span);
+    }
+
     pub fn rep_pred(&mut self, i: InstId) -> Option<Ty> {
         let c = self.h.insts[i.0 as usize].class;
         let args = self.t.inst_tys[i.0 as usize].args.clone();
         let (last, init) = args.split_last()?;
+        if let Some(t) = self.t.inst_tys[i.0 as usize].via {
+            let mut v = init.to_vec();
+            v.push(t);
+            return Some(self.t.tys.dict(c, &v));
+        }
         let TyNode::Con(tc, targs) = self.t.tys.node(*last) else { return None };
         let targs = self.t.tys.vec(targs);
         let con = *self.h.tycon(tc).cons.first()?;

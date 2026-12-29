@@ -3827,3 +3827,9 @@ writeSTRef (STRef r) x = ST (\w -> writeMutVar# r x w)
 modifySTRef, modifySTRef' :: STRef s a -> (a -> a) -> ST s ()
 modifySTRef r f = readSTRef r >>= \x -> writeSTRef r (f x)
 modifySTRef' r f = readSTRef r >>= \x -> let x' = f x in x' `seq` writeSTRef r x'
+
+-- | Solved by the compiler: both types look the same at run time.
+class Coercible a b
+
+coerce :: (Coercible a b) => a -> b
+coerce x = unsafeCoerce# x

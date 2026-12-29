@@ -79,6 +79,8 @@ pub struct Class {
     pub methods: Vec<VarId>,
     pub sigs: Vec<TId>,
     pub defaults: Vec<Option<BindId>>,
+    /// Types of defaults that differ from the method's.
+    pub default_sigs: Vec<Option<TId>>,
     /// Pairs of variable positions: these determine those.
     pub deps: Vec<(Vec<u32>, Vec<u32>)>,
     pub fixity: Option<(Assoc, u32)>,
@@ -96,6 +98,8 @@ pub struct Inst {
     pub infer_ctx: bool,
     /// Reuse the dictionary of the represented type.
     pub via_newtype: bool,
+    /// Or of this type instead, from `deriving via`.
+    pub via: Option<TId>,
     pub span: Span,
 }
 
@@ -349,5 +353,6 @@ known! {
     classes {
         c_eq "Eq", c_ord "Ord", c_show "Show", c_num "Num", c_integral "Integral",
         c_fractional "Fractional", c_monad "Monad", c_enum "Enum", c_is_string "IsString", c_typeable "Typeable",
+        c_coercible "Coercible",
     }
 }

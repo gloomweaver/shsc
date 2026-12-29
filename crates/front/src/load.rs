@@ -419,13 +419,17 @@ impl<'a> Loader<'a> {
                 None
             }
             Err(e) => return Err(e.show(&file, &src)),
-            Ok(text) if text.is_empty() => None,
-            Ok(text) => {
+            Ok((text, _)) if text.is_empty() => None,
+            Ok((text, from)) => {
                 let mut lexed = lexer::lex(&text, self.names, &self.reserved);
                 match parser::parse(&mut lexed, self.names) {
                     Err(_) if self.recover => None,
                     Err(e) => return Err(format!("internal error in derived code: {}", e.render(&file, &text))),
-                    Ok(a) => Some(a),
+                    Ok(mut a) => {
+                        // Errors point at the deriving clause.
+                        a.relocate(|s| from[from.partition_point(|f| f.0 <= s.lo).max(1) - 1].1);
+                        Some(a)
+                    }
                 }
             }
         };

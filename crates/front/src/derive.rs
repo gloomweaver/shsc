@@ -3,6 +3,7 @@
 //! special case. Library names use the qualifier `B'`, which cannot clash with
 //! a user's module name and always means `Shsc.Base`.
 use std::fmt::Write;
+use syntax::span::Span;
 use syntax::ast::*;
 use syntax::intern::{Interner, Sym};
 use syntax::span::Diag;
@@ -38,20 +39,21 @@ impl C {
 /// Instances for every deriving clause of the module. Newtype-derived classes
 /// become `instance {- newtype -}` heads without a body, which the renamer
 /// recognises by the marker method `newtype'deriving`.
-pub fn instances(a: &Ast, names: &Interner) -> Result<String, Box<Diag>> {
+/// Also says where each instance starts in the text and where it was asked for.
+pub fn instances(a: &Ast, names: &Interner) -> Result<(String, Vec<(u32, Span)>), Box<Diag>> {
     let mut out = String::new();
-    let mut standalone: Vec<(Strategy, TypeId, DataDecl)> = Vec::new();
+    let mut from = Vec::new();
+    let mut standalone: Vec<((Strategy, u32), TypeId, DataDecl)> = Vec::new();
     for d in &a.decls {
         match a[*d] {
             Decl::Data(i) => {
                 let data = a.data[i as usize];
                 for c in a.raw(data.deriv).to_vec().chunks(3) {
-                    via(a, c[2])?;
-                    emit(&mut out, a, names, &data, c[0], TypeId(c[1]), None)?;
+                    from.push((out.len() as u32, a.type_span(TypeId(c[1]))));
+                    emit(&mut out, a, names, &data, (c[0], c[2]), TypeId(c[1]), None)?;
                 }
             }
             Decl::Deriving(s, t, v) => {
-                via(a, v)?;
                 let head = match a[t] {
                     Type::Qual(_, h) => h,
                     _ => t,
@@ -63,7 +65,7 @@ pub fn instances(a: &Ast, names: &Interner) -> Result<String, Box<Diag>> {
                     })
                 });
                 match data {
-                    Some(d) => standalone.push((s, t, d)),
+                    Some(d) => standalone.push(((s, v), t, d)),
                     None => {
                         let m = "standalone deriving needs a data type from the same module";
                         return Err(Box::new(Diag::new(a.type_span(t), m)));
@@ -81,16 +83,12 @@ pub fn instances(a: &Ast, names: &Interner) -> Result<String, Box<Diag>> {
         let Type::App(cls, args) = a[head] else { unreachable!() };
         let arg = a.list(args).last().unwrap();
         let ctx = format!("({}) => ", ctx.join(", "));
-        emit(&mut out, a, names, &d, s as u32, cls, Some((ctx, ty(a, names, arg))))?;
+        let args: Vec<TypeId> = a.list(args).collect();
+        let class = args[..args.len() - 1].iter().map(|t| ty(a, names, *t)).collect::<Vec<_>>().join(" ");
+        from.push((out.len() as u32, a.type_span(head)));
+        emit(&mut out, a, names, &d, (s.0 as u32, s.1), cls, Some((ctx, class, ty(a, names, arg))))?;
     }
-    Ok(out)
-}
-
-fn via(a: &Ast, t: u32) -> Result<(), Box<Diag>> {
-    match t {
-        NONE => Ok(()),
-        t => Err(Box::new(Diag::new(a.type_span(TypeId(t)), "deriving via is not supported yet"))),
-    }
+    Ok((out, from))
 }
 
 /// Data type that a standalone deriving head is about.
@@ -158,11 +156,13 @@ fn emit(
     a: &Ast,
     names: &Interner,
     d: &DataDecl,
-    strategy: u32,
+    (strategy, via): (u32, u32),
     class: TypeId,
-    head: Option<(String, String)>,
+    head: Option<(String, String, String)>,
 ) -> Result<(), Box<Diag>> {
-    let Type::Con(cn) = a[class] else {
+    // `C t` of a class with several parameters.
+    let head_con = if let Type::App(f, _) = a[class] { f } else { class };
+    let Type::Con(cn) = a[head_con] else {
         return Err(Box::new(Diag::new(a.type_span(class), "cannot derive this class")));
     };
     let cname = names.str(cn.n);
@@ -193,9 +193,9 @@ fn emit(
         || cname.starts_with("Monad");
     let shown = if higher && !tyvars.is_empty() { &tyvars[..tyvars.len() - 1] } else { &tyvars[..] };
     let t = format!("({} {})", paren_op(names.str(d.name)), shown.join(" "));
-    let (ctx, t) = head.unwrap_or_else(|| (String::new(), t));
-    let class_text = ty(a, names, class);
-    let stock = strategy != Strategy::Newtype as u32;
+    let (ctx, more, t) = head.unwrap_or_else(|| (String::new(), String::new(), t));
+    let class_text = if more.is_empty() { ty(a, names, class) } else { ty(a, names, class) + " " + &more };
+    let stock = strategy != Strategy::Newtype as u32 && via == NONE;
     let _ = writeln!(out, "instance {ctx}{class_text} {t} where {{");
     match cname {
         "Eq" if stock => eq(out, &cons),
@@ -226,6 +226,9 @@ fn emit(
                 let m = format!("cannot derive `{cname}': the last type parameter is used in a function's argument");
                 return Err(Box::new(Diag::new(a.type_span(class), m)));
             }
+        }
+        _ if via != NONE => {
+            let _ = writeln!(out, "newtype'deriving = () :: {}", ty(a, names, TypeId(via)));
         }
         _ if d.newtype && strategy != Strategy::Anyclass as u32 => {
             let _ = writeln!(out, "newtype'deriving = ()");

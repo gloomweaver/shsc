@@ -707,6 +707,13 @@ impl Ds<'_> {
                 self.shared(e)
             }
             Ev::Typeable(..) => self.shared(e),
+            Ev::Coercible(p) => {
+                let p = self.ty(p);
+                let TyNode::Dict(cls, l) = self.c.tys.node(p) else { unreachable!() };
+                let (k, args) = (self.c.dict_con(cls), self.c.tys.vec(l));
+                let (ats, none) = (self.c.mk_tys(&args), self.c.mk::<E>(&[]));
+                self.c.e(CE::Con(k, ats, none))
+            }
             Ev::Unsolved => unreachable!("unsolved constraint"),
         }
     }
@@ -815,6 +822,7 @@ impl Ds<'_> {
                 let t = self.c.tys.con(tc, &args);
                 self.c.tys.dict(self.h.known.c_typeable, &[t])
             }
+            Ev::Coercible(p) => self.ty(p),
             Ev::Unsolved => unreachable!("unsolved constraint"),
         }
     }

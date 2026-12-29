@@ -292,7 +292,7 @@ impl<'a> Renamer<'a> {
         let msg = msg.into();
         if self.in_derived {
             let m = format!("in derived code: {msg}");
-            self.errors.push((self.mid(), Diag::new(Span::default(), m)));
+            self.errors.push((self.mid(), Diag::new(span, m)));
         } else {
             self.errors.push((self.mid(), Diag::new(span, msg)));
         }
@@ -550,6 +550,7 @@ impl<'a> Renamer<'a> {
         let decls = &src.ast.decls;
         self.bindings(decls, true);
         self.instance_bodies();
+        self.typed_defaults();
         let after = count(&self.h);
         let [exprs, pats, vars] = [0, 1, 2].map(|k| before[k]..after[k]);
         self.index.own.push(Own { exprs, pats, vars });
@@ -560,6 +561,7 @@ impl<'a> Renamer<'a> {
             self.h.lits.extend(d.lits.iter().cloned());
             self.classes_and_instances();
             self.instance_bodies();
+            self.typed_defaults();
         }
     }
 
@@ -983,6 +985,7 @@ impl<'a> Renamer<'a> {
                         methods: vec![],
                         sigs: vec![],
                         defaults: vec![],
+                        default_sigs: vec![],
                         deps,
                         fixity: None,
                         span,
@@ -1061,6 +1064,7 @@ impl<'a> Renamer<'a> {
                             let c = &mut self.h.classes[cls.0 as usize];
                             c.methods.push(id);
                             c.defaults.push(None);
+                            c.default_sigs.push(None);
                             self.add_val(v, Val::Var(id), span);
                         }
                     }
@@ -1321,7 +1325,6 @@ impl<'a> Renamer<'a> {
         for d in all {
             let what = match a[d] {
                 Decl::Family(_) | Decl::TyInst(..) | Decl::DataInst(_) => "type families are",
-                Decl::DefaultSig(..) => "default signatures are",
                 Decl::PatSyn(_) | Decl::PatSig(..) => "pattern synonyms are",
                 _ => continue,
             };
@@ -1439,6 +1442,20 @@ impl<'a> Renamer<'a> {
                             }
                         }
                     }
+                    for d in self.a.list(c.decls) {
+                        let Decl::DefaultSig(vs, t) = self.a[d] else { continue };
+                        for v in self.a.list(vs) {
+                            let t = self.ty(t);
+                            let methods = &self.h.class(cls).methods;
+                            match methods.iter().position(|m| self.h.var(*m).name == v) {
+                                Some(i) => self.h.classes[cls.0 as usize].default_sigs[i] = Some(t),
+                                None => {
+                                    let m = format!("default signature for `{}', which is not a method here", self.names.str(v));
+                                    self.err(self.a.decl_span(d), m);
+                                }
+                            }
+                        }
+                    }
                     let c = &mut self.h.classes[cls.0 as usize];
                     (c.supers, c.sigs) = (supers, sigs);
                 }
@@ -1453,20 +1470,21 @@ impl<'a> Renamer<'a> {
                         ctx = self.context(c);
                         head = h;
                     }
-                    let (cls, args): (TypeId, Vec<TypeId>) = match self.a[head] {
-                        Type::App(f, args) => match self.a[f] {
+                    let (mut cls, mut args) = (head, Vec::new());
+                    loop {
+                        match self.a[cls] {
+                            Type::App(f, l) => {
+                                args.splice(0..0, self.a.list(l));
+                                cls = f;
+                            }
                             Type::Ops(l) if l.len == 3 => {
                                 let v: Vec<TypeId> = self.a.list(l).collect();
-                                (v[1], [v[0], v[2]].into_iter().chain(self.a.list(args)).collect())
+                                args.splice(0..0, [v[0], v[2]]);
+                                cls = v[1];
                             }
-                            _ => (f, self.a.list(args).collect()),
-                        },
-                        Type::Ops(l) if l.len == 3 => {
-                            let v: Vec<TypeId> = self.a.list(l).collect();
-                            (v[1], vec![v[0], v[2]])
+                            _ => break,
                         }
-                        _ => (head, vec![]),
-                    };
+                    }
                     let cspan = self.a.type_span(cls);
                     let class = match self.a[cls] {
                         Type::Con(n) => match self.tyname(n, cspan) {
@@ -1494,6 +1512,7 @@ impl<'a> Renamer<'a> {
                         methods: vec![None; n],
                         infer_ctx: self.in_derived && !has_ctx,
                         via_newtype: false,
+                        via: None,
                         span,
                     });
                 }
@@ -1524,9 +1543,17 @@ impl<'a> Renamer<'a> {
                     }
                     let decls: Vec<DeclId> = self.a.list(self.a.inst[i as usize].decls).collect();
                     if let [d] = decls[..] {
-                        if matches!(self.a[d], Decl::Clause(f, ..) if f == self.s_newtype) {
-                            self.h.insts[id].via_newtype = true;
-                            continue;
+                        if let Decl::Clause(f, _, r) = self.a[d] {
+                            if f == self.s_newtype {
+                                // `() :: t` says what to go through.
+                                let (_, e) = self.a.guards(self.a[r]).next().unwrap();
+                                if let Expr::Sig(_, t) = self.a[e] {
+                                    let t = self.ty(t);
+                                    self.h.insts[id].via = Some(t);
+                                }
+                                self.h.insts[id].via_newtype = true;
+                                continue;
+                            }
                         }
                     }
                     for (slot, b) in self.method_binds(class, &decls, "$c") {
@@ -1534,6 +1561,31 @@ impl<'a> Renamer<'a> {
                     }
                 }
                 _ => {}
+            }
+        }
+    }
+
+    /// An instance without a method whose default has a type of its own gets
+    /// `method = default`, which is checked like any other definition.
+    fn typed_defaults(&mut self) {
+        let from = self.h.insts.len() - self.a.inst.len();
+        for id in from..self.h.insts.len() {
+            let inst = &self.h.insts[id];
+            if inst.class == ClassId::NONE || inst.via_newtype {
+                continue;
+            }
+            let (class, span) = (inst.class, inst.span);
+            for k in 0..inst.methods.len() {
+                let c = self.h.class(class);
+                let (None, Some(_), Some(b)) = (self.h.insts[id].methods[k], c.default_sigs[k], c.defaults[k]) else { continue };
+                let BindKind::Fun(d, _) = self.h.bind(b).kind else { continue };
+                let name = self.h.var(c.methods[k]).name;
+                let name = self.names.intern(&format!("$c{}", self.names.str(name)));
+                let v = self.new_var(name, VarKind::Top, span);
+                let e = self.evar(d, span);
+                let arm = self.arm(&[], e, span);
+                let arms = self.mk([arm]);
+                self.h.insts[id].methods[k] = Some(self.new_bind(BindKind::Fun(v, arms)));
             }
         }
     }

@@ -1,0 +1,6 @@
+classerrors.hs:7:1: error: the instance `C Int Char' conflicts with another one on a functional dependency
+classerrors.hs:6:5: error: no instance for `C Int Int'
+classerrors.hs:8:5: error: no instance for `Coercible Int Bool'
+classerrors.hs:16:5: error: no instance for `Coercible [a] [b]'
+classerrors.hs:11:1: error: no instance for `Show T'
+classerrors.hs:12:28: error: no instance for `Coercible A Bool'

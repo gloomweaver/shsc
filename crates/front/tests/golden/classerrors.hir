@@ -1,0 +1,23 @@
+data T
+  T
+newtype A
+  A Int
+class C a b
+  c :: a -> b
+class P a
+  p :: a -> String
+  $dmp = show
+a = (+ (c (1 :: Int)) (2 :: Int))
+b = ((coerce (1 :: Int)) :: Bool)
+f :: Coercible a b => [] a -> [] b
+f = coerce
+g :: [] a -> [] b
+g = coerce
+main = (return ())
+instance C Int Bool
+  $cc = even
+instance C Int Char
+  $cc _ = 'x'
+instance P T
+  $cp = $dmp
+derived instance Show A

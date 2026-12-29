@@ -31,6 +31,8 @@ pub enum Ev {
     Inst(InstId, Vec<Ty>, Vec<EvId>),
     /// `Typeable` of a constructor applied to arguments with their evidence.
     Typeable(TyConId, Vec<EvId>),
+    /// `Coercible`: nothing at run time.
+    Coercible(Ty),
     Same(EvId),
 }
 
@@ -62,6 +64,10 @@ pub struct ConTy {
 pub struct ClassTy {
     pub tvs: Vec<TvId>,
     pub supers: Vec<Ty>,
+    /// Equalities among the superclasses.
+    pub eqs: Vec<Ty>,
+    /// Types of defaults with a signature of their own.
+    pub defaults: Vec<Option<Ty>>,
     /// Method types without the class's own quantifier.
     pub methods: Vec<Ty>,
 }
@@ -269,7 +275,7 @@ impl<'a> Checker<'a> {
         zonk(&mut self.t.tys, &mut self.t.metas, t)
     }
     /// Resolved node: a solved head inside an application is normalised.
-    fn shape(&mut self, t: Ty) -> (Ty, TyNode) {
+    pub fn shape(&mut self, t: Ty) -> (Ty, TyNode) {
         let t = self.head(t);
         match self.t.tys.node(t) {
             TyNode::App(f, a) if self.t.tys.has_meta(f) || !self.active.is_empty() => {
@@ -506,6 +512,7 @@ impl<'a> Checker<'a> {
             }
             HTy::Qual(ps, b) => {
                 let ps: Vec<Ty> = self.h.list(ps).map(|p| self.ty(p)).collect();
+                let ps = self.flatten(ps);
                 let b = self.ty(b);
                 self.quantify(vec![], ps, b)
             }
@@ -521,6 +528,25 @@ impl<'a> Checker<'a> {
             }
             HTy::Hole => self.fresh(),
         }
+    }
+    /// Constraints that a synonym joined in a tuple.
+    fn flatten(&mut self, ps: Vec<Ty>) -> Vec<Ty> {
+        let kn = &self.h.known;
+        let mut out = Vec::with_capacity(ps.len());
+        for p in ps {
+            match self.t.tys.node(p) {
+                TyNode::Con(c, l) if c >= kn.t_unit && c < kn.list => {
+                    let l = self.t.tys.vec(l);
+                    out.extend(self.flatten(l));
+                }
+                _ => out.push(p),
+            }
+        }
+        out
+    }
+    fn context(&mut self, l: &[TId]) -> Vec<Ty> {
+        let v = l.iter().map(|t| self.ty(*t)).collect();
+        self.flatten(v)
     }
     fn dict_ty(&mut self, c: ClassId, args: Vec<Ty>, span: Span) -> Ty {
         if self.h.class(c).vars.len() != args.len() {
@@ -697,7 +723,7 @@ impl<'a> Checker<'a> {
                     self.ty(*t)
                 })
                 .collect();
-            let mut ctx: Vec<Ty> = c.ctx.iter().map(|t| self.ty(*t)).collect();
+            let mut ctx: Vec<Ty> = self.context(&c.ctx);
             let result = match c.result {
                 None => {
                     let vs: Vec<Ty> = univ.iter().map(|v| self.t.tys.var(*v)).collect();
@@ -753,8 +779,10 @@ impl<'a> Checker<'a> {
                 self.tvs.push((*s, v));
                 tvs.push(v);
             }
-            let supers: Vec<Ty> = c.supers.iter().map(|t| self.ty(*t)).collect();
+            let supers: Vec<Ty> = self.context(&c.supers);
+            let (eqs, supers) = supers.into_iter().partition(|p| matches!(self.t.tys.node(*p), TyNode::Eq(..)));
             let methods: Vec<Ty> = c.sigs.iter().map(|t| self.sigma(*t).0).collect();
+            let defaults: Vec<Option<Ty>> = c.default_sigs.iter().map(|t| t.map(|t| self.sigma(t).0)).collect();
             self.tvs.clear();
             let vs: Vec<Ty> = tvs.iter().map(|v| self.t.tys.var(*v)).collect();
             let pred = self.t.tys.dict(ClassId(i as u32), &vs);
@@ -764,7 +792,13 @@ impl<'a> Checker<'a> {
                 let s = self.t.tys.forall(&tvs, &[pred], *t);
                 self.t.var_ty[m.0 as usize] = s;
             }
-            self.t.classes.push(ClassTy { tvs, supers, methods });
+            for (b, t) in c.defaults.iter().zip(&defaults) {
+                if let (Some(b), Some(t)) = (b, t) {
+                    let BindKind::Fun(v, _) = self.h.bind(*b).kind else { unreachable!() };
+                    self.t.var_ty[v.0 as usize] = self.t.tys.forall(&tvs, &[pred], *t);
+                }
+            }
+            self.t.classes.push(ClassTy { tvs, supers, eqs, defaults, methods });
         }
     }
 
@@ -783,10 +817,11 @@ impl<'a> Checker<'a> {
                 tvs.push(v);
             }
             let args: Vec<Ty> = inst.args.iter().map(|t| self.ty(*t)).collect();
-            let ctx: Vec<Ty> = inst.ctx.iter().map(|t| self.ty(*t)).collect();
+            let ctx: Vec<Ty> = self.context(&inst.ctx);
+            let via = inst.via.map(|t| self.ty(t));
             self.tvs.clear();
             let dicts = self.dict_vars(&ctx);
-            self.t.inst_tys.push(InstTy { tvs, ctx, args, dicts, supers: vec![], rep: None });
+            self.t.inst_tys.push(InstTy { tvs, ctx, args, dicts, supers: vec![], rep: None, via });
             if inst.class != ClassId::NONE {
                 let want = self.h.class(inst.class).vars.len();
                 if want != inst.args.len() {
@@ -824,7 +859,7 @@ impl<'a> Checker<'a> {
         for (i, b) in self.h.class(c).defaults.iter().enumerate() {
             let Some(b) = b else { continue };
             let ct = &self.t.classes[c.0 as usize];
-            let (tvs, m) = (ct.tvs.clone(), ct.methods[i]);
+            let (tvs, m) = (ct.tvs.clone(), ct.defaults[i].unwrap_or(ct.methods[i]));
             let pred = self.class_pred(c);
             let dicts = self.dict_vars(&[pred]);
             self.method(*b, Abs { tvs, dicts }, &[pred], m);
@@ -843,7 +878,12 @@ impl<'a> Checker<'a> {
         // Superclasses, and the represented type's dictionary.
         let s = self.class_subst(i);
         let saved = self.enter(&tvs, &dicts, &ctx);
-        let supers = self.t.classes[inst.class.0 as usize].supers.clone();
+        let ct = &self.t.classes[inst.class.0 as usize];
+        let (supers, eqs) = (ct.supers.clone(), ct.eqs.clone());
+        for p in eqs {
+            let p = self.t.tys.subst(p, &s);
+            self.want(p, inst.span);
+        }
         let mut evs = Vec::new();
         for p in supers {
             let p = self.t.tys.subst(p, &s);
@@ -854,6 +894,9 @@ impl<'a> Checker<'a> {
             if let Some(p) = self.rep_pred(i) {
                 let ev = self.want(p, inst.span);
                 self.t.inst_tys[i.0 as usize].rep = Some((p, ev));
+            }
+            if let Some(via) = self.t.inst_tys[i.0 as usize].via {
+                self.want_via(i, via, inst.span);
             }
         }
         self.leave(saved);
@@ -1059,6 +1102,22 @@ impl<'a> Checker<'a> {
         let mut preds = Vec::new();
         let mut rest = Vec::new();
         if !restricted {
+            // A constraint of several types ties their variables together.
+            loop {
+                let n = metas.len();
+                for i in mark..self.wanted.len() {
+                    let p = self.zonk(self.wanted[i].pred);
+                    let mut ms = Vec::new();
+                    self.free_metas(p, &mut ms);
+                    if ms.len() > 1 && ms.iter().any(|m| metas.contains(m)) {
+                        ms.retain(|m| self.t.metas[*m as usize].level > self.level && !metas.contains(m));
+                        metas.extend(ms);
+                    }
+                }
+                if metas.len() == n {
+                    break;
+                }
+            }
             for w in self.wanted.split_off(mark) {
                 let p = self.zonk(w.pred);
                 let mut ms = Vec::new();
@@ -1069,16 +1128,6 @@ impl<'a> Checker<'a> {
                     // Not determined by the type: outer uses or defaulting decide.
                     self.demote(p);
                     rest.push(w);
-                }
-            }
-            // A predicate may add variables that the types alone do not show.
-            for (p, _) in &preds {
-                let mut ms = Vec::new();
-                self.free_metas(*p, &mut ms);
-                for m in ms {
-                    if self.t.metas[m as usize].level > self.level && !metas.contains(&m) {
-                        metas.push(m);
-                    }
                 }
             }
         }
