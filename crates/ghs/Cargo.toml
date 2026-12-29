@@ -7,4 +7,5 @@ edition.workspace = true
 back = { path = "../back" }
 front = { path = "../front" }
 mid = { path = "../mid" }
+repl = { path = "../repl" }
 syntax = { path = "../syntax" }

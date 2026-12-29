@@ -284,11 +284,13 @@ pub struct TyPrinter<'a> {
     pub hir: &'a Hir,
     pub names: &'a Interner,
     seen: Vec<TvId>,
+    /// Leave out `forall` and write contexts as tuples, for the prompt.
+    pub plain: bool,
 }
 
 impl<'a> TyPrinter<'a> {
     pub fn new(tys: &'a Types, hir: &'a Hir, names: &'a Interner) -> TyPrinter<'a> {
-        TyPrinter { tys, hir, names, seen: Vec::new() }
+        TyPrinter { tys, hir, names, seen: Vec::new(), plain: false }
     }
     pub fn show(&mut self, t: Ty) -> String {
         self.go(t, 0)
@@ -307,6 +309,8 @@ impl<'a> TyPrinter<'a> {
         let par = |s: String, p: u32| if prec > p { format!("({s})") } else { s };
         match self.tys.node(t) {
             TyNode::Var(v) => self.tv(v),
+            // Never determined, so it does not matter which type it is.
+            TyNode::Meta(_) if self.plain => "()".into(),
             TyNode::Meta(m) => format!("?{m}"),
             TyNode::App(f, a) => {
                 let s = format!("{} {}", self.go(f, 1), self.go(a, 2));
@@ -339,6 +343,15 @@ impl<'a> TyPrinter<'a> {
             }
             TyNode::Forall(vs, ps, b) => {
                 let mut s = String::new();
+                if self.plain && prec == 0 {
+                    let ps: Vec<String> = self.tys.vec(ps).into_iter().map(|p| self.go(p, 0)).collect();
+                    let b = self.go(b, 0);
+                    return match &ps[..] {
+                        [] => b,
+                        [p] => format!("{p} => {b}"),
+                        _ => format!("({}) => {b}", ps.join(", ")),
+                    };
+                }
                 if !vs.is_empty() {
                     let vs: Vec<String> = self.tys.vec(vs).into_iter().map(|v| self.tv(v)).collect();
                     s = format!("forall {}. ", vs.join(" "));

@@ -10,6 +10,7 @@ const USAGE: &str = "ghs, the Glasgow Haskell Slop compiler
 
 usage: ghs build [-iDIR] FILE.hs [-o OUT]
        ghs run FILE.hs [ARGS]
+       ghs repl [-iDIR] [FILE.hs | MODULE]
        ghs dump <tokens|layout|ast|hir|types|core|opt|stg> FILE.hs
        ghs --help | --version";
 
@@ -42,6 +43,7 @@ fn run() -> ExitCode {
             Ok(code) => return code,
             Err(e) => Err(e),
         },
+        ["repl" | "--interactive", ref rest @ ..] => return repl::run(lib_dir(), rest),
         ["dump", what @ ("hir" | "types" | "core" | "opt" | "stg"), file] => dump_program(what, file),
         ["--version"] => {
             println!("ghs {} (Glasgow Haskell Slop)", env!("CARGO_PKG_VERSION"));

@@ -1,0 +1,788 @@
+//! What has been loaded and typed so far, and how new input is run.
+//!
+//! Every input becomes a small module of its own behind the library and the
+//! user's modules. The front end runs over all of them each time, which takes
+//! a few milliseconds. Only the parts that an input needs are compiled again,
+//! except for constants: the evaluator keeps those, see `live`.
+use crate::eval::{Evaluator, Outcome};
+use crate::show::Show;
+use front::hir::{ModId, VarId};
+use front::load::{Context, Loader, Source};
+use front::rename::{self, Filter, Val, PROMPT_QUAL};
+use front::typecheck::{self, Typed};
+use front::types::TyNode;
+use std::path::{Path, PathBuf};
+use syntax::ast::{Ast, Decl, Expr, Pat, PatId, Stmt};
+use syntax::intern::{FxMap, Interner, Sym};
+use syntax::lexer::{self, Reserved, Tok};
+use syntax::parser;
+use syntax::span::{line_col, Diag, HIDDEN_LINE};
+
+pub const INPUT: &str = "<interactive>";
+
+/// One entry of the scope at the prompt.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Open {
+    /// The text of an `import`.
+    Import(String),
+    /// `*M`: everything at the top level of a loaded module.
+    Inside(String, bool),
+}
+
+/// The program as the front end sees it, with an empty module for the prompt
+/// at its end.
+pub struct Front {
+    pub out: rename::Output,
+    pub typed: Typed,
+    pub at: usize,
+}
+type Errors = Vec<(ModId, Diag)>;
+
+/// A module made from an input.
+struct Input {
+    index: usize,
+    /// Holds results of an action, which are gone if the evaluator dies.
+    ran: bool,
+}
+
+pub struct Session {
+    pub names: Interner,
+    lib: PathBuf,
+    pub dirs: Vec<PathBuf>,
+    pub mods: Vec<Source>,
+    /// Modules after this one are candidates or probes.
+    kept: usize,
+    /// How many modules belong to the prompt itself.
+    base: usize,
+    pub open: Vec<Open>,
+    /// The module that holds the imports of `open`.
+    scope: Option<usize>,
+    inputs: Vec<Input>,
+    pub loaded: Vec<usize>,
+    pub targets: Vec<String>,
+    pub exts: Vec<String>,
+    count: u32,
+    /// Constants the evaluator holds, by module and name.
+    live: FxMap<(Sym, Sym), u64>,
+    ev: Option<Evaluator>,
+    pub args: Vec<String>,
+    pub prog: String,
+    front: Option<Front>,
+}
+
+pub type Res<T> = Result<T, String>;
+
+/// What an input is.
+#[derive(Debug, Clone, PartialEq)]
+enum Kind {
+    /// Declarations, with a leading `let` blanked out.
+    Decls(String),
+    /// The variables of `pattern <- action`.
+    Bind(Vec<String>),
+    Expr,
+}
+
+/// What became of an input that was accepted.
+pub enum Ran {
+    /// The names it defined.
+    Done(Vec<String>),
+    /// An exception ended it; nothing was defined.
+    Failed,
+}
+
+impl Session {
+    pub fn new(lib: PathBuf, dirs: Vec<PathBuf>) -> Res<Session> {
+        let mut s = Session {
+            names: Interner::new(),
+            lib,
+            dirs,
+            mods: Vec::new(),
+            kept: 0,
+            base: 0,
+            open: Vec::new(),
+            scope: None,
+            inputs: Vec::new(),
+            loaded: Vec::new(),
+            targets: Vec::new(),
+            exts: Vec::new(),
+            count: 0,
+            live: FxMap::default(),
+            ev: None,
+            args: Vec::new(),
+            prog: "<interactive>".into(),
+            front: None,
+        };
+        s.loading(|l| {
+            for m in [front::load::BASE, "Ghs.Interactive", "Prelude"] {
+                let m = l.names.intern(m);
+                l.module(m, INPUT)?;
+            }
+            Ok(())
+        })?;
+        s.base = s.mods.len();
+        s.kept = s.base;
+        s.rescope()?;
+        Ok(s)
+    }
+
+    /// Runs `f` with a loader that adds to our modules.
+    fn loading<T>(&mut self, f: impl FnOnce(&mut Loader) -> Res<T>) -> Res<T> {
+        self.front = None;
+        let mut dirs = vec![PathBuf::new()];
+        dirs.extend(self.dirs.iter().cloned());
+        dirs.push(self.lib.clone());
+        let mods = std::mem::take(&mut self.mods);
+        let mut l = Loader::resume(&mut self.names, dirs, mods);
+        let r = f(&mut l);
+        self.mods = std::mem::take(&mut l.mods);
+        r
+    }
+    /// Forgets modules that were only tried.
+    fn settle(&mut self) {
+        if self.mods.len() > self.kept {
+            self.mods.truncate(self.kept);
+            self.front = None;
+        }
+    }
+
+    fn context(&self, extra: Option<usize>) -> Context {
+        let star = |o: &Open| match o {
+            Open::Inside(m, _) => self.find_loaded(m),
+            Open::Import(_) => None,
+        };
+        Context {
+            recursive: true,
+            generated: Vec::new(),
+            session: self.inputs.iter().rev().map(|i| i.index).collect(),
+            inside: self.open.iter().filter_map(star).chain(self.scope).chain(extra).collect(),
+        }
+    }
+    pub fn find_loaded(&self, name: &str) -> Option<usize> {
+        self.loaded.iter().copied().find(|i| self.names.str(self.mods[*i].name) == name)
+    }
+
+    fn pragma(&self, prelude: bool) -> String {
+        let mut v: Vec<&str> = self.exts.iter().map(String::as_str).collect();
+        if !prelude {
+            v.push("NoImplicitPrelude");
+        }
+        if v.is_empty() { String::new() } else { format!("{{-# LANGUAGE {} #-}}", v.join(", ")) }
+    }
+    /// The hidden first line, up to and with `where`.
+    fn head(&mut self, prelude: bool) -> String {
+        self.count += 1;
+        format!("{}{} module Ghci{} where ", HIDDEN_LINE as char, self.pragma(prelude), self.count)
+    }
+
+    /// Whether the scope leaves out the Prelude, as an explicit import or a
+    /// `*` module does.
+    pub fn plain_prelude(&self) -> bool {
+        !self.open.iter().any(|o| match o {
+            Open::Inside(..) => true,
+            Open::Import(t) => import_name(t) == "Prelude",
+        })
+    }
+
+    /// Makes the module with the imports anew after `open` has changed.
+    pub fn rescope(&mut self) -> Res<()> {
+        self.settle();
+        let mut text = self.head(self.plain_prelude());
+        for o in &self.open {
+            if let Open::Import(t) = o {
+                text += "\n";
+                text += t;
+            }
+        }
+        text += "\n";
+        let i = self.loading(|l| l.text(INPUT.into(), text, None, None)).map_err(no_location)?;
+        // An import may name things that do not exist.
+        let r = rename::rename(&self.mods, &mut self.names, false);
+        if !r.errors.is_empty() {
+            let e = self.render(&r.errors, 0, usize::MAX);
+            self.settle();
+            return Err(e);
+        }
+        self.kept = self.mods.len();
+        self.scope = Some(i);
+        Ok(())
+    }
+
+    /// Changes the scope, or leaves it alone if that is an error.
+    pub fn reopen(&mut self, open: Vec<Open>) -> Res<()> {
+        let old = std::mem::replace(&mut self.open, open);
+        let r = self.rescope();
+        if r.is_err() {
+            self.open = old;
+        }
+        r
+    }
+
+    /// Modules that the input names without importing them, as in
+    /// `Data.Char.toUpper 'a'`.
+    fn implicit(&mut self, text: &str) -> Res<Option<usize>> {
+        let mut found: Vec<String> = Vec::new();
+        for q in qualifiers(text) {
+            let known = self.open.iter().any(|o| match o {
+                Open::Import(t) => import_alias(t) == q,
+                Open::Inside(m, _) => *m == q,
+            });
+            if known || found.contains(&q) {
+                continue;
+            }
+            let file = format!("{}.hs", q.replace('.', "/"));
+            let sym = self.names.intern(&q);
+            let here = self.mods.iter().any(|m| m.name == sym);
+            if here || self.dirs.iter().chain([&PathBuf::new(), &self.lib]).any(|d| d.join(&file).is_file()) {
+                found.push(q);
+            }
+        }
+        if found.is_empty() {
+            return Ok(None);
+        }
+        let mut text = self.head(false);
+        found.iter().for_each(|m| text += &format!("\nimport qualified {m}"));
+        text += "\n";
+        self.loading(|l| l.text(INPUT.into(), text, None, None)).map(Some)
+    }
+
+    // ----- front end -----
+
+    /// Renames and checks all modules. Without a result, renaming failed.
+    fn check(&mut self) -> (Option<Front>, Errors) {
+        let mut out = rename::rename(&self.mods, &mut self.names, false);
+        if !out.errors.is_empty() {
+            return (None, std::mem::take(&mut out.errors));
+        }
+        let (typed, errors) = typecheck::check(&out.hir, &mut self.names, None);
+        (Some(Front { out, typed, at: self.mods.len() - 1 }), errors)
+    }
+
+    /// The input stands in lines `first` to `last`; what is outside of them
+    /// was made for it.
+    fn render(&self, errors: &[(ModId, Diag)], first: usize, last: usize) -> String {
+        let mut v: Vec<((usize, usize), &str, &str)> = Vec::new();
+        for (m, d) in errors {
+            let m = &self.mods[m.0 as usize];
+            let mut at = line_col(&m.src, d.span.lo);
+            if m.file == INPUT && !(first..=last).contains(&at.0) {
+                at = (first.max(1), 1);
+            }
+            v.push((at, &d.msg, &m.file));
+        }
+        v.sort();
+        // One mistake often shows in several places.
+        let mut seen: Vec<&str> = Vec::new();
+        v.retain(|e| !seen.contains(&e.1) && { seen.push(e.1); true });
+        v.iter().map(|((l, c), m, f)| format!("{f}:{l}:{c}: error: {m}")).collect::<Vec<_>>().join("\n")
+    }
+
+    /// The program so far, for commands that only look at it.
+    pub fn view(&mut self) -> Res<&Front> {
+        if self.front.is_none() {
+            let f = self.probe("", "", "")?;
+            self.front = Some(f);
+        }
+        Ok(self.front.as_ref().unwrap())
+    }
+
+    /// Checks `text` in the scope of the prompt, between generated parts.
+    pub fn probe(&mut self, before: &str, text: &str, after: &str) -> Res<Front> {
+        self.settle();
+        let extra = self.implicit(text)?;
+        let ctx = self.context(extra);
+        let text = self.head(false) + "{" + before + "\n" + text + "\n" + after + "}";
+        self.loading(|l| l.text(INPUT.into(), text, None, Some(ctx)))?;
+        match self.check() {
+            (Some(f), e) if e.is_empty() => Ok(f),
+            (_, e) => Err(self.render(&e, 1, usize::MAX)),
+        }
+    }
+    /// What `name` was defined as by the probe `f`.
+    pub fn probed(&self, f: &Front, name: &str) -> Option<VarId> {
+        self.top(f, f.at, name)
+    }
+    fn top(&self, f: &Front, module: usize, name: &str) -> Option<VarId> {
+        let tops = &f.out.scopes[module].tops.vals;
+        let found = tops.iter().find(|(n, _)| self.names.str(**n) == name);
+        match found {
+            Some((_, Val::Var(v))) => Some(*v),
+            _ => None,
+        }
+    }
+
+    // ----- running input -----
+
+    fn classify(&mut self, text: &str) -> Res<Kind> {
+        let reserved = Reserved::new(&mut self.names);
+        let pragma = self.pragma(true);
+        let mut parse = |src: &str| -> Result<Ast, String> {
+            let mut l = lexer::lex(src, &mut self.names, &reserved);
+            if let Some(e) = l.errors.first() {
+                return Err(e.render(INPUT, src));
+            }
+            parser::parse(&mut l, &mut self.names).map_err(|e| e.render(INPUT, src))
+        };
+        let hidden = HIDDEN_LINE as char;
+        let src = format!("{hidden}{pragma} module M where {{ x = do {{\n{text}\n;x }} }}");
+        let stmt = match parse(&src) {
+            Ok(a) => {
+                let mut stmts = Vec::new();
+                for d in &a.decls {
+                    if let Decl::Clause(_, _, r) = a[*d] {
+                        if let Some((_, e)) = a.guards(a[r]).next() {
+                            if let Expr::Do(l) = a[e] {
+                                stmts = a.list(l).collect();
+                            }
+                        }
+                    }
+                }
+                match stmts[..] {
+                    [s, _] if a.decls.len() == 1 => match a[s] {
+                        Stmt::Expr(_) => return Ok(Kind::Expr),
+                        Stmt::Bind(p, _) => {
+                            let mut v = Vec::new();
+                            self.pat_vars(&a, p, &mut v);
+                            return Ok(Kind::Bind(v));
+                        }
+                        Stmt::Let(_) => {
+                            let at = a.stmt_span(s).lo as usize;
+                            let mut t = src[..at].rsplit('\n').next().unwrap().to_string();
+                            let lines = src[..at].matches('\n').count() - 1;
+                            t = "\n".repeat(lines) + &t + "   " + &src[at + 3..src.len() - "\n;x } }".len()];
+                            return Ok(Kind::Decls(t));
+                        }
+                    },
+                    _ => Err(format!("{INPUT}:1:1: error: more than one statement; use `:{{' and `:}}' around a `do' block")),
+                }
+            }
+            Err(e) => Err(e),
+        };
+        let toks = lexer::lex(text, &mut self.names, &reserved).toks;
+        let looks = toks.first().is_some_and(|t| {
+            matches!(t.kind, Tok::Class | Tok::Data | Tok::Default | Tok::Deriving | Tok::Foreign | Tok::Infix)
+                || matches!(t.kind, Tok::Infixl | Tok::Infixr | Tok::Instance | Tok::Newtype | Tok::Type)
+        });
+        let mut parse = |src: &str| parser::parse(&mut lexer::lex(src, &mut self.names, &reserved), &mut self.names).map_err(|e| e.render(INPUT, src));
+        match (parse(&format!("{hidden}{pragma} module M where\n{text}\n")), stmt) {
+            (Ok(_), _) => Ok(Kind::Decls(text.to_string())),
+            (Err(e), Err(_)) if looks || toks.iter().any(|t| t.kind == Tok::Equals) && toks[0].kind != Tok::Let => Err(e),
+            (_, Err(e)) => Err(e),
+            (Err(e), Ok(k)) => {
+                let _: Kind = k;
+                Err(e)
+            }
+        }
+    }
+
+    fn pat_vars(&self, a: &Ast, p: PatId, out: &mut Vec<String>) {
+        let mut add = |n: Sym| out.push(self.names.str(n).to_string());
+        match a[p] {
+            Pat::Var(n) => add(n),
+            Pat::As(n, q) => {
+                add(n);
+                self.pat_vars(a, q, out);
+            }
+            Pat::Con(_, l) | Pat::Ops(l) | Pat::Tuple(l) | Pat::List(l) => {
+                a.list(l).for_each(|q| self.pat_vars(a, q, out))
+            }
+            Pat::Rec(_, l, _) => {
+                for f in a.list(l) {
+                    let f = a[f];
+                    if f.val == syntax::ast::NONE {
+                        out.push(self.names.str(f.name.n).to_string());
+                    } else {
+                        self.pat_vars(a, PatId(f.val), out);
+                    }
+                }
+            }
+            Pat::Lazy(q) | Pat::Bang(q) | Pat::Sig(q, _) | Pat::View(_, q) | Pat::Paren(q) => self.pat_vars(a, q, out),
+            Pat::Wild | Pat::Lit(_) | Pat::NegLit(_) => {}
+        }
+    }
+
+    /// Runs a statement or adds declarations. `line` is where the input
+    /// starts, for messages.
+    pub fn input(&mut self, text: &str, line: usize) -> Res<Ran> {
+        self.settle();
+        let kind = self.classify(text).map_err(|e| move_line(&e, text, line))?;
+        let extra = self.implicit(text)?;
+        let mut ctx = self.context(extra);
+        ctx.recursive = matches!(kind, Kind::Decls(_));
+        ctx.generated = ["ghci'r", "ghci'v", "ghci'main"].map(|n| self.names.intern(n)).to_vec();
+        let first = self.mods.len();
+        let end = line + text.lines().count().max(1) - 1;
+        let pad = "\n".repeat(line);
+        let g = PROMPT_QUAL;
+        let import = format!("{{ import qualified Ghs.Interactive as {g}; ");
+        let bodies = match &kind {
+            Kind::Decls(t) => vec![format!("{pad}{t}\n")],
+            Kind::Bind(vars) => {
+                let v = vars.join(", ");
+                vec![format!(
+                    "{import}ghci'r@({g}.Results ({v})) = {g}.run (do {{{pad}{text}\n;{g}.give ({v}) }}); \
+                     ghci'main = {g}.after ghci'r ({g}.give ()) }}"
+                )]
+            }
+            Kind::Expr => {
+                let run = format!("{import}ghci'r@({g}.Results it@ghci'v) = {g}.run ({pad}{text}\n); ghci'main = {g}.after ghci'r");
+                vec![
+                    format!("{run} ({g}.display ghci'v) }}"),
+                    format!("{run} ({g}.give ()) }}"),
+                    format!("{import}it = ghci'v; ghci'v = ({pad}{text}\n); ghci'main = {g}.display ghci'v }}"),
+                ]
+            }
+        };
+        for b in &bodies {
+            let text = self.head(false) + b;
+            let ctx = ctx.clone();
+            self.loading(|l| l.text(INPUT.into(), text, None, Some(ctx)))?;
+        }
+        let (front, errors) = self.check();
+        let of = |i: usize| -> Errors { errors.iter().filter(|(m, _)| m.0 as usize == i).cloned().collect() };
+        let last = self.mods.len() - 1;
+        let Some(mut front) = front else { return Err(self.render(&of(last), line, end)) };
+        // A result of type `()` is not shown.
+        let it = if bodies.len() == 3 { self.top(&front, first, "it") } else { None };
+        let quiet = it.is_some_and(|v| {
+            let t = &mut front.typed;
+            let ty = typecheck::zonk(&mut t.tys, &mut t.metas, t.var_ty[v.0 as usize]);
+            matches!(t.tys.node(ty), TyNode::Con(c, _) if c == front.out.hir.known.t_unit)
+        });
+        let fits = |i: &usize| of(*i).is_empty() && !(quiet && *i == first);
+        let Some(chosen) = (first..=last).find(fits) else {
+            let mut e = of(last);
+            if e.is_empty() {
+                e = errors;
+            }
+            // Fine but for the part that shows the result?
+            let src = &self.mods[last].src;
+            if bodies.len() == 3 && e.iter().all(|(_, d)| !(line..=end).contains(&line_col(src, d.span.lo).0)) {
+                if let Some(v) = self.top(&front, last, "it") {
+                    let t = front.typed.var_ty[v.0 as usize];
+                    let t = self.show_of(&mut front).argument(t);
+                    return Err(format!("{INPUT}:{line}:1: error: no instance for `Show {t}' to print the result with"));
+                }
+            }
+            return Err(self.render(&e, line, end));
+        };
+        front.at = chosen;
+        let made = self.defined(&front, chosen);
+        let ran = !matches!(kind, Kind::Decls(_));
+        if ran {
+            let main = self.top(&front, chosen, "ghci'main").unwrap();
+            if let Outcome::Failed = self.execute(front, main, Some(chosen))? {
+                self.settle();
+                return Ok(Ran::Failed);
+            }
+        }
+        let m = self.mods.drain(first..).nth(chosen - first).unwrap();
+        self.mods.push(m);
+        self.front = None;
+        self.kept = self.mods.len();
+        self.inputs.push(Input { index: first, ran });
+        Ok(Ran::Done(made))
+    }
+
+    /// Values that module `m` defines, in order.
+    fn defined(&self, f: &Front, m: usize) -> Vec<String> {
+        let vals = f.out.scopes[m].tops.vals.values();
+        let mut v: Vec<VarId> = vals.filter_map(|v| if let Val::Var(v) = v { Some(*v) } else { None }).collect();
+        v.sort_unstable();
+        let name = |v: VarId| self.names.str(f.out.hir.var(v).name);
+        v.into_iter().map(name).filter(|n| !n.starts_with("ghci'") && !n.contains(['$', '#'])).map(String::from).collect()
+    }
+
+    /// Compiles what `main` needs and runs it. `trial` is a module whose
+    /// constants only stay if this ends well.
+    fn execute(&mut self, mut f: Front, main: VarId, trial: Option<usize>) -> Res<Outcome> {
+        let lib = f.out.hir.modules.iter().position(|m| self.names.str(m.name) == "Ghs.Interactive").unwrap();
+        f.out.hir.known.main_wrapper = self.top(&f, lib, "start").unwrap();
+        let at: FxMap<Sym, usize> = self.mods.iter().enumerate().map(|(i, m)| (m.name, i)).collect();
+        let mut keep = mid::desugar::Session { from: self.base as u32, ..Default::default() };
+        for ((m, n), a) in &self.live {
+            if let Some(Val::Var(v)) = at.get(m).and_then(|i| f.out.scopes[*i].tops.vals.get(n)) {
+                keep.made.insert(*v, *a);
+            }
+        }
+        let (mut c, keep) = mid::desugar::desugar_part(&f.out.hir, f.typed, &mut self.names, main, keep);
+        let errors = mid::optimise(&mut c, cfg!(debug_assertions));
+        if !errors.is_empty() {
+            return Err(errors.join("\n"));
+        }
+        let p = back::stg::lower(&mut c);
+        drop(c);
+        if self.ev.is_none() {
+            let mut ev = Evaluator::start()?;
+            let mut args = vec![self.prog.clone()];
+            args.extend(self.args.iter().cloned());
+            ev.set_args(&args)?;
+            self.ev = Some(ev);
+        }
+        let ev = self.ev.as_mut().unwrap();
+        let r = ev.load(&p).and_then(|(main, kept)| Ok((ev.run(main)?, kept)));
+        let (r, kept) = match r {
+            Ok(x) => x,
+            Err(e) => return Err(self.died(e)),
+        };
+        for (v, a) in keep.kept.iter().zip(kept) {
+            let v = f.out.hir.var(*v);
+            let ok = matches!(r, Outcome::Done) || Some(v.module.0 as usize) != trial;
+            if let Some(a) = a.filter(|_| ok) {
+                self.live.insert((self.mods[v.module.0 as usize].name, v.name), a);
+            }
+        }
+        Ok(r)
+    }
+
+    /// Starts afresh after the evaluator is gone, with what does not depend on
+    /// the results of actions.
+    fn died(&mut self, why: String) -> String {
+        self.ev = None;
+        self.live.clear();
+        self.settle();
+        let mut gone: Vec<usize> = self.inputs.iter().filter(|i| i.ran).map(|i| i.index).collect();
+        let lost = !gone.is_empty();
+        while !gone.is_empty() {
+            self.inputs.retain(|i| !gone.contains(&i.index));
+            for c in self.mods.iter_mut().filter_map(|m| m.repl.as_mut()) {
+                c.session.retain(|i| !gone.contains(i));
+            }
+            // The lost modules now fail as well, but nobody sees them.
+            let (_, e) = self.check();
+            gone = self.inputs.iter().map(|i| i.index).filter(|i| e.iter().any(|(m, _)| m.0 as usize == *i)).collect();
+        }
+        self.front = None;
+        if lost { why + "; results of earlier statements are lost" } else { why }
+    }
+
+    /// Names defined at the prompt that nothing hides, oldest first.
+    pub fn bindings(&mut self) -> Res<Vec<Val>> {
+        let inputs: Vec<usize> = self.inputs.iter().map(|i| i.index).collect();
+        self.view()?;
+        let f = self.front.as_ref().unwrap();
+        let mut out = Vec::new();
+        for (k, i) in inputs.iter().enumerate() {
+            for n in self.defined(f, *i) {
+                if !inputs[k + 1..].iter().any(|j| self.top(f, *j, &n).is_some()) {
+                    out.extend(self.top(f, *i, &n).map(Val::Var));
+                }
+            }
+        }
+        Ok(out)
+    }
+    /// For printing what the prompt sees.
+    pub fn show(&mut self) -> Res<Show<'_>> {
+        self.view()?;
+        let lib = self.lib.display().to_string();
+        Ok(Show { f: self.front.as_mut().unwrap(), names: &self.names, lib })
+    }
+    pub fn show_of<'a>(&'a self, f: &'a mut Front) -> Show<'a> {
+        Show { f, names: &self.names, lib: self.lib.display().to_string() }
+    }
+
+    /// Every name in scope at the prompt, qualified ones included.
+    pub fn visible(&mut self) -> Vec<String> {
+        if self.view().is_err() {
+            return Vec::new();
+        }
+        let f = self.front.as_ref().unwrap();
+        let mut out = Vec::new();
+        let mut add = |ns: &rename::Names, q: &str| {
+            for n in ns.vals.keys().chain(ns.types.keys()) {
+                let n = self.names.str(*n);
+                if !n.starts_with("ghci'") && !n.contains(['$', '#']) && n.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+                    out.push(format!("{q}{n}"));
+                }
+            }
+        };
+        let ctx = self.mods[f.at].repl.as_ref().unwrap();
+        ctx.session.iter().for_each(|i| add(&f.out.scopes[*i].tops, ""));
+        for i in &ctx.inside {
+            let sc = &f.out.scopes[*i];
+            add(&sc.tops, "");
+            for m in &sc.imports {
+                let names = match &m.filter {
+                    Filter::Only(n) => n,
+                    _ => &f.out.scopes[m.dep].exports,
+                };
+                if !m.qualified {
+                    add(names, "");
+                }
+                add(names, &format!("{}.", self.names.str(m.qual)));
+            }
+        }
+        out
+    }
+
+    /// Starts the evaluator and gives it the code that all inputs share.
+    pub fn warm_up(&mut self) -> Res<()> {
+        let g = PROMPT_QUAL;
+        self.settle();
+        let text = self.head(false) + &format!("{{ import qualified Ghs.Interactive as {g}; ghci'main = {g}.give () }}");
+        self.loading(|l| l.text(INPUT.into(), text, None, Some(Context::default())))?;
+        if let (Some(f), _) = self.check() {
+            let main = self.top(&f, f.at, "ghci'main").unwrap();
+            self.execute(f, main, None)?;
+        }
+        self.settle();
+        Ok(())
+    }
+
+    // ----- loading modules -----
+
+    /// Loads `targets` afresh and gives the number of modules, unless some had
+    /// errors. `say` gets progress, and errors with a `true`.
+    pub fn load(&mut self, targets: Vec<String>, say: &mut dyn FnMut(bool, String)) -> Option<usize> {
+        self.ev = None;
+        self.live.clear();
+        self.inputs.clear();
+        self.loaded.clear();
+        self.front = None;
+        self.scope = None;
+        self.mods.truncate(self.base);
+        self.kept = self.base;
+        let mut bad = None;
+        let mut tops = Vec::new();
+        for t in &targets {
+            let t = t.trim_start_matches('*');
+            let is_file = t.ends_with(".hs") || t.ends_with(".lhs");
+            let r = self.loading(|l| {
+                if is_file {
+                    return l.file(Path::new(t), None);
+                }
+                let m = l.names.intern(t);
+                l.module(m, "<no location info>")
+            });
+            match r {
+                Ok(i) => tops.push(i),
+                Err(e) => {
+                    bad = Some(e);
+                    break;
+                }
+            }
+        }
+        let (_, errors) = self.check();
+        // Modules up to the first one with an error are good.
+        let good = errors.iter().map(|e| e.0 .0 as usize).min().unwrap_or(self.mods.len());
+        let user: Vec<usize> = (self.base..self.mods.len()).filter(|i| !Path::new(&self.mods[*i].file).starts_with(&self.lib)).collect();
+        let shown: Vec<usize> = user.iter().copied().filter(|i| *i <= good).collect();
+        for (k, i) in shown.iter().enumerate() {
+            let m = &self.mods[*i];
+            say(false, format!("[{} of {}] Compiling {:<16} ( {}, interpreted )", k + 1, user.len(), self.names.str(m.name), m.file));
+        }
+        if let Some((m, _)) = errors.iter().find(|(m, _)| m.0 as usize == good) {
+            let of: Errors = errors.iter().filter(|(n, _)| n == m).cloned().collect();
+            say(true, self.render(&of, 0, 0) + "\n");
+        }
+        if let Some(e) = &bad {
+            say(true, format!("{e}\n"));
+        }
+        self.mods.truncate(good);
+        self.kept = self.mods.len();
+        self.loaded = user.into_iter().filter(|i| *i < good).collect();
+        self.targets = targets;
+        // The last target is what the prompt looks into.
+        self.open.retain(|o| !matches!(o, Open::Inside(..)));
+        let last = tops.last().copied().filter(|i| self.loaded.contains(i)).or(self.loaded.last().copied());
+        if let Some(i) = last {
+            self.open.push(Open::Inside(self.names.str(self.mods[i].name).into(), true));
+        }
+        if self.rescope().is_err() {
+            // Imports of modules that are gone.
+            let open = std::mem::take(&mut self.open);
+            for o in open {
+                self.open.push(o);
+                if self.rescope().is_err() {
+                    self.open.pop();
+                }
+            }
+            let _ = self.rescope();
+        }
+        (bad.is_none() && errors.is_empty()).then_some(self.loaded.len())
+    }
+
+    pub fn set_args(&mut self) -> Res<()> {
+        let mut args = vec![self.prog.clone()];
+        args.extend(self.args.iter().cloned());
+        match &mut self.ev {
+            Some(ev) => ev.set_args(&args),
+            None => Ok(()),
+        }
+    }
+    pub fn chdir(&mut self, dir: &str) -> Res<()> {
+        std::env::set_current_dir(dir).map_err(|e| format!("{dir}: {e}"))?;
+        match &mut self.ev {
+            Some(ev) => ev.chdir(dir),
+            None => Ok(()),
+        }
+    }
+}
+
+fn no_location(e: String) -> String {
+    match e.split_once(": error: ") {
+        Some((at, m)) if at.starts_with(INPUT) && m.starts_with("could not find") => format!("<no location info>: error: {m}"),
+        _ => e,
+    }
+}
+/// Moves a message about line 1 to where the input really was.
+fn move_line(e: &str, text: &str, line: usize) -> String {
+    let Some(rest) = e.strip_prefix(INPUT).and_then(|r| r.strip_prefix(':')) else { return e.into() };
+    let n: usize = rest.split(':').next().and_then(|n| n.parse().ok()).unwrap_or(1);
+    let tail = rest.split_once(':').map_or("", |r| r.1);
+    let lines: Vec<&str> = text.lines().collect();
+    if n > lines.len() {
+        let col = lines.last().map_or(0, |l| l.chars().count()) + 1;
+        let why = "parse error: the input ends too early (or brackets or indentation are wrong)";
+        return format!("{INPUT}:{}:{col}: error: {why}", line + lines.len().max(1) - 1);
+    }
+    format!("{INPUT}:{}:{tail}", n + line - 1)
+}
+
+/// The module that the text of an import names.
+pub fn import_name(t: &str) -> &str {
+    let mut w = t.split(|c: char| c.is_whitespace() || c == '(').filter(|w| !w.is_empty());
+    w.find(|w| *w != "import" && *w != "qualified").unwrap_or("")
+}
+fn import_alias(t: &str) -> &str {
+    let w: Vec<&str> = t.split_whitespace().collect();
+    match w.iter().position(|w| *w == "as") {
+        Some(i) if i + 1 < w.len() && !w[..i].iter().any(|w| w.contains('(')) => w[i + 1],
+        _ => import_name(t),
+    }
+}
+
+/// Module names in front of a dot and a name, as far as text alone shows.
+fn qualifiers(text: &str) -> Vec<String> {
+    let c: Vec<char> = text.chars().collect();
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '\'';
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < c.len() {
+        if !word(c[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut end = i;
+        // `A.B.c`: the last part that starts with a capital may be a name.
+        loop {
+            let from = i;
+            while i < c.len() && word(c[i]) {
+                i += 1;
+            }
+            let more = i + 1 < c.len() && c[i] == '.' && !c[i + 1].is_whitespace();
+            if !c[from].is_uppercase() || !more {
+                break;
+            }
+            end = i;
+            i += 1;
+            if !word(c[i]) {
+                break;
+            }
+        }
+        if end > start {
+            out.push(c[start..end].iter().collect());
+        }
+    }
+    out
+}

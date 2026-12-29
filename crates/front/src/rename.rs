@@ -60,13 +60,15 @@ pub fn lookup<T: PartialEq + Copy>(
 ) -> Vec<T> {
     let mut out: Vec<T> = Vec::new();
     let sc = &scopes[m];
-    if n.q == Sym(0) || n.q == mods[m].name {
+    let own = |r: &crate::load::Context| r.recursive || get(&scopes[m].tops, n.n).is_some() && r.generated.contains(&n.n);
+    let own = mods[m].repl.as_ref().is_none_or(own);
+    if own && (n.q == Sym(0) || n.q == mods[m].name) {
         out.extend(get(&sc.tops, n.n));
     }
     if let Some(r) = &mods[m].repl {
         if n.q == Sym(0) {
             // The latest definition hides all others.
-            let mut all = [m].into_iter().chain(r.session.iter().copied());
+            let mut all = own.then_some(m).into_iter().chain(r.session.iter().copied());
             if let Some(t) = all.find_map(|s| get(&scopes[s].tops, n.n)) {
                 return vec![t];
             }
@@ -157,6 +159,8 @@ struct Renamer<'a> {
     warnings: Vec<(ModId, Diag)>,
 }
 
+/// How text made for the prompt refers to `Ghs.Interactive`.
+pub const PROMPT_QUAL: &str = "G'";
 const MAX_TUPLE: u32 = 15;
 const DEFAULT_FIXITY: (Assoc, u32) = (Assoc::Left, 9);
 
@@ -2046,7 +2050,8 @@ impl<'a> Renamer<'a> {
                     let v = self.fresh(self.s_v, sp);
                     let x = self.evar(v, sp);
                     let loc = self.location(pspan);
-                    let s = self.string(&format!("Pattern match failure in do expression at {loc}"), sp);
+                    let what = if self.at_prompt(rest) { "interactive GHCi command" } else { "do expression" };
+                    let s = self.string(&format!("Pattern match failure in {what} at {loc}"), sp);
                     let fail = self.call(self.h.known.fail, &[s], sp);
                     let w = self.p(HPat::Wild, sp);
                     let arms = [self.arm(&[p], r, sp), self.arm(&[w], fail, sp)];
@@ -2061,6 +2066,13 @@ impl<'a> Renamer<'a> {
         }
     }
 
+    /// Whether these statements are what the prompt adds after its input.
+    fn at_prompt(&self, rest: &[StmtId]) -> bool {
+        let [s] = rest else { return false };
+        let Stmt::Expr(e) = self.a[*s] else { return false };
+        let Expr::App(f, _) = self.a[e] else { return false };
+        matches!(self.a[f], Expr::Var(n) if self.names.str(n.q) == PROMPT_QUAL)
+    }
     /// `file:line:col-col` as GHC prints it.
     fn location(&self, span: Span) -> String {
         location(&self.mods[self.m].file, &self.mods[self.m].src, span)

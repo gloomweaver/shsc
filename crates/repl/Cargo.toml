@@ -1,0 +1,10 @@
+[package]
+name = "repl"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+back = { path = "../back" }
+front = { path = "../front" }
+mid = { path = "../mid" }
+syntax = { path = "../syntax" }

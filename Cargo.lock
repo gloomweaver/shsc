@@ -241,6 +241,7 @@ dependencies = [
  "back",
  "front",
  "mid",
+ "repl",
  "syntax",
 ]
 
@@ -355,6 +356,16 @@ dependencies = [
  "log",
  "rustc-hash",
  "smallvec",
+]
+
+[[package]]
+name = "repl"
+version = "0.1.0"
+dependencies = [
+ "back",
+ "front",
+ "mid",
+ "syntax",
 ]
 
 [[package]]

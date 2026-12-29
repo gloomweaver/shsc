@@ -27,6 +27,10 @@ pub struct Context {
     pub session: Vec<usize>,
     /// Modules whose whole top-level scope is visible.
     pub inside: Vec<usize>,
+    /// Whether the module can use its own names. If not, only `generated`
+    /// ones, so that `x <- f x` means the earlier `x`.
+    pub recursive: bool,
+    pub generated: Vec<Sym>,
 }
 
 pub struct Loader<'a> {

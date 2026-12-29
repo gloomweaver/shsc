@@ -411,7 +411,11 @@ impl Ds<'_> {
                     };
                     for v in vars.into_iter().filter(|v| self.h.var(*v).kind == VarKind::Top) {
                         let w = self.vmap[v.0 as usize];
-                        let constant = |b: &Bnd| matches!(b, Bnd::One(x, e) if *x == w && !self.is_fun(*e));
+                        let constant = |b: &Bnd| match b {
+                            Bnd::One(x, e) => *x == w && !self.is_fun(*e),
+                            Bnd::Rec(bs) => bs.iter().any(|(x, e)| *x == w && !self.is_fun(*e)),
+                            Bnd::Force(_) => false,
+                        };
                         if out.iter().any(constant) && !self.c.names.str(self.h.var(v).name).starts_with('$') {
                             self.session.kept.push(v);
                             self.c.keep.push(w);
