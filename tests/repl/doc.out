@@ -9,7 +9,10 @@ shsci> type Maybe
 A value that may be missing: Nothing, or Just a value.
 shsci> shsci> type Map
 
-There is no documentation for it.
+A map from keys to values, sorted by key. Looking up, inserting and deleting take a
+time that grows with the logarithm of the size, so they are fast for large maps too.
+Nothing is changed in place: each function gives a new map that shares most of the old
+one.
 shsci> <interactive>:1:1: error: not in scope: `readMaybe'
 
 shsci> shsci> readMaybe :: Read a => String -> Maybe a

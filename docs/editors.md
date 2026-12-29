@@ -2,7 +2,8 @@
 
 `shsc lsp` is a language server. It gives VS Code, Neovim and other editors:
 
-- the type of anything on hover, with its comment and where it comes from
+- the type of anything on hover, with its documentation and where it comes from: for the
+  library, for packages, for your own `-- |` comments and for functions of C headers
 - type hints in the text for definitions without a signature, `<-` and lambdas
 - errors while you type; the rest of the file keeps working while a part is broken
 - go to definition and to the type's definition, also into the library

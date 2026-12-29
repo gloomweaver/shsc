@@ -127,6 +127,7 @@ starts the prompt under that name; `shsc repl` does the same. `crates/repl` hold
   output is not a terminal, with `NO_COLOR`, and after `:set color off`. What a
   program prints itself is never coloured. `shsc` colours its errors the same way.
 - `tests/repl` has transcripts that were compared with ghci's.
+- `:doc NAME` shows the comment of a name or module.
 - Not there yet: the debugger (`:break`, `:step`, `:trace`), `:def`, `:cmd`.
 
 ## Language server
@@ -151,6 +152,21 @@ JSON reader and writer included. Setup is in `docs/editors.md`.
 - **Packages.** The units of a project come from `packages::for_editor`, which neither
   fetches nor writes: the editor never waits for the network.
 - `crates/shsc/tests/lsp.rs` plays editor sessions.
+
+## Documentation
+
+Comments in Haddock's form, `-- |` before and `-- ^` after, also in `lib/`.
+
+- **The compiler never reads them.** The lexer skips comments as before. `syntax::docs`
+  reads a source text again when somebody asks, and looks between the tokens for the
+  comment of a name. So the comments of the library cost no measurable build time.
+- It is used by hover and `completionItem/resolve` in the language server and by `:doc`
+  at the prompt. For C, the comment next to the declaration in the header is shown.
+- **Examples are tests.** `crates/shsc/tests/docs.rs` types every `>>>` in `lib/` at the
+  prompt. `SHSC_DOCS_WITH='ghci -v0 -ignore-dot-ghci -package containers'` does the same
+  with GHC, so that a comment does not describe a mistake of ours.
+- In the library: say in a sentence or two what a function does and what surprises
+  people, in our own words. Each name gets a signature of its own.
 
 ## C libraries
 
