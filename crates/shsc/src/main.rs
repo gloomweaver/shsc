@@ -271,7 +271,7 @@ fn splices(p: front::splice::Program, out: &Path) -> Result<(), String> {
     let check = cfg!(debug_assertions);
     let mut errors = if check { mid::lint::lint(&mut c) } else { vec![] };
     if errors.is_empty() {
-        errors = mid::optimise(&mut c, check);
+        errors = mid::optimise(&mut c, false, check);
     }
     if !errors.is_empty() {
         return Err(errors.join("\n"));
