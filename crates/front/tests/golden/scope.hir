@@ -1,0 +1,15 @@
+scope.hs:13:1: error: multiple declarations of `g'
+scope.hs:11:1: error: type signature for `f' lacks a binding
+scope.hs:15:1: error: type signature for `sig' lacks a binding
+scope.hs:6:5: error: variable not in scope: `undefinedName'
+scope.hs:6:21: error: variable not in scope: `Shapes.secret'
+scope.hs:6:37: error: variable not in scope: `P.nothing'
+scope.hs:7:5: error: ambiguous occurrence `filter'
+scope.hs:8:5: error: conflicting definitions for `x'
+scope.hs:9:5: error: data constructor not in scope: `Hidden'
+scope.hs:10:5: error: cannot mix these operators without parentheses (conflicting fixities)
+scope.hs:12:18: error: equations for `h' have different numbers of arguments
+scope.hs:14:14: error: record field not in scope: `foo'
+scope.hs:17:20: error: the last statement in a `do' block must be an expression
+scope.hs:18:4: error: constructor `Just' should have 1 arguments, but has been given 2
+scope.hs:16:25: error: `compare' is not a method of class `Eq'

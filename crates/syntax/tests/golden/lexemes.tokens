@@ -71,15 +71,15 @@
 >11:1 VarId h
  11:3 Equals
  11:5 LParen
- 11:6 IntHash 1
+ 11:6 IntHash 1#
  11:8 Comma
- 11:10 WordHash 2
+ 11:10 WordHash 2##
  11:13 Comma
- 11:15 DoubleHash 3.0
+ 11:15 DoubleHash 3.0##
  11:20 Comma
- 11:22 CharHash 'c'
+ 11:22 CharHash 'c'#
  11:26 Comma
- 11:28 StrHash "s"
+ 11:28 StrHash "s"#
  11:32 Comma
  11:34 VarId x#
  11:36 RParen

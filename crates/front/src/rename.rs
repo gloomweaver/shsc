@@ -556,7 +556,8 @@ impl<'a> Renamer<'a> {
                                 Subs::Some(a, b) => {
                                     let l: List<Sym> = List::new(a, b);
                                     for s in src.ast.list(l) {
-                                        match subs.iter().find(|(n, _)| *n == s) {
+                                        let ex = &self.scopes[dep].exports.vals;
+                                        match subs.iter().find(|(n, v)| *n == s && ex.get(n) == Some(v)) {
                                             Some((_, v)) => {
                                                 only.vals.insert(s, *v);
                                             }

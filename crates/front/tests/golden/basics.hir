@@ -1,0 +1,66 @@
+data T a
+  L
+  N (T a) !a (T a)
+data E
+  :+ E E
+  Lit Int
+l (N v_4 _ _) = v_4
+l _ = (recSelError "No match in record selector l")
+v (N _ v_5 _) = v_5
+v _ = (recSelError "No match in record selector v")
+r (N _ _ v_6) = v_6
+r _ = (recSelError "No match in record selector r")
+main :: IO ()
+main = (let
+    xs_10 = (let
+        rec 
+          go_13 [] = []
+          go_13 (: x_15 v_14) = (if (odd x_15) (: (* x_15 2) (go_13 v_14)) (go_13 v_14))
+      in (go_13 (enumFromTo 1 10)))
+    rec 
+      even'_11 0 = True
+      even'_11 n_16 = (odd'_12 (- n_16 1))
+      odd'_12 0 = False
+      odd'_12 n_17 = (even'_11 (- n_17 1))
+  in (>>= (return (Just 3)) (\v_19 -> (case v_19 of
+    | (Just y_18) -> (print (- (+ (sum xs_10) y_18) (* 2 (^ 3 2))))
+    | _ -> (fail "Pattern match failure in do expression at basics.hs:13:3-8")))))
+  where
+    t_7 = (case (N L 1 L) of
+        | (N v_8 _ v_9) -> (N v_8 2 v_9))
+derived instance Eq (T a)
+  $c== (N a0_21 a1_22 a2_23) (N b0_24 b1_25 b2_26) = (&& (== a0_21 b0_24) (&& (== a1_22 b1_25) (== a2_23 b2_26)))
+  $c== a_27 b_28 = (eqTag a_27 b_28)
+derived instance Show (T a)
+  $cshowsPrec _ L = (showString "L")
+  $cshowsPrec d_30 (N a0_31 a1_32 a2_33) = (showParen (>= d_30 11) (. (showString "N {") (. (showString "l = ") (. (showsPrec 0 a0_31) (. (showString ", ") (. (showString "v = ") (. (showsPrec 0 a1_32) (. (showString ", ") (. (showString "r = ") (. (showsPrec 0 a2_33) (showChar '}')))))))))))
+derived instance Ord (T a)
+  $ccompare (N a0_35 a1_36 a2_37) (N b0_38 b1_39 b2_40) = (thenCmp (compare a0_35 b0_38) (thenCmp (compare a1_36 b1_39) (compare a2_37 b2_40)))
+  $ccompare a_41 b_42 = (compareTag a_41 b_42)
+derived instance Read E
+  $creadsPrec d_44 r_45 = (++ (readParen (> d_44 6) (\s0_46 -> (let
+      rec 
+        go_47 [] = []
+        go_47 (: ((,) a0_49 s1_50) v_48) = (let
+            rec 
+              go_51 [] = (go_47 v_48)
+              go_51 (: ((,) ":+" s2_53) v_52) = (let
+                  rec 
+                    go_54 [] = (go_51 v_52)
+                    go_54 (: ((,) a1_56 s3_57) v_55) = (: ((,) (:+ a0_49 a1_56) s3_57) (go_54 v_55))
+                in (go_54 (readsPrec 7 s2_53)))
+              go_51 (: _ v_58) = (go_51 v_58)
+          in (go_51 (lex s1_50)))
+    in (go_47 (readsPrec 7 s0_46)))) r_45) (readParen (> d_44 10) (\s0_59 -> (let
+      rec 
+        go_60 [] = []
+        go_60 (: ((,) "Lit" s1_62) v_61) = (let
+            rec 
+              go_63 [] = (go_60 v_61)
+              go_63 (: ((,) a0_65 s2_66) v_64) = (: ((,) (Lit a0_65) s2_66) (go_63 v_64))
+          in (go_63 (readsPrec 11 s1_62)))
+        go_60 (: _ v_67) = (go_60 v_67)
+    in (go_60 (lex s0_59)))) r_45))
+derived instance Show E
+  $cshowsPrec d_69 (:+ a0_70 a1_71) = (showParen (>= d_69 7) (. (showsPrec 7 a0_70) (. (showString " :+ ") (showsPrec 7 a1_71))))
+  $cshowsPrec d_72 (Lit a0_73) = (showParen (>= d_72 11) (. (showString "Lit ") (showsPrec 11 a0_73)))

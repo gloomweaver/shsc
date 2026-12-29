@@ -1,0 +1,2 @@
+badimport.hs:2:25: error: module `Shapes' does not export `nope'
+badimport.hs:2:31: error: `Shapes' does not export `Hidden' under `Shape'

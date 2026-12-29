@@ -1,0 +1,11 @@
+lookup = (area (Circle 2))
+x = ((<+> 10 (<+> 5 2)) :: Int)
+f m_5 = (case m_5 of
+    | (Just n_6)
+      | (> n_6 0) let
+        k_7 = n_6 -> k_7
+    | _ -> (+ (negate 1) 2))
+g (radius -> r_8) = (if
+    | (> r_8 1) -> (\v_9 -> (div v_9 2))
+    | otherwise -> (subtract 1))
+main = (print ((,) lookup x))
