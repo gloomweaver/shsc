@@ -22,27 +22,29 @@ echo "to be or not to be" | shsc run words.hs
 
 Early, and not a replacement for GHC. For recreational coding.
 
-- It handles Haskell 2010 and a growing part of `GHC2024`. The largest gaps are type and
-  data families, associated types and generics.
+- It handles Haskell 2010 and a growing part of `GHC2024`. The largest gap is generics;
+  type families work in part.
 - **Packages:** all of 30 well-known Hackage packages resolve and download, but only 2 of
   them (`split` and `void`) compile completely. Of 150 random packages with few
   dependencies, 60 do. Measured on 2026-12-29.
-- **Platforms:** Linux on ARM64 and x86-64, with glibc 2.35 or later (Ubuntu 22.04 and
-  newer). Developed on ARM64; the tests run on both. macOS does not work yet, and is
-  next.
+- **Platforms:** macOS 15 and later on Apple silicon, and Linux on ARM64 and x86-64 with
+  glibc 2.35 or later (Ubuntu 22.04 and newer). Developed on Linux on ARM64; the tests
+  run on all of them. Not for Macs with Intel processors.
 
 ## Install
 
-With [Homebrew](https://brew.sh) on Linux:
+With [Homebrew](https://brew.sh), on macOS and Linux:
 
 ```bash
-brew tap gloomweaver/tap && brew trust gloomweaver/tap && brew install shsc
+brew tap gloomweaver/tap && brew trust --formula gloomweaver/tap/shsc && brew install gloomweaver/tap/shsc
 ```
 
 Or unpack an archive from the
 [releases](https://github.com/gloomweaver/shsc/releases/latest) anywhere and run `shsc`
-in it. A C compiler and linker (`cc`) must be there when shsc runs. Optimized builds need
-clang 20 or later, and `import C` needs clang; Homebrew installs that along.
+in it. A C compiler and linker (`cc`) must be there when shsc runs: on a Mac they are in
+the Command Line Tools (`xcode-select --install`). Optimized builds need clang 20 or
+later, and `import C` needs clang. On Linux Homebrew installs that along; on a Mac the one
+of the Command Line Tools does.
 
 ## Speed
 

@@ -8,10 +8,10 @@ Homebrew tap, `gloomweaver/homebrew-tap`, is updated by hand for now.
    `cargo check`, which updates `Cargo.lock`. Write what is new to
    `docs/releases/vVERSION.md`. Commit, push `main` and wait until its checks are green.
 
-2. **Tag** that commit, here for version 0.2.0:
+2. **Tag** that commit, here for version 0.3.0:
 
    ```bash
-   git tag -a v0.2.0 -m "shsc 0.2.0" && git push origin v0.2.0
+   git tag -a v0.3.0 -m "shsc 0.3.0" && git push origin v0.3.0
    ```
 
    A tag that is out is never moved: Homebrew checks the archives against their
@@ -21,7 +21,7 @@ Homebrew tap, `gloomweaver/homebrew-tap`, is updated by hand for now.
    checksums from the release and writes them into `Formula/shsc.rb`:
 
    ```bash
-   ./update.sh 0.2.0 && git commit -am "shsc 0.2.0" && git push
+   ./update.sh 0.3.0 && git commit -am "shsc 0.3.0" && git push
    ```
 
 People get it with `brew update && brew upgrade shsc`.
