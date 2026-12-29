@@ -151,14 +151,14 @@ foreign import prim "c:hs_big_or" bigOr# :: BigInt# -> BigInt# -> BigInt#
 foreign import prim "c:hs_big_xor" bigXor# :: BigInt# -> BigInt# -> BigInt#
 foreign import prim "c:hs_big_shl" bigShl# :: BigInt# -> Int# -> BigInt#
 foreign import prim "c:hs_big_shr" bigShr# :: BigInt# -> Int# -> BigInt#
-foreign import prim "c:hs_big_show" bigShow# :: BigInt# -> Addr#
+foreign import prim "c:hs_big_show" bigShow# :: BigInt# -> ByteArray#
 
 -- decimal digits of a positive double, and the exponent for 0.d1d2...
-foreign import prim "c:hs_double_digits" doubleDigits# :: Double# -> Addr#
+foreign import prim "c:hs_double_digits" doubleDigits# :: Double# -> ByteArray#
 foreign import prim "c:hs_double_exp" doubleExp# :: Double# -> Int#
-foreign import prim "c:hs_float_digits" floatDigits# :: Double# -> Addr#
+foreign import prim "c:hs_float_digits" floatDigits# :: Double# -> ByteArray#
 foreign import prim "c:hs_float_exp" floatExp# :: Double# -> Int#
-foreign import prim "c:hs_read_double" readDouble# :: Addr# -> Double#
+foreign import prim "c:hs_read_double" readDouble# :: MutByteArray# -> Double#
 
 foreign import prim "index_u8" indexCharOffAddr# :: Addr# -> Int# -> Char#
 foreign import prim "data_to_tag" dataToTag# :: a -> Int#
@@ -211,7 +211,6 @@ foreign import prim "c:hs_is_null" isNull# :: Addr# -> Int#
 foreign import prim "c:hs_errno" errno# :: World# -> Ret# Int#
 foreign import prim "c:hs_strerror" strerror# :: Int# -> Addr#
 foreign import prim "c:hs_exit" exit# :: Int# -> World# -> Ret# ()
-foreign import prim "c:hs_bytes_addr" bytesAddr# :: MutByteArray# -> Addr#
 foreign import prim "c:hs_handle_get" handleGet# :: Addr# -> Int# -> World# -> Ret# Int#
 foreign import prim "c:hs_handle_set" handleSet# :: Addr# -> Int# -> Int# -> World# -> Ret# Int#
 foreign import prim "c:hs_argc" argc# :: World# -> Ret# Int#
@@ -1266,6 +1265,13 @@ unpackCString# a = go 0#
           '\0'# -> []
           c -> C# c : go (i +# 1#)
 
+-- | Text that the runtime made, up to a zero.
+unpackBytes# :: ByteArray# -> [Char]
+unpackBytes# b = go 0#
+  where go i = case readByte# (unsafeThawBytes# b) i world# of
+          Ret# 0# -> []
+          Ret# c -> C# (chr# c) : go (i +# 1#)
+
 -- | Modified UTF-8: NUL is C0 80 and surrogates are allowed.
 unpackCStringUtf8# :: Addr# -> [Char]
 unpackCStringUtf8# a = go 0#
@@ -1910,8 +1916,8 @@ instance Show Word where
 instance Show Integer where
   showsPrec p (IS i) r = showsPrec p (I# i) r
   showsPrec p n@(IB b) r
-    | n < 0 && p > 6 = '(' : unpackCString# (bigShow# b) ++ (')' : r)
-    | otherwise = unpackCString# (bigShow# b) ++ r
+    | n < 0 && p > 6 = '(' : unpackBytes# (bigShow# b) ++ (')' : r)
+    | otherwise = unpackBytes# (bigShow# b) ++ r
 instance Show Char where
   showsPrec _ '\'' = showString "'\\''"
   showsPrec _ c = showChar '\'' . showLitChar c . showChar '\''
@@ -1997,10 +2003,10 @@ class RealFloat a => FloatDigits a where
   -- | Shortest digits d1..dn and e with value 0.d1..dn * 10^e, for positive input.
   shortestDigits :: a -> ([Int], Int)
 instance FloatDigits Double where
-  shortestDigits (D# x) = (map digitToInt (unpackCString# (doubleDigits# x)), I# (doubleExp# x))
+  shortestDigits (D# x) = (map digitToInt (unpackBytes# (doubleDigits# x)), I# (doubleExp# x))
 instance FloatDigits Float where
   shortestDigits (F# x) = case float2Double# x of
-    d -> (map digitToInt (unpackCString# (floatDigits# d)), I# (floatExp# d))
+    d -> (map digitToInt (unpackBytes# (floatDigits# d)), I# (floatExp# d))
 
 instance Show Double where
   showsPrec p x = showSignedFloat (formatRealFloat FFGeneric Nothing) p x
@@ -2208,7 +2214,7 @@ stringToDouble :: String -> Double
 stringToDouble s = case s of
   ('0' : x : ds) | x `elem` "xX" -> integerToDouble (readBase 16 ds)
                  | x `elem` "oO" -> integerToDouble (readBase 8 ds)
-  _ -> unsafePerformIO (withCString s (\a -> case readDouble# a of d -> return (D# d)))
+  _ -> unsafePerformIO (withBytes s >>= \(Bytes a) -> case readDouble# a of d -> return (D# d))
 
 instance Read Int where readsPrec = readIntegral
 instance Read Integer where readsPrec = readIntegral
@@ -2297,18 +2303,6 @@ atomicModifyIORef (IORef r) f = IO (\w -> case hold# 1# w of
 atomicModifyIORef' r f = atomicModifyIORef r (\x -> case f x of v@(a, _) -> a `seq` v) >>= \b -> b `seq` return b
 atomicWriteIORef :: IORef a -> a -> IO ()
 atomicWriteIORef = writeIORef
-
--- | NUL-terminated copy, in the runtime's modified UTF-8.
-withCString :: String -> (Addr# -> IO a) -> IO a
-withCString s k = IO (\w ->
-  let bytes = concatMap utf8 s
-  in case length bytes of
-       I# n -> case newBytes# (n +# 1#) w of
-         Ret# arr -> case fill arr 0# bytes w of
-           Ret# _ -> unIO (k (bytesAddr# arr)) w)
-  where
-    fill arr i [] w = writeByte# arr i 0# w
-    fill arr i (I# b : bs) w = case writeByte# arr i b w of Ret# _ -> fill arr (i +# 1#) bs w
 
 utf8 :: Char -> [Int]
 utf8 c
@@ -2699,6 +2693,7 @@ openFile path mode = IO (\w -> case unIO (withBytes path) w of
       0# -> Ret# (Handle path a)
       _ -> unIO (errnoError "openFile" (Just path)) w)
 
+-- | NUL-terminated copy, in the runtime's modified UTF-8.
 data Bytes = Bytes MutByteArray#
 withBytes :: String -> IO Bytes
 withBytes s = IO (\w ->

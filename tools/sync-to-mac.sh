@@ -14,7 +14,7 @@ main=$(cat "$D/.git/refs/heads/main" 2>/dev/null || true)
   find ~/sync/cur -name .DS_Store -delete
   diff -rq ~/sync/last ~/sync/cur || { echo 'LOCAL EDITS on the Mac, not syncing'; exit 1; }
   [ '$main' = \"\$(cat ~/sync/main 2>/dev/null)\" ] || { echo 'LOCAL COMMITS on the Mac, not syncing'; exit 1; }"
-vm 'set -e; rm -rf ~/sync/new ~/sync/git; git clone -q --no-hardlinks ~/ghs ~/sync/new
+vm 'set -e; rm -rf ~/sync/new ~/sync/git; git clone -q -b main --no-hardlinks ~/ghs ~/sync/new
   mkdir ~/sync/git; cd ~/sync/new; mv .git/objects .git/index ~/sync/git/; rm -rf .git
   (cd ~/sync/last; find . -type f | sort) > ~/sync/old.lst; find . -type f | sort > ~/sync/new.lst'
 vm 'comm -23 ~/sync/old.lst ~/sync/new.lst' | while IFS= read -r f; do

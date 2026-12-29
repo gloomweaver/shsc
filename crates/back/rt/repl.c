@@ -30,7 +30,7 @@ static void on_interrupt(int sig) {
   if (!serving || !hs_enter_eval) return;
   interrupted = 1;
   tick = 1;
-  gc_start();
+  stop_allocation();
 }
 // Other threads go on while the user types.
 static void wait_for_command(void) {
@@ -68,10 +68,7 @@ static void run(void) {
       get(&to, 8);
       get(to, h.len - 8);
       if (to < live_data) __builtin___clear_cache(to, to + h.len - 8);
-      else if (to + h.len - 8 > live_top) {
-        live_top = to + h.len - 8;
-        GC_add_roots(live_data, live_top);
-      }
+      else if (to + h.len - 8 > live_top) live_top = to + h.len - 8;
       break;
     }
     case 'H': {  // helpers that the runtime calls

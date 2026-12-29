@@ -3,9 +3,6 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
-#include <gc/gc.h>
-#include <gc/gc_inline.h>
-#include <gc/gc_mark.h>
 #include <locale.h>
 #include <math.h>
 #include <setjmp.h>
@@ -29,8 +26,6 @@ typedef uint64_t U;
 typedef unsigned __int128 UU;
 typedef W *P;
 
-enum { CON, FUN, THUNK = 3, IND, HOLE, ARRAY, BYTES };
-#define BLACKHOLE (HOLE | (W)0x0b1ac401 << 32)
 
 #ifdef SHSC_REPL
 // Code arrives while the runtime runs, so these are filled in later.
@@ -58,65 +53,34 @@ static void die(const char *msg, int code) {
 
 // ----- memory -----
 
-#define SMALL 32
-W *hs_free[SMALL + 1], *hs_free_atomic[SMALL + 1];
-
-// The collector must not see our free lists as live objects.
-static void gc_start(void) {
-  memset(hs_free, 0, sizeof hs_free);
-  memset(hs_free_atomic, 0, sizeof hs_free_atomic);
-}
-volatile sig_atomic_t hs_tick;  // read by loops as well
-#define tick hs_tick
-static void preempt(void);
+#include "gc.h"
 static volatile sig_atomic_t interrupted;  // Ctrl-C at the interactive prompt
 static void interrupt(void);
-static int held;
-W hs_refill(W words, W atomic) {
-  P p;
-  if (tick && !held) preempt();
-  if (atomic) {
-    void *r;
-    GC_generic_malloc_many(words * 8, GC_I_PTRFREE, &r);
-    p = r;
-  } else
-    p = GC_malloc_many(words * 8);
-  if (!p) die("heap exhausted", 251);
-  (atomic ? hs_free_atomic : hs_free)[words] = GC_NEXT(p);
-  return (W)p;
-}
 // Loops that allocate nothing come here when the timer has fired.
 W hs_loop_tick(void) {
   if (tick && !held) preempt();
   return 0;
 }
-W hs_alloc(W words, W atomic) {
-  P p = atomic ? GC_malloc_atomic(words * 8) : GC_malloc(words * 8);
-  if (!p) die("heap exhausted", 251);
-  return (W)p;
-}
 W hs_new_array(W n, W x) {
-  P p = (P)hs_alloc(n + 2, 0);
-  p[0] = ARRAY;
+  P p = alloc(n + 2);
+  p[0] = ARRAY | (n + 2 <= BIGGEST ? (n + 2) << 8 : 0);
   p[1] = n;
   for (W i = 0; i < n; i++) p[i + 2] = x;
   return (W)p;
 }
 W hs_new_bytes(W n) {
-  P p = (P)hs_alloc((n + 7) / 8 + 2, 1);
-  p[0] = BYTES;
+  P p = alloc_bytes((n + 7) / 8 + 2);
   p[1] = n;
   memset(p + 2, 0, (n + 7) / 8 * 8);
   return (W)p;
 }
-W hs_bytes_addr(W p) { return p + 16; }
 
 // ----- exceptions -----
 
 typedef struct Frame {
   jmp_buf buf;
   struct Frame *prev;
-  W exc, mask;
+  W exc, mask, handler;
 } Frame;
 
 // ----- threads: coroutines on their own stacks, switched by a timer -----
@@ -144,6 +108,7 @@ typedef struct Thread {
   W op;      // take, read or put
   U wake;
   W io;
+  W marked;  // by the collector
 } Thread;
 static Thread first, *cur = &first, *all = &first, *run_head, *run_tail;
 static W threads = 1, ids = 1;
@@ -189,11 +154,51 @@ static void wake(Thread *t) {
   ready(t);
 }
 
-static GC_push_other_roots_proc push_before;
-static void push_stacks(void) {
-  if (push_before) push_before();
+// What the collector needs to know about threads. Those that have not finished
+// are kept, others as long as something refers to them.
+#define THREAD(i) ((Thread *)(THREADS + (i) * 256))
+_Static_assert(sizeof(Thread) <= 256, "threads are this far apart");
+static size_t thread_top;
+static Vec free_threads;
+static Thread *new_thread(void) {
+  Thread *t;
+  if (free_threads.n) t = (Thread *)free_threads.v[--free_threads.n];
+  else {
+    grow(&threadmem, (thread_top + 1) * 256);
+    t = THREAD(thread_top++);
+  }
+  memset(t, 0, sizeof *t);
+  return t;
+}
+static void mark_thread(W t) {
+  size_t i = ((char *)t - THREADS) / 256;
+  if (i < thread_top) THREAD(i)->marked = 1;
+}
+static void sweep_threads(void) {
+  for (size_t i = 0; i < thread_top; i++) {
+    Thread *t = THREAD(i);
+    if (t->state == FINISHED && !t->marked && t != cur) t->state = -1, push(&free_threads, (W)t);
+    t->marked = 0;
+  }
+}
+static size_t stack_bytes(void) {
+  char here;
+  size_t n = 0;
   for (Thread *t = all; t; t = t->all_next)
-    if (t != cur && t->sp) GC_push_all_eager(t->sp, t->stack + t->size);
+    if (t == cur) n += t->stack + t->size - &here;
+    else if (t->sp) n += t->stack + t->size - (char *)t->sp;
+  return n;
+}
+static void roots(void) {
+  char here;
+  for (Thread *t = all; t; t = t->all_next)
+    if (t == cur) pin_range(&here, t->stack + t->size);
+    else if (t->sp) pin_range(t->sp, t->stack + t->size);
+  for (Thread *t = all; t; t = t->all_next) {
+    visit((W *)&t->mvar), visit(&t->val), visit(&t->io);
+    for (Msg *m = t->pending; m; m = m->next) visit(&m->exc);
+  }
+  for (int i = 0; i < 5; i++) visit(&exceptions[i]);
 }
 
 // Stacks of finished threads are used again.
@@ -220,8 +225,6 @@ static void drop_dead(void) {
 static void switch_to(Thread *t) {
   if (t == cur) return;
   Thread *old = cur;
-  struct GC_stack_base sb = {.mem_base = t->stack + t->size}, was;
-  GC_set_stackbottom(GC_get_my_stackbottom(&was), &sb);
   cur = t;
   hs_switch(&old->sp, t->sp);
   drop_dead();
@@ -233,7 +236,7 @@ static void deadlock(void) {
   for (Thread *t = all; t; t = t->all_next) {
     W e = t->state == ON_MVAR ? exceptions[1] : t->state == ON_CHANGE ? exceptions[2] : 0;
     if (!e || t->doomed) continue;
-    Msg *m = GC_MALLOC(sizeof *m);
+    Msg *m = calloc(1, sizeof *m);
     m->exc = e;
     m->next = t->pending;
     t->pending = m;
@@ -284,11 +287,13 @@ static void deliver(void) {
   if (!m) return;
   cur->pending = m->next;
   if (m->from && m->from->state == ON_THROW) wake(m->from);
-  hs_raise(m->exc, 0);
+  W exc = m->exc;
+  free(m);
+  hs_raise(exc, 0);
 }
 // Ctrl-C goes to the first thread, which it wakes up.
 static void interrupt(void) {
-  Msg *m = GC_MALLOC(sizeof *m), **p = &first.pending;
+  Msg *m = calloc(1, sizeof *m), **p = &first.pending;
   interrupted = 0;
   m->exc = exceptions[4];
   while (*p) p = &(*p)->next;
@@ -321,9 +326,8 @@ static void block(W state) {
   }
 }
 static void on_tick(int sig) {
-  // Empty lists bring the program to `hs_refill`.
   tick = 1;
-  gc_start();
+  stop_allocation();
 }
 
 static void unlink_thread(Thread *t) {
@@ -336,8 +340,11 @@ static void finish(void) {
   cur->sp = 0;
   while (cur->pending) {
     if (cur->pending->from && cur->pending->from->state == ON_THROW) wake(cur->pending->from);
-    cur->pending = cur->pending->next;
+    Msg *m = cur->pending;
+    cur->pending = m->next;
+    free(m);
   }
+  cur->io = cur->val = 0;
   unlink_thread(cur);
   if (!--threads || threads == 1) {
     struct itimerval off = {0};
@@ -354,7 +361,7 @@ static void thread_main(void) {
   finish();
 }
 W hs_fork(W io) {
-  Thread *t = GC_MALLOC(sizeof *t);
+  Thread *t = new_thread();
   t->id = ++ids;
   t->io = io;
   t->mask = cur->mask;
@@ -398,7 +405,7 @@ W hs_set_mask(W m) {
 W hs_throw_to(Thread *t, W exc) {
   if (t == cur) hs_raise(exc, 0);
   if (t->state == FINISHED) return 0;
-  Msg *m = GC_MALLOC(sizeof *m), **p = &t->pending;
+  Msg *m = calloc(1, sizeof *m), **p = &t->pending;
   m->exc = exc;
   while (*p) p = &(*p)->next;
   *p = m;
@@ -415,8 +422,8 @@ W hs_throw_to(Thread *t, W exc) {
 // An MVar: header, value or 0, first and last waiting thread (linked by `next`).
 enum { TAKE, READ, PUT };
 W hs_new_mvar(void) {
-  P m = (P)hs_alloc(4, 0);
-  m[0] = CON, m[1] = 0, m[2] = 0, m[3] = 0;
+  P m = alloc(4);
+  m[0] = header(CON, 3, 0), m[1] = 0, m[2] = 0, m[3] = 0;
   return (W)m;
 }
 static void enqueue(P m, W op, W val) {
@@ -461,6 +468,7 @@ W hs_take_mvar(P m) {
   if (!v) return wait_on(m, TAKE, 0);
   Thread *t = dequeue(m);
   m[1] = t ? t->val : 0;
+  if (!young(m)) hs_write(&m[1]);
   if (t) wake(t);
   return v;
 }
@@ -474,6 +482,7 @@ static void fill(P m, W v) {
     if (op == TAKE) return;
   }
   m[1] = v;
+  if (!young(m)) hs_write(&m[1]);
 }
 W hs_put_mvar(P m, W v) {
   if (m[1]) wait_on(m, PUT, v);
@@ -514,7 +523,7 @@ W hs_set_exception(W i, W e) {
 
 // A thunk that is being evaluated already, by this thread or another one.
 W hs_loop(W p) {
-  while (*(P)p == BLACKHOLE) {
+  while (is_hole(p)) {
     int others = 0;
     for (Thread *t = all; t; t = t->all_next)
       others |= t != cur && ((t->state == RUNNING) || t->state == ON_DELAY);
@@ -529,9 +538,19 @@ W hs_loop(W p) {
 }
 // A thunk whose evaluation was abandoned raises the same exception again.
 static void poison(P p, W exc) {
+  W n = (*p >> 8 & 0xfff) + (*p >> 20 & 0x7ff);
   p[1] = (W)hs_reraise;
   p[2] = exc;
-  p[0] = THUNK;
+  for (W i = 1; i < n; i++) p[2 + i] = 0;
+  p[0] = header(THUNK, n ? n : 1, 0);
+  if (region(p) - 1 > 5) push(&constants, (W)&p[2]);
+  if (!young(p)) hs_write(&p[2]);
+}
+// Can it be read? Stacks have old words that point anywhere.
+static int on_heap(U w) {
+  U r = region(w);
+  if (r == 1) return (char *)w < YOUNG + young_blocks * BLOCK;
+  return (r == 2 || r == 3) && (char *)w < OLD + old_blocks * BLOCK && state[old_block(w)] == USED;
 }
 W hs_raise(W exc, W self) {
 #ifdef SHSC_REPL
@@ -551,8 +570,8 @@ W hs_raise(W exc, W self) {
   for (P s = (P)((U)__builtin_frame_address(0) & ~7ul) - sizeof regs / 8 - 8; s < (P)f; s++) {
     U w = *s;
     if (w & 7) continue;
-    if (!(w >= (U)__data_start && w < (U)_end) && GC_base((void *)w) != (void *)w) continue;
-    if (w && *(P)w == BLACKHOLE) poison((P)w, exc);
+    if (!(w >= (U)__data_start && w < (U)_end) && !on_heap(w)) continue;
+    if (is_hole(w)) poison((P)w, exc);
   }
   f->exc = exc;
   top = f->prev;
@@ -562,11 +581,13 @@ W hs_catch(W io, W handler) {
   Frame f;
   f.prev = top;
   f.mask = cur->mask;
+  // Not in a register: the collector cannot see those in `f.buf`.
+  f.handler = handler;
   if (_setjmp(f.buf)) {
     // Handlers run with asynchronous exceptions masked.
     if (!f.mask) cur->mask = 1;
     else cur->mask = f.mask;
-    W r = hs_enter_apply2(handler, f.exc, 0);
+    W r = hs_enter_apply2(*(volatile W *)&f.handler, f.exc, 0);
     if (!f.mask) hs_set_mask(0);
     return r;
   }
@@ -584,8 +605,7 @@ typedef struct {
 } Big;
 
 static Big *big_new(W n) {
-  Big *b = (Big *)hs_alloc(n + 2, 1);
-  b->head = BYTES;
+  Big *b = (Big *)alloc_bytes(n + 2);
   b->len = n;
   return b;
 }
@@ -896,7 +916,8 @@ W hs_big_shr(Big *a, W k) {
 W hs_big_show(Big *b) {
   W n = size(b);
   W max = n * 20 + 2;
-  char *s = GC_malloc_atomic(max + 1), *p = s + max;
+  P bytes = (P)hs_new_bytes(max + 1);
+  char *s = (char *)(bytes + 2), *p = s + max;
   U *t = malloc(n * 8 + 8);
   memcpy(t, b->d, n * 8);
   *p = 0;
@@ -909,7 +930,7 @@ W hs_big_show(Big *b) {
   if (b->len < 0) *--p = '-';
   free(t);
   memmove(s, p, s + max + 1 - p);
-  return (W)s;
+  return (W)bytes;
 }
 
 // ----- floating point text -----
@@ -932,15 +953,15 @@ static int shortest(double x, int single, char *out) {
   return atoi(e + 1) + 1;
 }
 static W digits(double x, int single) {
-  char *s = GC_malloc_atomic(32);
-  shortest(x, single, s);
-  return (W)s;
+  P bytes = (P)hs_new_bytes(32);
+  shortest(x, single, (char *)(bytes + 2));
+  return (W)bytes;
 }
 W hs_double_digits(double x) { return digits(x, 0); }
 W hs_float_digits(double x) { return digits(x, 1); }
 W hs_double_exp(double x) { char b[40]; return shortest(x, 0, b); }
 W hs_float_exp(double x) { char b[40]; return shortest(x, 1, b); }
-double hs_read_double(const char *s) { return strtod(s, 0); }
+double hs_read_double(P bytes) { return strtod((char *)(bytes + 2), 0); }
 
 // ----- files -----
 
@@ -1126,13 +1147,51 @@ W hs_handle_set(File *f, W k, W v) {
   if (k == 2) f->echo = v;
   return 0;
 }
-// Where an object is, for stable names.
-W hs_address(P p) {
+// Stable names: objects move, so each one that was asked about gets a number.
+typedef struct { W obj, id; } Name;
+static Name *names;  // hash table by address
+static size_t name_cap, name_count;
+static W name_ids;
+static W *name_of(W p) {
+  size_t i = ((U)p >> 3) * 0x9e3779b97f4a7c15ul >> 20 & (name_cap - 1);
+  while (names[i].obj && names[i].obj != p) i = (i + 1) & (name_cap - 1);
+  names[i].obj = p;
+  return &names[i].id;
+}
+static void rehash(size_t cap) {
+  Name *old = names;
+  size_t n = name_cap;
+  if (!(names = calloc(cap, sizeof *names))) die("heap exhausted", 251);
+  name_cap = cap;
+  for (size_t i = 0; i < n; i++)
+    if (old[i].obj) *name_of(old[i].obj) = old[i].id;
+  free(old);
+}
+static void stable_moved(void) {
+  if (!name_count) return;
+  name_count = 0;
+  for (size_t i = 0; i < name_cap; i++) {
+    if (!names[i].obj) continue;
+    // A `StableName` keeps its object, so what nothing has reached has no name.
+    P p = (P)names[i].obj;
+    U r = region(p);
+    int from = r == 1 || (major && r < 4 && r > 1 && state[old_block(p)] == FROM);
+    if (from && (*p & 7) == 7) names[i].obj = *p - 7;
+    else if (from && !(*p & PIN)) names[i].obj = 0;
+    else if (major && (r == 4 || r == 5) && !large[large_at[((char *)p - LARGE) / PAGE] - 1].marked) names[i].obj = 0;
+    name_count += names[i].obj != 0;
+  }
+  rehash(name_cap);
+}
+W hs_stable_name(P p) {
   while ((unsigned char)*p == IND) p = (P)p[1];
-  return (W)p;
+  if (2 * name_count + 2 > name_cap) rehash(name_cap ? 2 * name_cap : 64);
+  W *id = name_of((W)p);
+  if (!*id) *id = ++name_ids, name_count++;
+  return *id;
 }
 W hs_gc(void) {
-  GC_gcollect();
+  collect_now(1);
   return 0;
 }
 W hs_exit(W n) {
@@ -1196,20 +1255,11 @@ int main(int argc, char **argv) {
 #ifdef SHSC_REPL
   std[1].mode = 0;
 #endif
-  GC_set_all_interior_pointers(0);
-  // Haskell programs allocate far more than they keep: start with room for
-  // that, as GHC does, and let the heap grow to twice the live data.
-  GC_set_free_space_divisor(1);
-  GC_INIT();
-  if (GC_get_heap_size() < 16 << 20) GC_expand_hp((16 << 20) - GC_get_heap_size());
-  GC_set_start_callback(gc_start);
-  GC_set_warn_proc(GC_ignore_warn_proc);
+  gc_init();
 
   // Deep recursion is normal in Haskell, so run on a large stack.
   char *stack = new_stack(stack_size);
   first.stack = stack, first.size = stack_size, first.id = 1;
-  push_before = GC_get_push_other_roots();
-  GC_set_push_other_roots(push_stacks);
   static char alt[65536];
   stack_t ss = {.ss_sp = alt, .ss_size = sizeof alt};
   sigaltstack(&ss, 0);
@@ -1220,9 +1270,6 @@ int main(int argc, char **argv) {
   getcontext(&c);
   c.uc_stack.ss_sp = stack, c.uc_stack.ss_size = stack_size;
   makecontext(&c, run, 0);
-  struct GC_stack_base sb = {.mem_base = stack + stack_size};
-  struct GC_stack_base was;
-  GC_set_stackbottom(GC_get_my_stackbottom(&was), &sb);
   swapcontext(&old, &c);
   return 0;
 }

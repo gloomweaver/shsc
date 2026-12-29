@@ -1,5 +1,102 @@
 # Results
 
+## With our own collector, 2026-12-29
+
+Same method as below: `tools/nofib.py bench`, other work in the VM.
+
+| shsc relative to (geometric mean, 73 programs) | compile time | run time | program memory |
+| --- | --- | --- | --- |
+| `ghc -O0` | 0.158 | 0.63 | 1.53 |
+| `ghc -O1` | 0.125 | 1.96 | 1.72 |
+
+57 of the 69 programs that run for 10 ms or more are faster than with `ghc -O0`.
+The slowest in comparison are ansi (4.7 times), exp3_8 (3.9), primetest (2.9)
+and atom (2.8). Compared directly with bdwgc (`tools/ab.py`), programs took 0.68
+of the CPU time before the nursery could grow.
+
+GHC's suite gives 323 of 348 and nofib 74 of 75 as before, also with
+`SHSC_GC_STRESS=2`.
+
+```
+                                    shsc                       -O0                       -O1
+program         compile      run      MB  compile      run      MB  compile      run      MB
+bernouilli       0.037s   0.036s    10.5   0.228s   0.044s    11.7   0.231s   0.025s    11.4
+digits-of-e1     0.035s   0.028s     7.1   0.242s   0.079s    10.8   0.218s   0.025s    10.2
+digits-of-e2     0.033s   0.058s    23.6   0.195s   0.054s    11.0   0.227s   0.031s    10.4
+exp3_8           0.030s   0.181s    37.8   0.183s   0.046s    15.0   0.206s   0.052s    14.9
+gen_regexps      0.025s   0.316s    34.7   0.197s   0.394s    10.9   0.236s   0.070s    10.1
+integrate        0.042s   0.125s    66.1   0.192s   0.231s    11.0   0.226s   0.028s    10.7
+kahan            0.035s   0.092s     6.1   0.178s   2.839s    11.0   0.197s   0.065s    10.2
+paraffins        0.039s   0.040s    15.1   0.199s   0.057s    11.1   0.257s   0.029s    10.7
+primes           0.029s   0.146s    35.2   0.178s   0.095s    12.6   0.193s   0.043s    10.8
+queens           0.029s   0.191s    34.5   0.168s   1.292s    12.2   0.191s   0.144s    10.3
+rfib             0.041s   0.112s     4.0   0.160s   0.449s    10.8   0.193s   0.029s     6.5
+tak              0.028s   0.066s     3.9   0.166s   0.470s    10.5   0.184s   0.032s     6.4
+wheel-sieve1     0.032s   0.120s    19.6   0.192s   0.249s    12.6   0.217s   0.046s    10.4
+wheel-sieve2     0.032s   0.055s    34.9   0.197s   0.096s    12.7   0.222s   0.035s    10.9
+x2n1             0.039s   0.265s    35.4   0.200s   1.741s    11.4   0.203s   0.051s     6.2
+ansi             0.034s   0.194s    35.6   0.189s   0.041s    12.6   0.219s   0.049s    10.6
+atom             0.042s   0.169s    36.8   0.182s   0.061s    12.8   0.205s   0.047s    12.3
+awards           0.034s   0.067s     8.2   0.196s   0.091s    10.8   0.223s   0.045s    10.4
+banner           0.026s   0.001s     3.9   0.188s   0.001s     6.0   0.230s   0.001s     6.0
+boyer            0.033s   0.073s    34.6   0.228s   0.101s    12.7   0.328s   0.058s    10.7
+boyer2           0.035s   0.098s    35.2   0.239s   0.118s    12.8   0.298s   0.048s    11.4
+calendar         0.035s   0.071s    19.5   0.207s   0.073s    10.8   0.253s   0.042s    10.2
+cichelli         0.032s   0.067s    32.6   0.220s   0.128s    17.6   0.301s   0.055s    16.2
+circsim          0.038s   0.073s    34.4   0.280s   0.097s    12.8   0.441s   0.058s    11.0
+clausify         0.033s   0.110s    35.5   0.212s   0.152s    12.7   0.248s   0.051s    10.6
+constraints      0.034s   0.187s    34.2   0.225s   0.263s    11.0   0.309s   0.138s    12.4
+cryptarithm1     0.031s   0.227s    22.3   0.181s   0.729s    10.7   0.200s   0.127s    10.2
+cryptarithm2     0.037s   0.225s    17.5   0.228s   0.254s    13.1   0.279s   0.051s    10.8
+cse              0.031s   0.073s     6.7   0.218s   0.098s    10.3   0.267s   0.037s    10.5
+dom-lt           0.063s   0.416s    35.0   0.422s   0.559s    14.5   0.677s   0.080s    12.5
+eliza            0.036s   0.058s     9.4   0.259s   0.105s    11.2   0.316s   0.040s    10.7
+exact-reals      0.053s   0.086s     6.6   0.281s   0.216s    11.6   0.559s   0.025s    11.1
+expert           0.039s   0.059s    13.1   0.295s   0.068s    11.0   0.361s   0.044s    11.0
+fft2             0.049s   0.102s    25.0   0.242s   0.154s    12.6   0.322s   0.051s    11.5
+fibheaps         0.044s   0.186s    12.6   0.242s   0.657s    13.3   0.308s   0.066s    10.6
+fish             0.035s   0.149s    37.1   0.210s   0.092s    12.3   0.298s   0.039s    10.2
+gcd              0.032s   0.050s    35.6   0.183s   0.068s    10.6   0.203s   0.035s    10.2
+integer          0.035s   0.053s    10.9   0.191s   0.090s    10.5   0.205s   0.035s    10.6
+knights          0.035s   0.037s     7.2   0.275s   0.103s    10.7   0.362s   0.069s    10.6
+lambda           0.035s   0.170s    20.0   0.274s   0.246s    13.0   0.346s   0.034s    10.7
+last-piece       0.041s   0.232s   174.0   0.257s   0.319s    12.8   0.338s   0.156s    12.2
+lcss             0.030s   0.071s    13.7   0.189s   0.064s    11.0   0.213s   0.047s    10.9
+life             0.032s   0.029s     9.2   0.190s   0.043s    10.9   0.229s   0.020s    10.6
+mandel           0.041s   0.072s    15.8   0.224s   0.110s    11.4   0.259s   0.036s    10.9
+mandel2          0.034s   0.007s     6.2   0.203s   0.036s    11.0   0.242s   0.003s    10.2
+mate             0.044s   0.014s     6.4   0.312s   0.043s    11.1   0.566s   0.021s    10.6
+minimax        not measured
+multiplier       0.035s   0.136s    37.1   0.269s   0.069s    11.0   0.406s   0.042s    10.4
+para             0.037s   0.162s    36.0   0.292s   0.316s    12.8   0.488s   0.052s    10.7
+power            0.040s   0.053s    25.4   0.225s   0.166s    11.1   0.326s   0.032s    10.6
+pretty           0.023s   0.001s     4.0   0.211s   0.001s     6.6   0.243s   0.001s     6.3
+primetest        0.057s   0.106s     6.4   0.229s   0.037s    11.5   0.252s   0.028s    10.3
+puzzle           0.032s   0.084s    32.4   0.216s   0.193s    12.6   0.309s   0.061s    12.1
+rewrite          0.043s   0.073s     6.3   0.281s   0.151s    10.9   0.419s   0.028s    10.6
+scc              0.022s   0.001s     3.9   0.171s   0.001s     6.1   0.195s   0.001s     6.1
+secretary      not measured
+simple           0.079s   0.089s    48.0   0.505s   0.307s    44.1   1.356s   0.041s    36.1
+sorting          0.035s   0.087s    31.4   0.210s   0.057s    21.1   0.265s   0.042s    21.1
+sphere           0.042s   0.164s    15.3   0.248s   0.359s    12.8   0.417s   0.039s    10.4
+treejoin         0.026s   0.193s    42.4   0.187s   0.203s    15.3   0.217s   0.078s    13.1
+comp_lab_zift    0.041s   0.080s    35.4   0.297s   0.097s    12.7   0.406s   0.046s    10.4
+event            0.034s   0.052s    17.3   0.235s   0.076s    11.3   0.271s   0.040s    10.6
+fft              0.051s   0.044s    23.5   0.256s   0.109s    11.6   0.323s   0.030s    11.0
+genfft           0.038s   0.084s    34.7   0.249s   0.089s    12.1   0.284s   0.033s    10.3
+ida              0.036s   0.056s     6.9   0.251s   0.144s    11.0   0.308s   0.041s    10.4
+listcompr        0.036s   0.079s    34.9   0.241s   0.049s    10.8   0.281s   0.037s    10.2
+listcopy         0.035s   0.095s    35.5   0.243s   0.051s    10.7   0.278s   0.041s    10.2
+nucleic2         0.064s   0.066s     8.2   0.674s   0.146s    12.6   0.716s   0.039s    10.9
+parstof          0.058s   0.123s    35.3   0.561s   0.229s    13.0   0.810s   0.047s    11.5
+sched            0.037s   0.061s     6.5   0.250s   0.110s    11.0   0.306s   0.035s    10.1
+solid            0.055s   0.196s    16.6   0.364s   1.307s    14.1   0.381s   0.086s    11.9
+transform        0.052s   0.048s    21.0   0.451s   0.081s    11.9   0.737s   0.043s    10.7
+typecheck        0.038s   0.069s    33.3   0.268s   0.075s    27.8   0.339s   0.044s    10.4
+wang             0.046s   0.075s    21.6   0.243s   0.099s    11.4   0.286s   0.043s    10.6
+wave4main        0.043s   0.139s    26.6   0.262s   0.267s    11.2   0.321s   0.044s    10.4
+```
+
 ## After tuning the collector, 2026-12-29 (commit 22f245a)
 
 Same method as below. Programs start with a 16 MB heap that grows to twice the
@@ -124,7 +221,7 @@ than `-O0`'s in 23 and faster than `-O1`'s in one.
 | simple | 0.73 / 0.61 MB | 13.5 / 7.9 MB | 12.9 / 7.6 MB |
 | geometric mean of the 73 | 0.33 / 0.27 MB | 13.4 / 7.9 MB | 12.9 / 7.6 MB |
 
-libc and libm are shared in all of them; shsc's also need libgc (0.2 MB), GHC's
+libc and libm are shared in all of them; shsc's needed libgc (0.2 MB) as well at that time, GHC's
 libgmp (0.5 MB). The shsc binary is 30.8 MB, stripped 3.9 MB.
 
 What to keep in mind:

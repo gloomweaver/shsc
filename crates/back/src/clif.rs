@@ -1,10 +1,12 @@
 //! Machine code through Cranelift, for development builds.
 //!
 //! Object layout (words): `header, ...` with the kind in the low byte of the
-//! header and the constructor tag or arity in its upper half.
+//! header, the constructor tag or arity in its upper half, and the numbers of
+//! pointers and other fields between them (see gc.h). Pointers come first.
 //!   constructor  header, fields
 //!   function     header, code, captured
 //!   thunk        header, code, captured (at least three words)
+//!   partial application  header, code, arguments' number and kinds, function, arguments
 //!   indirection  header, value
 //! Code takes the closure itself first and returns an evaluated value. All
 //! values travel as 64-bit integers; doubles are reinterpreted.
@@ -34,30 +36,42 @@ pub const BLACKHOLE: i64 = 5 | 0x0b1ac401 << 32;
 const EVALUATED: i64 = 3;
 /// Unknown calls pass at most this many arguments at once.
 const WIDE: usize = 6;
-/// Objects up to this many words come from inline free lists.
-const SMALL: usize = 32;
+/// Words that are allocated at once at most.
+const MOST: usize = 2000;
+/// Objects that hold bytes.
+const BYTES: i64 = 8;
+/// Bits of an address below the ones that tell the kind of memory.
+const REGION: i64 = 36;
+const NURSERY: i64 = 1;
 
-fn header(kind: i64, hi: u32) -> i64 {
-    kind | (hi as i64) << 32
+fn header(kind: i64, hi: u32, ptrs: usize, raws: usize) -> i64 {
+    assert!(ptrs < 0xfff && raws < 0x7ff, "object with {ptrs} + {raws} fields");
+    kind | (hi as i64) << 32 | (ptrs as i64) << 8 | (raws as i64) << 20
+}
+/// A partial application, which describes itself.
+fn pap_header(missing: u32) -> i64 {
+    FUN | (missing as i64) << 32 | 0xfff << 8
 }
 
 /// Runtime functions, with their numbers of arguments.
-const RT: [(&str, usize); 7] = [
-    ("hs_refill", 2),
+const RT: [(&str, usize); 8] = [
+    ("hs_refill", 1),
     ("hs_loop", 1),
     ("hs_raise", 2),
     ("hs_catch", 2),
     ("hs_new_array", 2),
-    ("hs_alloc", 2),
+    ("hs_write", 1),
     ("hs_loop_tick", 0),
+    ("hs_update", 1),
 ];
 const REFILL: usize = 0;
 const LOOP: usize = 1;
 const RAISE: usize = 2;
 const CATCH: usize = 3;
 const NEW_ARRAY: usize = 4;
-const ALLOC: usize = 5;
+const WRITE: usize = 5;
 const TICK: usize = 6;
+const UPDATE: usize = 7;
 
 struct Ids {
     codes: Vec<FuncId>,
@@ -70,8 +84,8 @@ struct Ids {
     statics: HashMap<V, DataId>,
     nullary: Vec<Option<DataId>>,
     strs: Vec<DataId>,
-    /// Free lists: ordinary objects, then ones without pointers.
-    free: [DataId; 2],
+    /// Where the next object goes, and the end of the space for it.
+    heap: DataId,
     /// Set by the timer that switches threads.
     tick: DataId,
 }
@@ -163,7 +177,7 @@ pub fn emit<M: Module>(
     };
     let eval = m.declare_function("hs_eval", shared, &sig(1)).unwrap();
     let apply = (1..=WIDE)
-        .map(|n| m.declare_function(&format!("hs_apply{n}"), shared, &sig(n + 1)).unwrap())
+        .map(|n| m.declare_function(&format!("hs_apply{n}"), shared, &sig(n + 2)).unwrap())
         .collect();
     let mut want: BTreeSet<(u32, u32)> = BTreeSet::new();
     let mut arities: BTreeSet<u32> = p.codes.iter().filter(|c| !c.thunk).map(|c| c.params.len() as u32).collect();
@@ -210,9 +224,9 @@ pub fn emit<M: Module>(
         .enumerate()
         .map(|(i, k)| (k.fields == 0).then(|| data(m, &format!("{}.k{i}", k.name), false)))
         .collect();
-    let free = ["hs_free", "hs_free_atomic"].map(|n| m.declare_data(n, Linkage::Import, true, false).unwrap());
+    let heap = m.declare_data("hs_heap", Linkage::Import, true, false).unwrap();
     let tick = m.declare_data("hs_tick", Linkage::Import, true, false).unwrap();
-    let ids = Ids { codes, rt, cfuns, eval, apply, paps, statics, nullary, strs, free, tick };
+    let ids = Ids { codes, rt, cfuns, eval, apply, paps, statics, nullary, strs, heap, tick };
 
     // Code, on several threads.
     let mut jobs: Vec<(FuncId, Job)> = Vec::new();
@@ -266,7 +280,7 @@ pub fn emit<M: Module>(
         let mut refs: Vec<(u32, Result<FuncId, DataId>)> = Vec::new();
         match s {
             Static::Fun(c) => {
-                word(&mut b, header(FUN, p.codes[*c as usize].params.len() as u32));
+                word(&mut b, header(FUN, p.codes[*c as usize].params.len() as u32, 0, 0));
                 word(&mut b, 0);
                 refs.push((8, Ok(ids.codes[*c as usize])));
             }
@@ -275,8 +289,11 @@ pub fn emit<M: Module>(
                 refs.push((8, Ok(ids.codes[*c as usize])));
             }
             Static::Con(k, l) => {
-                word(&mut b, header(CON, p.cons[k.0 as usize].tag));
-                for a in l {
+                let info = &p.cons[k.0 as usize];
+                word(&mut b, header(CON, info.tag, 0, 0));
+                let mut fields: Vec<_> = l.iter().zip(&info.slots).collect();
+                fields.sort_by_key(|f| *f.1);
+                for (a, _) in fields {
                     let at = b.len() as u32;
                     match a {
                         Atom::Int(n) => {
@@ -315,7 +332,7 @@ pub fn emit<M: Module>(
         if let Some(id) = id {
             let mut d = DataDescription::new();
             d.set_align(16);
-            d.define(header(CON, k.tag).to_le_bytes().to_vec().into_boxed_slice());
+            d.define(header(CON, k.tag, 0, 0).to_le_bytes().to_vec().into_boxed_slice());
             m.define_data(*id, &d).unwrap();
         }
     }
@@ -374,7 +391,7 @@ fn make(
     ctx.func.signature = match job {
         Job::Code(i) => tail_sig(p.codes[*i].params.len() + 1),
         Job::Eval | Job::Reraise => tail_sig(1),
-        Job::Apply(n) => tail_sig(n + 1),
+        Job::Apply(n) => tail_sig(n + 2),
         Job::Pap(_, k) => tail_sig(k + 1),
         Job::Enter(n) => c_sig(&vec![false; n + 1], false),
     };
@@ -406,8 +423,13 @@ fn make(
             g.unreachable();
         }
         Job::Enter(n) => {
-            let f = if *n == 0 { ids.eval } else { ids.apply[n - 1] };
-            let r = g.call(f, &params, tail_sig(n + 1));
+            let r = if *n == 0 {
+                g.call(ids.eval, &params, tail_sig(1))
+            } else {
+                let mut l = params.clone();
+                l.insert(1, g.b.ins().iconst(I64, 0));
+                g.call(ids.apply[n - 1], &l, tail_sig(n + 2))
+            };
             g.b.ins().return_(&[r]);
         }
     }
@@ -563,11 +585,12 @@ impl Gen<'_> {
         self.b.ins().return_(&[v]);
     }
 
-    /// `f x1 .. xn` for a function of any arity.
+    /// `f x1 .. xn` for a function of any arity. The second parameter has a bit
+    /// for each argument that is not a pointer.
     fn apply_code(&mut self, params: &[Value]) {
-        let n = params.len() - 1;
+        let n = params.len() - 2;
         let f = self.force(params[0]);
-        let args = &params[1..];
+        let (raw, args) = (params[1], &params[2..]);
         let arity = self.high(f);
         let code = self.load(f, 1);
         let mut most = 0;
@@ -583,7 +606,9 @@ impl Gen<'_> {
                 self.b.ins().return_call_indirect(s, code, &l);
             } else {
                 let r = self.b.ins().call_indirect(s, code, &l);
-                let mut l = vec![self.b.inst_results(r)[0]];
+                let r = self.b.inst_results(r)[0];
+                let rest = self.b.ins().ushr_imm_s(raw, i as i64);
+                let mut l = vec![r, rest];
                 l.extend(&args[i..]);
                 let g = self.func(self.ids.apply[n - i - 1], tail_sig(l.len()));
                 self.b.ins().return_call(g, &l);
@@ -609,30 +634,46 @@ impl Gen<'_> {
         }
         for (b, id, k) in blocks {
             self.b.switch_to_block(b);
-            let v = self.pap(f, id, k, args);
+            let v = self.pap(f, id, k, raw, args);
             self.b.ins().return_(&[v]);
         }
         self.b.switch_to_block(bad);
         self.unreachable();
     }
-    fn pap(&mut self, f: Value, entry: FuncId, missing: u32, args: &[Value]) -> Value {
-        let p = self.alloc(args.len() + 3, false);
-        let h = self.int(header(FUN, missing));
-        self.store(h, p, 0);
+    fn pap(&mut self, f: Value, entry: FuncId, missing: u32, raw: Value, args: &[Value]) -> Value {
+        let p = self.alloc(args.len() + 4);
         let e = self.func(entry, tail_sig(missing as usize + 1));
-        let e = self.b.ins().func_addr(I64, e);
-        self.store(e, p, 1);
-        self.store(f, p, 2);
-        for (i, a) in args.iter().enumerate() {
-            self.store(*a, p, i + 3);
-        }
+        self.fill_pap(p, f, e, missing, raw, args);
         p
+    }
+    fn fill_pap(&mut self, p: Value, f: Value, entry: FuncRef, missing: u32, raw: Value, args: &[Value]) {
+        let h = self.int(pap_header(missing));
+        self.store(h, p, 0);
+        let e = self.b.ins().func_addr(I64, entry);
+        self.store(e, p, 1);
+        let kinds = self.b.ins().ishl_imm_s(raw, 16);
+        let kinds = self.b.ins().bor_imm_s(kinds, args.len() as i64);
+        self.store(kinds, p, 2);
+        self.store(f, p, 3);
+        for (i, a) in args.iter().enumerate() {
+            self.store(*a, p, i + 4);
+        }
+    }
+    /// A bit for each argument that is not a pointer.
+    fn raw(&self, l: &[Atom]) -> i64 {
+        let raw = |a: &Atom| match a {
+            Atom::Var(v) => self.p.raw[v.0 as usize],
+            Atom::Int(_) | Atom::Double(_) | Atom::Str(_) => true,
+            Atom::Static(_) | Atom::Nullary(_) => false,
+        };
+        assert!(l.len() <= 47, "partial application to {} arguments", l.len());
+        l.iter().enumerate().map(|(i, a)| (raw(a) as i64) << i).sum()
     }
     fn pap_code(&mut self, given: usize, params: &[Value]) {
         let me = params[0];
-        let mut l = vec![self.load(me, 2)];
+        let mut l = vec![self.load(me, 3)];
         for i in 0..given {
-            l.push(self.load(me, i + 3));
+            l.push(self.load(me, i + 4));
         }
         l.extend(&params[1..]);
         let code = self.load(l[0], 1);
@@ -640,27 +681,57 @@ impl Gen<'_> {
         self.b.ins().return_call_indirect(s, code, &l);
     }
 
-    /// Space for an object, whose words must all be written.
-    fn alloc(&mut self, words: usize, atomic: bool) -> Value {
-        // The collector hands out multiples of two words.
-        let size = words.next_multiple_of(2);
-        if size > SMALL {
-            let (n, a) = (self.int(size as i64), self.int(atomic as i64));
-            return self.rt(ALLOC, &[n, a]);
-        }
-        let list = self.data(self.ids.free[atomic as usize], false);
-        let first = self.load(list, size);
-        let (some, none, done) = (self.block(0), self.cold(0), self.block(1));
-        self.branch(first, some, none);
-        let next = self.load(first, 0);
-        self.store(next, list, size);
-        self.jump(done, &[first]);
+    /// Space for objects, which must all be written before anything else is
+    /// allocated.
+    fn alloc(&mut self, words: usize) -> Value {
+        self.alloc_all(&[words])[0]
+    }
+    /// The same for several objects next to each other. Their addresses are
+    /// parameters of a block, because Cranelift computes sums with a constant
+    /// again where they are used: only the first object would be on the stack
+    /// for the collector to see.
+    fn alloc_all(&mut self, sizes: &[usize]) -> Vec<Value> {
+        let words: usize = sizes.iter().sum();
+        assert!(words <= MOST, "object of {words} words");
+        let heap = self.data(self.ids.heap, false);
+        let p = self.load(heap, 0);
+        let end = self.b.ins().iadd_imm_s(p, words as i64 * 8);
+        let limit = self.load(heap, 1);
+        let (some, none, done) = (self.block(0), self.cold(0), self.block(sizes.len()));
+        let c = self.b.ins().icmp(IntCC::UnsignedGreaterThan, end, limit);
+        self.branch(c, none, some);
         self.b.switch_to_block(none);
-        let (n, a) = (self.int(size as i64), self.int(atomic as i64));
-        let p = self.rt(REFILL, &[n, a]);
-        self.jump(done, &[p]);
+        let n = self.int(words as i64);
+        let q = self.rt(REFILL, &[n]);
+        let l = self.places(q, sizes);
+        self.jump(done, &l);
+        self.b.switch_to_block(some);
+        self.store(end, heap, 0);
+        let l = self.places(p, sizes);
+        self.jump(done, &l);
         self.b.switch_to_block(done);
-        self.b.block_params(done)[0]
+        self.b.block_params(done).to_vec()
+    }
+    fn places(&mut self, mut p: Value, sizes: &[usize]) -> Vec<Value> {
+        let mut l = vec![p];
+        for n in &sizes[..sizes.len() - 1] {
+            p = self.b.ins().iadd_imm_s(p, *n as i64 * 8);
+            l.push(p);
+        }
+        l
+    }
+    /// Tells the collector when an object outside the nursery has changed, by
+    /// a call of `f` with the place.
+    fn barrier(&mut self, p: Value, f: usize, place: impl FnOnce(&mut Self) -> Value) {
+        let r = self.b.ins().ushr_imm_s(p, REGION);
+        let (old, done) = (self.cold(0), self.block(0));
+        let c = self.b.ins().icmp_imm_s(IntCC::Equal, r, NURSERY);
+        self.branch(c, done, old);
+        self.b.switch_to_block(old);
+        let at = place(self);
+        self.rt(f, &[at]);
+        self.jump(done, &[]);
+        self.b.switch_to_block(done);
     }
 
     fn force(&mut self, p: Value) -> Value {
@@ -689,10 +760,12 @@ impl Gen<'_> {
         }
         if c.thunk {
             // Being evaluated; what it refers to may be freed meanwhile.
-            let h = self.int(BLACKHOLE);
+            let ptrs = c.captures.iter().filter(|v| !p.raw[v.0 as usize]).count();
+            let shape = header(0, 0, ptrs, c.captures.len() - ptrs);
+            let h = self.int(BLACKHOLE | shape);
             self.store(h, me, 0);
             let zero = self.int(0);
-            for k in 0..c.captures.len() {
+            for k in 0..ptrs {
                 self.store(zero, me, k + 2);
             }
             self.me = Some(me);
@@ -701,8 +774,9 @@ impl Gen<'_> {
             self.b.switch_to_block(done);
             let v = self.b.block_params(done)[0];
             self.store(v, me, 1);
-            let h = self.int(IND);
+            let h = self.int(IND | shape);
             self.store(h, me, 0);
+            self.barrier(me, UPDATE, |_| me);
             self.b.ins().return_(&[v]);
             return;
         }
@@ -848,6 +922,7 @@ impl Gen<'_> {
                 self.b.ins().return_call(f, &args);
             }
             Stg::Apply(f, l) if l.len() <= WIDE => {
+                let raw = self.raw(l);
                 let f = self.atom(*f);
                 let l = self.atoms(l);
                 let (s, code, slow) = self.direct(f, &l);
@@ -855,6 +930,7 @@ impl Gen<'_> {
                 args.extend(&l);
                 self.b.ins().return_call_indirect(s, code, &args);
                 self.b.switch_to_block(slow);
+                args.insert(1, self.b.ins().iconst(I64, raw));
                 let g = self.func(self.ids.apply[l.len() - 1], tail_sig(args.len()));
                 self.b.ins().return_call(g, &args);
             }
@@ -870,10 +946,10 @@ impl Gen<'_> {
     }
     /// Is `f` a function of exactly these arguments? Continues where it is.
     fn direct(&mut self, f: Value, l: &[Value]) -> (SigRef, Value, Block) {
-        let h = self.load(f, 0);
+        // Zero for thunks and indirections, and odd for ones under evaluation.
+        let arity = self.high(f);
         let (yes, slow) = (self.block(0), self.block(0));
-        let want = self.int(header(FUN, l.len() as u32));
-        let c = self.b.ins().icmp(IntCC::Equal, h, want);
+        let c = self.b.ins().icmp_imm_s(IntCC::Equal, arity, l.len() as i64);
         self.branch(c, yes, slow);
         let code = self.load(f, 1);
         (self.b.import_signature(tail_sig(l.len() + 1)), code, slow)
@@ -904,8 +980,8 @@ impl Gen<'_> {
             }
             Stg::Apply(f, l) => {
                 let mut f = self.atom(*f);
-                let l = self.atoms(l);
-                for l in l.chunks(WIDE) {
+                let all = self.atoms(l);
+                for (l, atoms) in all.chunks(WIDE).zip(l.chunks(WIDE)) {
                     let done = self.block(1);
                     let (s, code, slow) = self.direct(f, l);
                     let mut args = vec![f];
@@ -914,6 +990,8 @@ impl Gen<'_> {
                     let r = self.b.inst_results(r)[0];
                     self.jump(done, &[r]);
                     self.b.switch_to_block(slow);
+                    let raw = self.raw(atoms);
+                    args.insert(1, self.b.ins().iconst(I64, raw));
                     let r = self.call(self.ids.apply[l.len() - 1], &args, tail_sig(args.len()));
                     self.jump(done, &[r]);
                     self.b.switch_to_block(done);
@@ -929,52 +1007,55 @@ impl Gen<'_> {
             }
         }
     }
-    fn con(&mut self, k: ConId, l: &[Atom]) -> Value {
+    fn con_header(&self, k: ConId) -> i64 {
         let info = &self.p.cons[k.0 as usize];
-        let p = self.alloc(l.len() + 1, info.atomic);
-        let h = self.int(header(CON, info.tag));
-        self.store(h, p, 0);
-        for (i, a) in l.iter().enumerate() {
-            let x = self.atom(*a);
-            self.store(x, p, i + 1);
-        }
+        header(CON, info.tag, info.ptrs as usize, info.slots.len() - info.ptrs as usize)
+    }
+    fn con(&mut self, k: ConId, l: &[Atom]) -> Value {
+        let p = self.alloc(l.len() + 1);
+        self.fill_con(p, k, l);
         p
+    }
+    fn fill_con(&mut self, p: Value, k: ConId, l: &[Atom]) {
+        let h = self.int(self.con_header(k));
+        self.store(h, p, 0);
+        let all = self.p;
+        for (a, slot) in l.iter().zip(&all.cons[k.0 as usize].slots) {
+            let x = self.atom(*a);
+            self.store(x, p, *slot as usize + 1);
+        }
     }
 
     fn lets(&mut self, bs: &[(V, Alloc)]) {
-        if let [(v, Alloc::Con(k, l))] = bs {
-            if !l.contains(&Atom::Var(*v)) {
-                let p = self.con(*k, l);
+        let size = |a: &Alloc| match a {
+            Alloc::Con(_, l) => l.len() + 1,
+            Alloc::Fun(_, l) => l.len() + 2,
+            Alloc::Thunk(_, l) => l.len().max(1) + 2,
+            Alloc::Pap(_, _, l) => l.len() + 4,
+        };
+        let sizes: Vec<usize> = bs.iter().map(|b| size(&b.1)).collect();
+        if sizes.iter().sum::<usize>() <= MOST {
+            let l = self.alloc_all(&sizes);
+            self.env.extend(bs.iter().map(|b| b.0).zip(l));
+        } else {
+            // One by one: they pass for bytes until all of them are there.
+            for (v, a) in bs {
+                let p = self.alloc(size(a));
+                let h = self.int(BYTES | (size(a) as i64) << 8);
+                self.store(h, p, 0);
                 self.env.insert(*v, p);
-                return;
             }
-        }
-        for (v, a) in bs {
-            let (n, atomic) = match a {
-                Alloc::Con(k, l) => (l.len() + 1, self.p.cons[k.0 as usize].atomic),
-                Alloc::Fun(_, l) => (l.len() + 2, false),
-                Alloc::Thunk(_, l) => (l.len().max(1) + 2, false),
-                Alloc::Pap(_, _, l) => (l.len() + 3, false),
-            };
-            let p = self.alloc(n, atomic);
-            self.env.insert(*v, p);
         }
         for (v, a) in bs {
             let p = self.env[v];
             match a {
-                Alloc::Con(k, l) => {
-                    let h = self.int(header(CON, self.p.cons[k.0 as usize].tag));
-                    self.store(h, p, 0);
-                    for (i, a) in l.iter().enumerate() {
-                        let x = self.atom(*a);
-                        self.store(x, p, i + 1);
-                    }
-                }
+                Alloc::Con(k, l) => self.fill_con(p, *k, l),
                 Alloc::Fun(c, l) | Alloc::Thunk(c, l) => {
                     let code = &self.p.codes[*c as usize];
                     let n = code.params.len();
-                    let h = if code.thunk { THUNK } else { header(FUN, n as u32) };
-                    let h = self.int(h);
+                    let ptrs = l.iter().filter(|v| !self.p.raw[v.0 as usize]).count();
+                    let kind = if code.thunk { THUNK } else { FUN };
+                    let h = self.int(header(kind, n as u32, ptrs, l.len() - ptrs));
                     self.store(h, p, 0);
                     let f = self.func(self.ids.codes[*c as usize], tail_sig(n + 1));
                     let f = self.b.ins().func_addr(I64, f);
@@ -985,18 +1066,13 @@ impl Gen<'_> {
                     }
                 }
                 Alloc::Pap(f, missing, l) => {
+                    let raw = self.raw(l);
+                    let raw = self.int(raw);
                     let f = self.atom(*f);
-                    let h = self.int(header(FUN, *missing));
-                    self.store(h, p, 0);
                     let e = self.ids.paps[&(l.len() as u32, *missing)];
                     let e = self.func(e, tail_sig(*missing as usize + 1));
-                    let e = self.b.ins().func_addr(I64, e);
-                    self.store(e, p, 1);
-                    self.store(f, p, 2);
-                    for (i, a) in l.iter().enumerate() {
-                        let x = self.atom(*a);
-                        self.store(x, p, i + 3);
-                    }
+                    let l = self.atoms(l);
+                    self.fill_pap(p, f, e, *missing, raw, &l);
                 }
             }
         }
@@ -1092,9 +1168,11 @@ impl Gen<'_> {
         }
     }
     fn alt(&mut self, x: Value, a: &Alt, to: To) {
-        for (i, v) in a.vars.iter().enumerate() {
+        let AltCon::Con(k) = a.con else { return self.expr(&a.body, to) };
+        let all = self.p;
+        for (slot, v) in all.cons[k.0 as usize].slots.iter().zip(&a.vars) {
             if let Some(v) = v {
-                let f = self.load(x, i + 1);
+                let f = self.load(x, *slot as usize + 1);
                 self.env.insert(*v, f);
             }
         }
@@ -1262,8 +1340,8 @@ impl Gen<'_> {
             }
             Op::NewMutVar => {
                 let x = self.atom(l[0]);
-                let p = self.alloc(2, false);
-                let h = self.int(CON);
+                let p = self.alloc(2);
+                let h = self.int(header(CON, 0, 1, 0));
                 self.store(h, p, 0);
                 self.store(x, p, 1);
                 p
@@ -1275,6 +1353,7 @@ impl Gen<'_> {
             Op::WriteMutVar => {
                 let (p, x) = (self.atom(l[0]), self.atom(l[1]));
                 self.store(x, p, 1);
+                self.barrier(p, WRITE, |s| s.b.ins().iadd_imm_s(p, 8));
                 self.atom(Atom::Nullary(self.p.unit))
             }
             Op::NewArray => {
@@ -1285,7 +1364,15 @@ impl Gen<'_> {
                 let p = slot(self, 3);
                 self.load(p, 2)
             }
-            Op::WriteArray | Op::BytesWriteI64 | Op::BytesWriteF64 => {
+            Op::WriteArray => {
+                let p = slot(self, 3);
+                let x = self.atom(l[2]);
+                self.store(x, p, 2);
+                // Never an address outside the nursery for an array in it.
+                self.barrier(p, WRITE, |s| s.b.ins().iadd_imm_s(p, 16));
+                self.atom(Atom::Nullary(self.p.unit))
+            }
+            Op::BytesWriteI64 | Op::BytesWriteF64 => {
                 let p = slot(self, 3);
                 let x = self.atom(l[2]);
                 self.store(x, p, 2);

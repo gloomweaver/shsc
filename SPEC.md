@@ -12,8 +12,7 @@ Goal: beat GHC's compile times while growing from Haskell 2010 to `GHC2024`.
 | Haskell dev builds | Cranelift library, first backend to be built | chosen |
 | Haskell optimized builds | generated C compiled with clang; direct LLVM only if nofib shows the C route holds runtime speed back | chosen |
 | Compilation unit | whole program: parse and check every module, drop unreachable code, then generate code | chosen for Stage 1 |
-| Garbage collector, early stages | bdwgc (conservative, non-moving), linked into compiled programs only and kept behind a small allocation interface in `rts/`. Pointers must stay visible to it, so no tag bits that hide them | chosen |
-| Garbage collector, later | our own copying, generational collector behind the same interface | goal |
+| Garbage collector | our own: two generations, mostly copying, in `crates/back/rt/gc.h`. It took the place of bdwgc, which served the early stages | done |
 | Dependencies | none in the compiler apart from a codegen library | rule |
 | Dependencies of the toolchain manager (Stage 3) | exception to the rule: `ureq`, `flate2`, `tar` and `sha2`. HTTP, TLS, tar, gzip and SHA-256 are never hand-written | chosen |
 | Packages | `shsc.mod` and `shsc.lock` in the project, one read-only store for the machine, a backtracking resolver because Hackage has upper bounds, no code of a package ever run. See `docs/packages.md` | chosen |
@@ -47,6 +46,46 @@ parser with bracket and keyword matching, so the pass can be tested alone.
 - Nodes live in `Vec`s and refer to each other by `u32` ids. No `Box` trees.
 - Names are interned (`Sym`). Types are hash-consed.
 - Spans live beside nodes, not in them.
+
+## Core
+
+- Core is checked between passes in debug builds (`mid::lint`). Newtypes and GADT
+  equalities leave no trace in it: the checker compares types up to unfolding,
+  and takes types on trust below a match on a GADT.
+- A type variable can be `loose`, which means equal to every type. Copies of
+  functions that are specialised to a type that does not matter have those.
+- There is no kind inference. Pattern signatures cannot bind type variables.
+- `constants` moves constant expressions, closed local functions and join points
+  to the top level. Cheap arithmetic on evaluated numbers is never delayed.
+- Dictionaries are passed evaluated.
+
+## Runtime
+
+Generated code and `crates/back/rt/rt.c` agree on these.
+
+- **Objects** are a header and fields, pointers first. `gc.h` describes the
+  header. Unboxed fields are never taken for pointers, so memory of the
+  collector must not be kept in an `Addr#` or `Int#` alone: keep the array.
+- **Nursery**: allocation is a bump of `hs_heap.at`, inline, once for a whole
+  group of `let`s. It has 4 MB at first, and grows to 16 MB while more than 1/32
+  survives. What survives a collection is moved to the old generation at once.
+- **Old generation**: copied when it has grown to twice what was live, but not
+  below 16 MB. Objects above 8 KB never move.
+- **Stacks are scanned conservatively**: what a word on a stack may point to or
+  into stays in place for that collection. So C code may hold pointers in local
+  variables, but not in globals or memory from `malloc`.
+- **Every object must be on the stack itself** while code still needs it.
+  Cranelift computes `p + constant` again after calls, so addresses within a
+  group are block parameters (`alloc_all` in `clif.rs`).
+- **Barriers**: `hs_write` after storing a pointer in an object, `hs_update` after
+  evaluating a thunk, when these are outside the nursery.
+- **Threads** are switched when a timer empties `hs_heap.limit`, so at an
+  allocation. Loops without allocation look at `hs_tick`. An asynchronous
+  exception arrives at the same places.
+- **Finalizers** of weak pointers do not run when the object dies.
+- **To test the collector**, `SHSC_GC_STRESS=1` makes a full collection after
+  every 64 KB and `SHSC_GC_STRESS=2` a small one. `SHSC_GC_STATS=1` prints totals
+  and `SHSC_GC_STATS=2` every collection. Suites pass both settings on.
 
 ## Interactive prompt
 

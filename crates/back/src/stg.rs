@@ -62,6 +62,7 @@ pub struct Code {
     /// The closure itself, under the name its body uses.
     pub me: V,
     pub params: Vec<V>,
+    /// Pointers first.
     pub captures: Vec<V>,
     pub thunk: bool,
     pub body: Stg,
@@ -107,6 +108,8 @@ pub struct Program {
     pub cfuns: Vec<String>,
     /// Which variables hold doubles.
     pub double: Vec<bool>,
+    /// Which variables hold something that is not a pointer.
+    pub raw: Vec<bool>,
     pub cons: Vec<ConInfo>,
     pub names: Vec<String>,
 }
@@ -115,8 +118,9 @@ pub struct ConInfo {
     pub tag: u32,
     pub family: u32,
     pub fields: u32,
-    /// Holds no pointers, so the collector need not look inside.
-    pub atomic: bool,
+    /// Where each field is: pointers come first.
+    pub slots: Vec<u32>,
+    pub ptrs: u32,
 }
 
 struct Lower<'a, 'b> {
@@ -199,16 +203,25 @@ pub fn lower(c: &mut Core) -> Program {
         }
     }
     let double = l.c.vars.iter().map(|v| l.c.rep(v.ty) == Rep::Double).collect();
+    let raw = l.c.vars.iter().map(|v| matches!(l.c.rep(v.ty), Rep::Int | Rep::Double)).collect();
     let keep = l.c.keep.clone().into_iter().map(|v| l.atom(v)).collect();
     let mut cons = Vec::new();
     for k in &l.c.cons {
-        let atomic = !k.fields.is_empty() && k.fields.iter().all(|t| l.raw_number(*t));
+        let raw: Vec<bool> = k.fields.iter().map(|t| matches!(l.c.rep(*t), Rep::Int | Rep::Double)).collect();
+        let ptrs = raw.iter().filter(|r| !**r).count() as u32;
+        let mut next = [0, ptrs];
+        let mut slot = |r: &bool| {
+            next[*r as usize] += 1;
+            next[*r as usize] - 1
+        };
+        let slots = raw.iter().map(&mut slot).collect();
         cons.push(ConInfo {
             name: l.c.names.str(k.name).to_string(),
             tag: k.tag,
             family: k.family,
             fields: k.fields.len() as u32,
-            atomic,
+            slots,
+            ptrs,
         });
     }
     let unit = ConId(cons.iter().position(|c| c.name == "()").unwrap() as u32);
@@ -221,17 +234,13 @@ pub fn lower(c: &mut Core) -> Program {
         strs: std::mem::take(&mut l.c.strs),
         cfuns: l.c.cfuns.clone(),
         double,
+        raw,
         cons,
         names: l.c.vars.iter().map(|v| l.c.names.str(v.name).to_string()).collect(),
     }
 }
 
 impl Lower<'_, '_> {
-    fn raw_number(&self, t: Ty) -> bool {
-        let TyNode::Con(c, _) = self.c.tys.node(t) else { return false };
-        let k = &self.c.h.known;
-        [k.int_h, k.word_h, k.char_h, k.double_h, k.float_h].contains(&c)
-    }
     /// Types do not exist at run time.
     fn strip(&self, mut e: E) -> E {
         while let CE::TyLam(_, b) | CE::TyApp(b, _) = self.c.at(e) {
@@ -300,7 +309,8 @@ impl Lower<'_, '_> {
         let mut fv = Free { bound: params.clone(), out: vec![] };
         fv.bound.push(me);
         fv.go(&body);
-        let captures = fv.out;
+        let mut captures = fv.out;
+        captures.sort_by_key(|v| matches!(self.c.var_rep(*v), Rep::Int | Rep::Double));
         let name = self.c.names.str(self.c.vars[me.0 as usize].name).to_string();
         self.codes[id as usize] =
             Some(Code { name, me, params, captures: captures.clone(), thunk, body });
