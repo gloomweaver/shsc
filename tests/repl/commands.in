@@ -1,0 +1,92 @@
+import Data.Char
+let q = 1
+:load Foo
+toUpper 'a'
+q
+sort xs
+:show imports
+:show modules
+import Data.Char
+let q = 2
+:reload
+toUpper 'a'
+q
+:show imports
+:load Bar
+bar
+sort' 1
+:t bar
+:m +Foo
+radius (Circle 2)
+:m Data.Char
+:show imports
+bar
+:load Bad
+:show imports
+area (Square 2)
+:l
+:module
+:t \x -> x
+:t foldr
+:k Maybe
+:k Either Int
+:k Monad
+:kind! String
+:i foldr
+:i +
+:i String
+:t [1,2]
+x <- return []
+:t x
+x <- return 3
+:t x
+:t readFile
+let (a,b) = (1,2)
+:t a
+print "a" >> return 3
+it
+:set +t
+let z = 'a'
+z
+y <- getLine
+some text
+:unset +t
+:set prompt "> "
+2
+:set prompt
+:set args a b
+System.Environment.getArgs
+:!echo hi
+:pwd
+:type
+:t )
+1 +
+let
+data X = X
+X
+instance Show X where show _ = "XX"
+X
+class C a where { m :: a -> Int }
+instance C Int where m = id
+m (3::Int)
+:i C
+:i X
+type S = [Int]
+:i S
+[] :: S
+Data.List.sort [2,1]
+let x :: Int; x = 3
+x
+x = 3; y = 4
+y
+import Nope
+import Data.Map (Map, fromList)
+import qualified Data.Map as M
+M.toList (fromList [(1,2)])
+:info Nope
+:type nope
+:kind Nope
+:browse Foo
+:show
+:show foo
+:q extra

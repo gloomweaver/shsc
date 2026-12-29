@@ -1,0 +1,107 @@
+:m Data.Char
+\x -> (x + 1 :: Int, [x])
+(+ 1)
+1 +
+import Control.Exception
+throwIO (userError "x") `catch` \e -> putStrLn ("got " ++ show (e :: IOException))
+(evaluate (1 `div` 0) >>= print) `catch` \e -> print (e :: ArithException)
+1 `div` 0
+data MyE = MyE Int deriving Show
+instance Exception MyE
+throwIO (MyE 3) `catch` \(MyE n) -> print n
+throw (MyE 4) :: IO ()
+import Data.IORef
+r <- newIORef 0
+modifyIORef r (+1)
+modifyIORef r (+1)
+readIORef r
+let fibs = 0 : 1 : zipWith (+) fibs (tail fibs)
+fibs !! 50
+take 5 fibs
+import Control.Concurrent
+m <- newEmptyMVar :: IO (MVar String)
+_ <- forkIO (putMVar m "from thread")
+takeMVar m
+import qualified Data.Map as M
+let mm = M.fromList [(i, i*i) | i <- [1..10]]
+M.lookup 3 mm
+let slow = sum [1..3000000 :: Int]
+slow
+slow
+let y = 1; z = 2
+y + z
+let g x = x * 2 in g 4
+do { print 1; print 2 }
+if True then "y" else "n"
+case 3 of { 3 -> "three"; _ -> "other" }
+:{
+let a = 1
+    b = a + 1
+:}
+b
+:{
+data Tree a = Leaf
+            | Node (Tree a) a (Tree a)
+  deriving Show
+insert x Leaf = Node Leaf x Leaf
+insert x t@(Node l y r)
+  | x < y = Node (insert x l) y r
+  | x > y = Node l y (insert x r)
+  | otherwise = t
+:}
+foldr insert Leaf [2,3,1]
+:t insert
+:i Tree
+infixr 5 +++
+a +++ b = a ++ b
+"a" +++ "b"
+:t (+++)
+x <- getLine
+line for x
+x
+(a, b) <- return (1, 'c')
+b
+:t a
+Just n <- return (Just 5)
+n
+let xs = [1..] :: [Int]
+take 3 xs
+let loop = loop :: Int
+mapM_ print [1,2]
+mapM (return . (+1)) [1,2]
+fmap (+1) (Just 2)
+Left 3
+Nothing
+minBound :: Int
+2 ^ 100
+sqrt 2
+show 3 ++ "x"
+words "a b c"
+:t words "a"
+let s = "héllo ✓"
+s
+putStrLn s
+print 'x' >> return ()
+it
+x = 10
+x + 1
+let x = x' + 1 where x' = 41
+x
+:set -XLambdaCase
+map (\case { 0 -> "z"; _ -> "nz" }) [0,1]
+type P = (Int, Int)
+let p = (1,2) :: P
+:t p
+newtype W a = W { unW :: a } deriving (Show, Eq, Ord)
+W 3 == W 4
+unW (W 'c')
+:i W
+:t W
+:t unW
+import Text.Printf
+printf "%d %s\n" (3::Int) "hi"
+class Shape a where { area :: a -> Double; name :: a -> String; name _ = "shape" }
+instance Shape Int where area = fromIntegral
+name (3 :: Int)
+area (3 :: Int)
+interact id

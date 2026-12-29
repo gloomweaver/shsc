@@ -43,6 +43,7 @@ pub fn desugar_part<'a>(h: &'a Hir, t: Typed, names: &'a mut Interner, main: Var
         module: ModId(0),
         fail: Vec::new(),
         session,
+        knots: Vec::new(),
     };
     d.constructors();
     d.bindings();
@@ -81,6 +82,9 @@ struct Ds<'a> {
     /// Where to go when a match falls through, innermost last.
     fail: Vec<Fail>,
     session: Session,
+    /// Overloaded constants being translated, what stands for each inside
+    /// itself, and whether that was used.
+    knots: Vec<(VarId, V, bool)>,
 }
 
 struct Fail {
@@ -979,6 +983,11 @@ impl Ds<'_> {
                     x = self.c.app(x, &evs);
                 }
             }
+            None if self.knots.iter().any(|k| k.0 == v) => {
+                let k = self.knots.iter_mut().find(|k| k.0 == v).unwrap();
+                k.2 = true;
+                x = self.c.var(k.1);
+            }
             None => {
                 // A use inside its own binding group has the plain type.
                 let t = self.c.vars[w.0 as usize].ty;
@@ -1216,7 +1225,14 @@ impl Ds<'_> {
             BindKind::Fun(v, ms) => {
                 let w = self.vmap[v.0 as usize];
                 let abs = self.t.abs.get(&b).cloned().unwrap_or_default();
-                let e = self.abstracted(&abs, |s| s.fun(v, ms));
+                let constant = self.h.matches[self.h.nth(ms, 0).0 as usize].pats.is_empty();
+                let e = match &abs[..] {
+                    [a] if constant && !a.dicts.is_empty() && !self.h.sigs.contains_key(&v) => {
+                        let n = a.dicts.len();
+                        self.abstracted(&abs, |s| s.knot(v, w, n, ms))
+                    }
+                    _ => self.abstracted(&abs, |s| s.fun(v, ms)),
+                };
                 out.push(Bnd::One(w, e));
             }
             BindKind::Pat(p, r) => {
@@ -1299,6 +1315,26 @@ impl Ds<'_> {
                 Row { pats: self.h.list(m.pats).collect(), lets: vec![], tail: Tail::Rhs(m.rhs) }
             })
             .collect()
+    }
+    /// An overloaded constant, as in `fibs = 0 : 1 : zipWith (+) fibs ..` at
+    /// the prompt. Uses of itself must share its value, so they go to a local
+    /// variable inside of the `dicts` dictionary parameters.
+    fn knot(&mut self, v: VarId, w: V, dicts: usize, ms: List<MatchId>) -> E {
+        let mut t = self.c.vars[w.0 as usize].ty;
+        if let TyNode::Forall(_, _, b) = self.c.tys.node(t) {
+            t = b;
+        }
+        for _ in 0..dicts {
+            t = self.c.as_fun(t).expect("dictionary parameters come first").1;
+        }
+        let m = self.c.new_var(self.h.var(v).name, t);
+        self.knots.push((v, m, false));
+        let e = self.fun(v, ms);
+        if !self.knots.pop().unwrap().2 {
+            return e;
+        }
+        let body = self.c.var(m);
+        self.wrap(vec![Bnd::Rec(vec![(m, e)])], t, body)
     }
     fn fun(&mut self, v: VarId, ms: List<MatchId>) -> E {
         let ps: Vec<PId> = self.h.list(self.h.matches[self.h.nth(ms, 0).0 as usize].pats).collect();

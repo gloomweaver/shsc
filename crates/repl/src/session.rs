@@ -452,7 +452,7 @@ impl Session {
         let Some(chosen) = (first..=last).find(fits) else {
             let mut e = of(last);
             if e.is_empty() {
-                e = errors;
+                e = errors.clone();
             }
             // Fine but for the part that shows the result?
             let src = &self.mods[last].src;
@@ -460,6 +460,11 @@ impl Session {
                 if let Some(v) = self.top(&front, last, "it") {
                     let t = front.typed.var_ty[v.0 as usize];
                     let t = self.show_of(&mut front).argument(t);
+                    // It was meant to be run, so say why that did not work.
+                    let e = of(first + 1);
+                    if t.starts_with("(IO ") && !e.is_empty() {
+                        return Err(self.render(&e, line, end));
+                    }
                     return Err(format!("{INPUT}:{line}:1: error: no instance for `Show {t}' to print the result with"));
                 }
             }
@@ -547,7 +552,14 @@ impl Session {
             for c in self.mods.iter_mut().filter_map(|m| m.repl.as_mut()) {
                 c.session.retain(|i| !gone.contains(i));
             }
-            // The lost modules now fail as well, but nobody sees them.
+            for i in gone {
+                // An empty module takes the place, so that the others keep theirs.
+                let name = self.names.str(self.mods[i].name);
+                let text = format!("{{-# LANGUAGE NoImplicitPrelude #-}} module {name} where {{}}");
+                if self.loading(|l| l.text(INPUT.into(), text, None, Some(Context::default()))).is_ok() {
+                    self.mods.swap_remove(i);
+                }
+            }
             let (_, e) = self.check();
             gone = self.inputs.iter().map(|i| i.index).filter(|i| e.iter().any(|(m, _)| m.0 as usize == *i)).collect();
         }

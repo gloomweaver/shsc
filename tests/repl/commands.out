@@ -1,0 +1,127 @@
+ghci> ghci> ghci> [1 of 1] Compiling Foo              ( Foo.hs, interpreted )
+Ok, one module loaded.
+ghci> 'A'
+ghci> <interactive>:5:1: error: variable not in scope: `q'
+
+ghci> [1,2,3]
+ghci> import Data.Char
+:module +*Foo -- added automatically
+ghci> Foo              ( Foo.hs, interpreted )
+ghci> ghci> ghci> [1 of 1] Compiling Foo              ( Foo.hs, interpreted )
+Ok, one module reloaded.
+ghci> 'A'
+ghci> <interactive>:13:1: error: variable not in scope: `q'
+
+ghci> import Data.Char
+:module +*Foo -- added automatically
+ghci> [1 of 2] Compiling Foo              ( Foo.hs, interpreted )
+[2 of 2] Compiling Bar              ( Bar.hs, interpreted )
+Ok, two modules loaded.
+ghci> [3,1,2]
+ghci> 1
+ghci> bar :: [Int]
+ghci> ghci> 2.0
+ghci> ghci> import Data.Char
+import (implicit) Prelude -- implicit
+ghci> <interactive>:23:1: error: variable not in scope: `bar'
+
+ghci> [1 of 2] Compiling Foo              ( Foo.hs, interpreted )
+[2 of 2] Compiling Bad              ( Bad.hs, interpreted )
+Bad.hs:3:5: error: no instance for `Num Char'
+
+Failed, one module loaded.
+ghci> import Data.Char
+:module +*Foo -- added automatically
+ghci> 4.0
+ghci> Ok, unloaded all modules.
+ghci> ghci> \x -> x :: a -> a
+ghci> foldr :: Foldable t => (a -> b -> b) -> b -> t a -> b
+ghci> Maybe :: * -> *
+ghci> Either Int :: * -> *
+ghci> Monad :: (* -> *) -> Constraint
+ghci> String :: *
+= [Char]
+ghci> type Foldable :: (* -> *) -> Constraint
+class Foldable t where
+  ...
+  foldr :: (a -> b -> b) -> b -> t a -> b
+  ...
+  	-- Defined in ‘Ghs.Base’
+ghci> type Num :: * -> Constraint
+class Num a where
+  (+) :: a -> a -> a
+  ...
+  	-- Defined in ‘Ghs.Base’
+infixl 6 +
+ghci> type String :: *
+type String = [Char]
+  	-- Defined in ‘Ghs.Base’
+ghci> [1,2] :: Num a => [a]
+ghci> ghci> x :: [()]
+ghci> ghci> x :: Integer
+ghci> readFile :: FilePath -> IO String
+ghci> ghci> a :: Integer
+ghci> "a"
+3
+ghci> 3
+ghci> ghci> z :: Char
+ghci> 'a'
+it :: Char
+ghci> y :: String
+ghci> ghci> > 2
+> syntax: :set prompt <string>
+
+> > ["a","b"]
+> hi
+> unknown command ':pwd'
+use :? for help.
+> syntax: ':type <expression>'
+
+> <interactive>:1:1: error: parse error: unexpected RParen, expected an expression
+
+> <interactive>:62:4: error: parse error: the input ends too early (or brackets or indentation are wrong)
+
+> <interactive>:63:4: error: parse error: the input ends too early (or brackets or indentation are wrong)
+
+> > <interactive>:65:1: error: no instance for `Show X' to print the result with
+
+> > XX
+> > > 3
+> type C :: * -> Constraint
+class C a where
+  m :: a -> Int
+  	-- Defined at <interactive>:68:1
+instance C Int -- Defined at <interactive>:69:1
+> type X :: *
+data X = X
+  	-- Defined at <interactive>:64:1
+instance Show X -- Defined at <interactive>:66:1
+> > type S :: *
+type S = [Int]
+  	-- Defined at <interactive>:73:1
+> []
+> [1,2]
+> > 3
+> > 4
+> <no location info>: error: could not find module `Nope'
+
+> > > [(1,2)]
+> <interactive>:1:1: error: not in scope: `Nope'
+
+> <interactive>:1:1: error: variable not in scope: `nope'
+
+> <interactive>:1:1: error: type constructor or class not in scope: `Nope'
+
+> type Shape :: *
+data Shape = Circle {radius :: Double} | Square Double
+area :: Shape -> Double
+xs :: [Int]
+> syntax:
+    :show [args | prog | editor | imports | modules | bindings |
+           paths | language | targets]
+
+> syntax:
+    :show [args | prog | editor | imports | modules | bindings |
+           paths | language | targets]
+
+> 

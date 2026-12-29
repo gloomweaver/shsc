@@ -289,7 +289,15 @@ impl<'a> Show<'a> {
         for i in ids {
             let (class, module, span) = {
                 let k = &self.h().insts[i];
-                (k.class, k.module, k.span)
+                let mut head = k.args.last().map(|a| self.h().tys[a.0 as usize]);
+                if let Some(HTy::App(f, _)) = head {
+                    head = Some(self.h().tys[f.0 as usize]);
+                }
+                match head {
+                    // Derived ones stand in text of their own.
+                    Some(HTy::Con(c)) if k.infer_ctx || k.via_newtype => (k.class, k.module, self.h().tycon(c).span),
+                    _ => (k.class, k.module, k.span),
+                }
             };
             let t = &self.f.typed.inst_tys[i];
             let (args, ctx) = (t.args.clone(), t.ctx.clone());

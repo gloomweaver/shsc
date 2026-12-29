@@ -1,0 +1,8 @@
+x <- return 5
+x + 1
+let k = x
+let y = 7
+foreign import ccall "abort" boom :: IO ()
+boom
+y
+k

@@ -181,12 +181,7 @@ impl Repl {
     fn serve(&mut self) {
         loop {
             match self.read(false) {
-                Line::End => {
-                    if !self.input.is_terminal() {
-                        println!();
-                    }
-                    return;
-                }
+                Line::End => return,
                 Line::Cancelled => {}
                 Line::Text(t) => {
                     if !self.one(t) {

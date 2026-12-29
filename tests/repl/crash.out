@@ -1,0 +1,7 @@
+ghci> ghci> 6
+ghci> ghci> ghci> ghci> the evaluation crashed with signal 6; results of earlier statements are lost
+
+ghci> 7
+ghci> <interactive>:8:1: error: variable not in scope: `k'
+
+ghci> 

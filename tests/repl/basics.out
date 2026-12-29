@@ -1,0 +1,65 @@
+ghci> 2
+ghci> 2
+ghci> "abc"
+ghci> it :: String
+ghci> ghci> x :: Num a => a
+ghci> ghci> 7
+ghci> <interactive>:9:1: error: variable not in scope: `foo'
+
+ghci> <interactive>:10:1: error: no instance for `Num String'
+
+ghci> <interactive>:11:1: error: no instance for `Show (a -> a)' to print the result with
+
+ghci> *** Exception: Prelude.undefined
+ghci> *** Exception: Prelude.head: empty list
+ghci> [1,*** Exception: Prelude.undefined
+ghci> 7
+ghci> "hello"
+ghci> ghci> *** Exception: user error (Pattern match failure in interactive GHCi command at <interactive>:18:1-6)
+ghci> map :: (a -> b) -> [a] -> [b]
+ghci> type Maybe :: * -> *
+data Maybe a = Nothing | Just a
+  	-- Defined in ‘Ghs.Base’
+instance Alternative Maybe -- Defined in ‘Ghs.Base’
+instance Applicative Maybe -- Defined in ‘Ghs.Base’
+instance Eq a => Eq (Maybe a) -- Defined in ‘Ghs.Base’
+instance Foldable Maybe -- Defined in ‘Ghs.Base’
+instance Functor Maybe -- Defined in ‘Ghs.Base’
+instance Monad Maybe -- Defined in ‘Ghs.Base’
+instance MonadFail Maybe -- Defined in ‘Ghs.Base’
+instance MonadFix Maybe -- Defined in ‘Control.Monad.Fix’
+instance MonadPlus Maybe -- Defined in ‘Ghs.Base’
+instance Ord a => Ord (Maybe a) -- Defined in ‘Ghs.Base’
+instance Read a => Read (Maybe a) -- Defined in ‘Ghs.Base’
+instance Semigroup a => Monoid (Maybe a) -- Defined in ‘Ghs.Base’
+instance Semigroup a => Semigroup (Maybe a) -- Defined in ‘Ghs.Base’
+instance Show a => Show (Maybe a) -- Defined in ‘Ghs.Base’
+instance Traversable Maybe -- Defined in ‘Ghs.Base’
+ghci> Maybe :: * -> *
+ghci> ghci> A
+ghci> []
+ghci> ()
+ghci> []
+ghci> ghci> 2432902008176640000
+ghci> ghci> 4
+ghci> ghci| ghci| ghci| ghci> g :: Int -> Int
+ghci> ghci> import Data.Map
+import (implicit) Prelude -- implicit
+ghci> x :: Integer
+f :: Num a => a -> a
+it :: Num a => a
+g :: Int -> Int
+ghci> *** Exception: x
+ghci> unknown command ':foo'
+use :? for help.
+ghci> target ‘nofile’ is not a module name or a source file
+ghci> map :: (a -> b) -> Map k a -> Map k b
+  	-- Defined in ‘Ghs.Map’
+
+map :: (a -> b) -> [a] -> [b]
+  	-- Defined in ‘Ghs.Base’
+ghci> "a" :: String
+ghci> (+) :: Num a => a -> a -> a
+ghci> abcghci> x
+ghci> *** Exception: ExitFailure 1
+ghci> 

@@ -1,0 +1,49 @@
+1+1
+it
+"abc"
+:t it
+let x = 5
+:t x
+x <- return 7
+x
+foo
+1 + "a"
+\x -> x
+undefined
+head []
+[1,undefined]
+it
+getLine
+hello
+return ()
+Just x <- return Nothing
+:t map
+:info Maybe
+:k Maybe
+data T = A | B deriving Show
+A
+[]
+mempty
+return []
+let f 0 = 1; f n = n * f (n-1)
+f 20
+f x = x + 1
+f 3
+:{
+g :: Int -> Int
+g x = x
+:}
+:t g
+import Data.Map
+:show imports
+:show bindings
+error "x"
+:foo
+:load nofile
+:i map
+:t "a"
+:t (+)
+putStr "abc"
+putStrLn "x"
+System.Exit.exitFailure
+:q

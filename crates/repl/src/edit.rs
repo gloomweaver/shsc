@@ -94,9 +94,6 @@ impl Input {
         let history = text.map_or(Vec::new(), |t| t.lines().map(String::from).collect());
         Input { cooked, history, file }
     }
-    pub fn is_terminal(&self) -> bool {
-        self.cooked.is_some()
-    }
     /// Undoes what a program did to the terminal.
     pub fn reset(&self) {
         if let Some(t) = &self.cooked {
