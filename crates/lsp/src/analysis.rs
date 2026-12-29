@@ -350,6 +350,14 @@ impl Engine {
         }
     }
 
+    /// The names that `file` can see, without their types. The modules that are not
+    /// from the library come with it, and the index of the first.
+    pub fn names_of(&mut self, file: &Path) -> Option<(rename::Output, usize, usize, Vec<Source>)> {
+        let r = self.with(file, |mods, m, _, names| (rename::rename_indexed(mods, names, None), m));
+        let ((out, m), first, tail) = r.ok()?;
+        Some((out, m, first, tail))
+    }
+
     /// `at` is an offset for which the local variables in scope are wanted.
     pub fn analyse(&mut self, file: &Path, at: Option<u32>) -> Result<Analysis, String> {
         let lines = self.text(file).map_or(0, |t| t.lines().count());

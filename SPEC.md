@@ -138,6 +138,10 @@ JSON reader and writer included. Setup is in `docs/editors.md`.
 - **No incremental engine.** Every change checks the file and all it imports again.
   That takes 10 to 20 ms, library included, because only the parsed library is kept
   between runs. Measure before adding anything smarter.
+- **Auto-import** (`lsp::imports`): an index of what modules export, made once for the
+  library and once for a project's packages, and again for its own modules when one of
+  them changes. Packages are only renamed, not type-checked; the types shown are those of
+  their signatures. `shsc fmt` itself places a new import if the others are in its style.
 - **Broken files.** `parser::parse_recover` leaves `Expr::Bad` in gaps, treats missing
   brackets as there, and drops only the item it cannot read. Names from dropped parts
   (`Ast::lost`) and missing modules are not reported a second time. `parser::parse`

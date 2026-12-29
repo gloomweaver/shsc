@@ -72,7 +72,7 @@ fn ask(e: &mut Engine, f: &Path, src: &str, r: &mut Rng) {
     }
     let at = text::offset(src, &text::position(src, r.below(src.len() + 1) as u32, text::Units::Utf8), text::Units::Utf8);
     let mut a = e.analyse(f, Some(at as u32)).unwrap();
-    features::complete(&mut a, e, &[], at);
+    features::complete(&mut a, e, &Default::default(), at);
 }
 
 /// `FUZZ_FILE=x.hs`: one kept file again.

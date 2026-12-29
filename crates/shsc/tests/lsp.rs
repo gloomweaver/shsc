@@ -480,10 +480,89 @@ fn quick_fixes() {
     assert!(e.after(&a[0]["edit"], "Main.hs").contains("grow s = grow (from"));
     let a = e.actions("fromMaybe");
     let t = e.after(&a.iter().find(|a| a["title"].str() == Some("Import fromMaybe from Data.Maybe")).unwrap()["edit"], "Main.hs");
+    // These are in no order, so the new one goes last.
     assert!(t.contains("import Data.Shape\nimport Data.Maybe (fromMaybe)\n"), "{t}");
     let a = e.actions("Set.empty");
     let t = e.after(&a.iter().find(|a| a["title"].str().unwrap().ends_with("from Data.Set")).unwrap()["edit"], "Main.hs");
     assert!(t.contains("\nimport qualified Data.Set as Set\n"), "{t}");
+}
+
+/// Names of the project's own modules, and where their import goes.
+#[test]
+fn auto_import() {
+    let tools = "module Tools.Few (Few (..), Sized (..), few, (<+>), hid') where\n\ndata Few = One | Two Int\n\nclass Sized a where\n  size' :: a -> Int\n\nfew :: Few\nfew = One\n\n(<+>) :: Int -> Int -> Int\na <+> b = a + b\n\nhid' :: Int\nhid' = 1\n";
+    let main = "module App where\n\nimport Data.Char (toUpper)\nimport Data.Map qualified as M (Map)\nimport System.IO\n\nx = HERE\n";
+    let mut e = Editor::new("autoimport", &[
+        ("App.hs", main), ("Tools/Few.hs", tools), ("Tools/User.hs", "module Tools.User where\n\nimport App\n\nfewer :: Int\nfewer = 1\n"),
+        ("Main.hs", "import App\n\nmain = pure ()\n"), ("shsc.yaml", "name: a\nversion: 0.1.0\n"),
+    ]);
+    e.open("App.hs");
+    let mut now = "HERE".to_string();
+    // The titles for a name, and the imports after each.
+    let mut fixes = |e: &mut Editor, name: &str| -> Vec<(String, String)> {
+        e.edit("App.hs", &format!("x = {now}\n"), &format!("x = {name}\n"));
+        now = name.into();
+        let at = e.at("App.hs", &format!("x = {name}\n"), 4);
+        let p = obj! {
+            "textDocument": obj! { "uri": e.uri("App.hs") }, "range": obj! { "start": at.clone(), "end": at },
+            "context": obj! { "diagnostics": Json::Arr(vec![]) },
+        };
+        let v = e.ask("textDocument/codeAction", p).items().to_vec();
+        let v: Vec<&Json> = v.iter().filter(|a| a["title"].str().unwrap().starts_with("Import ")).collect();
+        for (k, a) in v.iter().enumerate() {
+            assert_eq!(a["isPreferred"] == Json::Bool(true), k == 0, "{a}");
+        }
+        v.iter().map(|a| {
+            let t = e.after(&a["edit"], "App.hs");
+            // What `shsc fmt` would do is done.
+            assert_eq!(syntax::fmt::format(&t).unwrap(), t);
+            (a["title"].str().unwrap().into(), t.lines().filter(|l| l.starts_with("import")).collect::<Vec<_>>().join("|"))
+        }).collect()
+    };
+    let old = ["import Data.Char (toUpper)", "import Data.Map qualified as M (Map)", "import System.IO"];
+    let with = |k: usize, l: &str| {
+        let mut v = old.to_vec();
+        v.insert(k, l);
+        v.join("|")
+    };
+    let v = fixes(&mut e, "few");
+    assert_eq!(v, [("Import few from Tools.Few".into(), with(3, "import Tools.Few (few)"))]);
+    let v = fixes(&mut e, "Two");
+    assert_eq!(v[0], ("Import Two from Tools.Few".into(), with(3, "import Tools.Few (Few (Two))")));
+    assert_eq!(v[1], ("Import Few (..) from Tools.Few".into(), with(3, "import Tools.Few (Few (..))")));
+    assert_eq!(fixes(&mut e, "hid'")[0].0, "Import hid' from Tools.Few");
+    assert_eq!(fixes(&mut e, "1 <+> 2").len(), 0);
+    assert_eq!(fixes(&mut e, "(<+>) 1 2")[0].1, with(3, "import Tools.Few ((<+>))"));
+    // Tools.User imports this module.
+    assert_eq!(fixes(&mut e, "fewer").len(), 0);
+    let v = fixes(&mut e, "forM_");
+    assert_eq!((v[0].0.as_str(), v[1].0.as_str()), ("Import forM_ from Control.Monad", "Import forM_ from Data.Foldable"));
+    assert_eq!(v[0].1, with(0, "import Control.Monad (forM_)"));
+    assert_eq!(fixes(&mut e, "isDigit")[0].1, with(0, "").replacen("|import Data.Char (toUpper)", "import Data.Char (isDigit, toUpper)", 1));
+    assert_eq!(fixes(&mut e, "M.toList")[0].1, old.join("|").replace("M (Map)", "M (Map, toList)"));
+    assert_eq!(fixes(&mut e, "L.sort")[0], ("Import L.sort from Data.List".into(), with(1, "import Data.List qualified as L")));
+
+    // The same when completing, also after the other module has changed.
+    std::fs::write(e.dir.join("Tools/Few.hs"), tools.replace("few ::", "fewest ::").replace("few =", "fewest =").replace("few,", "fewest,")).unwrap();
+    fixes(&mut e, "fewe");
+    let v = e.about("completion", "App.hs", "x = fewe", 8)["items"].items().to_vec();
+    assert_eq!(labels(&v)[0], "fewest");
+    assert_eq!(v[0]["additionalTextEdits"][0]["newText"].str(), Some("import Tools.Few (fewest)\n"));
+    assert_eq!(v[0]["data"]["module"].str(), Some("Tools.Few"));
+    assert_eq!(v[0]["data"]["file"].str(), Some(&e.dir.join("Tools/Few.hs").display().to_string()[..]));
+}
+
+/// A library's header, for a qualifier that looks like its name.
+#[test]
+fn auto_import_c() {
+    let mut e = Editor::new("autoc", &[
+        ("Main.hs", "main :: IO ()\nmain = V.twice 2 >>= print\n"), ("shsc.yaml", "name: vecs\nc-libs:\n  vec: {sources: [c/vec.c]}\n"),
+        ("c/vec.h", "int twice(int);\n"), ("c/vec.c", "int twice(int n) { return 2 * n; }\n"),
+    ]);
+    assert_eq!(e.problems("Main.hs").len(), 1);
+    let a = e.actions("V.twice");
+    assert_eq!(titles(&a), ["Import C \"vec.h\" as V"]);
+    assert!(e.after(&a[0]["edit"], "Main.hs").starts_with("import C \"vec.h\" as V\n\nmain"));
 }
 
 #[test]
@@ -564,6 +643,12 @@ fn packages_of_a_project() {
     assert!(d["uri"].str().unwrap().ends_with("/Data/Nice.hs"), "{d}");
     e.edit("Main.hs", "import Data.Nice\n", "import Data.Nice\nimport Data.N\n");
     assert!(labels(&e.complete("Data.N\n", 6)).contains(&"Nice"));
+    // Its names can be imported from where they are not yet.
+    e.edit("Main.hs", "import Data.Nice\nimport Data.N\n", "");
+    assert_eq!(e.problems("Main.hs").len(), 1);
+    let a = e.actions("nice '");
+    assert_eq!(titles(&a), ["Import nice from Data.Nice"]);
+    assert!(e.after(&a[0]["edit"], "Main.hs").contains("import Data.Nice (nice)\n"));
 }
 
 #[test]

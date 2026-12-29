@@ -18,7 +18,11 @@ vim.api.nvim_create_autocmd("LspAttach", {
     local client = vim.lsp.get_client_by_id(ev.data.client_id)
     if not client or client.name ~= "shsc" then return end
     vim.lsp.inlay_hint.enable(true, { bufnr = ev.buf })
-    -- Completion while typing; <C-y> accepts, and adds the import if needed.
+    -- Completion while typing; <C-n> selects, <C-y> accepts and adds the import if
+    -- needed. Neovim's default does not show a menu with only one entry.
+    if not vim.api.nvim_get_option_info2("completeopt", {}).was_set then
+      vim.o.completeopt = "menuone,noselect,popup"
+    end
     vim.lsp.completion.enable(true, client.id, ev.buf, { autotrigger = true })
     local map = function(key, f, desc) vim.keymap.set("n", key, f, { buffer = ev.buf, desc = desc }) end
     -- Neovim itself has K (type), grn (rename), gra (quick fix), grr (uses), gO (outline).

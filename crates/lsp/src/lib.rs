@@ -2,6 +2,7 @@
 //! stdin and stdout.
 mod analysis;
 mod features;
+mod imports;
 #[cfg(test)]
 mod fuzz;
 pub mod json;
@@ -9,10 +10,10 @@ mod text;
 
 use analysis::{Analysis, Def, Engine};
 use cimport::view;
-use features::Offer;
 use front::hir::VarKind;
 use front::load::Unit;
 use front::rename::{Ref, Val};
+use imports::{import_edit, stands_for, Known, Offers, Want};
 use json::Json;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
@@ -52,13 +53,15 @@ struct Server {
     versions: HashMap<PathBuf, Json>,
     /// Open files to check again, the one edited last first.
     dirty: Vec<PathBuf>,
+    /// The file that was opened or edited last.
+    last: Option<PathBuf>,
     /// Results for the text as it is now, the latest last.
     fresh: Vec<Analysis>,
     /// Problems found from each open file, by the file they are in.
     found: HashMap<PathBuf, HashMap<PathBuf, Vec<Json>>>,
     /// Files whose list of problems in the editor is not empty.
     shown: HashSet<PathBuf>,
-    offers: Option<Vec<Offer>>,
+    known: Known,
     requests: u32,
     down: bool,
 }
@@ -114,10 +117,11 @@ pub fn main(lib: PathBuf, dirs: Vec<PathBuf>, units: fn(&Path) -> Result<Vec<Uni
         roots: Vec::new(),
         versions: HashMap::new(),
         dirty: Vec::new(),
+        last: None,
         fresh: Vec::new(),
         found: HashMap::new(),
         shown: HashSet::new(),
-        offers: None,
+        known: Known::default(),
         requests: 0,
         down: false,
     };
@@ -138,6 +142,11 @@ pub fn main(lib: PathBuf, dirs: Vec<PathBuf>, units: fn(&Path) -> Result<Vec<Uni
             if matches!(m, Err(RecvTimeoutError::Timeout)) {
                 if s.e.moved() {
                     s.changed(None);
+                } else if let Some(f) = s.last.clone().filter(|f| s.e.open.contains_key(f)) {
+                    // So that the first completion does not have to wait for it.
+                    if !s.known.ready(&mut s.e, &f) {
+                        s.offers(&f);
+                    }
                 }
                 continue;
             }
@@ -231,6 +240,7 @@ impl Server {
 
     fn changed(&mut self, first: Option<PathBuf>) {
         self.fresh.clear();
+        self.last = first.clone().or(self.last.take());
         let mut all: Vec<PathBuf> = first.into_iter().collect();
         for f in std::mem::take(&mut self.dirty) {
             if !all.contains(&f) && self.e.open.contains_key(&f) {
@@ -329,10 +339,9 @@ impl Server {
         Ok(self.fresh.len() - 1)
     }
 
-    fn offers(&mut self) {
-        if self.offers.is_none() {
-            self.offers = Some(features::offers(&mut self.e));
-        }
+    /// What `f` can import. Runs before anything else is kept in `fresh`.
+    fn offers(&mut self, f: &Path) -> Offers {
+        self.guard(|s| s.known.offers(&mut s.e, f)).unwrap_or_default()
     }
 
     fn place(&self, d: &Def) -> Option<Json> {
@@ -380,6 +389,7 @@ impl Server {
         if let Some(v) = view::opened(&f) {
             return Ok(self.in_view(&f, &v, method, at_json));
         }
+        let offers = if method == "textDocument/codeAction" { self.offers(&f) } else { Offers::default() };
         let i = self.analysis(&f).map_err(|m| (-32803, m))?;
         let a = &mut self.fresh[i];
         let src = a.src().to_string();
@@ -452,7 +462,7 @@ impl Server {
                 };
                 v.into_iter().map(lens).collect::<Vec<_>>().into()
             }
-            "textDocument/codeAction" => self.actions(&f, i, p),
+            "textDocument/codeAction" => self.actions(&f, i, p, &offers),
             "textDocument/references" => {
                 let Some((_, r)) = a.name_near(at) else { return Ok(Json::Null) };
                 let with_def = p["context"]["includeDeclaration"] == Json::Bool(true);
@@ -587,29 +597,33 @@ impl Server {
     }
 
     fn completion(&mut self, f: &Path, pos: &Json) -> Json {
-        self.offers();
+        let offers = self.offers(f);
         let units = self.units;
         let text = self.e.text(f).unwrap_or_default();
         let at = offset(&text, pos, units);
         let Ok(mut a) = self.e.analyse(f, Some(at as u32)) else { return Json::Null };
         // The text the compiler sees may differ from the file's, as with CPP.
         let at = offset(a.src(), pos, units);
-        let items = features::complete(&mut a, &mut self.e, self.offers.as_deref().unwrap_or(&[]), at);
+        let items = features::complete(&mut a, &mut self.e, &offers, at);
         let src = a.src();
         let (_, lo) = features::before(src, at);
         let here = range(src, Span::new(lo as u32, at as u32), units);
         let mut out = Vec::new();
+        let mut edits: HashMap<String, Def> = HashMap::new();
         for (n, i) in items.into_iter().enumerate() {
             let mut j = obj! {
                 "label": i.label.clone(), "kind": i.kind, "sortText": format!("{}{n:04}", i.sort),
                 "textEdit": obj! { "range": here.clone(), "newText": i.label },
             };
             let mut detail = i.detail.unwrap_or_default();
-            if let Some((module, what)) = i.import {
-                let (at, text) = features::import_edit(&a, &self.e.names, &module, &what);
-                j = j.with("additionalTextEdits", vec![text_edit(src, at, &text, units)]);
-                j = j.with("labelDetails", obj! { "description": module.clone() });
-                detail += &format!("  (import {module})");
+            if let Some(w) = i.import {
+                let d = edits.entry(w.item() + &w.module).or_insert_with(|| import_edit(&a, &self.e.names, &w));
+                j = j.with("additionalTextEdits", vec![obj! { "range": range(src, d.span, units), "newText": d.file.clone() }]);
+                j = j.with("labelDetails", obj! { "description": w.module.clone() });
+                detail += &format!("  (import {})", w.module);
+            }
+            if let Some(h) = i.home {
+                j = j.with("data", obj! { "module": h.module, "name": h.name, "file": h.file });
             }
             if !detail.is_empty() {
                 j = j.with("detail", detail);
@@ -619,8 +633,7 @@ impl Server {
         obj! { "isIncomplete": true, "items": out }
     }
 
-    fn actions(&mut self, f: &Path, i: usize, p: &Json) -> Json {
-        self.offers();
+    fn actions(&mut self, f: &Path, i: usize, p: &Json, offers: &Offers) -> Json {
         let units = self.units;
         let a = &mut self.fresh[i];
         let src = a.src().to_string();
@@ -650,12 +663,10 @@ impl Server {
             .collect();
         for d in near {
             let Some((what, rest)) = d.msg.split_once(" not in scope: `") else { continue };
-            let full = rest.trim_end_matches('\'');
+            // The name itself may end in a quote.
+            let full = rest.strip_suffix('\'').unwrap_or(rest);
             let types = what.starts_with("type constructor");
-            let (qual, name) = match full.rsplit_once('.') {
-                Some((q, n)) if q.starts_with(char::is_uppercase) && !n.is_empty() => (q, n),
-                _ => ("", full),
-            };
+            let (qual, name) = imports::split(full);
             let shown = problem(&src, &d, units);
             let mut add = |title: String, edit: Json| {
                 out.push(obj! {
@@ -670,16 +681,45 @@ impl Server {
                     add(format!("Change to `{s}`"), file_edit(f, vec![e]));
                 }
             }
-            for o in self.offers.as_deref().unwrap_or(&[]) {
-                if o.name != name || types != matches!(o.detail.as_str(), "type" | "class") {
-                    continue;
+            // With `M` known, only what an import list leaves out.
+            let ast = a.ast().map_or(&[][..], |x| &x.imports[..]);
+            let of = |i: &syntax::ast::Import| self.e.names.str(i.alias.unwrap_or(i.module)) == qual;
+            let known = !qual.is_empty() && ast.iter().any(of);
+            let fits = |m: &str| match known {
+                _ if qual.is_empty() => true,
+                true => ast.iter().any(|i| of(i) && i.items.is_some() && !i.hiding && self.e.names.str(i.module) == m),
+                false => stands_for(m, qual),
+            };
+            let mut found: Vec<(u32, &'static str, &imports::Offer)> = Vec::new();
+            for (o, from) in offers.all().filter(|(o, _)| o.name == name && o.is_type == types) {
+                found.extend(from.into_iter().filter(|(_, m)| fits(m)).map(|(t, m)| (t, m, o)));
+            }
+            found.sort_by_key(|(t, m, _)| (*t, m.len(), *m));
+            found.dedup_by_key(|x| x.1);
+            if found.iter().any(|x| x.0 != imports::INTERNAL) {
+                found.retain(|x| x.0 != imports::INTERNAL);
+            }
+            found.truncate(6);
+            let mut wants: Vec<(String, Want)> = Vec::new();
+            for (k, (_, m, o)) in found.into_iter().enumerate() {
+                let w = Want::new(o, m, qual);
+                wants.push((format!("Import {full} from {m}"), w.clone()));
+                if k == 0 && qual.is_empty() && (o.more || o.under.is_some()) {
+                    let w = w.whole();
+                    wants.push((format!("Import {} from {m}", w.item()), w));
                 }
-                if !qual.is_empty() && !features::stands_for(o.module, qual) {
-                    continue;
+            }
+            if !qual.is_empty() && !known {
+                for (h, title) in imports::headers(&mut self.e, f, qual, name) {
+                    let w = Want { module: h, c: true, qualified: Some(qual.into()), name: String::new(), under: None };
+                    wants.push((format!("{title} as {qual}"), w));
                 }
-                let what = if qual.is_empty() { features::import_text(o) } else { format!("qualified {qual}") };
-                let (at, text) = features::import_edit(a, &self.e.names, o.module, &what);
-                add(format!("Import {full} from {}", o.module), one_edit(f, &src, at, &text, units));
+            }
+            for (k, (title, w)) in wants.into_iter().enumerate() {
+                let d = import_edit(&self.fresh[i], &self.e.names, &w);
+                let edit = obj! { "range": range(&src, d.span, units), "newText": d.file };
+                let action = obj! { "title": title, "kind": "quickfix", "diagnostics": vec![shown.clone()], "edit": file_edit(f, vec![edit]) };
+                out.push(if k == 0 { action.with("isPreferred", true) } else { action });
             }
         }
         out.into()

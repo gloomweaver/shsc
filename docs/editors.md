@@ -9,7 +9,7 @@
 - go to definition and to the type's definition, also into the library
 - from a name of `import C` to its Haskell type and comment, and from there to the C code; see [c.md](c.md)
 - uses, rename across files, outline, search for names in the project
-- completion, which also adds missing imports
+- completion, which also offers what is not imported yet and imports it; see [Imports](#imports)
 - the types of a function's arguments while you write a call
 - the advice of `shsc lint` while you type, with quick fixes
 - formatting in the style of `shsc fmt` (the one of Ormolu), also on every save if you want
@@ -19,6 +19,21 @@
 Modules are looked for next to the file, in the folder its module name implies, in
 the `hs-source-dirs` of the nearest `.cabal` file, and in folders given with `-iDIR`.
 In a project with a `shsc.yaml` also in its packages, once `shsc install` has fetched them.
+
+## Imports
+
+A name that is not in scope is offered while you type, and accepting it adds the import.
+For a name that is there already, the quick fix does the same: `Import forM_ from
+Control.Monad`, one for each module that has it, the most likely one first.
+
+- Names come from the standard library, your own modules and the packages in `shsc.yaml`.
+  A module that imports the file you are in is left out, as that would be a circle.
+- `Map.lookup`, `L.sortOn` or `T.pack` without the import gives `import Data.Map qualified
+  as Map`, or `import qualified` if that is how the file does it.
+- `RL.initWindow` gives `import C "raylib.h" as RL`, if the project has a C library whose
+  header is called something like that. This is only a quick fix.
+- An import of the same module gets the name added to its list. Everything goes where
+  `shsc fmt` would put it.
 
 ## Where to edit
 
@@ -71,7 +86,7 @@ It needs version 0.11 or later and no plugins. Copy `editors/nvim/shsc.lua` to
 | `gD`, `gri` | for C: the header, the code of the function |
 | `grn`, `gra` | rename, quick fix |
 | `gO` | outline |
-| `<C-y>` | accept a completion |
+| `<C-n>`, `<C-y>` | select and accept a completion |
 | `<leader>f` | format the file |
 | `<leader>h` | type hints on or off |
 

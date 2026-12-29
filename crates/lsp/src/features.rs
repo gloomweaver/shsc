@@ -1,5 +1,6 @@
 //! What the editor asks about a file: types, places, completions, hints.
 use crate::analysis::{header, name_of, Analysis, Engine};
+use crate::imports::*;
 use crate::json::Json;
 use crate::obj;
 use crate::text::*;
@@ -9,25 +10,15 @@ use front::typecheck::{zonk, NO_TY};
 use front::types::{Ty, TyNode};
 use repl::Show;
 use std::path::Path;
+use syntax::ast::{Ast, Decl, DeclId, Pat};
+use syntax::intern::{FxSet, Interner, Sym};
 use syntax::docs::Doc;
-use syntax::ast::{Ast, Decl, DeclId, Import, Pat};
-use syntax::intern::{FxMap, FxSet, Interner, Sym};
 use syntax::span::Span;
 
 pub const KEYWORDS: &[&str] = &[
     "case", "class", "data", "deriving", "do", "else", "forall", "foreign", "if", "import", "in", "infix", "infixl",
     "infixr", "instance", "let", "module", "newtype", "of", "qualified", "then", "type", "where",
 ];
-
-/// What a library module offers, for completions that add an import.
-pub struct Offer {
-    pub name: &'static str,
-    pub module: &'static str,
-    pub detail: String,
-    pub kind: usize,
-    /// The type or class to import it with.
-    pub under: Option<&'static str>,
-}
 
 pub fn show<'a>(a: &'a mut Analysis, e: &'a Engine) -> Show<'a> {
     Show { f: &mut a.f, names: &e.names, lib: e.lib.display().to_string() }
@@ -680,8 +671,9 @@ pub struct Item {
     pub kind: usize,
     pub detail: Option<String>,
     pub sort: u32,
-    /// Module to import it from, with the text of the import item.
-    pub import: Option<(String, String)>,
+    /// For a name that is not in scope yet.
+    pub import: Option<Want>,
+    pub home: Option<Home>,
 }
 
 /// What stands before the cursor: qualifier, start of the name, the name so far.
@@ -707,7 +699,7 @@ pub fn before(src: &str, at: usize) -> (String, usize) {
     (text[start..lo].trim_end_matches('.').to_string(), line + lo)
 }
 
-fn kind_of(h: &Hir, v: Val, ty: Option<&str>) -> usize {
+pub fn kind_of(h: &Hir, v: Val, ty: Option<&str>) -> usize {
     match v {
         Val::Con(_) => 20,
         Val::Var(v) => match h.var(v).kind {
@@ -719,7 +711,7 @@ fn kind_of(h: &Hir, v: Val, ty: Option<&str>) -> usize {
     }
 }
 
-pub fn complete(a: &mut Analysis, e: &mut Engine, offers: &[Offer], at: usize) -> Vec<Item> {
+pub fn complete(a: &mut Analysis, e: &mut Engine, offers: &Offers, at: usize) -> Vec<Item> {
     let src = a.src().to_string();
     let (qual, lo) = before(&src, at);
     let word = &src[lo..at];
@@ -775,6 +767,8 @@ pub fn complete(a: &mut Analysis, e: &mut Engine, offers: &[Offer], at: usize) -
             Filter::Hiding(v, t) => add(2, &out.scopes[i.dep].exports, Some((v, t))),
         }
     }
+    // `M.toList` with `import Data.Map qualified as M (Map)`.
+    let listed: Vec<&'static str> = sc.imports.iter().filter(|i| known && i.qual == q && matches!(i.filter, Filter::Only(_))).map(|i| e.names.str(out.hir.modules[i.dep].name)).collect();
     // The best ones only; more come as the name gets longer.
     found.sort_by_key(|(k, s, _)| (*k, !s.starts_with(word), s.len(), *s));
     found.truncate(300);
@@ -789,38 +783,37 @@ pub fn complete(a: &mut Analysis, e: &mut Engine, offers: &[Offer], at: usize) -
             Ref::Ty(Named::Class(_)) => (Some("class".into()), 8),
             _ => (Some("type".into()), 7),
         };
-        items.push(Item { label: s.into(), kind, detail, sort, import: None });
+        items.push(Item { label: s.into(), kind, detail, sort, import: None, home: home(&a.f.out.hir, &e.names, r) });
     }
     let taken: FxSet<&str> = items.iter().map(|i| i.label.as_str()).collect();
-    let mut extra: Vec<Item> = Vec::new();
-    if known && qual.is_empty() && word.chars().count() >= 2 {
-        for o in offers.iter().filter(|o| fits(o.name) && !taken.contains(o.name)) {
-            extra.push(Item {
-                label: o.name.into(),
-                kind: o.kind,
-                detail: Some(o.detail.clone()),
-                sort: 5,
-                import: Some((o.module.into(), import_text(o))),
-            });
-        }
-        extra.truncate(100);
-    } else if !known {
-        // `Map.lookup` before `Map` has been imported.
-        for o in offers.iter().filter(|o| fits(o.name) && stands_for(o.module, &qual)) {
-            extra.push(Item {
-                label: o.name.into(),
-                kind: o.kind,
-                detail: Some(o.detail.clone()),
-                sort: 5,
-                import: Some((o.module.into(), format!("qualified {qual}"))),
-            });
+    let mut extra: Vec<(u32, &Offer, &'static str)> = Vec::new();
+    let fresh = |o: &Offer| fits(o.name) && !is_op(o.name) && !taken.contains(o.name);
+    if !qual.is_empty() || word.chars().count() >= 2 {
+        for (o, from) in offers.all().filter(|(o, _)| fresh(o)) {
+            let fits = |m: &str| if qual.is_empty() { true } else if known { listed.contains(&m) } else { stands_for(m, &qual) };
+            if let Some((tier, m)) = from.into_iter().find(|(_, m)| fits(m)) {
+                extra.push((tier, o, m));
+            }
         }
     }
+    extra.sort_by_key(|(tier, o, m)| (*tier == INTERNAL, !o.name.starts_with(word), *tier != 0, o.name.len(), o.name, *tier, m.len()));
+    extra.truncate(100);
+    let extra: Vec<Item> = extra
+        .into_iter()
+        .map(|(_, o, m)| Item {
+            label: o.name.into(),
+            kind: o.kind,
+            detail: Some(o.detail.clone()),
+            sort: 5,
+            import: Some(Want::new(o, m, &qual)),
+            home: Some(o.home.clone()),
+        })
+        .collect();
     drop(taken);
     items.extend(extra);
     if qual.is_empty() && !word.is_empty() {
         for k in KEYWORDS.iter().filter(|k| k.starts_with(word)) {
-            items.push(Item { label: k.to_string(), kind: 14, detail: None, sort: 3, import: None });
+            items.push(Item { label: k.to_string(), kind: 14, detail: None, sort: 3, import: None, home: None });
         }
     }
     items
@@ -842,20 +835,6 @@ fn matches(s: &str, word: &str) -> bool {
     }
     want.peek().is_none() && s.to_lowercase().starts_with(w.chars().next().unwrap())
 }
-/// Would someone write `alias` for `module`?
-pub fn stands_for(module: &str, alias: &str) -> bool {
-    module == alias
-        || module.rsplit('.').next() == Some(alias)
-        || matches!((alias, module), ("M" | "Map", "Data.Map" | "Data.Map.Strict") | ("S", "Data.Set") | ("IM", "Data.IntMap"))
-}
-pub fn import_text(o: &Offer) -> String {
-    let n = prefix(o.name);
-    match o.under {
-        Some(t) => format!("{}({n})", prefix(t)),
-        None => n,
-    }
-}
-
 /// Inside an import declaration: modules, or what a module exports.
 fn import_items(a: &mut Analysis, e: &mut Engine, head: &str, qual: &str, word: &str) -> Option<Vec<Item>> {
     let rest = head.trim_start().strip_prefix("import ")?;
@@ -868,7 +847,7 @@ fn import_items(a: &mut Analysis, e: &mut Engine, head: &str, qual: &str, word: 
             }
             // The editor replaces only the last component.
             let cut = part.len() - word.len();
-            items.push(Item { label: m[cut..].into(), kind: 9, detail: Some(m.clone()), sort: 0, import: None });
+            items.push(Item { label: m[cut..].into(), kind: 9, detail: Some(m.clone()), sort: 0, import: None, home: None });
         }
         return Some(items);
     }
@@ -895,7 +874,7 @@ fn import_items(a: &mut Analysis, e: &mut Engine, head: &str, qual: &str, word: 
             }
             _ => (Some("type".into()), 7),
         };
-        items.push(Item { label: s.into(), kind, detail, sort: 0, import: None });
+        items.push(Item { label: s.into(), kind, detail, sort: 0, import: None, home: home(&a.f.out.hir, &e.names, r) });
     }
     Some(items)
 }
@@ -953,111 +932,6 @@ pub fn haskell_files(dir: &Path) -> Vec<std::path::PathBuf> {
     out
 }
 
-/// Everything the library's public modules export.
-pub fn offers(e: &mut Engine) -> Vec<Offer> {
-    let lib = e.lib.clone();
-    let names: Vec<String> = haskell_files(&lib)
-        .iter()
-        .filter_map(|f| f.strip_prefix(&lib).ok())
-        .map(|f| f.with_extension("").iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("."))
-        .filter(|m| !m.starts_with("Shsc.") && !m.starts_with("GHC.") && m != "Prelude")
-        .collect();
-    let text: String = names.iter().map(|m| format!("import qualified {m}\n")).collect();
-    // A file that is not there, next to nothing.
-    let file = Path::new("/shsc-offers/Offers.hs").to_path_buf();
-    e.open.insert(file.clone(), text);
-    let a = e.analyse(&file, None);
-    e.open.remove(&file);
-    let Ok(mut a) = a else { return Vec::new() };
-    let mut best: FxMap<(Sym, bool), Vec<(usize, Ref)>> = FxMap::default();
-    let deps: Vec<usize> = a.f.out.scopes[a.m].imports.iter().map(|i| i.dep).collect();
-    for d in deps {
-        let ex = &a.f.out.scopes[d].exports;
-        let vals = ex.vals.iter().map(|(n, v)| ((*n, false), Ref::Val(*v)));
-        for (k, r) in vals.chain(ex.types.iter().map(|(n, t)| ((*n, true), Ref::Ty(*t)))) {
-            if !usable(e.names.str(k.0)) {
-                continue;
-            }
-            let v = best.entry(k).or_default();
-            // The same thing from several modules: the shortest name wins.
-            let len = |m: usize| e.names.str(a.f.out.hir.modules[m].name).len();
-            match v.iter_mut().find(|x| x.1 == r) {
-                Some(x) if len(d) < len(x.0) => x.0 = d,
-                Some(_) => {}
-                None => v.push((d, r)),
-            }
-        }
-    }
-    let mut out = Vec::new();
-    for ((n, _), v) in best {
-        for (d, r) in v {
-            let h = &a.f.out.hir;
-            let module = e.names.str(h.modules[d].name);
-            let under = match r {
-                Ref::Val(Val::Con(c)) => Some(e.names.str(h.tycon(h.con(c).tycon).name)),
-                _ => None,
-            };
-            let (detail, kind) = match r {
-                Ref::Val(v) => {
-                    let t = val_type(&mut a, e, v);
-                    let k = kind_of(&a.f.out.hir, v, t.as_deref());
-                    (t.unwrap_or_default(), k)
-                }
-                Ref::Ty(Named::Class(_)) => ("class".into(), 8),
-                _ => ("type".into(), 7),
-            };
-            out.push(Offer { name: e.names.str(n), module, detail, kind, under });
-        }
-    }
-    out.sort_by_key(|o| (o.name.len(), o.name, o.module.len(), o.module));
-    out
-}
-
-/// The edit that imports `what` (an import item, or `qualified Alias`).
-pub fn import_edit(a: &Analysis, names: &Interner, module: &str, what: &str) -> (u32, String) {
-    let src = a.src();
-    let empty = Vec::new();
-    let imports: &Vec<Import> = a.ast().map_or(&empty, |x| &x.imports);
-    if let Some(alias) = what.strip_prefix("qualified ") {
-        let name = if alias == module { String::new() } else { format!(" as {alias}") };
-        return new_import(a, src, imports, format!("import qualified {module}{name}"));
-    }
-    for i in imports {
-        let list = i.items.is_some() && !i.hiding && !i.qualified;
-        let end = i.span.hi as usize;
-        if names.str(i.module) == module && list && src[..end].ends_with(')') {
-            let inside = src[..end - 1].trim_end();
-            let sep = if inside.ends_with(['(', ',']) { "" } else { ", " };
-            return (inside.len() as u32, format!("{sep}{what}"));
-        }
-    }
-    new_import(a, src, imports, format!("import {module} ({what})"))
-}
-fn new_import(a: &Analysis, src: &str, imports: &[Import], line: String) -> (u32, String) {
-    let after = |at: usize| src[at..].find('\n').map(|i| at + i + 1);
-    if let Some(i) = imports.last() {
-        return match after(i.span.hi as usize) {
-            Some(p) => (p as u32, line + "\n"),
-            None => (src.len() as u32, format!("\n{line}\n")),
-        };
-    }
-    // After the header's `where`, or before the first declaration.
-    let first = a.ast().and_then(|x| x.decls.first().map(|d| x.decl_span(*d).lo as usize));
-    if crate::analysis::module_name(src).is_some() {
-        let limit = first.unwrap_or(src.len());
-        if let Some(p) = src[..limit].rfind("where").and_then(after) {
-            return (p as u32, format!("\n{line}\n"));
-        }
-    }
-    let mut at = first.unwrap_or(src.len());
-    at = src[..at].rfind('\n').map_or(0, |i| i + 1);
-    // Above the comment that belongs to the declaration.
-    while at > 0 && src[..at - 1].rsplit('\n').next().is_some_and(|l| l.starts_with("--")) {
-        at = src[..at - 1].rfind('\n').map_or(0, |i| i + 1);
-    }
-    (at as u32, line + "\n\n")
-}
-
 /// Names in scope that look like `wrong`.
 pub fn similar(a: &Analysis, e: &Engine, wrong: &str, types: bool) -> Vec<String> {
     let out = &a.f.out;
@@ -1071,9 +945,14 @@ pub fn similar(a: &Analysis, e: &Engine, wrong: &str, types: bool) -> Vec<String
     };
     let sc = &out.scopes[a.m];
     take(&sc.tops);
+    let mut hidden: FxSet<&str> = FxSet::default();
     for i in sc.imports.iter().filter(|i| !i.qualified) {
         match &i.filter {
             Filter::Only(n) => take(n),
+            Filter::Hiding(v, t) => {
+                hidden.extend((if types { t } else { v }).iter().map(|n| e.names.str(*n)));
+                take(&out.scopes[i.dep].exports);
+            }
             _ => take(&out.scopes[i.dep].exports),
         }
     }
@@ -1084,7 +963,7 @@ pub fn similar(a: &Analysis, e: &Engine, wrong: &str, types: bool) -> Vec<String
         _ => 2,
     };
     let mut v: Vec<(usize, &str)> =
-        all.into_iter().filter(|s| usable(s)).map(|s| (distance(s, wrong), s)).filter(|x| x.0 <= limit).collect();
+        all.into_iter().filter(|s| usable(s) && *s != wrong && !hidden.contains(s)).map(|s| (distance(s, wrong), s)).filter(|x| x.0 <= limit).collect();
     v.sort();
     v.dedup();
     v.into_iter().take(3).map(|x| x.1.to_string()).collect()
