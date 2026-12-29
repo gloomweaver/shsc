@@ -13,6 +13,8 @@ use front::typecheck;
 use repl::Front;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use syntax::docs::Docs;
 use syntax::intern::{FxMap, Interner, Sym};
 use syntax::lexer::{self, Reserved};
 use syntax::span::{Diag, Span};
@@ -35,6 +37,8 @@ pub struct Engine {
     pooled: FxMap<Sym, usize>,
     /// Library modules that each file needed the last time.
     needs: HashMap<PathBuf, Vec<Sym>>,
+    /// Comments of the files that somebody asked about, with the text they are from.
+    docs: HashMap<String, (String, Rc<Docs>)>,
 }
 
 /// A project with a `shsc.yaml`, and when that and the lockfile were changed.
@@ -88,6 +92,7 @@ impl Engine {
             pool: Vec::new(),
             pooled: FxMap::default(),
             needs: HashMap::new(),
+            docs: HashMap::new(),
         }
     }
 
@@ -98,6 +103,15 @@ impl Engine {
         self.needs.clear();
     }
 
+    /// The comments in a file with the text `src`.
+    pub fn docs(&mut self, file: &str, src: &str) -> Rc<Docs> {
+        if let Some((_, d)) = self.docs.get(file).filter(|d| d.0 == src) {
+            return d.clone();
+        }
+        let d = Rc::new(Docs::read(src));
+        self.docs.insert(file.into(), (src.into(), d.clone()));
+        d
+    }
     pub fn words(&mut self, src: &str) -> Vec<Word> {
         words(&lexer::lex(src, &mut self.names, &self.reserved), &self.names)
     }

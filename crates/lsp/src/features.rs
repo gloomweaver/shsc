@@ -9,6 +9,7 @@ use front::typecheck::{zonk, NO_TY};
 use front::types::{Ty, TyNode};
 use repl::Show;
 use std::path::Path;
+use syntax::docs::Doc;
 use syntax::ast::{Ast, Decl, DeclId, Import, Pat};
 use syntax::intern::{FxMap, FxSet, Interner, Sym};
 use syntax::span::Span;
@@ -191,8 +192,8 @@ pub fn hover(a: &mut Analysis, e: &mut Engine, at: u32) -> Option<(String, Span)
                 return Some((s, span));
             }
             let text = code(&format!("module {}", e.names.str(m.name)));
-            let head = m.src.find("module ").unwrap_or(0);
-            return Some((text + &docs(&m.src, head, ""), span));
+            let docs = e.docs(&m.file, &m.src);
+            return Some((text + &rendered(&docs.module), span));
         }
         Ref::Val(v) => {
             let t = val_type(a, e, v)?;
@@ -216,11 +217,20 @@ pub fn hover(a: &mut Analysis, e: &mut Engine, at: u32) -> Option<(String, Span)
     };
     if let Some((c, Some(i))) = header(&a.f.out, r, &e.names) {
         s += &format!("\n\n```c\n{}\n```", i.decl);
+        let text = e.text(Path::new(&i.file)).unwrap_or_default();
+        s += &c_docs(&text, i.line as usize, &i.decl).map(|d| format!("\n\n{d}")).unwrap_or_default();
         s += &format!("\n\n*Declared in `{}`, line {}*", if i.file == *c.files[0] { c.header.as_str() } else { &i.file }, i.line);
     } else if let Some(d) = e.def(&a.f.out, r) {
         let h = &a.f.out.hir;
         if let Some(m) = h.modules.iter().find(|m| m.file == d.file) {
-            s += &docs(&m.src, d.span.lo as usize, name);
+            let local = matches!(r, Ref::Val(Val::Var(v)) if h.var(v).kind == VarKind::Local);
+            s += &if local {
+                rendered(&above(&m.src, d.span.lo as usize, name))
+            } else {
+                let docs = e.docs(&m.file, &m.src);
+                let doc = if matches!(r, Ref::Ty(_)) { docs.ty(name) } else { docs.val(name) };
+                doc.map(rendered).unwrap_or_default()
+            };
             if d.file != h.modules[a.m].file {
                 s += &format!("\n\n*Defined in `{}`*", e.names.str(m.name));
             }
@@ -229,8 +239,56 @@ pub fn hover(a: &mut Analysis, e: &mut Engine, at: u32) -> Option<(String, Span)
     Some((s, a.written(span)))
 }
 
-/// The comment above a definition, or above its type signature.
-fn docs(src: &str, at: usize, name: &str) -> String {
+fn rendered(doc: &str) -> String {
+    let text = Doc::new(doc).markdown();
+    if text.is_empty() { text } else { format!("\n\n{text}") }
+}
+
+/// The comment of an item that was offered as a completion.
+pub fn item_docs(e: &mut Engine, file: &str, name: &str, ty: bool) -> Option<String> {
+    let src = e.text(Path::new(file))?;
+    let docs = e.docs(file, &src);
+    let doc = if ty { docs.ty(name) } else { docs.val(name) }?;
+    Some(Doc::new(doc).markdown())
+}
+
+/// The comment of a declaration in a header: behind it, or right above.
+fn c_docs(src: &str, line: usize, decl: &str) -> Option<String> {
+    let lines: Vec<&str> = src.lines().collect();
+    let clean = |s: &str| s.trim().trim_start_matches(['/', '*', '!', '<']).trim_end_matches("*/").trim().to_string();
+    let first = line.checked_sub(1)?;
+    // `decl` may start above the line of the name.
+    let start = (first.saturating_sub(4)..=first).find(|i| lines.get(*i).is_some_and(|l| decl.lines().next().is_some_and(|d| l.contains(d.trim())))).unwrap_or(first);
+    let last = lines.get(first)?;
+    if let Some(i) = last.find("//").or_else(|| last.find("/*")).filter(|i| last[..*i].contains([';', ',', '}']) || last.trim_start().starts_with('#')) {
+        return Some(clean(&last[i..])).filter(|s| !s.is_empty());
+    }
+    let mut out = Vec::new();
+    let mut i = start;
+    let block = i > 0 && lines[i - 1].trim_end().ends_with("*/");
+    while i > 0 {
+        i -= 1;
+        let l = lines[i].trim();
+        // Behind other code, it is about that.
+        if block && !l.starts_with("/*") && l.contains("/*") || !block && !l.starts_with("//") {
+            break;
+        }
+        out.push(clean(l));
+        if block && l.starts_with("/*") {
+            break;
+        }
+    }
+    // A comment that goes on forever is not about one function.
+    if out.len() > 60 || block && !lines[i].trim().starts_with("/*") {
+        return None;
+    }
+    out.reverse();
+    let text = out.join("\n").trim().to_string();
+    (text.contains(char::is_alphabetic)).then_some(text)
+}
+
+/// The comment above a local definition, or above its type signature.
+fn above(src: &str, at: usize, name: &str) -> String {
     let lines: Vec<&str> = src[..src[..at].rfind('\n').map_or(0, |i| i + 1)].lines().collect();
     let mut n = lines.len();
     let sig = [format!("{} ::", prefix(name)), format!("{} ::", name)];
@@ -266,8 +324,7 @@ fn docs(src: &str, at: usize, name: &str) -> String {
     if let Some(l) = out.first_mut() {
         *l = l.trim_start_matches(['|', '^']).trim_start();
     }
-    let text = out.join("\n");
-    if text.trim_matches(['-', ' ', '\n']).is_empty() { String::new() } else { format!("\n\n{}", text.trim()) }
+    out.join("\n").trim_matches(['-', ' ', '\n']).into()
 }
 
 // ----- hints -----

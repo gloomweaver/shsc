@@ -318,12 +318,36 @@ impl<'a> Show<'a> {
         out
     }
 
-    /// The answer to `:info` for one meaning of a name.
+    /// For `:doc`: the name, its module, its type, and whether it is a type itself.
+    pub fn heads(&mut self, vals: &[Val], types: &[Named]) -> Vec<(String, ModId, String, bool)> {
+        let mut out = Vec::new();
+        for t in types {
+            let h = self.h();
+            let (name, module) = match *t {
+                Named::Con(c) => (h.tycon(c).name, h.tycon(c).module),
+                Named::Class(c) => (h.class(c).name, h.class(c).module),
+            };
+            let word = if matches!(t, Named::Class(_)) { "class" } else { "type" };
+            out.push((self.s(name).to_string(), module, format!("{word} {}", prefix(self.s(name))), true));
+        }
+        for v in vals {
+            let h = self.h();
+            let (name, module) = match *v {
+                Val::Var(v) => (h.var(v).name, h.var(v).module),
+                Val::Con(c) => (h.con(c).name, h.con(c).module),
+            };
+            let t = self.val_type(*v);
+            out.push((self.s(name).to_string(), module, format!("{} :: {t}", prefix(self.s(name))), false));
+        }
+        out
+    }
+
     /// How the type of a pattern synonym starts.
     fn synonym(&self, v: VarId) -> &'static str {
         let h = self.h();
         if h.syn_of.get(&v).is_some_and(|s| h.syns[*s as usize].builder == v) { "pattern " } else { "" }
     }
+    /// The answer to `:info` for one meaning of a name.
     pub fn info_val(&mut self, v: Val) -> String {
         match v {
             Val::Con(c) => {

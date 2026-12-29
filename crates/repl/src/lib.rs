@@ -17,6 +17,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Instant;
 use syntax::ast::Name;
+use syntax::docs::{Doc, Docs};
 use syntax::colour::{paint_code, paint_errors, wanted, Style};
 
 const HELP: &str = " Commands available from the prompt:
@@ -28,6 +29,7 @@ const HELP: &str = " Commands available from the prompt:
    :browse[!] [[*]<mod>]       display the names defined by module <mod>
                                (*: all top-level names)
    :cd <dir>                   change directory to <dir>
+   :doc <name>                 show the documentation of <name>
    :edit <file>                edit file
    :edit                       edit last module
    :help, :?                   display this list of commands
@@ -103,7 +105,7 @@ fn help() -> String {
 
 /// Full names; any prefix will do, and earlier entries win.
 const COMMANDS: &[&str] = &[
-    "add", "browse", "cd", "edit", "help", "info", "instances", "kind", "load", "module", "main", "quit", "reload",
+    "add", "browse", "cd", "doc", "edit", "help", "info", "instances", "kind", "load", "module", "main", "quit", "reload",
     "run", "script", "set", "seti", "show", "type", "unadd", "unset", "?", "complete",
 ];
 
@@ -488,6 +490,7 @@ impl Repl {
             }
             "type" => self.type_of(rest),
             "info" => self.info(rest),
+            "doc" => self.doc(rest),
             "instances" => self.instances(rest),
             "kind" => self.kind(rest, bang),
             "browse" => self.browse(rest),
@@ -599,6 +602,41 @@ impl Repl {
                 }
             }
             code(&out.join("\n\n"));
+        }
+        Ok(())
+    }
+    fn doc(&mut self, rest: &str) -> Result<(), String> {
+        if rest.is_empty() || rest.contains(char::is_whitespace) {
+            return Err("syntax: ':doc <name>'".into());
+        }
+        let (mut f, vals, types) = self.lookup(rest)?;
+        // A name can also be that of a module.
+        let module = self.s.mods.iter().find(|m| self.s.names.str(m.name) == rest);
+        if vals.is_empty() && types.is_empty() && module.is_none() {
+            return Err(format!("<interactive>:1:1: error: not in scope: `{rest}'"));
+        }
+        let mut texts = Vec::new();
+        let none = "There is no documentation for it.";
+        if let Some(m) = module.filter(|_| vals.is_empty() && types.is_empty()) {
+            texts.push((format!("module {rest}"), Docs::read(&m.src).module));
+        }
+        let mut read: Vec<(u32, Docs)> = Vec::new();
+        for (name, at, v, t) in self.s.show_of(&mut f).heads(&vals, &types) {
+            let k = read.iter().position(|r| r.0 == at.0).unwrap_or_else(|| {
+                read.push((at.0, Docs::read(&f.out.hir.modules[at.0 as usize].src)));
+                read.len() - 1
+            });
+            let d = if t { read[k].1.ty(&name) } else { read[k].1.val(&name) };
+            texts.push((v, d.unwrap_or("").to_string()));
+        }
+        for (i, (head, text)) in texts.iter().enumerate() {
+            if i > 0 {
+                say("");
+            }
+            code(head);
+            say("");
+            let text = Doc::new(text).plain();
+            say(if text.is_empty() { none } else { &text });
         }
         Ok(())
     }

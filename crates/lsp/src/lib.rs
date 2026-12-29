@@ -360,6 +360,7 @@ impl Server {
                 });
                 return Ok(Json::Null);
             }
+            "completionItem/resolve" => return Ok(self.resolve(p)),
             _ => {}
         }
         let known = method.starts_with("textDocument/");
@@ -544,7 +545,7 @@ impl Server {
                 "documentFormattingProvider": true,
                 "renameProvider": obj! { "prepareProvider": true },
                 "signatureHelpProvider": obj! { "triggerCharacters": vec![" "] },
-                "completionProvider": obj! { "triggerCharacters": vec!["."] },
+                "completionProvider": obj! { "triggerCharacters": vec!["."], "resolveProvider": true },
                 "executeCommandProvider": command,
             },
             "serverInfo": obj! { "name": "shsc", "version": env!("CARGO_PKG_VERSION") },
@@ -573,6 +574,16 @@ impl Server {
         let size = |l: &[&str]| l.iter().map(|l| l.len()).sum::<usize>() as u32;
         let old = Span::new(size(&a[..head]), size(&a[..a.len() - tail]));
         Json::Arr(vec![obj! { "range": range(&src, old, self.units), "newText": b[head..b.len() - tail].concat() }])
+    }
+
+    /// Adds its documentation to a completion that the user looks at.
+    fn resolve(&mut self, item: &Json) -> Json {
+        let (d, ty) = (&item["data"], matches!(item["kind"].num(), Some(7 | 8)));
+        let doc = d["file"].str().zip(d["name"].str()).and_then(|(f, n)| features::item_docs(&mut self.e, f, n, ty));
+        match doc {
+            Some(s) => item.clone().with("documentation", obj! { "kind": "markdown", "value": s }),
+            None => item.clone(),
+        }
     }
 
     fn completion(&mut self, f: &Path, pos: &Json) -> Json {

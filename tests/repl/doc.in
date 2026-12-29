@@ -1,0 +1,11 @@
+:doc map
+:doc Maybe
+import qualified Data.Map as M
+:doc M.Map
+:doc readMaybe
+import Text.Read
+:doc readMaybe
+:doc (++)
+:doc
+let mine = 1
+:doc mine

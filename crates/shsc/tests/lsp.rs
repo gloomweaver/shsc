@@ -283,6 +283,63 @@ fn types_and_comments_on_hover() {
 }
 
 #[test]
+fn documentation() {
+    let lib = "module Data.Shape where
+
+-- | Things with an area, see 'area' and @'Square' 2@.
+data Shape
+  = -- | All sides are the same.
+    Square Double
+  | Circle
+      { radius :: Double -- ^ Half as wide.
+      }
+
+-- | Its size:
+--
+-- >>> area (Square 2)
+-- 4.0
+{-# INLINE area #-}
+area, extent ::
+  Shape ->
+  -- | in square metres
+  Double
+area (Square a) = a * a
+area (Circle r) = 3 * r * r
+extent = area
+";
+    let main = "module Main where
+import Data.Shape
+main :: IO ()
+main = print (area (Square 2), extent (Circle 1), radius (Circle 1), foldl' (+) 0 [1])
+  where
+    -- About nothing.
+    x :: Int
+    x = 1
+";
+    let mut e = Editor::new("documentation", &[("Main.hs", main), ("Data/Shape.hs", lib)]);
+    assert_eq!(e.problems("Main.hs"), [""; 0]);
+    for name in ["area", "extent"] {
+        let s = e.hover(&format!("{name} ("), 0);
+        assert!(s.contains("\n\nIts size:\n\n```haskell\n>>> area (Square 2)\n4.0\n```"), "{s}");
+    }
+    assert!(e.hover("Square 2", 0).contains("All sides are the same."));
+    assert!(e.hover("radius (", 0).contains("Half as wide."));
+    assert!(e.hover("x = 1", 0).contains("About nothing."));
+    let s = e.hover("foldl' (", 0);
+    assert!(s.contains("Combines the elements from the left") && s.contains("```haskell\n>>> foldl'"), "{s}");
+    let file = e.dir.join("Data/Shape.hs").display().to_string();
+    let mut doc = |name: &str, kind: usize| {
+        let data = obj! { "module": "Data.Shape", "name": name, "file": file.clone() };
+        let r = e.ask("completionItem/resolve", obj! { "label": name, "kind": kind, "data": data });
+        assert_eq!(r["label"].str(), Some(name));
+        r["documentation"]["value"].str().unwrap_or("").to_string()
+    };
+    assert_eq!(doc("Shape", 7), "Things with an area, see `area` and `Square 2`.");
+    assert_eq!(doc("Shape", 3), "");
+    assert_eq!(doc("radius", 5), "Half as wide.");
+}
+
+#[test]
 fn type_hints() {
     let mut e = project("hints");
     assert_eq!(e.hints(), ["7:8 :: Map a Int", "15:7 :: Map Char Int", "16:10 :: [a]", "18:6 :: String"]);
@@ -560,6 +617,7 @@ fn c_headers() {
     let mut e = Editor::new("c", &[("Main.hs", LAMPS), ("lamp.h", LAMP), ("shsc.yaml", "name: lamps\nversion: 0.1.0\n")]);
     assert_eq!(e.problems("Main.hs"), [""; 0]);
     let h = e.hover("lampTurn", 2);
+    assert!(h.contains("\n\nChanges how bright it is.\n\n"), "{h}");
     assert!(h.contains("lampTurn :: Lamp -> CInt -> IO Lamp") && h.contains("```c\nstatic inline Lamp LampTurn(Lamp l, int by)"), "{h}");
     assert!(h.contains("*Declared in `lamp.h`, line 4*"), "{h}");
     assert!(e.hover("Lamp 40", 1).contains("struct Lamp { int watts; }"));

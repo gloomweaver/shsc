@@ -413,8 +413,11 @@ foreign import prim "c:hs_argv" argv# :: Int# -> World# -> Ret# Addr#
 ------------------------------------------------------------------------------
 -- Basic types
 
+-- | Truth values.
 data Bool = False | True
 
+-- | The result of comparing two values: less than, equal, greater than. Two results can
+-- be combined with '<>', where the second one counts only if the first is 'EQ'.
 data Ordering = LT | EQ | GT
 
 data Char = C# Char#
@@ -430,49 +433,92 @@ data Float = F# Float#
 -- | IB only holds values outside the range of Int.
 data Integer = IS Int# | IB BigInt#
 
+-- | A value that may be missing: 'Nothing', or 'Just' a value.
 data Maybe a = Nothing | Just a
 
+-- | One of two things. Mostly 'Left' holds an error and 'Right' the result of success;
+-- as a 'Monad' it stops at the first 'Left'.
 data Either a b = Left a | Right b
 
+-- | Text as a list of characters. That is convenient, but slow for large texts.
 type String = [Char]
 
 isTrue# :: Int# -> Bool
 isTrue# 0# = False
 isTrue# _ = True
 
+-- | Evaluates its first argument, then gives back the second. The evaluation goes only
+-- as far as the outermost constructor, so a list is not walked through.
 seq :: a -> b -> b
 seq !_ b = b
 
+-- | Applies a function. It binds weaker than anything else, which saves parentheses:
+-- @f $ g $ x + 1@ is @f (g (x + 1))@.
 ($) :: (a -> b) -> a -> b
 f $ x = f x
 
+-- | Like '($)', but the argument is evaluated before the function is called.
 ($!) :: (a -> b) -> a -> b
 f $! x = case x of !y -> f y
 
+-- | Applies a function that comes after its argument, for reading from left to right.
+--
+-- >>> [3, 1, 2] & sort & reverse
+-- [3,2,1]
 (&) :: a -> (a -> b) -> b
 x & f = f x
 
+-- | Function composition: @(f . g) x@ is @f (g x)@.
+--
+-- >>> map (negate . abs) [1, -2, 3]
+-- [-1,-2,-3]
 (.) :: (b -> c) -> (a -> b) -> a -> c
 (.) f g = \x -> f (g x)
 
+-- | Gives back its argument.
 id :: a -> a
 id x = x
 
+-- | Always the first argument, whatever the second is. The second is never evaluated.
+--
+-- >>> map (const 0) "abc"
+-- [0,0,0]
 const :: a -> b -> a
 const x _ = x
 
+-- | Swaps the two arguments of a function.
+--
+-- >>> flip (-) 1 10
+-- 9
 flip :: (a -> b -> c) -> b -> a -> c
 flip f x y = f y x
 
+-- | Brings both arguments through a function before they are combined.
+--
+-- >>> ((==) `on` abs) 3 (-3)
+-- True
+-- >>> sortBy (compare `on` snd) [(1, 'b'), (2, 'a')]
+-- [(2,'a'),(1,'b')]
 on :: (b -> b -> c) -> (a -> b) -> a -> a -> c
 on op f x y = f x `op` f y
 
+-- | The least fixed point: a value defined in terms of itself. A recursive function can
+-- be written with it without giving it a name.
+--
+-- >>> fix (\again n -> if n <= 1 then 1 else n * again (n - 1)) 5
+-- 120
 fix :: (a -> a) -> a
 fix f = let x = f x in x
 
+-- | The first argument, with the type of the second. The second is not evaluated.
 asTypeOf :: a -> a -> a
 asTypeOf = const
 
+-- | Applies the function again and again until the condition holds. It never ends when
+-- that does not happen.
+--
+-- >>> until (> 100) (* 2) 1
+-- 128
 until :: (a -> Bool) -> (a -> a) -> a -> a
 until p f = go
   where
@@ -480,19 +526,28 @@ until p f = go
       | p x = x
       | otherwise = go (f x)
 
-(&&), (||) :: Bool -> Bool -> Bool
+-- | Logical or. The right side is evaluated only if the left one is 'False'.
+(||) :: Bool -> Bool -> Bool
+-- | Logical and. The right side is evaluated only if the left one is 'True'.
+(&&) :: Bool -> Bool -> Bool
 True && x = x
 False && _ = False
 True || _ = True
 False || x = x
 
+-- | Logical negation.
 not :: Bool -> Bool
 not True = False
 not False = True
 
+-- | Another name for 'True', for the last guard of a definition.
 otherwise :: Bool
 otherwise = True
 
+-- | Chooses between two values: the first for 'False', the second for 'True'.
+--
+-- >>> map (bool "no" "yes") [True, False]
+-- ["yes","no"]
 bool :: a -> a -> Bool -> a
 bool f _ False = f
 bool _ t True = t
@@ -524,15 +579,51 @@ thenCmp o _ = o
 ------------------------------------------------------------------------------
 -- Eq and Ord
 
+-- | Types whose values can be tested for equality. Define '(==)' or '(/=)'; mostly
+-- @deriving Eq@ does it.
 class Eq a where
-  (==), (/=) :: a -> a -> Bool
+  -- | Are the two equal? For 'Double' and 'Float' remember that results are rounded, and
+  -- that a NaN is not even equal to itself.
+  --
+  -- >>> 0.1 + 0.2 == (0.3 :: Double)
+  -- False
+  (==) :: a -> a -> Bool
+
+  -- | Are the two different?
+  (/=) :: a -> a -> Bool
+
   x == y = not (x /= y)
   x /= y = not (x == y)
 
+-- | Types whose values have a total order. Define 'compare' or '(<=)'. With @deriving Ord@
+-- constructors are ordered as they are written, then their fields from left to right.
 class (Eq a) => Ord a where
+  -- | Tells how the first value relates to the second.
+  --
+  -- >>> compare 1 2
+  -- LT
+  -- >>> compare "b" "abc"
+  -- GT
   compare :: a -> a -> Ordering
-  (<), (<=), (>), (>=) :: a -> a -> Bool
-  max, min :: a -> a -> a
+
+  -- | Less than.
+  (<) :: a -> a -> Bool
+
+  -- | Less than or equal.
+  (<=) :: a -> a -> Bool
+
+  -- | Greater than.
+  (>) :: a -> a -> Bool
+
+  -- | Greater than or equal.
+  (>=) :: a -> a -> Bool
+
+  -- | The larger of two values. For a whole list there is 'maximum'.
+  max :: a -> a -> a
+
+  -- | The smaller of two values. For a whole list there is 'minimum'.
+  min :: a -> a -> a
+
   compare x y = if x == y then EQ else if x <= y then LT else GT
   x < y = case compare x y of LT -> True; _ -> False
   x <= y = case compare x y of GT -> False; _ -> True
@@ -740,23 +831,66 @@ instance (Eq a, Eq b, Eq c, Eq d, Eq e, Eq f, Eq g, Eq h, Eq i, Eq j, Eq k, Eq l
 instance (Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i, Ord j, Ord k, Ord l, Ord m, Ord n, Ord o) => Ord (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o) where
   compare (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o) (a', b', c', d', e', f', g', h', i', j', k', l', m', n', o') = compare ((a, b, c, d, e, f, g), (h, i, j, k, l, m, n, o)) ((a', b', c', d', e', f', g'), (h', i', j', k', l', m', n', o'))
 
+-- | Compares two values by something computed from them, for functions such as 'sortBy'
+-- and 'maximumBy'.
+--
+-- >>> maximumBy (comparing length) ["a", "ccc", "bb"]
+-- "ccc"
 comparing :: (Ord b) => (a -> b) -> a -> a -> Ordering
 comparing p x y = compare (p x) (p y)
 
 ------------------------------------------------------------------------------
 -- Enum and Bounded
 
+-- | Types with a smallest and a largest value.
 class Bounded a where
-  minBound, maxBound :: a
+  -- | The smallest value of the type.
+  minBound :: a
 
+  -- | The largest value of the type.
+  --
+  -- >>> maxBound :: Int
+  -- 9223372036854775807
+  -- >>> [minBound .. maxBound :: Bool]
+  -- [False,True]
+  maxBound :: a
+
+-- | Types whose values can be counted through. The methods from 'enumFrom' on are what
+-- ranges such as @[1 .. 10]@ stand for.
 class Enum a where
-  succ, pred :: a -> a
+  -- | The next value. It fails for the last one.
+  succ :: a -> a
+
+  -- | The value before. It fails for the first one.
+  pred :: a -> a
+
+  -- | The value with this number. It fails when there is none.
   toEnum :: Int -> a
+
+  -- | The number of a value, counted from 0 for types with @deriving Enum@.
   fromEnum :: a -> Int
+
+  -- | @[x ..]@
   enumFrom :: a -> [a]
+
+  -- | @[x, y ..]@
+  --
+  -- >>> take 4 [1, 3 ..]
+  -- [1,3,5,7]
   enumFromThen :: a -> a -> [a]
+
+  -- | @[x .. z]@. With fractions the last element may lie up to a half behind the limit.
+  --
+  -- >>> [1.0 .. 2.5]
+  -- [1.0,2.0,3.0]
   enumFromTo :: a -> a -> [a]
+
+  -- | @[x, y .. z]@
+  --
+  -- >>> [10, 8 .. 1]
+  -- [10,8,6,4,2]
   enumFromThenTo :: a -> a -> a -> [a]
+
   succ x = toEnum (fromEnum x + 1)
   pred x = toEnum (fromEnum x - 1)
   enumFrom x = map toEnum (enumFrom (fromEnum x))
@@ -961,20 +1095,79 @@ predError = errorWithoutStackTrace "Prelude.Enum.pred: bad argument"
 ------------------------------------------------------------------------------
 -- Numeric classes
 
+-- | Numbers. A literal such as @5@ stands for @fromInteger 5@, so it can have any type of
+-- this class.
 class Num a where
-  (+), (-), (*) :: a -> a -> a
-  negate, abs, signum :: a -> a
+  -- | Addition. For types of a fixed size such as 'Int' it wraps around without a warning;
+  -- 'Integer' has no limits.
+  (+) :: a -> a -> a
+
+  -- | Subtraction. @(- 1)@ is the number minus one, not a function; for that there is
+  -- 'subtract'.
+  (-) :: a -> a -> a
+
+  -- | Multiplication.
+  (*) :: a -> a -> a
+
+  -- | Changes the sign. A minus in front of an expression means this.
+  negate :: a -> a
+
+  -- | The absolute value. @abs minBound@ is still negative for 'Int', as the positive number
+  -- does not fit.
+  abs :: a -> a
+
+  -- | The sign: -1, 0 or 1.
+  signum :: a -> a
+
+  -- | Converts an 'Integer'. For types of a fixed size it keeps only the lowest bits.
   fromInteger :: Integer -> a
+
   x - y = x + negate y
   negate x = fromInteger (IS 0#) - x
 
+-- | Numbers that can be written as a fraction.
 class (Num a, Ord a) => Real a where
+  -- | The exact value as a fraction. Those of 'Double' may surprise:
+  --
+  -- >>> toRational 0.75
+  -- 3 % 4
+  -- >>> toRational 0.1
+  -- 3602879701896397 % 36028797018963968
   toRational :: a -> Rational
 
+-- | Whole numbers. All four divisions fail when the divisor is 0.
 class (Real a, Enum a) => Integral a where
-  quot, rem, div, mod :: a -> a -> a
-  quotRem, divMod :: a -> a -> (a, a)
+  -- | Division, rounded towards zero. It is a little faster than 'div'.
+  --
+  -- >>> ((-7) `quot` 2, (-7) `div` 2)
+  -- (-3,-4)
+  quot :: a -> a -> a
+
+  -- | What 'quot' leaves over. It has the sign of the number that is divided.
+  --
+  -- >>> ((-7) `rem` 2, (-7) `mod` 2)
+  -- (-1,1)
+  rem :: a -> a -> a
+
+  -- | Division, rounded down.
+  div :: a -> a -> a
+
+  -- | What 'div' leaves over. It has the sign of the divisor, so for a positive divisor @n@
+  -- it is always from 0 to @n - 1@.
+  mod :: a -> a -> a
+
+  -- | 'quot' and 'rem' at the same time.
+  quotRem :: a -> a -> (a, a)
+
+  -- | 'div' and 'mod' at the same time.
+  --
+  -- >>> 137 `divMod` 60
+  -- (2,17)
+  divMod :: a -> a -> (a, a)
+
+  -- | Converts to an 'Integer', which can hold any whole number.
   toInteger :: a -> Integer
+
   n `quot` d = case quotRem n d of (q, _) -> q
   n `rem` d = case quotRem n d of (_, r) -> r
   n `div` d = case divMod n d of (q, _) -> q
@@ -982,20 +1175,54 @@ class (Real a, Enum a) => Integral a where
   divMod n d = case quotRem n d of
     qr@(q, r) -> if signum r == negate (signum d) then (q - fromInteger (IS 1#), r + d) else qr
 
+-- | Numbers that can be divided. A literal such as @1.5@ can have any type of this class.
 class (Num a) => Fractional a where
+  -- | Division. For whole numbers use 'div'. Dividing a 'Double' by zero is not an error, but
+  -- gives @Infinity@ or @NaN@.
   (/) :: a -> a -> a
+
+  -- | One divided by the number.
   recip :: a -> a
+
+  -- | Converts a fraction, rounding if necessary.
   fromRational :: Rational -> a
+
   recip x = 1 / x
   x / y = x * recip y
 
+-- | Numbers with roots, logarithms and trigonometry. Angles are in radians.
 class (Fractional a) => Floating a where
+  -- | The ratio of a circle's circumference to its diameter.
   pi :: a
-  exp, log, sqrt :: a -> a
-  (**), logBase :: a -> a -> a
+
+  -- | The number e to this power.
+  exp :: a -> a
+
+  -- | The natural logarithm. For another base there is 'logBase'.
+  log :: a -> a
+
+  -- | The square root. That of a negative number is @NaN@.
+  sqrt :: a -> a
+
+  -- | Power, for fractional numbers. For whole exponents '(^)' and '(^^)' are exact.
+  (**) :: a -> a -> a
+
+  -- | The logarithm for a base, which comes first. The result is rounded.
+  --
+  -- >>> logBase 2 1024
+  -- 10.0
+  logBase :: a -> a -> a
+
   sin, cos, tan, asin, acos, atan :: a -> a
   sinh, cosh, tanh, asinh, acosh, atanh :: a -> a
-  log1p, expm1, log1pexp, log1mexp :: a -> a
+
+  -- | @log (1 + x)@, also exact where @x@ is close to 0.
+  log1p :: a -> a
+
+  -- | @exp x - 1@, also exact where @x@ is close to 0.
+  expm1 :: a -> a
+
+  log1pexp, log1mexp :: a -> a
   log1p x = log (1 + x)
   expm1 x = exp x - 1
   log1pexp x = log1p (exp x)
@@ -1006,9 +1233,32 @@ class (Fractional a) => Floating a where
   tan x = sin x / cos x
   tanh x = sinh x / cosh x
 
+-- | Fractional numbers that can be split and rounded.
 class (Real a, Fractional a) => RealFrac a where
+  -- | The whole part and the rest, which has the same sign.
+  --
+  -- >>> properFraction (-2.75)
+  -- (-2,-0.75)
   properFraction :: (Integral b) => a -> (b, a)
-  truncate, round, ceiling, floor :: (Integral b) => a -> b
+
+  -- | The whole part, so the nearest whole number towards zero.
+  truncate :: (Integral b) => a -> b
+
+  -- | The nearest whole number. A number in the middle goes to the /even/ neighbour.
+  --
+  -- >>> map round [0.5, 1.5, 2.5, -0.6]
+  -- [0,2,2,-1]
+  round :: (Integral b) => a -> b
+
+  -- | The smallest whole number that is not below.
+  ceiling :: (Integral b) => a -> b
+
+  -- | The largest whole number that is not above.
+  --
+  -- >>> (floor 2.7, ceiling 2.2, floor (-2.1))
+  -- (2,3,-3)
+  floor :: (Integral b) => a -> b
+
   truncate x = case properFraction x of (m, _) -> m
   round x = case properFraction x of
     (n, r) ->
@@ -1022,17 +1272,43 @@ class (Real a, Fractional a) => RealFrac a where
   ceiling x = case properFraction x of (n, r) -> if r > 0 then n + 1 else n
   floor x = case properFraction x of (n, r) -> if r < 0 then n - 1 else n
 
+-- | Floating point numbers and their parts.
 class (RealFrac a, Floating a) => RealFloat a where
+  -- | The base of the representation, which is 2.
   floatRadix :: a -> Integer
+
+  -- | How many binary digits the type keeps: 53 for 'Double'.
   floatDigits :: a -> Int
+
+  -- | The lowest and highest exponent.
   floatRange :: a -> (Int, Int)
+
+  -- | Whole numbers @m@ and @n@ such that the value is @m * 2 ^^ n@.
   decodeFloat :: a -> (Integer, Int)
+
+  -- | The opposite of 'decodeFloat': @m * 2 ^^ n@, rounded.
   encodeFloat :: Integer -> Int -> a
+
   exponent :: a -> Int
   significand :: a -> a
   scaleFloat :: Int -> a -> a
-  isNaN, isInfinite, isDenormalized, isNegativeZero, isIEEE :: a -> Bool
+
+  -- | Is it "not a number", such as @0 / 0@? A comparison with '(==)' cannot tell.
+  isNaN :: a -> Bool
+
+  -- | Is it @Infinity@ or @-Infinity@?
+  isInfinite :: a -> Bool
+
+  isDenormalized :: a -> Bool
+
+  -- | Is it @-0.0@, which is equal to @0.0@?
+  isNegativeZero :: a -> Bool
+
+  isIEEE :: a -> Bool
+
+  -- | @atan2 y x@ is the angle of the point @(x, y)@, from -pi to pi. Mind the order.
   atan2 :: a -> a -> a
+
   floatRadix _ = 2
   isIEEE _ = True
   exponent x = case decodeFloat x of (m, n) -> if m == 0 then 0 else n + floatDigits x
@@ -1430,13 +1706,19 @@ rationalToFloat r = double2Float (rationalToDouble r)
 
 -- Ratio
 
+-- | Fractions of two whole numbers, always kept in lowest terms.
 data Ratio a = !a :% !a
 
+-- | Exact fractions of any size.
 type Rational = Ratio Integer
 
 mkRationalLit :: Integer -> Integer -> Rational
 mkRationalLit n d = n % d
 
+-- | Makes a fraction, in lowest terms. It fails when the second number is 0.
+--
+-- >>> 6 % 8 + 1 % 4
+-- 1 % 1
 (%) :: (Integral a) => a -> a -> Ratio a
 x % y = reduce (x * signum y) (abs y)
 
@@ -1447,7 +1729,10 @@ reduce x y
   where
     d = gcd x y
 
-numerator, denominator :: Ratio a -> a
+-- | The lower number of a fraction in lowest terms. It is positive.
+denominator :: Ratio a -> a
+-- | The upper number of a fraction in lowest terms.
+numerator :: Ratio a -> a
 numerator (x :% _) = x
 denominator (_ :% y) = y
 
@@ -1503,20 +1788,44 @@ instance (Integral a) => Enum (Ratio a) where
 instance (Show a) => Show (Ratio a) where
   showsPrec p (x :% y) = showParen (p > 7) (showsPrec 8 x . showString " % " . showsPrec 8 y)
 
+-- | Subtraction with the arguments swapped, for use without a second argument.
+--
+-- >>> map (subtract 1) [1, 2, 3]
+-- [0,1,2]
 subtract :: (Num a) => a -> a -> a
 subtract x y = y - x
 
-even, odd :: (Integral a) => a -> Bool
+-- | Is it not divisible by 2?
+odd :: (Integral a) => a -> Bool
+-- | Is it divisible by 2?
+even :: (Integral a) => a -> Bool
 even n = n `rem` 2 == 0
 odd n = n `rem` 2 /= 0
 
+-- | Converts between types of whole numbers, and from them to any other number. When the
+-- new type is too small, the highest bits are lost without a warning.
+--
+-- >>> fromIntegral (300 :: Int) :: Double
+-- 300.0
+-- >>> fromIntegral (300 :: Int) :: Word8
+-- 44
 fromIntegral :: (Integral a, Num b) => a -> b
 fromIntegral x = fromInteger (toInteger x)
 
+-- | Converts between fractional types, for example from 'Float' to 'Double'.
 realToFrac :: (Real a, Fractional b) => a -> b
 realToFrac x = fromRational (toRational x)
 
-gcd, lcm :: (Integral a) => a -> a -> a
+-- | The least common multiple.
+--
+-- >>> lcm 4 6
+-- 12
+lcm :: (Integral a) => a -> a -> a
+-- | The greatest common divisor, never negative. That of 0 and 0 is 0.
+--
+-- >>> gcd 12 18
+-- 6
+gcd :: (Integral a) => a -> a -> a
 gcd x y = go (abs x) (abs y)
   where
     go a b = if b == 0 then a else go b (a `rem` b)
@@ -1524,6 +1833,10 @@ lcm x y
   | x == 0 || y == 0 = 0
   | otherwise = abs ((x `quot` gcd x y) * y)
 
+-- | Power with a whole exponent, which must not be negative.
+--
+-- >>> 2 ^ 100
+-- 1267650600228229401496703205376
 (^) :: (Num a, Integral b) => a -> b -> a
 x0 ^ y0
   | y0 < 0 = errorWithoutStackTrace "Negative exponent"
@@ -1539,29 +1852,57 @@ x0 ^ y0
       | y == 1 = x * z
       | otherwise = g (x * x) (y `quot` 2) (x * z)
 
+-- | Power with a whole exponent that may be negative.
+--
+-- >>> 2 ^^ (-2)
+-- 0.25
 (^^) :: (Fractional a, Integral b) => a -> b -> a
 x ^^ n = if n >= 0 then x ^ n else recip (x ^ negate n)
 
 ------------------------------------------------------------------------------
 -- Char
 
+-- | The code point of a character.
+--
+-- >>> ord 'a'
+-- 97
 ord :: Char -> Int
 ord (C# c) = I# (ord# c)
 
 unsafeChr :: Int -> Char
 unsafeChr (I# n) = C# (chr# n)
 
+-- | The character with this code point. It fails outside of 0 to 0x10FFFF.
+--
+-- >>> chr 955 == '\955'
+-- True
 chr :: Int -> Char
 chr n
   | n >= 0 && n <= 0x10ffff = unsafeChr n
   | otherwise = errorWithoutStackTrace "Prelude.chr: bad argument"
 
-isDigit, isOctDigit, isHexDigit, isAsciiUpper, isAsciiLower, isAscii :: Char -> Bool
+-- | Is its code point below 128?
+isAscii :: Char -> Bool
+-- | Is it one of the digits 0 to 9? For digits of other scripts there is 'isNumber'.
+isDigit :: Char -> Bool
 isDigit c = c >= '0' && c <= '9'
+
+-- | Is it one of the digits 0 to 7?
+isOctDigit :: Char -> Bool
 isOctDigit c = c >= '0' && c <= '7'
+
+-- | Is it a hexadecimal digit, small or capital?
+isHexDigit :: Char -> Bool
 isHexDigit c = isDigit c || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+
+-- | Is it one of the letters A to Z?
+isAsciiUpper :: Char -> Bool
 isAsciiUpper c = c >= 'A' && c <= 'Z'
+
+-- | Is it one of the letters a to z?
+isAsciiLower :: Char -> Bool
 isAsciiLower c = c >= 'a' && c <= 'z'
+
 isAscii c = c < '\x80'
 
 foreign import prim "c:hs_iswalpha" iswalpha# :: Char# -> Int#
@@ -1582,16 +1923,42 @@ foreign import prim "c:hs_towlower" towlower# :: Char# -> Char#
 
 foreign import prim "c:hs_gencat" gencat# :: Char# -> Int#
 
-isAlpha, isAlphaNum, isUpper, isLower, isPrint, isSpace, isControl :: Char -> Bool
+-- | Is it a control character, such as a line break?
+isControl :: Char -> Bool
+-- | Is it a letter, of any script?
+isAlpha :: Char -> Bool
 isAlpha c@(C# x) = if isAscii c then isAsciiLower c || isAsciiUpper c else isTrue# (iswalpha# x)
+
+-- | Is it a letter or a digit, of any script?
+isAlphaNum :: Char -> Bool
 isAlphaNum c@(C# x) = if isAscii c then isAsciiLower c || isAsciiUpper c || isDigit c else isTrue# (iswalnum# x)
+
+-- | Is it a capital letter, or a title case one?
+isUpper :: Char -> Bool
 isUpper c@(C# x) = if isAscii c then isAsciiUpper c else isTrue# (iswupper# x)
+
+-- | Is it a small letter?
+isLower :: Char -> Bool
 isLower c@(C# x) = if isAscii c then isAsciiLower c else isTrue# (iswlower# x)
+
+-- | Can it be printed? That excludes control characters, but not the space.
+isPrint :: Char -> Bool
 isPrint c@(C# x) = if isAscii c then c >= ' ' && c < '\DEL' else isTrue# (iswprint# x)
+
+-- | Is it white space? That includes tabs, line breaks and the no-break space.
+isSpace :: Char -> Bool
 isSpace c@(C# x) = if isAscii c then c == ' ' || c >= '\t' && c <= '\r' else isTrue# (iswspace# x)
+
 isControl c = c < ' ' || c >= '\DEL' && c <= '\x9f'
 
-toUpper, toLower :: Char -> Char
+-- | The small form of a letter; other characters stay as they are.
+toLower :: Char -> Char
+-- | The capital form of a letter; other characters stay as they are. Letters that would
+-- become two, such as the German sharp s, stay too.
+--
+-- >>> map toUpper "hello, 1"
+-- "HELLO, 1"
+toUpper :: Char -> Char
 toUpper c@(C# x)
   | isAscii c = if isAsciiLower c then unsafeChr (ord c - 32) else c
   | otherwise = C# (towupper# x)
@@ -1599,6 +1966,10 @@ toLower c@(C# x)
   | isAscii c = if isAsciiUpper c then unsafeChr (ord c + 32) else c
   | otherwise = C# (towlower# x)
 
+-- | The value of a hexadecimal digit. It fails for other characters.
+--
+-- >>> map digitToInt "7fF"
+-- [7,15,15]
 digitToInt :: Char -> Int
 digitToInt c
   | isDigit c = ord c - ord '0'
@@ -1606,6 +1977,7 @@ digitToInt c
   | c >= 'A' && c <= 'F' = ord c - ord 'A' + 10
   | otherwise = errorWithoutStackTrace ("Char.digitToInt: not a digit " ++ show c)
 
+-- | The hexadecimal digit for a number from 0 to 15. It fails for others.
 intToDigit :: Int -> Char
 intToDigit i
   | i >= 0 && i <= 9 = unsafeChr (ord '0' + i)
@@ -1670,7 +2042,9 @@ eqString [] [] = True
 eqString (a : as) (b : bs) = a == b && eqString as bs
 eqString _ _ = False
 
+-- | Types that a string literal can have with the extension @OverloadedStrings@.
 class IsString a where
+  -- | What a string literal is wrapped in with @OverloadedStrings@.
   fromString :: String -> a
 
 instance (a ~ Char) => IsString [a] where
@@ -1679,14 +2053,31 @@ instance (a ~ Char) => IsString [a] where
 ------------------------------------------------------------------------------
 -- Semigroup, Monoid, Functor, Applicative, Monad
 
+-- | A list with at least one element, which stands before the ':|'.
 data NonEmpty a = a :| [a]
 
 infixr 5 :|
 
+-- | Types whose values can be joined, such as lists. It must not matter which of several
+-- joints comes first: @(a <> b) <> c == a <> (b <> c)@.
 class Semigroup a where
+  -- | Joins two values.
+  --
+  -- >>> [1, 2] <> [3]
+  -- [1,2,3]
+  -- >>> comparing length "ab" "cd" <> compare "ab" "cd"
+  -- LT
   (<>) :: a -> a -> a
+
+  -- | Joins all elements of a list that is not empty.
   sconcat :: NonEmpty a -> a
+
+  -- | Joins a value with itself this many times. For most types the number must be positive.
+  --
+  -- >>> stimes 3 "ab"
+  -- "ababab"
   stimes :: (Integral b) => b -> a -> a
+
   sconcat (a :| as) = go a as
     where
       go b (c : cs) = b <> go c cs
@@ -1696,44 +2087,117 @@ class Semigroup a where
     | n == 1 = x
     | otherwise = x <> stimes (n - 1) x
 
+-- | Semigroups with a value that changes nothing when it is joined, such as the empty list.
 class (Semigroup a) => Monoid a where
+  -- | The value that changes nothing: @mempty <> x@ and @x <> mempty@ are @x@.
   mempty :: a
+
+  -- | An older name for '(<>)'.
   mappend :: a -> a -> a
+
+  -- | Joins all elements of a list.
+  --
+  -- >>> mconcat ["ab", "c", "", "d"]
+  -- "abcd"
   mconcat :: [a] -> a
+
   mappend = (<>)
   mconcat = foldr mappend mempty
 
+-- | Types that contain or produce values which a function can be applied to: lists, 'Maybe',
+-- 'IO' and many more.
 class Functor f where
+  -- | Applies a function to what is inside. The operator '(<$>)' does the same.
+  --
+  -- >>> fmap (+ 1) (Just 2)
+  -- Just 3
+  -- >>> fmap length (Right "abc" :: Either Int String)
+  -- Right 3
   fmap :: (a -> b) -> f a -> f b
+
+  -- | Replaces what is inside by the same value everywhere.
+  --
+  -- >>> 'x' <$ Just 1
+  -- Just 'x'
   (<$) :: a -> f b -> f a
   (<$) = fmap . const
 
+-- | Functors that can combine several values, such as the results of actions that do not
+-- depend on each other.
 class (Functor f) => Applicative f where
+  -- | Wraps a value without any effect.
   pure :: a -> f a
+
+  -- | Applies functions that are inside to values that are inside.
+  --
+  -- >>> (+) <$> Just 1 <*> Just 2
+  -- Just 3
+  -- >>> [(+ 1), (* 10)] <*> [1, 2]
+  -- [2,3,10,20]
   (<*>) :: f (a -> b) -> f a -> f b
+
+  -- | Combines two values with a function.
+  --
+  -- >>> liftA2 (,) (Just 1) (Just 'a')
+  -- Just (1,'a')
   liftA2 :: (a -> b -> c) -> f a -> f b -> f c
+
+  -- | Does both and keeps the second result.
   (*>) :: f a -> f b -> f b
+
+  -- | Does both and keeps the first result. The effects still happen from left to right.
   (<*) :: f a -> f b -> f a
+
   (<*>) = liftA2 id
   liftA2 f x = (<*>) (fmap f x)
   a1 *> a2 = (id <$ a1) <*> a2
   (<*) = liftA2 const
 
+-- | Applicative functors where a step can depend on the result of the one before. This is
+-- what @do@ stands for.
 class (Applicative m) => Monad m where
+  -- | Hands the result on to a function that says what to do next. @do x <- m; f x@ means
+  -- @m >>= f@.
+  --
+  -- >>> Just 4 >>= \x -> if x > 3 then Just (x * 2) else Nothing
+  -- Just 8
   (>>=) :: m a -> (a -> m b) -> m b
+
+  -- | Does both and keeps the second result, like the lines of a @do@ block.
   (>>) :: m a -> m b -> m b
+
+  -- | Wraps a value without any effect, like 'pure'. It does /not/ leave a function early.
   return :: a -> m a
+
   m >> k = m >>= \_ -> k
   return = pure
 
+-- | Monads where a pattern in @do@ may fail to match.
 class (Monad m) => MonadFail m where
+  -- | Gives up with a message. In 'IO' it throws an exception, 'Maybe' and lists ignore the
+  -- message.
+  --
+  -- >>> do { (x : _) <- Just ""; pure x }
+  -- Nothing
   fail :: String -> m a
 
+-- | Applicative functors with a choice, such as parsers.
 class (Applicative f) => Alternative f where
+  -- | No result: the choice that always fails.
   empty :: f a
+
+  -- | Tries the second only if the first fails. For lists it joins both.
+  --
+  -- >>> Nothing <|> Just 1 <|> Just 2
+  -- Just 1
   (<|>) :: f a -> f a -> f a
+
+  -- | One or more, until it fails. For parsers; with 'Just' it never ends.
   some :: f a -> f [a]
+
+  -- | None or more, until it fails. For parsers; with 'Just' it never ends.
   many :: f a -> f [a]
+
   some v = some_v
     where
       many_v = some_v <|> pure []
@@ -1745,78 +2209,131 @@ class (Applicative f) => Alternative f where
 
 infixl 3 <|>
 
+-- | Monads with a choice. They have the same operations as 'Alternative'.
 class (Alternative m, Monad m) => MonadPlus m where
+  -- | No result, like 'empty'.
   mzero :: m a
+
+  -- | A choice, like '(<|>)'.
   mplus :: m a -> m a -> m a
+
   mzero = empty
   mplus = (<|>)
 
+-- | 'fmap' as an operator.
+--
+-- >>> show <$> [1, 2]
+-- ["1","2"]
 (<$>) :: (Functor f) => (a -> b) -> f a -> f b
 (<$>) = fmap
 
+-- | Like '(<$)', with the arguments swapped.
 ($>) :: (Functor f) => f a -> b -> f b
 ($>) = flip (<$)
 
+-- | Like '(<$>)', with the arguments swapped. It is useful when the function is long.
 (<&>) :: (Functor f) => f a -> (a -> b) -> f b
 as <&> f = fmap f as
 
 infixl 1 <&>
 
+-- | Throws away the result and keeps the effect.
 void :: (Functor f) => f a -> f ()
 void x = () <$ x
 
+-- | Like '(<*>)' with the arguments swapped, but the effects keep their order.
 (<**>) :: (Applicative f) => f a -> f (a -> b) -> f b
 (<**>) = liftA2 (\a f -> f a)
 
+-- | Like 'fmap', for any 'Applicative'.
 liftA :: (Applicative f) => (a -> b) -> f a -> f b
 liftA f a = pure f <*> a
 
+-- | Combines three values with a function.
 liftA3 :: (Applicative f) => (a -> b -> c -> d) -> f a -> f b -> f c -> f d
 liftA3 f a b c = liftA2 f a b <*> c
 
+-- | Like '(>>=)', with the arguments swapped.
 (=<<) :: (Monad m) => (a -> m b) -> m a -> m b
 f =<< x = x >>= f
 
+-- | Composes two functions with effects, from left to right.
+--
+-- >>> (readMaybe >=> \n -> if n > 0 then Just n else Nothing) "5" :: Maybe Int
+-- Just 5
 (>=>) :: (Monad m) => (a -> m b) -> (b -> m c) -> a -> m c
 f >=> g = \x -> f x >>= g
 
+-- | Composes two functions with effects, from right to left like '(.)'.
 (<=<) :: (Monad m) => (b -> m c) -> (a -> m b) -> a -> m c
 (<=<) = flip (>=>)
 
-when, unless :: (Applicative f) => Bool -> f () -> f ()
+-- | Does something only if the condition does not hold.
+unless :: (Applicative f) => Bool -> f () -> f ()
+-- | Does something only if the condition holds.
+--
+-- >>> when (1 < 2) (putStrLn "of course")
+-- of course
+when :: (Applicative f) => Bool -> f () -> f ()
 when p s = if p then s else pure ()
 unless p s = if p then pure () else s
 
+-- | Like 'fmap', for any 'Monad'.
 liftM :: (Monad m) => (a -> r) -> m a -> m r
 liftM f m = m >>= \x -> return (f x)
 
+-- | Like 'liftA2', for any 'Monad'.
 liftM2 :: (Monad m) => (a -> b -> r) -> m a -> m b -> m r
 liftM2 f m n = m >>= \x -> n >>= \y -> return (f x y)
 
+-- | Like 'liftA3', for any 'Monad'.
 liftM3 :: (Monad m) => (a -> b -> c -> r) -> m a -> m b -> m c -> m r
 liftM3 f m n o = m >>= \x -> n >>= \y -> o >>= \z -> return (f x y z)
 
+-- | Like '(<*>)', for any 'Monad'. It can define '(<*>)' for a type that has '(>>=)'.
 ap :: (Monad m) => m (a -> b) -> m a -> m b
 ap m n = m >>= \f -> n >>= \x -> return (f x)
 
+-- | Takes away one of two layers.
+--
+-- >>> join [[1, 2], [3]]
+-- [1,2,3]
+-- >>> join (Just Nothing) :: Maybe Int
+-- Nothing
 join :: (Monad m) => m (m a) -> m a
 join x = x >>= id
 
+-- | Goes on only if the condition holds.
+--
+-- >>> do { x <- [1 .. 10]; guard (x * x > 50); pure x }
+-- [8,9,10]
 guard :: (Alternative f) => Bool -> f ()
 guard True = pure ()
 guard False = empty
 
+-- | Repeats something without end, unless an exception stops it.
 forever :: (Applicative f) => f a -> f b
 forever a = let a' = a *> a' in a'
 
+-- | A fold from the left where each step has effects.
+--
+-- >>> foldM (\sum x -> do { print sum; pure (sum + x) }) 0 [1, 2]
+-- 0
+-- 1
+-- 3
 foldM :: (Foldable t, Monad m) => (b -> a -> m b) -> b -> t a -> m b
 foldM f z0 xs = foldr c return xs z0
   where
     c x k z = f z x >>= k
 
+-- | Like 'foldM', without the result.
 foldM_ :: (Foldable t, Monad m) => (b -> a -> m b) -> b -> t a -> m ()
 foldM_ f a xs = foldM f a xs >> return ()
 
+-- | Does something this many times and collects the results.
+--
+-- >>> replicateM 2 "ab"
+-- ["aa","ab","ba","bb"]
 replicateM :: (Applicative m) => Int -> m a -> m [a]
 replicateM cnt f = loop cnt
   where
@@ -1824,6 +2341,7 @@ replicateM cnt f = loop cnt
       | n <= 0 = pure []
       | otherwise = liftA2 (:) f (loop (n - 1))
 
+-- | Does something this many times, without the results.
 replicateM_ :: (Applicative m) => Int -> m a -> m ()
 replicateM_ cnt f = loop cnt
   where
@@ -1831,18 +2349,33 @@ replicateM_ cnt f = loop cnt
       | n <= 0 = pure ()
       | otherwise = f *> loop (n - 1)
 
+-- | Like 'zipWith' for a function with effects.
 zipWithM :: (Applicative m) => (a -> b -> m c) -> [a] -> [b] -> m [c]
 zipWithM f xs ys = sequenceA (zipWith f xs ys)
 
+-- | Like 'zipWithM', without the results.
+--
+-- >>> zipWithM_ (\i s -> putStrLn (show i ++ ". " ++ s)) [1 ..] ["one", "two"]
+-- 1. one
+-- 2. two
 zipWithM_ :: (Applicative m) => (a -> b -> m c) -> [a] -> [b] -> m ()
 zipWithM_ f xs ys = sequenceA_ (zipWith f xs ys)
 
+-- | Like 'filter' for a condition with effects.
+--
+-- >>> filterM (const [True, False]) [1, 2]
+-- [[1,2],[1],[2],[]]
 filterM :: (Applicative m) => (a -> m Bool) -> [a] -> m [a]
 filterM p = foldr (\x -> liftA2 (\flg -> if flg then (x :) else id) (p x)) (pure [])
 
+-- | Like 'mapM' for a function with two results, which go into two lists.
 mapAndUnzipM :: (Applicative m) => (a -> m (b, c)) -> [a] -> m ([b], [c])
 mapAndUnzipM f xs = unzip <$> traverse f xs
 
+-- | Drops a result that does not fulfil the condition.
+--
+-- >>> mfilter even (Just 3)
+-- Nothing
 mfilter :: (MonadPlus m) => (a -> Bool) -> m a -> m a
 mfilter p ma = ma >>= \a -> if p a then return a else mzero
 
@@ -1999,6 +2532,7 @@ deriving instance (Show a) => Show (NonEmpty a)
 ------------------------------------------------------------------------------
 -- Foldable and Traversable
 
+-- | Functions from a type to itself, joined by composition.
 newtype Endo a = Endo {appEndo :: a -> a}
 
 instance Semigroup (Endo a) where
@@ -2007,18 +2541,80 @@ instance Semigroup (Endo a) where
 instance Monoid (Endo a) where
   mempty = Endo id
 
+-- | Structures whose elements can be visited one after the other: lists, 'Maybe', sets, maps
+-- and more. Of a map these are the values, of a pair only the second part.
+--
+-- >>> sum (Map.fromList [("a", 1), ("b", 2)])
+-- 3
+-- >>> length (1, 2)
+-- 1
 class Foldable t where
+  -- | Joins all elements.
   fold :: (Monoid m) => t m -> m
+
+  -- | Applies a function to every element and joins the results.
+  --
+  -- >>> foldMap show [1, 2, 3]
+  -- "123"
   foldMap :: (Monoid m) => (a -> m) -> t a -> m
-  foldr, foldr' :: (a -> b -> b) -> b -> t a -> b
-  foldl, foldl' :: (b -> a -> b) -> b -> t a -> b
-  foldr1, foldl1 :: (a -> a -> a) -> t a -> a
+
+  -- | Combines the elements from the right: @foldr f z [a, b]@ is @f a (f b z)@. If @f@ does
+  -- not always need its second argument, it can stop early, also on endless lists. To add
+  -- up numbers use 'foldl''.
+  --
+  -- >>> foldr (\x rest -> x : take 2 rest) [] [1 ..]
+  -- [1,2,3]
+  foldr :: (a -> b -> b) -> b -> t a -> b
+
+  -- | Like 'foldr', but evaluates each step, beginning at the last element.
+  foldr' :: (a -> b -> b) -> b -> t a -> b
+
+  -- | Combines the elements from the left: @foldl f z [a, b]@ is @f (f z a) b@. It builds
+  -- the whole expression in memory first, so 'foldl'' is nearly always the better choice.
+  foldl :: (b -> a -> b) -> b -> t a -> b
+
+  -- | Combines the elements from the left and evaluates each step. This is the loop for sums,
+  -- counts and other results that need all elements. Only the outermost constructor is
+  -- evaluated, so for a pair its parts can still pile up.
+  --
+  -- >>> foldl' (\n d -> 10 * n + d) 0 [1, 2, 3]
+  -- 123
+  foldl' :: (b -> a -> b) -> b -> t a -> b
+
+  -- | Like 'foldr', starting with the last element. It fails for an empty structure.
+  foldr1 :: (a -> a -> a) -> t a -> a
+
+  -- | Like 'foldl', starting with the first element. It fails for an empty structure.
+  foldl1 :: (a -> a -> a) -> t a -> a
+
+  -- | The elements as a list.
   toList :: t a -> [a]
+
+  -- | Is it empty? This looks at no more than the first element, unlike @length xs == 0@.
   null :: t a -> Bool
+
+  -- | The number of elements. A list is walked through to its end, so this takes longer for
+  -- long lists and never ends for endless ones.
   length :: t a -> Int
+
+  -- | Is this one of the elements? It looks at one after the other. To ask often, use a 'Set'.
+  --
+  -- >>> 3 `elem` [1, 2, 3]
+  -- True
   elem :: (Eq a) => a -> t a -> Bool
-  maximum, minimum :: (Ord a) => t a -> a
-  sum, product :: (Num a) => t a -> a
+
+  -- | The largest element. It fails for an empty structure.
+  maximum :: (Ord a) => t a -> a
+
+  -- | The smallest element. It fails for an empty structure.
+  minimum :: (Ord a) => t a -> a
+
+  -- | Adds up the elements; 0 if there are none.
+  sum :: (Num a) => t a -> a
+
+  -- | Multiplies the elements; 1 if there are none.
+  product :: (Num a) => t a -> a
+
   fold = foldMap id
   foldMap f = foldr (\x r -> f x <> r) mempty
   foldr f z t = appEndo (foldMap (\x -> Endo (f x)) t) z
@@ -2035,6 +2631,8 @@ class Foldable t where
   minimum t = listFoldl1 "minimum" min (toList t)
   sum t = foldl' (+) 0 t
   product t = foldl' (*) 1 t
+
+  -- | Like 'foldMap', but evaluates each step, from the left.
   foldMap' :: (Monoid m) => (a -> m) -> t a -> m
   foldMap' f = foldl' (\acc a -> acc <> f a) mempty
 
@@ -2108,11 +2706,31 @@ instance Foldable (Either a) where
 instance Foldable ((,) a) where
   foldr f z (_, y) = f y z
 
+-- | Structures that can be rebuilt with an effect for each element.
 class (Functor t, Foldable t) => Traversable t where
+  -- | Applies a function with effects to every element, from left to right, and keeps the
+  -- shape. If one fails, all of it does.
+  --
+  -- >>> traverse readMaybe ["1", "2"] :: Maybe [Int]
+  -- Just [1,2]
+  -- >>> traverse readMaybe ["1", "x"] :: Maybe [Int]
+  -- Nothing
   traverse :: (Applicative f) => (a -> f b) -> t a -> f (t b)
+
+  -- | Turns a structure of effects into the effect of a structure.
+  --
+  -- >>> sequenceA [Just 1, Just 2]
+  -- Just [1,2]
+  -- >>> sequenceA [[1, 2], [3]]
+  -- [[1,3],[2,3]]
   sequenceA :: (Applicative f) => t (f a) -> f (t a)
+
+  -- | Like 'traverse'. When the results are not needed, 'mapM_' takes less memory.
   mapM :: (Monad m) => (a -> m b) -> t a -> m (t b)
+
+  -- | Like 'sequenceA'.
   sequence :: (Monad m) => t (m a) -> m (t a)
+
   traverse f t = sequenceA (fmap f t)
   sequenceA t = traverse id t
   mapM = traverse
@@ -2147,92 +2765,157 @@ deriving instance (Read a) => Read (NonEmpty a)
 instance Traversable NonEmpty where
   traverse f (a :| as) = liftA2 (:|) (f a) (traverse f as)
 
+-- | 'mapM' with the arguments swapped, for a long function body.
 forM :: (Traversable t, Monad m) => t a -> (a -> m b) -> m (t b)
 forM = flip mapM
 
+-- | 'traverse' with the arguments swapped.
 for :: (Traversable t, Applicative f) => t a -> (a -> f b) -> f (t b)
 for = flip traverse
 
+-- | Does something for every element and drops the results.
 traverse_ :: (Foldable t, Applicative f) => (a -> f b) -> t a -> f ()
 traverse_ f = foldr (\x k -> f x *> k) (pure ())
 
+-- | 'traverse_' with the arguments swapped.
+--
+-- >>> for_ [1, 2] print
+-- 1
+-- 2
 for_ :: (Foldable t, Applicative f) => t a -> (a -> f b) -> f ()
 for_ = flip traverse_
 
+-- | Does something for every element and drops the results.
+--
+-- >>> mapM_ putStrLn ["one", "two"]
+-- one
+-- two
 mapM_ :: (Foldable t, Monad m) => (a -> m b) -> t a -> m ()
 mapM_ f = foldr (\x k -> f x >> k) (return ())
 
+-- | 'mapM_' with the arguments swapped, which reads like a loop.
 forM_ :: (Foldable t, Monad m) => t a -> (a -> m b) -> m ()
 forM_ = flip mapM_
 
+-- | Does all of the actions and drops the results.
 sequenceA_ :: (Foldable t, Applicative f) => t (f a) -> f ()
 sequenceA_ = foldr (\m k -> m *> k) (pure ())
 
+-- | Does all of the actions and drops the results.
 sequence_ :: (Foldable t, Monad m) => t (m a) -> m ()
 sequence_ = foldr (\m k -> m >> k) (return ())
 
+-- | The first that does not fail, or for lists all of them joined.
+--
+-- >>> asum [Nothing, Just 1, Just 2]
+-- Just 1
 asum :: (Foldable t, Alternative f) => t (f a) -> f a
 asum = foldr (<|>) empty
 
+-- | Like 'asum'.
 msum :: (Foldable t, MonadPlus m) => t (m a) -> m a
 msum = asum
 
+-- | Applies a function that gives a list to every element, and joins the lists.
+--
+-- >>> concatMap (\n -> replicate n n) [1, 2, 3]
+-- [1,2,2,3,3,3]
 concatMap :: (Foldable t) => (a -> [b]) -> t a -> [b]
 concatMap f xs = foldr (\x b -> f x ++ b) [] xs
 
+-- | Joins a list of lists.
+--
+-- >>> concat ["ab", "", "c"]
+-- "abc"
 concat :: (Foldable t) => t [a] -> [a]
 concat xs = foldr (++) [] xs
 
-and, or :: (Foldable t) => t Bool -> Bool
+-- | Is one of them 'True'?
+or :: (Foldable t) => t Bool -> Bool
+-- | Are all of them 'True'? Yes, if there are none.
+and :: (Foldable t) => t Bool -> Bool
 and = foldr (&&) True
 or = foldr (||) False
 
-any, all :: (Foldable t) => (a -> Bool) -> t a -> Bool
+-- | Do all elements fulfil the condition? Yes, if there are none.
+all :: (Foldable t) => (a -> Bool) -> t a -> Bool
+-- | Does one of the elements fulfil the condition? It stops at the first.
+any :: (Foldable t) => (a -> Bool) -> t a -> Bool
 any p = foldr (\x r -> p x || r) False
 all p = foldr (\x r -> p x && r) True
 
+-- | Is this none of the elements?
 notElem :: (Foldable t, Eq a) => a -> t a -> Bool
 notElem x t = not (elem x t)
 
+-- | The first element that fulfils the condition.
+--
+-- >>> find (> 3) [1, 5, 2, 7]
+-- Just 5
 find :: (Foldable t) => (a -> Bool) -> t a -> Maybe a
 find p = foldr (\x r -> if p x then Just x else r) Nothing
 
-maximumBy, minimumBy :: (Foldable t) => (a -> a -> Ordering) -> t a -> a
+-- | The smallest element by a comparison of your own, and the first one of several. It fails
+-- for an empty structure.
+minimumBy :: (Foldable t) => (a -> a -> Ordering) -> t a -> a
+-- | The largest element by a comparison of your own, and the last one of several. It fails
+-- for an empty structure.
+maximumBy :: (Foldable t) => (a -> a -> Ordering) -> t a -> a
 maximumBy cmp t = listFoldl1 "maximumBy" (\x y -> case cmp x y of GT -> x; _ -> y) (toList t)
 minimumBy cmp t = listFoldl1 "minimumBy" (\x y -> case cmp x y of GT -> y; _ -> x) (toList t)
 
 ------------------------------------------------------------------------------
 -- Lists
 
+-- | Applies a function to every element of a list.
+--
+-- >>> map (* 2) [1, 2, 3]
+-- [2,4,6]
 map :: (a -> b) -> [a] -> [b]
 map f = go
   where
     go [] = []
     go (x : xs) = f x : go xs
 
+-- | Joins two lists. The time depends on the length of the first one, so adding to the end
+-- again and again is slow.
+--
+-- >>> [1, 2] ++ [3]
+-- [1,2,3]
 (++) :: [a] -> [a] -> [a]
 [] ++ ys = ys
 (x : xs) ++ ys = x : (xs ++ ys)
 
+-- | Keeps the elements that fulfil the condition.
+--
+-- >>> filter even [1 .. 6]
+-- [2,4,6]
 filter :: (a -> Bool) -> [a] -> [a]
 filter p = go
   where
     go [] = []
     go (x : xs) = if p x then x : go xs else go xs
 
+-- | The first element. It fails for an empty list; a pattern or 'listToMaybe' is safer.
 head :: [a] -> a
 head (x : _) = x
 head [] = emptyListError "head"
 
+-- | The last element. It walks through the list and fails for an empty one.
 last :: [a] -> a
 last [x] = x
 last (_ : xs) = last xs
 last [] = emptyListError "last"
 
+-- | All but the first element. It fails for an empty list; @drop 1@ does not.
 tail :: [a] -> [a]
 tail (_ : xs) = xs
 tail [] = emptyListError "tail"
 
+-- | All but the last element. It fails for an empty list.
+--
+-- >>> init [1, 2, 3]
+-- [1,2]
 init :: [a] -> [a]
 init [] = emptyListError "init"
 init (x : xs) = go x xs
@@ -2240,10 +2923,19 @@ init (x : xs) = go x xs
     go _ [] = []
     go y (z : zs) = y : go z zs
 
+-- | The first element and the rest, or 'Nothing' for an empty list.
+--
+-- >>> uncons "abc"
+-- Just ('a',"bc")
 uncons :: [a] -> Maybe (a, [a])
 uncons [] = Nothing
 uncons (x : xs) = Just (x, xs)
 
+-- | The element at a position, counted from 0. It walks there, and fails if the list is too
+-- short; '(!?)' from "Data.List" does not.
+--
+-- >>> "abc" !! 1
+-- 'b'
 (!!) :: [a] -> Int -> a
 xs !! n
   | n < 0 = errorWithoutStackTrace "Prelude.!!: negative index"
@@ -2252,22 +2944,36 @@ xs !! n
     go [] _ = errorWithoutStackTrace "Prelude.!!: index too large"
     go (y : ys) i = if i == 0 then y else go ys (i - 1)
 
+-- | Like 'foldl', but gives a list of all steps, starting with the first value.
+--
+-- >>> scanl (+) 0 [1, 2, 3]
+-- [0,1,3,6]
 scanl :: (b -> a -> b) -> b -> [a] -> [b]
 scanl f q ls = q : (case ls of [] -> []; x : xs -> scanl f (f q x) xs)
 
+-- | Like 'scanl', but evaluates each step.
 scanl' :: (b -> a -> b) -> b -> [a] -> [b]
 scanl' f !q ls = q : (case ls of [] -> []; x : xs -> scanl' f (f q x) xs)
 
+-- | Like 'scanl', starting with the first element.
+--
+-- >>> scanl1 max [3, 1, 4, 1, 5]
+-- [3,3,4,4,5]
 scanl1 :: (a -> a -> a) -> [a] -> [a]
 scanl1 f (x : xs) = scanl f x xs
 scanl1 _ [] = []
 
+-- | Like 'foldr', but gives a list of all steps. The last one is the starting value.
+--
+-- >>> scanr (+) 0 [1, 2, 3]
+-- [6,5,3,0]
 scanr :: (a -> b -> b) -> b -> [a] -> [b]
 scanr _ q0 [] = [q0]
 scanr f q0 (x : xs) = case scanr f q0 xs of
   qs@(q : _) -> f x q : qs
   [] -> []
 
+-- | Like 'scanr', starting with the last element.
 scanr1 :: (a -> a -> a) -> [a] -> [a]
 scanr1 _ [] = []
 scanr1 _ [x] = [x]
@@ -2275,22 +2981,46 @@ scanr1 f (x : xs) = case scanr1 f xs of
   qs@(q : _) -> f x q : qs
   [] -> []
 
+-- | An endless list: the value, the function applied to it once, twice and so on.
+--
+-- >>> take 5 (iterate (* 2) 1)
+-- [1,2,4,8,16]
 iterate :: (a -> a) -> a -> [a]
 iterate f x = x : iterate f (f x)
 
+-- | An endless list of the same element.
 repeat :: a -> [a]
 repeat x = let xs = x : xs in xs
 
+-- | A list of this many times the same element; empty for a negative number.
+--
+-- >>> replicate 3 'x'
+-- "xxx"
 replicate :: Int -> a -> [a]
 replicate n x = go n
   where
     go i = if i <= 0 then [] else x : go (i - 1)
 
+-- | Repeats a list without end. It fails for an empty one.
+--
+-- >>> take 5 (cycle [1, 2])
+-- [1,2,1,2,1]
 cycle :: [a] -> [a]
 cycle [] = emptyListError "cycle"
 cycle xs = let xs' = xs ++ xs' in xs'
 
-take, drop :: Int -> [a] -> [a]
+-- | The list without its first elements, this many or as many as there are.
+--
+-- >>> drop 2 "abc"
+-- "c"
+drop :: Int -> [a] -> [a]
+-- | The first elements, this many or as many as there are.
+--
+-- >>> take 2 "abc"
+-- "ab"
+-- >>> take 5 [1]
+-- [1]
+take :: Int -> [a] -> [a]
 take n xs
   | n <= 0 = []
   | otherwise = case xs of [] -> []; y : ys -> y : take (n - 1) ys
@@ -2298,6 +3028,10 @@ drop n xs
   | n <= 0 = xs
   | otherwise = case xs of [] -> []; _ : ys -> drop (n - 1) ys
 
+-- | Both 'take' and 'drop': the first elements and the rest.
+--
+-- >>> splitAt 2 "abcd"
+-- ("ab","cd")
 splitAt :: Int -> [a] -> ([a], [a])
 splitAt n ls
   | n <= 0 = ([], ls)
@@ -2305,104 +3039,196 @@ splitAt n ls
       [] -> ([], [])
       x : xs -> let (as, bs) = splitAt (n - 1) xs in (x : as, bs)
 
-takeWhile, dropWhile :: (a -> Bool) -> [a] -> [a]
+-- | The list from the first element on that does not fulfil the condition.
+--
+-- >>> dropWhile isSpace "  a b"
+-- "a b"
+dropWhile :: (a -> Bool) -> [a] -> [a]
+-- | The elements up to the first that does not fulfil the condition.
+--
+-- >>> takeWhile (< 3) [1, 2, 3, 1]
+-- [1,2]
+takeWhile :: (a -> Bool) -> [a] -> [a]
 takeWhile _ [] = []
 takeWhile p (x : xs) = if p x then x : takeWhile p xs else []
 dropWhile _ [] = []
 dropWhile p xs@(x : xs') = if p x then dropWhile p xs' else xs
 
-span, break :: (a -> Bool) -> [a] -> ([a], [a])
+-- | Splits before the first element that fulfils the condition.
+--
+-- >>> break (== ':') "key:value"
+-- ("key",":value")
+break :: (a -> Bool) -> [a] -> ([a], [a])
+-- | Both 'takeWhile' and 'dropWhile'.
+--
+-- >>> span isDigit "12ab3"
+-- ("12","ab3")
+span :: (a -> Bool) -> [a] -> ([a], [a])
 span _ [] = ([], [])
 span p xs@(x : xs')
   | p x = let (ys, zs) = span p xs' in (x : ys, zs)
   | otherwise = ([], xs)
 break p = span (not . p)
 
+-- | The list backwards. It must be finite.
 reverse :: [a] -> [a]
 reverse l = rev l []
   where
     rev [] a = a
     rev (x : xs) a = rev xs (x : a)
 
+-- | The value for a key in a list of pairs. It looks at one after the other; for more than a
+-- few keys use a 'Map'.
+--
+-- >>> lookup 'b' [('a', 1), ('b', 2)]
+-- Just 2
 lookup :: (Eq a) => a -> [(a, b)] -> Maybe b
 lookup _ [] = Nothing
 lookup key ((x, y) : xys) = if key == x then Just y else lookup key xys
 
+-- | Pairs up two lists. What is left of the longer one is dropped.
+--
+-- >>> zip [1 ..] "ab"
+-- [(1,'a'),(2,'b')]
 zip :: [a] -> [b] -> [(a, b)]
 zip (a : as) (b : bs) = (a, b) : zip as bs
 zip _ _ = []
 
+-- | Like 'zip' for three lists.
 zip3 :: [a] -> [b] -> [c] -> [(a, b, c)]
 zip3 (a : as) (b : bs) (c : cs) = (a, b, c) : zip3 as bs cs
 zip3 _ _ _ = []
 
+-- | Combines two lists element by element. What is left of the longer one is dropped.
+--
+-- >>> zipWith (+) [1, 2] [10, 20, 30]
+-- [11,22]
 zipWith :: (a -> b -> c) -> [a] -> [b] -> [c]
 zipWith f = go
   where
     go (x : xs) (y : ys) = f x y : go xs ys
     go _ _ = []
 
+-- | Like 'zipWith' for three lists.
 zipWith3 :: (a -> b -> c -> d) -> [a] -> [b] -> [c] -> [d]
 zipWith3 z (a : as) (b : bs) (c : cs) = z a b c : zipWith3 z as bs cs
 zipWith3 _ _ _ _ = []
 
+-- | Splits a list of pairs into two lists.
+--
+-- >>> unzip [(1, 'a'), (2, 'b')]
+-- ([1,2],"ab")
 unzip :: [(a, b)] -> ([a], [b])
 unzip = foldr (\(a, b) ~(as, bs) -> (a : as, b : bs)) ([], [])
 
+-- | Like 'unzip' for three lists.
 unzip3 :: [(a, b, c)] -> ([a], [b], [c])
 unzip3 = foldr (\(a, b, c) ~(as, bs, cs) -> (a : as, b : bs, c : cs)) ([], [], [])
 
+-- | Splits a text at its line breaks, which are dropped. A last line break starts no new
+-- line.
+--
+-- >>> lines "one\n\ntwo\n"
+-- ["one","","two"]
 lines :: String -> [String]
 lines "" = []
 lines s = case break (== '\n') s of
   (l, s') -> l : (case s' of [] -> []; _ : s'' -> lines s'')
 
+-- | Joins lines, each with a line break behind it.
+--
+-- >>> unlines ["one", "two"]
+-- "one\ntwo\n"
 unlines :: [String] -> String
 unlines [] = []
 unlines (l : ls) = l ++ '\n' : unlines ls
 
+-- | Splits a text at white space, however much of it there is.
+--
+-- >>> words " to  be\tor\n"
+-- ["to","be","or"]
 words :: String -> [String]
 words s = case dropWhile isSpace s of
   "" -> []
   s' -> case break isSpace s' of (w, s'') -> w : words s''
 
+-- | Joins words with one space between them.
+--
+-- >>> unwords ["to", "be"]
+-- "to be"
 unwords :: [String] -> String
 unwords [] = ""
 unwords [w] = w
 unwords (w : ws) = w ++ ' ' : unwords ws
 
+-- | What to make of a 'Maybe': a value for 'Nothing', and a function for what is in 'Just'.
+--
+-- >>> maybe "none" show (Just 5)
+-- "5"
 maybe :: b -> (a -> b) -> Maybe a -> b
 maybe n _ Nothing = n
 maybe _ f (Just x) = f x
 
+-- | What to make of an 'Either': one function for each side.
+--
+-- >>> map (either length negate) [Left "abc", Right 1]
+-- [3,-1]
 either :: (a -> c) -> (b -> c) -> Either a b -> c
 either f _ (Left x) = f x
 either _ g (Right y) = g y
 
+-- | The first part of a pair.
 fst :: (a, b) -> a
 fst (x, _) = x
 
+-- | The second part of a pair.
 snd :: (a, b) -> b
 snd (_, y) = y
 
+-- | Turns a function on pairs into one with two arguments.
 curry :: ((a, b) -> c) -> a -> b -> c
 curry f x y = f (x, y)
 
+-- | Turns a function with two arguments into one on pairs.
+--
+-- >>> map (uncurry (*)) [(2, 3), (4, 5)]
+-- [6,20]
 uncurry :: (a -> b -> c) -> (a, b) -> c
 uncurry f p = f (fst p) (snd p)
 
+-- | Swaps the parts of a pair.
 swap :: (a, b) -> (b, a)
 swap (a, b) = (b, a)
 
 ------------------------------------------------------------------------------
 -- Show
 
+-- | A text as a function that puts it in front of another one. That makes joining many
+-- pieces fast.
 type ShowS = String -> String
 
+-- | Types whose values can be written as text, in the form of Haskell source. Mostly
+-- @deriving Show@ is enough. For text that people read, write a function of your own.
 class Show a where
+  -- | Shows a value within an expression. The number is how strongly the operator around it
+  -- binds, from 0 to 11; from 10 on, a constructor with arguments needs parentheses.
+  --
+  -- >>> showsPrec 11 (Just 1) ""
+  -- "(Just 1)"
   showsPrec :: Int -> a -> ShowS
+
+  -- | The value as text. Strings get quotes and escapes; use 'putStrLn' to print them as
+  -- they are.
+  --
+  -- >>> show [Just 1.5, Nothing]
+  -- "[Just 1.5,Nothing]"
+  -- >>> show "a\"b"
+  -- "\"a\\\"b\""
   show :: a -> String
+
+  -- | Shows a list. It exists so that strings can look different from other lists.
   showList :: [a] -> ShowS
+
   showsPrec _ x s = show x ++ s
   show x = showsPrec 0 x ""
   showList ls s = showList__ shows ls s
@@ -2414,15 +3240,19 @@ showList__ showx (x : xs) s = '[' : showx x (showl xs)
     showl [] = ']' : s
     showl (y : ys) = ',' : showx y (showl ys)
 
+-- | Like 'show', in the form of a 'ShowS'.
 shows :: (Show a) => a -> ShowS
 shows = showsPrec 0
 
+-- | Puts a character in front, as it is.
 showChar :: Char -> ShowS
 showChar = (:)
 
+-- | Puts a text in front, as it is and without quotes.
 showString :: String -> ShowS
 showString = (++)
 
+-- | Puts parentheses around a text if the condition holds.
 showParen :: Bool -> ShowS -> ShowS
 showParen b p = if b then showChar '(' . p . showChar ')' else p
 
@@ -2689,12 +3519,20 @@ roundTo d is = case f d True is of
 ------------------------------------------------------------------------------
 -- Read
 
+-- | A parser that gives all ways to read the start of a text, each with what is left.
 type ReadS a = String -> [(a, String)]
 
+-- | Types whose values can be read from the text that 'show' makes. It is meant for small
+-- inputs; for large ones it is slow.
 class Read a where
   {-# MINIMAL readsPrec | readPrec #-}
+
+  -- | Reads a value within an expression, the opposite of 'showsPrec'.
   readsPrec :: Int -> ReadS a
+
+  -- | Reads a list. It exists so that strings can look different from other lists.
   readList :: ReadS [a]
+
   readPrec :: ReadPrec a
   readListPrec :: ReadPrec [a]
   readsPrec = readPrec_to_S readPrec
@@ -2813,29 +3651,53 @@ readListByLex = readParen False (\r -> [pr | ("[", s) <- lex r, pr <- readl s])
     readl s = [([], t) | ("]", t) <- lex s] ++ [(x : xs, u) | (x, t) <- reads s, (xs, u) <- readl' t]
     readl' s = [([], t) | ("]", t) <- lex s] ++ [(x : xs, v) | (",", t) <- lex s, (x, u) <- reads t, (xs, v) <- readl' u]
 
+-- | Reads the start of a text. The result is empty if that is not possible.
+--
+-- >>> reads "12 apples" :: [(Int, String)]
+-- [(12," apples")]
 reads :: (Read a) => ReadS a
 reads = readsPrec 0
 
+-- | Like 'readMaybe', with a message that says what is wrong.
+--
+-- >>> readEither "x" :: Either String Int
+-- Left "Prelude.read: no parse"
 readEither :: (Read a) => String -> Either String a
 readEither s = case [x | (x, t) <- reads s, ("", "") <- lex t] of
   [x] -> Right x
   [] -> Left "Prelude.read: no parse"
   _ -> Left "Prelude.read: ambiguous parse"
 
+-- | Reads a value, or gives 'Nothing' if the text is not one. White space around it is
+-- fine. The type must be known.
+--
+-- >>> readMaybe "42" :: Maybe Int
+-- Just 42
+-- >>> readMaybe "4 2" :: Maybe Int
+-- Nothing
 readMaybe :: (Read a) => String -> Maybe a
 readMaybe s = case readEither s of
   Left _ -> Nothing
   Right a -> Just a
 
+-- | Reads a value and fails if the text is not one. For input from outside use 'readMaybe'.
+--
+-- >>> read "[1, 2]" :: [Int]
+-- [1,2]
 read :: (Read a) => String -> a
 read s = either errorWithoutStackTrace id (readEither s)
 
+-- | Reads something in parentheses, which can be left out if the first argument is 'False'.
 readParen :: Bool -> ReadS a -> ReadS a
 readParen b g = if b then mandatory else optional
   where
     optional r = g r ++ mandatory r
     mandatory r = [(x, u) | ("(", s) <- lex r, (x, t) <- optional s, (")", u) <- lex t]
 
+-- | Reads one token of Haskell, such as a name, a number or a string.
+--
+-- >>> lex " foo(1)"
+-- [("foo","(1)")]
 lex :: ReadS String
 lex "" = [("", "")]
 lex (c : s)
@@ -3007,6 +3869,8 @@ instance (Integral a, Read a) => Read (Ratio a) where
 ------------------------------------------------------------------------------
 -- IO
 
+-- | An action that can have effects and then gives a result. It does nothing until @main@
+-- runs it.
 newtype IO a = IO (World# -> Ret# a)
 
 unIO :: IO a -> World# -> Ret# a
@@ -3041,34 +3905,57 @@ instance Alternative IO where
 
 instance MonadPlus IO
 
+-- | Runs an action where a plain value is expected. When that happens, and how often, is
+-- not certain. It is only safe if nobody can tell the difference.
 unsafePerformIO :: IO a -> a
 unsafePerformIO (IO m) = case m world# of Ret# a -> a
 
+-- | Puts an action off until its result is needed.
 unsafeInterleaveIO :: IO a -> IO a
 unsafeInterleaveIO m = IO (\_ -> Ret# (unsafePerformIO m))
 
 -- | The type of the state of `IO`, when it is told from the states of `ST`.
 data RealWorld
 
+-- | A variable in 'IO'.
 newtype IORef a = IORef (STRef RealWorld a)
 
 instance Eq (IORef a) where
   IORef (STRef a) == IORef (STRef b) = isTrue# (sameMutVar# a b)
 
+-- | Makes a variable with a first value.
 newIORef :: a -> IO (IORef a)
 newIORef x = IO (\w -> case newMutVar# x w of Ret# r -> Ret# (IORef (STRef r)))
 
+-- | The value of a variable at this moment.
 readIORef :: IORef a -> IO a
 readIORef (IORef (STRef r)) = IO (\w -> readMutVar# r w)
 
+-- | Gives a variable a new value. The value is not evaluated.
 writeIORef :: IORef a -> a -> IO ()
 writeIORef (IORef (STRef r)) x = IO (\w -> writeMutVar# r x w)
 
-modifyIORef, modifyIORef' :: IORef a -> (a -> a) -> IO ()
+-- | Changes the value with a function and evaluates it. With several threads use
+-- 'atomicModifyIORef''.
+--
+-- >>> do { r <- newIORef 0; mapM_ (\x -> modifyIORef' r (+ x)) [1 .. 10]; readIORef r }
+-- 55
+modifyIORef' :: IORef a -> (a -> a) -> IO ()
+-- | Changes the value with a function. It is not evaluated, so many changes without reading
+-- pile up in memory; 'modifyIORef'' avoids that.
+modifyIORef :: IORef a -> (a -> a) -> IO ()
 modifyIORef r f = readIORef r >>= \x -> writeIORef r (f x)
 modifyIORef' r f = readIORef r >>= \x -> let x' = f x in x' `seq` writeIORef r x'
 
-atomicModifyIORef, atomicModifyIORef' :: IORef a -> (a -> (a, b)) -> IO b
+-- | Changes the value and gives a result, with no other thread in between. Both are
+-- evaluated.
+--
+-- >>> do { r <- newIORef 5; atomicModifyIORef' r (\n -> (n + 1, n)) }
+-- 5
+atomicModifyIORef' :: IORef a -> (a -> (a, b)) -> IO b
+-- | Changes the value and gives a result, with no other thread in between. Neither is
+-- evaluated.
+atomicModifyIORef :: IORef a -> (a -> (a, b)) -> IO b
 atomicModifyIORef (IORef (STRef r)) f =
   IO
     ( \w -> case hold# 1# w of
@@ -3080,6 +3967,7 @@ atomicModifyIORef (IORef (STRef r)) f =
     )
 atomicModifyIORef' r f = atomicModifyIORef r (\x -> case f x of v@(a, _) -> a `seq` v) >>= \b -> b `seq` return b
 
+-- | Like 'writeIORef', and other threads see the effects before it first.
 atomicWriteIORef :: IORef a -> a -> IO ()
 atomicWriteIORef = writeIORef
 
@@ -3095,6 +3983,7 @@ utf8 c
 
 -- Exceptions
 
+-- | A value that carries a type and nothing else.
 data Proxy t = Proxy deriving (Bounded, Read)
 
 instance Eq (Proxy t) where _ == _ = True
@@ -3135,7 +4024,7 @@ instance Ix (Proxy t) where
   index _ _ = 0
   inRange _ _ = True
 
--- | Instances come from the compiler.
+-- | Types that can be looked at while the program runs. All types belong to it by themselves.
 class Typeable a where
   typeRep# :: Proxy a -> TypeRep
 
@@ -3223,18 +4112,29 @@ instance Show SomeTypeRep where
         (_, _ : n) -> n
         (n, _) -> n
 
+-- | The type of a value, which is not evaluated.
+--
+-- >>> typeOf (Just 'a')
+-- Maybe Char
 typeOf :: (Typeable a) => a -> TypeRep
 typeOf x = typeRep# (proxyOf x)
 
 proxyOf :: a -> Proxy a
 proxyOf _ = Proxy
 
+-- | The type that a 'Proxy' or something similar stands for.
 typeRep :: (Typeable a) => proxy a -> TypeRep
 typeRep p = typeRep# (toProxy p)
   where
     toProxy :: proxy a -> Proxy a
     toProxy _ = Proxy
 
+-- | The value itself if both types are the same, otherwise 'Nothing'.
+--
+-- >>> cast 'a' :: Maybe Char
+-- Just 'a'
+-- >>> cast 'a' :: Maybe Int
+-- Nothing
 cast :: (Typeable a, Typeable b) => a -> Maybe b
 cast x = r
   where
@@ -3242,12 +4142,24 @@ cast x = r
     inner :: Maybe b -> Proxy b
     inner _ = Proxy
 
+-- | An exception of any type. Catching this one also catches those that are meant to stop a
+-- thread, so do it only to clean up or at the outermost level.
 data SomeException = forall e. (Exception e) => SomeException e
 
+-- | Types that can be thrown. For one of your own an empty instance is enough:
+--
+-- > data TooLarge = TooLarge Int deriving Show
+-- > instance Exception TooLarge
 class (Typeable e, Show e) => Exception e where
+  -- | Wraps an exception, so that its type no longer shows.
   toException :: e -> SomeException
+
+  -- | The exception inside, if it has the expected type.
   fromException :: SomeException -> Maybe e
+
+  -- | The exception as text for people.
   displayException :: e -> String
+
   backtraceDesired :: e -> Bool
   backtraceDesired _ = True
   toException = SomeException
@@ -3262,6 +4174,7 @@ instance Exception SomeException where
   fromException = Just
   displayException (SomeException e) = displayException e
 
+-- | What 'error' throws.
 data ErrorCall = ErrorCall String
 
 instance Eq ErrorCall where
@@ -3275,6 +4188,7 @@ instance Show ErrorCall where
 
 instance Exception ErrorCall
 
+-- | Errors of calculations, such as 'DivideByZero'.
 data ArithException
   = Overflow
   | Underflow
@@ -3326,6 +4240,7 @@ instance Show NoMethodError where
 
 instance Exception NoMethodError
 
+-- | Exceptions that come from outside of the thread.
 data AsyncException = StackOverflow | HeapOverflow | ThreadKilled | UserInterrupt
   deriving (Eq, Ord)
 
@@ -3358,21 +4273,30 @@ asyncExceptionFromException x = case fromException x of
   Just (SomeAsyncException a) -> cast a
   Nothing -> Nothing
 
+-- | How a program ended: with success, or with a number other than 0.
 data ExitCode = ExitSuccess | ExitFailure Int
   deriving (Eq, Ord, Show, Read)
 
 instance Exception ExitCode
 
+-- | Throws an exception from pure code, when the value is needed. In 'IO' use 'throwIO',
+-- which happens at a definite time.
 throw :: (Exception e) => e -> a
 throw e = raise# (toException e)
 
+-- | Throws an exception as a step of an action.
 throwIO :: (Exception e) => e -> IO a
 throwIO e = IO (\_ -> raise# (toException e))
 
-error, errorWithoutStackTrace :: [Char] -> a
+-- | Like 'error', without saying where.
+errorWithoutStackTrace :: [Char] -> a
+-- | Stops with a message, when the value is needed. It is meant for things that cannot
+-- happen; for errors that can, 'Maybe' or 'Either' are better.
+error :: [Char] -> a
 error s = throw (ErrorCall s)
 errorWithoutStackTrace s = throw (ErrorCall s)
 
+-- | A value of any type that fails as soon as it is needed. It is useful as a placeholder.
 undefined :: a
 undefined = error "Prelude.undefined"
 
@@ -3385,6 +4309,13 @@ noMethodError s = throw (NoMethodError s)
 catchAny :: IO a -> (SomeException -> IO a) -> IO a
 catchAny (IO m) h = IO (\w -> catch# m (\e -> unIO (h e)) w)
 
+-- | Runs an action, and a handler if it throws an exception of the handler's type. The
+-- handler has to name that type. An error in a value that is only returned, not evaluated,
+-- slips through; see 'evaluate'.
+--
+-- >>> catch (evaluate (1 `div` 0)) (\e -> do { print (e :: ArithException); pure 0 })
+-- divide by zero
+-- 0
 catch :: (Exception e) => IO a -> (e -> IO a) -> IO a
 catch act h =
   catchAny
@@ -3394,21 +4325,31 @@ catch act h =
         Nothing -> IO (\_ -> raise# se)
     )
 
+-- | 'catch' with the arguments swapped, for a short handler and a long action.
 handle :: (Exception e) => (e -> IO a) -> IO a -> IO a
 handle = flip catch
 
+-- | Runs an action and gives the exception as 'Left', if there is one of this type.
+--
+-- >>> try (evaluate (1 `div` 0)) :: IO (Either ArithException Int)
+-- Left divide by zero
 try :: (Exception e) => IO a -> IO (Either e a)
 try a = catch (a >>= \v -> return (Right v)) (\e -> return (Left e))
 
+-- | Evaluates a value at this point, up to its outermost constructor, so that an error in it
+-- shows here.
 evaluate :: a -> IO a
 evaluate a = IO (\_ -> case a of !v -> Ret# v)
 
+-- | Runs the second action only if the first throws an exception, which then goes on.
 onException :: IO a -> IO b -> IO a
 onException io what = catchAny io (\e -> what >> IO (\_ -> raise# e))
 
+-- | Whether exceptions from other threads can arrive.
 data MaskingState = Unmasked | MaskedInterruptible | MaskedUninterruptible
   deriving (Eq, Show)
 
+-- | Whether exceptions from other threads can arrive now.
 getMaskingState :: IO MaskingState
 getMaskingState =
   IO
@@ -3428,7 +4369,11 @@ withMask (I# m) (IO io) =
           Ret# r -> case setMask# old w of Ret# _ -> Ret# r
     )
 
-mask, uninterruptibleMask :: ((forall a. IO a -> IO a) -> IO b) -> IO b
+-- | Like 'mask', also while waiting. The program may hang then.
+uninterruptibleMask :: ((forall a. IO a -> IO a) -> IO b) -> IO b
+-- | Holds back exceptions from other threads. The function gets a way to allow them again
+-- for a part. 'bracket' does this for you.
+mask :: ((forall a. IO a -> IO a) -> IO b) -> IO b
 mask io =
   getMaskingState >>= \b -> case b of
     Unmasked -> withMask 1 (io (withMask 0))
@@ -3440,10 +4385,20 @@ uninterruptibleMask io =
     MaskedInterruptible -> withMask 2 (io (withMask 1))
     MaskedUninterruptible -> io (withMask 2)
 
-mask_, uninterruptibleMask_ :: IO a -> IO a
+-- | Like 'uninterruptibleMask', with no way to allow them for a part.
+uninterruptibleMask_ :: IO a -> IO a
+-- | Like 'mask', with no way to allow them for a part.
+mask_ :: IO a -> IO a
 mask_ io = mask (\_ -> io)
 uninterruptibleMask_ io = uninterruptibleMask (\_ -> io)
 
+-- | Acquires something, uses it, and releases it in any case, also after an exception. The
+-- release is the /second/ argument.
+--
+-- >>> bracket (putStrLn "open") (\_ -> putStrLn "close") (\_ -> putStrLn "use")
+-- open
+-- use
+-- close
 bracket :: IO a -> (a -> IO b) -> (a -> IO c) -> IO c
 bracket before after thing =
   mask
@@ -3451,9 +4406,11 @@ bracket before after thing =
         before >>= \a -> (restore (thing a) `onException` after a) >>= \r -> after a >> return r
     )
 
+-- | Like 'bracket', when what the first action gives is not needed.
 bracket_ :: IO a -> IO b -> IO c -> IO c
 bracket_ before after thing = bracket before (const after) (const thing)
 
+-- | Runs the second action after the first in any case, also after an exception.
 finally :: IO a -> IO b -> IO a
 finally a sequel = mask (\restore -> (restore a `onException` sequel) >>= \r -> sequel >> return r)
 
@@ -3560,9 +4517,11 @@ instance Show IOException where
 
 instance Exception IOException
 
+-- | An error of 'IO' with a message of your own.
 userError :: String -> IOError
 userError str = IOError Nothing UserError "" str Nothing Nothing
 
+-- | Throws an error of 'IO'.
 ioError :: IOError -> IO a
 ioError = throwIO
 
@@ -3571,6 +4530,7 @@ catchIOError = catch
 
 -- Handles
 
+-- | An open file, or something else to read from or write to.
 data Handle = Handle String Addr#
 
 instance Eq Handle where
@@ -3579,17 +4539,28 @@ instance Eq Handle where
 instance Show Handle where
   showsPrec _ (Handle name _) = showString name
 
+-- | What a file is opened for. 'WriteMode' empties a file that exists.
 data IOMode = ReadMode | WriteMode | AppendMode | ReadWriteMode
   deriving (Eq, Ord, Show, Read, Enum, Ix)
 
+-- | When output is written: at once, after each line, or in blocks.
 data BufferMode = NoBuffering | LineBuffering | BlockBuffering (Maybe Int)
   deriving (Eq, Ord, Show, Read)
 
+-- | The name of a file or folder.
 type FilePath = String
 
-stdin, stdout, stderr :: Handle
+-- | The output for errors, which is written at once.
+stderr :: Handle
+-- | The input of the program.
+stdin :: Handle
 stdin = Handle "<stdin>" (stdHandle# 0#)
+
+-- | The output of the program. On a terminal it is written after each line, otherwise in
+-- larger blocks.
+stdout :: Handle
 stdout = Handle "<stdout>" (stdHandle# 1#)
+
 stderr = Handle "<stderr>" (stdHandle# 2#)
 
 ioFail :: IOErrorType -> String -> String -> Handle -> IO a
@@ -3699,6 +4670,7 @@ checked loc h n
 prim1 :: (Addr# -> World# -> Ret# Int#) -> Handle -> IO Int
 prim1 f (Handle _ a) = IO (\w -> case f a w of Ret# n -> Ret# (I# n))
 
+-- | Writes a character.
 hPutChar :: Handle -> Char -> IO ()
 hPutChar h@(Handle _ a) (C# c) =
   IO
@@ -3708,6 +4680,7 @@ hPutChar h@(Handle _ a) (C# c) =
           _ -> unIO (void (checked "hPutChar" h (I# n))) w
     )
 
+-- | Writes a text.
 hPutStr :: Handle -> String -> IO ()
 hPutStr h s = hPutStr' h s False
 
@@ -3729,27 +4702,35 @@ hPutStr' h@(Handle _ a) s0 nl =
            in go s0 w
     )
 
+-- | Writes a text and a line break.
 hPutStrLn :: Handle -> String -> IO ()
 hPutStrLn h s = hPutStr' h s True
 
+-- | Writes a value as 'show' gives it, and a line break.
 hPrint :: (Show a) => Handle -> a -> IO ()
 hPrint h x = hPutStrLn h (show x)
 
+-- | Writes what is still in the buffer. Do this after a prompt without a line break.
 hFlush :: Handle -> IO ()
 hFlush h = void (prim1 hFlush# h >>= checked "hFlush" h)
 
+-- | Closes a file, after writing what is left. Closing it again does nothing.
 hClose :: Handle -> IO ()
 hClose h = void (prim1 hClose# h)
 
+-- | Reads a character. At the end it throws an error.
 hGetChar :: Handle -> IO Char
 hGetChar h = fmap unsafeChr (prim1 hGetc# h >>= checked "hGetChar" h)
 
+-- | The next character, which stays to be read.
 hLookAhead :: Handle -> IO Char
 hLookAhead h = fmap unsafeChr (prim1 hPeekc# h >>= checked "hLookAhead" h)
 
+-- | Is there nothing left to read? This may wait for input.
 hIsEOF :: Handle -> IO Bool
 hIsEOF h = prim1 hPeekc# h >>= \n -> if n == -1 then return True else checked "hIsEOF" h n >> return False
 
+-- | Reads a line, without its line break. At the end it throws an error.
 hGetLine :: Handle -> IO String
 hGetLine h = prim1 hGetc# h >>= checked "hGetLine" h >>= start
   where
@@ -3760,6 +4741,8 @@ hGetLine h = prim1 hGetc# h >>= checked "hGetLine" h >>= start
       prim1 hGetc# h >>= \n ->
         if n == 10 || n < 0 then return (reverse acc) else go (unsafeChr n : acc)
 
+-- | All that is left to read, as a text that is read only as it is needed. The file counts
+-- as closed from here on. If you close it too early, the rest is missing.
 hGetContents :: Handle -> IO String
 hGetContents h@(Handle _ a) =
   getProp h 0 >>= \st -> checked "hGetContents" h (if st < 0 then st else 0) >> setProp h 0 (-4) >> lazyRead
@@ -3774,6 +4757,7 @@ hGetContents h@(Handle _ a) =
         )
     lazyRest = unIO lazyRead
 
+-- | Reads all that is left at once, and closes the file.
 hGetContents' :: Handle -> IO String
 hGetContents' h = hGetContents h >>= \s -> length s `seq` return s
 
@@ -3784,6 +4768,7 @@ getProp (Handle _ a) (I# k) = IO (\w -> case handleGet# a k w of Ret# n -> Ret# 
 setProp :: Handle -> Int -> Int -> IO ()
 setProp (Handle _ a) (I# k) (I# v) = IO (\w -> case handleSet# a k v w of Ret# _ -> Ret# ())
 
+-- | Sets when output is written.
 hSetBuffering :: Handle -> BufferMode -> IO ()
 hSetBuffering h m =
   setProp
@@ -3796,6 +4781,7 @@ hSetBuffering h m =
         BlockBuffering (Just n) -> 2 + n
     )
 
+-- | When output is written.
 hGetBuffering :: Handle -> IO BufferMode
 hGetBuffering h =
   getProp h 1 >>= \n ->
@@ -3807,9 +4793,11 @@ hGetBuffering h =
           _ -> BlockBuffering (Just (n - 2))
       )
 
+-- | Sets if a terminal shows what is typed. Turn it off for passwords.
 hSetEcho :: Handle -> Bool -> IO ()
 hSetEcho h b = setProp h 2 (if b then 1 else 0)
 
+-- | Opens a file. It has to be closed with 'hClose'; 'withFile' does that for you.
 openFile :: FilePath -> IOMode -> IO Handle
 openFile path mode =
   IO
@@ -3836,67 +4824,102 @@ withBytes s =
     fill arr i [] w = writeByte# arr i 0# w
     fill arr i (I# b : bs) w = case writeByte# arr i b w of Ret# _ -> fill arr (i +# 1#) bs w
 
+-- | Opens a file, uses it and closes it in any case. Read what you need before the end: the
+-- text from 'hGetContents' cannot be read later.
 withFile :: FilePath -> IOMode -> (Handle -> IO r) -> IO r
 withFile name mode = bracket (openFile name mode) hClose
 
+-- | Prints a character.
 putChar :: Char -> IO ()
 putChar = hPutChar stdout
 
-putStr, putStrLn :: String -> IO ()
+-- | Prints a text and a line break.
+putStrLn :: String -> IO ()
+-- | Prints a text without a line break. A prompt may need 'hFlush' to show up at once.
+putStr :: String -> IO ()
 putStr = hPutStr stdout
 putStrLn = hPutStrLn stdout
 
+-- | Prints a value as 'show' gives it. Strings appear in quotes; 'putStrLn' prints them as
+-- they are.
+--
+-- >>> print "hi"
+-- "hi"
+-- >>> putStrLn "hi"
+-- hi
 print :: (Show a) => a -> IO ()
 print x = putStrLn (show x)
 
+-- | Reads a character from the input.
 getChar :: IO Char
 getChar = hGetChar stdin
 
-getLine, getContents :: IO String
+-- | The whole input, as a text that is read only as it is needed. It can be used once.
+getContents :: IO String
+-- | Reads a line from the input, without its line break. At the end of the input it throws
+-- an error; see 'isEOF'.
+getLine :: IO String
 getLine = hGetLine stdin
 getContents = hGetContents stdin
 
+-- | Is the input at its end?
 isEOF :: IO Bool
 isEOF = hIsEOF stdin
 
+-- | Turns the whole input into the output with a function. This is enough for many small
+-- tools, and works on inputs of any size.
 interact :: (String -> String) -> IO ()
 interact f = getContents >>= \s -> putStr (f s)
 
+-- | The contents of a file, read only as they are needed. Writing to the same file before
+-- all of it was read fails.
 readFile :: FilePath -> IO String
 readFile name = openFile name ReadMode >>= hGetContents
 
-writeFile, appendFile :: FilePath -> String -> IO ()
+-- | Adds a text to the end of a file, which is made if necessary.
+appendFile :: FilePath -> String -> IO ()
+-- | Writes a text to a file. What was in it is lost.
+writeFile :: FilePath -> String -> IO ()
 writeFile f txt = withFile f WriteMode (\h -> hPutStr h txt)
 appendFile f txt = withFile f AppendMode (\h -> hPutStr h txt)
 
+-- | Like 'read', but an error is thrown at this point.
 readIO :: (Read a) => String -> IO a
 readIO s = case [x | (x, t) <- reads s, ("", "") <- lex t] of
   [x] -> return x
   [] -> ioError (userError "Prelude.readIO: no parse")
   _ -> ioError (userError "Prelude.readIO: ambiguous parse")
 
+-- | Reads a line from the input and a value from that line.
 readLn :: (Read a) => IO a
 readLn = getLine >>= readIO
 
 -- Program start and end
 
+-- | Ends the program with this code. It is an exception, so it works only in the main thread
+-- and 'finally' still does its part.
 exitWith :: ExitCode -> IO a
 exitWith (ExitFailure n) | n == 0 = ioError (IOError Nothing IllegalOperation "exitWith" "invalid argument" Nothing Nothing)
 exitWith code = throwIO code
 
-exitFailure, exitSuccess :: IO a
+-- | Ends the program with the code 0, which means success.
+exitSuccess :: IO a
+-- | Ends the program with the code 1, which means failure.
+exitFailure :: IO a
 exitFailure = exitWith (ExitFailure 1)
 exitSuccess = exitWith ExitSuccess
 
 getArg :: Int -> IO String
 getArg (I# i) = IO (\w -> case argv# i w of Ret# a -> Ret# (unpackCStringUtf8# a))
 
+-- | The arguments the program was started with, without its name.
 getArgs :: IO [String]
 getArgs =
   readIORef givenArgs >>= \g -> case g of
     (Just as, _) -> return as
     _ -> IO (\w -> case argc# w of Ret# n -> unIO (mapM getArg (enumFromTo 1 (I# n - 1))) w)
 
+-- | The name the program was started with.
 getProgName :: IO String
 getProgName =
   readIORef givenArgs >>= \g -> case g of
@@ -4046,6 +5069,7 @@ instance Ix Ordering where
 ------------------------------------------------------------------------------
 -- ST
 
+-- | Computations with variables that cannot be seen from outside.
 newtype ST s a = ST (World# -> Ret# a)
 
 unST :: ST s a -> World# -> Ret# a
@@ -4070,6 +5094,10 @@ instance Monad (ST s) where
   ST m >>= k = ST (\w -> case m w of Ret# a -> unST (k a) w)
   ST m >> ST n = ST (\w -> case m w of Ret# _ -> n w)
 
+-- | Runs a computation with variables, whose result is a plain value.
+--
+-- >>> runST (do { r <- newSTRef 0; mapM_ (\x -> modifySTRef' r (+ x)) [1 .. 10]; readSTRef r })
+-- 55
 runST :: (forall s. ST s a) -> a
 runST m = case m of ST f -> case f world# of Ret# a -> a
 
@@ -4079,21 +5107,29 @@ unsafeIOToST (IO m) = ST m
 unsafeSTToIO :: ST s a -> IO a
 unsafeSTToIO (ST m) = IO m
 
+-- | A variable in 'ST'.
 data STRef s a = STRef (MutVar# a)
 
 instance Eq (STRef s a) where
   STRef a == STRef b = isTrue# (sameMutVar# a b)
 
+-- | Makes a variable with a first value.
 newSTRef :: a -> ST s (STRef s a)
 newSTRef x = ST (\w -> case newMutVar# x w of Ret# r -> Ret# (STRef r))
 
+-- | The value of a variable at this moment.
 readSTRef :: STRef s a -> ST s a
 readSTRef (STRef r) = ST (\w -> readMutVar# r w)
 
+-- | Gives a variable a new value.
 writeSTRef :: STRef s a -> a -> ST s ()
 writeSTRef (STRef r) x = ST (\w -> writeMutVar# r x w)
 
-modifySTRef, modifySTRef' :: STRef s a -> (a -> a) -> ST s ()
+-- | Changes the value with a function and evaluates it.
+modifySTRef' :: STRef s a -> (a -> a) -> ST s ()
+-- | Changes the value with a function. It is not evaluated, so many changes pile up in
+-- memory; 'modifySTRef'' avoids that.
+modifySTRef :: STRef s a -> (a -> a) -> ST s ()
 modifySTRef r f = readSTRef r >>= \x -> writeSTRef r (f x)
 modifySTRef' r f = readSTRef r >>= \x -> let x' = f x in x' `seq` writeSTRef r x'
 
@@ -4118,5 +5154,10 @@ class (a, b) => CPair# a b
 
 instance (a, b) => CPair# a b
 
+-- | Converts between types with the same representation, such as a @newtype@ and what it
+-- wraps, also inside of other types. It costs nothing.
+--
+-- >>> coerce [Sum (1 :: Int), Sum 2] :: [Int]
+-- [1,2]
 coerce :: (Coercible a b) => a -> b
 coerce x = unsafeCoerce# x

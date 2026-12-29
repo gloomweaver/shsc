@@ -1,0 +1,36 @@
+shsci> map :: (a -> b) -> [a] -> [b]
+
+Applies a function to every element of a list.
+
+  >>> map (* 2) [1, 2, 3]
+  [2,4,6]
+shsci> type Maybe
+
+A value that may be missing: Nothing, or Just a value.
+shsci> shsci> type Map
+
+There is no documentation for it.
+shsci> <interactive>:1:1: error: not in scope: `readMaybe'
+
+shsci> shsci> readMaybe :: Read a => String -> Maybe a
+
+Reads a value, or gives Nothing if the text is not one. White space around it is
+fine. The type must be known.
+
+  >>> readMaybe "42" :: Maybe Int
+  Just 42
+  >>> readMaybe "4 2" :: Maybe Int
+  Nothing
+shsci> (++) :: [a] -> [a] -> [a]
+
+Joins two lists. The time depends on the length of the first one, so adding to the end
+again and again is slow.
+
+  >>> [1, 2] ++ [3]
+  [1,2,3]
+shsci> syntax: ':doc <name>'
+
+shsci> shsci> mine :: Num a => a
+
+There is no documentation for it.
+shsci> 
