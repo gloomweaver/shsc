@@ -66,6 +66,15 @@ fn ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '\''
 }
 
+/// Where the C compiler finds the headers of the system.
+pub fn system_headers() -> Vec<PathBuf> {
+    if cfg!(target_os = "macos") {
+        return vec!["/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include".into()];
+    }
+    let arch = if cfg!(target_arch = "aarch64") { "aarch64" } else { "x86_64" };
+    vec!["/usr/include".into(), format!("/usr/include/{arch}-linux-gnu").into()]
+}
+
 impl Cpp {
     pub fn new(dir: PathBuf) -> Cpp {
         let os = if cfg!(target_os = "macos") { "darwin" } else { "linux" };

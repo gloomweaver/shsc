@@ -1038,6 +1038,9 @@ impl Checker<'_> {
             match self.match_inst(id, &args) {
                 Match::No => {}
                 Match::Maybe => maybe = true,
+                // Instances for all types are no use to modules that do not know of
+                // them. An inferred type would get their contexts in place of the class.
+                Match::Yes(_) if self.for_all_types(id) && !self.sees(self.module, self.h.insts[id.0 as usize].module) => {}
                 Match::Yes(s) => {
                     let better = match &best {
                         None => true,
@@ -1274,6 +1277,10 @@ impl Checker<'_> {
         }
         self.consistent(i, c);
         self.by_class[c.0 as usize].push(i);
+    }
+
+    fn for_all_types(&self, i: InstId) -> bool {
+        self.t.inst_tys[i.0 as usize].args.iter().all(|a| matches!(self.t.tys.node(*a), TyNode::Var(_)))
     }
 
     /// Whether a module needs another one, or is that one.

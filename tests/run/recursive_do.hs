@@ -1,4 +1,5 @@
 {-# LANGUAGE RecursiveDo #-}
+{-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE ConstraintKinds #-}
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE FlexibleInstances #-}
@@ -38,6 +39,19 @@ evens = do
   k <- Just z
   return (xs, k)
 
+data Stream = Stream {start :: Int, rest :: Maybe Stream}
+
+-- | A field without a value uses the variable, also one that comes later.
+stream :: IO Stream
+stream = mdo
+  start <- return 7
+  let s = Stream {start, rest}
+  rest <- return (Just s {start = 8})
+  return s
+
+starts :: Stream -> [Int]
+starts Stream {start, rest} = start : maybe [] starts rest
+
 one :: [Int]
 one = map (sum . take 3) (mdo xs <- [1 : xs, 2 : xs]; return xs)
 
@@ -60,6 +74,7 @@ size m k = case m of
 
 main :: IO ()
 main = do
+  stream >>= print . take 3 . starts
   ring >>= walk 6 >>= print
   print evens
   print one

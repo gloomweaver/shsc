@@ -332,6 +332,8 @@ pub struct DataDecl {
     pub ctx: List<TypeId>,
     /// Of the family, in a `data instance`.
     pub qual: Sym,
+    /// The `type data` type that this is a constructor of.
+    pub of: Option<Sym>,
     pub name: Sym,
     /// Any types in a `data instance`.
     pub vars: List<TypeId>,
@@ -423,6 +425,8 @@ pub struct Ast {
     /// Names in the parts that `parse_recover` left out. That they are not in
     /// scope is no news.
     pub lost: Vec<Sym>,
+    /// `do` blocks with a module in front, which has their functions.
+    pub do_from: Vec<(ExprId, Sym)>,
     /// It has splices that were not run.
     pub unrun: bool,
     /// Some of them may define names or instances.
@@ -553,7 +557,7 @@ crate::save_struct! {
     Import { module, c, package, qualified, alias, hiding, items, span }
     Quoted { data, class, inst, family, patsyn }
     Ast {
-        name, exports, imports, decls, exts, inline, unpack, lost, unrun, loose, expr, pat, ty, decl, stmt, alt, rhs, field, con, data, class, inst, family, patsyn,
+        name, exports, imports, decls, exts, inline, unpack, lost, do_from, unrun, loose, expr, pat, ty, decl, stmt, alt, rhs, field, con, data, class, inst, family, patsyn,
         quoted, lits, extra,
     }
 }

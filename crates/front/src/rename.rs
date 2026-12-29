@@ -218,7 +218,7 @@ pub struct More {
     pub promoted: FxMap<DConId, TyConId>,
     pub ty_lits: Vec<(Lit, TyConId)>,
     pub bundles: Vec<(Ty, Sym, Val)>,
-    pub assoc: Vec<(ClassId, Sym, Ty)>,
+    pub assoc: Vec<(Ty, Sym, Ty)>,
     pub fam_reps: Vec<(TyConId, TyConId)>,
 }
 
@@ -256,6 +256,8 @@ pub struct Renamer<'a> {
     lists: Option<[VarId; 3]>,
     /// With `RebindableSyntax`, syntax means the names in scope.
     rebind: bool,
+    /// The module whose functions the `do` around here uses, if it names one.
+    do_from: Sym,
     /// Selectors of fields whose type has a hidden type variable: only for patterns.
     hidden: FxSet<VarId>,
     pub q: crate::quote::State,
@@ -274,7 +276,7 @@ pub struct Renamer<'a> {
     /// Constructors exported together with a type that is not theirs.
     bundles: Vec<(Ty, Sym, Val)>,
     /// Types declared in classes.
-    assoc: Vec<(ClassId, Sym, Ty)>,
+    assoc: Vec<(Ty, Sym, Ty)>,
     /// Data families with the types of their instances.
     fam_reps: Vec<(TyConId, TyConId)>,
     /// The same types by declaration, in this module.
@@ -338,6 +340,7 @@ pub fn resume(
         quals,
         lists: None,
         rebind: false,
+        do_from: Sym(0),
         hidden,
         q: Default::default(),
         empty: Sym(0),
@@ -456,6 +459,16 @@ impl<'a> Renamer<'a> {
         }
         let n = self.h.var(f).name;
         let f = self.var(Name::unqual(n), span);
+        let f = self.e(f, span);
+        self.app(f, args, span)
+    }
+    /// The same for the statements of a `do` block, which may name a module.
+    fn step(&mut self, f: VarId, args: &[EId], span: Span) -> EId {
+        if self.do_from == Sym(0) {
+            return self.meant(f, args, span);
+        }
+        let n = Name { q: self.do_from, n: self.h.var(f).name };
+        let f = self.var(n, span);
         let f = self.e(f, span);
         self.app(f, args, span)
     }
@@ -1078,10 +1091,9 @@ impl<'a> Renamer<'a> {
         out
     }
 
-    /// Types that belong to a class.
+    /// Types that belong to a class or are the constructors of a `type data`.
     fn assoc_types(&self, t: Ty) -> Vec<(Sym, Ty)> {
-        let Ty::Class(c) = t else { return vec![] };
-        self.assoc.iter().filter(|a| a.0 == c).map(|a| (a.1, a.2)).collect()
+        self.assoc.iter().filter(|a| a.0 == t).map(|a| (a.1, a.2)).collect()
     }
 
     fn exports(&mut self) {
@@ -1141,15 +1153,15 @@ impl<'a> Renamer<'a> {
                         ex.types.insert(it.name.n, t);
                         let subs = self.children(t);
                         if matches!(it.subs, Subs::All | Subs::Both(..)) {
+                            // Only what is itself in scope here, under any qualifier.
+                            let quals: Vec<Sym> = [it.name.q, Sym(0)].into_iter().chain(src.ast.imports.iter().map(|i| i.alias.unwrap_or(i.module))).collect();
                             for (s, v) in &subs {
-                                // Only what is itself in scope here.
-                                let n = Name { q: it.name.q, n: *s };
-                                if self.find_val(n).contains(v) {
+                                if quals.iter().any(|q| self.find_val(Name { q: *q, n: *s }).contains(v)) {
                                     add(&self.h.vars, &mut ex, *s, *v, it.span);
                                 }
                             }
                             for (s, t) in self.assoc_types(t) {
-                                if self.find_ty(Name { q: it.name.q, n: s }).contains(&t) {
+                                if quals.iter().any(|q| self.find_ty(Name { q: *q, n: s }).contains(&t)) {
                                     ex.types.insert(s, t);
                                 }
                             }
@@ -1298,7 +1310,7 @@ impl<'a> Renamer<'a> {
         let t = Ty::Con(TyConId(self.h.tycons.len() as u32 - 1));
         self.add_type(f.name, t, span);
         if class != ClassId::NONE {
-            self.assoc.push((class, f.name, t));
+            self.assoc.push((Ty::Class(class), f.name, t));
         }
     }
     /// The type of a data family's instance.
@@ -1412,6 +1424,9 @@ impl<'a> Renamer<'a> {
                         span,
                     });
                     self.add_type(d.name, Ty::Con(id), span);
+                    if let Some(t) = d.of.and_then(|of| self.scopes[self.m].tops.types.get(&of)) {
+                        self.assoc.push((*t, d.name, Ty::Con(id)));
+                    }
                 }
                 Decl::TypeSyn(name, vars, _) => {
                     let id = self.put_tycon(TyCon {
@@ -2047,6 +2062,10 @@ impl<'a> Renamer<'a> {
     fn type_ops(&mut self, l: List<TypeId>, span: Span) -> TId {
         let mut toks = Vec::new();
         for (i, t) in self.a.list(l).collect::<Vec<_>>().into_iter().enumerate() {
+            if i % 2 == 1 && matches!(self.a[t], Type::Con(n) if self.names.str(n.n) == "~" && self.names.str(n.q) == "B'") {
+                toks.push(OpTok::Op(u32::MAX, (Assoc::None, 4)));
+                continue;
+            }
             let t = self.ty(t);
             toks.push(if i % 2 == 0 {
                 OpTok::Operand(t.0)
@@ -2061,6 +2080,9 @@ impl<'a> Renamer<'a> {
         }
         let t = self.resolve(toks, span, |s, op, a, b| {
             let span = s.h.tspans[a as usize].to(s.h.tspans[b as usize]);
+            if op == u32::MAX {
+                return s.t(HTy::Equal(TId(a), TId(b)), span).0;
+            }
             let l = s.mk([a, b]);
             s.t(HTy::App(TId(op), l), span).0
         });
@@ -2246,7 +2268,7 @@ impl<'a> Renamer<'a> {
         // In an instance the name belongs to the class, in scope or not.
         let own = inst
             .map(|i| self.h.insts[i.0 as usize].class)
-            .and_then(|c| self.assoc.iter().find(|a| a.0 == c && a.1 == head.n));
+            .and_then(|c| self.assoc.iter().find(|a| a.0 == Ty::Class(c) && a.1 == head.n));
         let Some(t) = own.map(|a| a.2).or_else(|| self.tyname(head, span)) else {
             return;
         };
@@ -3602,7 +3624,10 @@ impl<'a> Renamer<'a> {
             Expr::Do(ss) => {
                 let v: Vec<StmtId> = self.a.list(ss).collect();
                 let mark = self.undo.len();
+                let from = self.a.do_from.iter().find(|d| d.0 == e).map_or(Sym(0), |d| d.1);
+                let around = std::mem::replace(&mut self.do_from, from);
                 let e = self.do_stmts(&v, span);
+                self.do_from = around;
                 self.restore(mark);
                 return e;
             }
@@ -3792,7 +3817,7 @@ impl<'a> Renamer<'a> {
             Stmt::Expr(e) => {
                 let e = self.expr(e);
                 let r = self.do_stmts(rest, span);
-                self.meant(self.h.known.then, &[e, r], sp)
+                self.step(self.h.known.then, &[e, r], sp)
             }
             Stmt::Let(ds) => {
                 let g = self.local_binds(ds);
@@ -3814,7 +3839,7 @@ impl<'a> Renamer<'a> {
                     let loc = self.location(pspan);
                     let what = if self.at_prompt(rest) { "interactive SHSCi command" } else { "do expression" };
                     let s = self.string(&format!("Pattern match failure in {what} at {loc}"), sp);
-                    let fail = self.meant(self.h.known.fail, &[s], sp);
+                    let fail = self.step(self.h.known.fail, &[s], sp);
                     let w = self.p(HPat::Wild, sp);
                     let arms = [self.arm(&[p], r, sp), self.arm(&[w], fail, sp)];
                     let arms = self.mk(arms);
@@ -3823,7 +3848,7 @@ impl<'a> Renamer<'a> {
                     let ps = self.mk([q]);
                     self.e(HExpr::Lam(ps, c), sp)
                 };
-                self.meant(self.h.known.bind, &[e, f], sp)
+                self.step(self.h.known.bind, &[e, f], sp)
             }
         }
     }
@@ -3925,10 +3950,8 @@ impl<'a> Renamer<'a> {
         let l = self.find_val(n);
         let mut fields = l.iter().filter_map(|v| if let Val::Var(w) = v { self.is_field(*v).then_some(*w) } else { None });
         if let (Some(v), None) = (fields.next(), fields.next()) {
-            if l.len() == 1 || self.apart(Val::Var(v)) {
-                self.note(span, Ref::Val(Val::Var(v)));
-                return Some(v);
-            }
+            self.note(span, Ref::Val(Val::Var(v)));
+            return Some(v);
         }
         match self.global(n, span, "record field")? {
             Val::Var(v) if matches!(self.h.var(v).kind, VarKind::Selector(_)) || self.is_syn(Val::Var(v)) => {
@@ -3949,7 +3972,7 @@ impl<'a> Renamer<'a> {
         }
         // The constructor says which field is meant, also if that is only in scope
         // with a qualifier.
-        if n.q == self.empty && !self.find_val(n).into_iter().any(|v| matches!(v, Val::Var(v) if self.h.con(c).fields.contains(&v))) {
+        if n.q == self.empty {
             if let Some(at) = self.h.con(c).fields.iter().position(|f| self.h.var(*f).name == n.n) {
                 let v = self.h.con(c).fields[at];
                 self.note(span, Ref::Val(Val::Var(v)));

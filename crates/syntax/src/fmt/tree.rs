@@ -778,7 +778,7 @@ impl<'a> Tree<'a> {
     }
     /// `%1` before an arrow.
     fn multiplicity(&mut self) -> P<N> {
-        if !self.sym("%") {
+        if !self.sym("%") || !self.prefix_occurrence() {
             return Some(self.none());
         }
         self.prefixed(|p| p.atype())
@@ -808,7 +808,8 @@ impl<'a> Tree<'a> {
     }
     fn at_type_operator(&self) -> bool {
         match self.k() {
-            Some(Tok::VarSym) => !["%", "!", "."].contains(&self.text()),
+            Some(Tok::VarSym) if self.text() == "%" => !self.prefix_occurrence(),
+            Some(Tok::VarSym) => !["!", "."].contains(&self.text()),
             Some(Tok::Tick) => matches!(self.peek(1), Some(Tok::ConSym | Tok::QConSym | Tok::Backquote)),
             k => matches!(k, Some(Tok::ConSym | Tok::QVarSym | Tok::QConSym | Tok::Backquote | Tok::Tilde)),
         }

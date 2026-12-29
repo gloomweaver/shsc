@@ -852,6 +852,36 @@ fn field(w: &Walk, names: &Interner, t: TypeId, v: Option<Sym>, x: &str, sub: Su
     if let Type::Var(_) = a[t] {
         return Some(new("G'.Par1".into(), "Par1"));
     }
+    // A synonym of this module that has the parameter as one of its arguments.
+    if let Type::App(g, l) = a[t] {
+        let syn = match a[g] {
+            Type::Con(Name { q: Sym(0), n }) => a.decls.iter().find_map(|d| match a[*d] {
+                Decl::TypeSyn(s, vars, to) if s == n && vars.len == l.len => Some((vars, to)),
+                _ => None,
+            }),
+            _ => None,
+        };
+        if let Some((vars, to)) = syn {
+            let name = |t: TypeId| match a[t] {
+                Type::Var(x) => Some(x),
+                Type::Kinded(x, _) => if let Type::Var(x) = a[x] { Some(x) } else { None },
+                _ => None,
+            };
+            let (mut inner, mut more) = (None, vec![]);
+            for (x, y) in a.list(vars).zip(a.list(l)) {
+                let x = name(x)?;
+                if !w.has(y) {
+                    more.push((x, ty_in(a, names, y, sub)));
+                } else if inner.is_some() || name(y) != v {
+                    return None;
+                } else {
+                    inner = Some(x);
+                }
+            }
+            let w = Walk { a, v: inner?, own: vec![], next: 0 };
+            return field(&w, names, to, inner, x, &more, functors);
+        }
+    }
     // The last argument has the parameter.
     let (f, arg) = match a[t] {
         Type::List(y) => ("[]".to_string(), y),

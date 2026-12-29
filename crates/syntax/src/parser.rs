@@ -11,6 +11,8 @@ use crate::span::{Diag, Span};
 
 #[path = "arrows.rs"]
 mod arrows;
+#[path = "applicative.rs"]
+mod applicative;
 
 type P<T> = Result<T, Box<Diag>>;
 
@@ -46,6 +48,7 @@ struct Known {
     /// `proc`, `-<` and `-<<`; those two with `tail` as a qualifier are commands, as
     /// is `rec`.
     arrows: bool,
+    applicative: bool,
     proc: Sym,
     tail: Sym,
     tail2: Sym,
@@ -74,6 +77,8 @@ pub struct Parser<'a> {
     params: Vec<(Sym, Token)>,
     /// Inside `proc`.
     in_proc: bool,
+    /// The module in front of the `do` that is being read.
+    do_from: Sym,
     /// The qualifier in the last head of a declaration.
     head_qual: Sym,
 }
@@ -133,6 +138,7 @@ fn run(lexed: &mut Lexed, names: &mut Interner, recover: bool, trace: bool) -> P
         export: i("export"),
         c: i("C"),
         arrows: false,
+        applicative: false,
         proc: i("proc"),
         tail: i("-<"),
         tail2: i("-<<"),
@@ -142,6 +148,7 @@ fn run(lexed: &mut Lexed, names: &mut Interner, recover: bool, trace: bool) -> P
     for e in &lexed.exts {
         known.monads |= names.str(*e) == "MonadComprehensions";
         known.arrows |= names.str(*e) == "Arrows";
+        known.applicative |= names.str(*e) == "ApplicativeDo";
         match names.str(*e) {
             "LexicalNegation" => known.negative = Some(true),
             "NegativeLiterals" if known.negative.is_none() => known.negative = Some(false),
@@ -168,6 +175,7 @@ fn run(lexed: &mut Lexed, names: &mut Interner, recover: bool, trace: bool) -> P
         in_quote: false,
         params: Vec::new(),
         in_proc: false,
+        do_from: Sym(0),
         head_qual: Sym(0),
     };
     if trace {
@@ -705,6 +713,9 @@ impl<'a> Parser<'a> {
                 if self.eat(Tok::Instance) {
                     return self.equation(lo);
                 }
+                if self.eat(Tok::Data) {
+                    return self.type_data(lo);
+                }
                 if self.at_word(self.known.role) && matches!(self.l.peek_raw().kind, Tok::ConId | Tok::LParen) {
                     // Roles only restrict `coerce`, which is not checked.
                     while !matches!(self.cur().kind, Tok::Semi | Tok::VSemi | Tok::VRBrace | Tok::RBrace | Tok::Eof) {
@@ -1175,8 +1186,38 @@ impl<'a> Parser<'a> {
             }
         }
         let deriv = self.list(m);
-        let i = put(self.in_quote, &mut self.a.data, &mut self.a.quoted.data, DataDecl { newtype, ctx, qual, name, vars, more, cons, deriv });
+        let i = put(self.in_quote, &mut self.a.data, &mut self.a.quoted.data, DataDecl { newtype, ctx, qual, of: None, name, vars, more, cons, deriv });
         Ok(if inst { Decl::DataInst(i) } else { Decl::Data(i) })
+    }
+
+    /// The constructors of a `type data` are types: each becomes one without values.
+    fn type_data(&mut self, lo: u32) -> P<()> {
+        let d = self.data(false, false)?;
+        let Decl::Data(i) = d else { unreachable!() };
+        let all = if self.in_quote { &mut self.a.quoted.data } else { &mut self.a.data };
+        let i = if self.in_quote { i - QUOTED } else { i };
+        let whole = all[i as usize];
+        all[i as usize].cons = List::empty();
+        let d = self.decl(d, self.since(lo));
+        self.save(d);
+        for c in self.a.list(whole.cons).collect::<Vec<ConId>>() {
+            let (span, c) = (self.a.con_span(c), self.a[c]);
+            let one = DataDecl {
+                newtype: false,
+                ctx: List::empty(),
+                qual: Sym(0),
+                of: Some(whole.name),
+                name: c.name,
+                vars: List::empty(),
+                more: c.args.len,
+                cons: List::empty(),
+                deriv: List::empty(),
+            };
+            let i = put(self.in_quote, &mut self.a.data, &mut self.a.quoted.data, one);
+            let d = self.decl(Decl::Data(i), span);
+            self.save(d);
+        }
+        Ok(())
     }
 
     fn strategy(&mut self) -> Strategy {
@@ -1746,7 +1787,7 @@ impl<'a> Parser<'a> {
             return Ok(self.mkty(Type::App(c, args), self.since(lo)));
         }
         let t = self.optype()?;
-        if self.at_sym(Tok::VarSym, self.known.percent) {
+        if self.at_multiplicity() {
             // `a %1 -> b`: linearity is not checked.
             self.next();
             self.atype()?;
@@ -1772,13 +1813,37 @@ impl<'a> Parser<'a> {
     /// Operator chain, or `a ~ b` of two of them.
     fn optype(&mut self) -> P<TypeId> {
         let lo = self.lo();
-        let t = self.btype()?;
-        let t = self.ops_after(t)?;
+        let t0 = self.btype()?;
+        let t = self.ops_after(t0)?;
         if self.at_equal() {
             self.next();
-            let r = self.btype()?;
-            let r = self.ops_after(r)?;
-            return Ok(self.mkty(Type::Equal(t, r), self.since(lo)));
+            // What was in parentheses is one operand.
+            let ops = |p: &Self, one: TypeId, t: TypeId| match p.a[t] {
+                Type::Ops(l) if one != t => p.a.raw(l).to_vec(),
+                _ => vec![t.0],
+            };
+            let r0 = self.btype()?;
+            let r = self.ops_after(r0)?;
+            let (mut l, r0) = (ops(self, t0, t), ops(self, r0, r));
+            if l.len() + r0.len() == 2 && !self.at_equal() {
+                return Ok(self.mkty(Type::Equal(t, r), self.since(lo)));
+            }
+            // It is an operator of strength 4 among the others.
+            let eq = Name { q: self.names.intern("B'"), n: self.names.intern("~") };
+            let eq = self.mkty(Type::Con(eq), self.a.type_span(t));
+            l.push(eq.0);
+            l.extend(r0);
+            while self.at_equal() {
+                self.next();
+                let r0 = self.btype()?;
+                let r = self.ops_after(r0)?;
+                l.push(eq.0);
+                l.extend(ops(self, r0, r));
+            }
+            let m = self.mark();
+            self.scratch.extend(l);
+            let l = self.list(m);
+            return Ok(self.mkty(Type::Ops(l), self.since(lo)));
         }
         Ok(t)
     }
@@ -1811,6 +1876,11 @@ impl<'a> Parser<'a> {
             _ => false,
         }
     }
+    /// The `%` of `a %1 -> b`, which stands right before its operand. Others are operators.
+    fn at_multiplicity(&mut self) -> bool {
+        let at = self.cur().span;
+        self.at_sym(Tok::VarSym, self.known.percent) && self.prev_end < at.lo && self.l.peek_raw().span.lo == at.hi
+    }
     fn type_operator(&mut self) -> P<Option<TypeId>> {
         let lo = self.lo();
         let tick = self.at(Tok::Tick) && matches!(self.l.peek_raw().kind, Tok::ConSym | Tok::QConSym | Tok::Backquote);
@@ -1822,7 +1892,8 @@ impl<'a> Parser<'a> {
         }
         let t = self.cur();
         let name = match t.kind {
-            Tok::VarSym if [self.known.percent, self.known.heq, self.known.bang].contains(&Sym(t.val)) => return Ok(None),
+            Tok::VarSym if self.at_multiplicity() => return Ok(None),
+            Tok::VarSym if [self.known.heq, self.known.bang].contains(&Sym(t.val)) => return Ok(None),
             Tok::VarSym | Tok::ConSym | Tok::QVarSym | Tok::QConSym => {
                 self.next();
                 self.qual(t)
@@ -2233,9 +2304,12 @@ impl<'a> Parser<'a> {
                 Expr::Case(e, self.alts()?)
             }
             Tok::Do => {
-                let rec = self.next().val == 1;
+                let t = self.next().val;
+                let rec = t & 3 == 1;
+                let from_mod = if t > 3 { self.lexed.quals[(t >> 2) as usize - 1].0 } else { Sym(0) };
+                let around = std::mem::replace(&mut self.do_from, from_mod);
                 let (m, mut from) = (self.mark(), Vec::new());
-                self.block(|p| {
+                let block = self.block(|p| {
                     let at = p.expr_count();
                     let s = p.stmt_item()?;
                     if rec {
@@ -2243,10 +2317,24 @@ impl<'a> Parser<'a> {
                     }
                     p.save(s);
                     Ok(())
-                })?;
+                });
                 let l: List<StmtId> = self.list(m);
                 let l = if rec { self.segments(l, &from) } else { l };
-                Expr::Do(self.params_in_do(l))
+                self.do_from = around;
+                block?;
+                let l = self.params_in_do(l);
+                if from_mod != Sym(0) {
+                    let e = self.expr(Expr::Do(l), self.since(lo));
+                    self.a.do_from.push((e, from_mod));
+                    return Ok(e);
+                }
+                if self.known.applicative && !rec {
+                    let span = self.since(lo);
+                    if let Some(e) = self.applicative(l, span) {
+                        return Ok(e);
+                    }
+                }
+                Expr::Do(l)
             }
             _ => return self.fexp(),
         };
@@ -2305,7 +2393,8 @@ impl<'a> Parser<'a> {
         vars.sort_unstable_by_key(|s| s.0);
         vars.dedup();
         let known = |p: &mut Self, f: &str| {
-            let name = Name { q: p.names.intern("B'"), n: p.names.intern(f) };
+            let q = if p.do_from == Sym(0) { p.names.intern("B'") } else { p.do_from };
+            let name = Name { q, n: p.names.intern(f) };
             p.expr(Expr::Var(name), span)
         };
         let tuple = |p: &mut Self| {
@@ -2339,6 +2428,9 @@ impl<'a> Parser<'a> {
         self.save(last);
         let l = self.list(m);
         let body = self.expr(Expr::Do(l), span);
+        if self.do_from != Sym(0) {
+            self.a.do_from.push((body, self.do_from));
+        }
         let arg = tuple(self);
         let arg = self.pat(Pat::Lazy(arg), span);
         let l = self.one(arg);
@@ -2358,7 +2450,15 @@ impl<'a> Parser<'a> {
         let mut upto: Vec<usize> = Vec::new();
         for (i, (a, b)) in from.iter().enumerate() {
             let nodes = &self.a.expr.nodes;
-            let uses: Vec<Sym> = nodes[*a..*b].iter().filter_map(|e| if let Expr::Var(Name { q: Sym(0), n }) = *e { Some(n) } else { None }).collect();
+            let mut uses: Vec<Sym> = Vec::new();
+            for e in &nodes[*a..*b] {
+                match *e {
+                    Expr::Var(Name { q: Sym(0), n }) => uses.push(n),
+                    // `C { x }` uses the variable.
+                    Expr::RecCon(_, l) | Expr::RecUpd(_, l) => uses.extend(self.a.list(l).map(|f| self.a[f]).filter(|f| f.val == NONE).map(|f| f.name.n)),
+                    _ => {}
+                }
+            }
             let own = usize::from(matches!(self.a[ss[i]], Stmt::Let(_)));
             upto.push((i + own..ss.len()).rev().find(|j| defs[*j].iter().any(|d| uses.contains(d))).map_or(0, |j| j + 1));
         }
@@ -3026,6 +3126,12 @@ impl<'a> Parser<'a> {
         // Every second element has to be a constructor operator.
         for k in (m + 1..self.mark()).step_by(2) {
             let p = PatId(self.scratch[k]);
+            if self.mark() == m + 3 {
+                if let Some(p) = self.n_plus_k(PatId(self.scratch[m]), p, PatId(self.scratch[m + 2])) {
+                    self.scratch.truncate(m);
+                    return Ok(p);
+                }
+            }
             if !matches!(self.a[p], Pat::Con(_, l) if l.is_empty()) {
                 return self.fail(self.a.pat_span(p), "parse error in pattern");
             }
@@ -3033,6 +3139,36 @@ impl<'a> Parser<'a> {
         let l = self.list(m);
         let sp = self.a.expr_span(v[0]).to(self.a.expr_span(v[v.len() - 1]));
         Ok(self.pat(Pat::Ops(l), sp))
+    }
+
+    /// `n + k`, a pattern of Haskell 98, is `((\x -> if x >= k then Just (x - k) else Nothing) -> Just n)`.
+    fn n_plus_k(&mut self, n: PatId, plus: PatId, k: PatId) -> Option<PatId> {
+        let span = self.a.pat_span(n).to(self.a.pat_span(k));
+        let (Pat::Var(_), Pat::Var(p), Pat::Lit(k)) = (self.a[n], self.a[plus], self.a[k]) else { return None };
+        if !self.lexed.exts.iter().any(|e| self.names.str(*e) == "NPlusKPatterns") || self.names.str(p) != "+" {
+            return None;
+        }
+        let x = self.names.intern("x'");
+        let var = |p: &mut Self| p.expr(Expr::Var(Name::unqual(x)), span);
+        let known = |p: &mut Self, f: &str| Name { q: p.names.intern("B'"), n: p.names.intern(f) };
+        let rebind = self.lexed.exts.iter().any(|e| self.names.str(*e) == "RebindableSyntax");
+        let call = |p: &mut Self, f: &str| {
+            let name = if rebind { Name::unqual(p.names.intern(f)) } else { known(p, f) };
+            let (f, a, b) = (p.expr(Expr::Var(name), span), var(p), p.expr(Expr::Lit(k), span));
+            let l = p.pair(a, b);
+            p.expr(Expr::App(f, l), span)
+        };
+        let (ge, minus) = (call(self, ">="), call(self, "-"));
+        let (just, nothing) = (known(self, "Just"), known(self, "Nothing"));
+        let (yes, no, l) = (self.expr(Expr::Con(just), span), self.expr(Expr::Con(nothing), span), self.one(minus));
+        let yes = self.expr(Expr::App(yes, l), span);
+        let body = self.expr(Expr::If(ge, yes, no), span);
+        let arg = self.pat(Pat::Var(x), span);
+        let l = self.one(arg);
+        let f = self.expr(Expr::Lam(l, body), span);
+        let l = self.one(n);
+        let p = self.pat(Pat::Con(just, l), span);
+        Some(self.pat(Pat::View(f, p), span))
     }
 
     fn pats(&mut self, l: List<ExprId>) -> P<List<PatId>> {
