@@ -209,6 +209,8 @@ impl Build<'_> {
         c.arg("-S").arg(self.src).arg("-B").arg(self.work).arg(format!("--graphviz={}", self.work.join("deps.dot").display())).arg(format!("-DCMAKE_INSTALL_PREFIX={}", self.prefix.display()));
         c.args(["-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=OFF", "-DCMAKE_POSITION_INDEPENDENT_CODE=ON", "-DCMAKE_INSTALL_LIBDIR=lib", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"]);
         c.args(["-DBUILD_TESTING=OFF", "-DBUILD_EXAMPLES=OFF", "-DBUILD_TESTS=OFF", "--no-warn-unused-cli"]);
+        // cmake 4 refuses projects that name an older one, though most of them still work.
+        c.arg("-DCMAKE_POLICY_VERSION_MINIMUM=3.5");
         if !self.cflags.is_empty() {
             c.arg(format!("-DCMAKE_C_FLAGS={}", crate::clib::join(self.cflags)));
         }
