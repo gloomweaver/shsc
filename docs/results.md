@@ -338,3 +338,14 @@ classes (``class e `Has` t``, `data a :+: b`), infix type operators in classes a
 contexts, promoted constructors (`'[]`), `deriving Typeable`, and the modules
 `Data.Data`, `Data.Coerce`, `Data.Foldable1`, `Data.Functor.Contravariant`,
 `GHC.Stack`, `GHC.Generics`, `Foreign.*` and `Text.ParserCombinators.ReadP`.
+
+## Formatter
+
+`shsc fmt` on 29 December 2026. Every file is checked as `docs/fmt.md` says.
+
+| | |
+| --- | --- |
+| Base library, nofib and GHC's tests: files this parser can read | 7,889 formatted, 0 refused |
+| Files of those it cannot read, or with CPP and the like, left alone | 4,839 |
+| GHC 9.10.3 reads the file the same before and after (`-ddump-parsed`), random sample | 688 of 688 |
+| Checking all 110 files of the base library | 0.025 s |

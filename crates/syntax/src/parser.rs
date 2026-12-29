@@ -46,17 +46,26 @@ pub struct Parser<'a> {
 
 /// Parses a whole module. The first syntax error ends the parse.
 pub fn parse(lexed: &mut Lexed, names: &mut Interner) -> Result<Ast, Box<Diag>> {
-    run(lexed, names, false).map(|r| r.0)
+    run(lexed, names, false, false).map(|r| r.0)
+}
+
+/// Like `parse`, and also tells where layout put braces and semicolons: each with
+/// the index of the token it came before.
+pub fn parse_traced(lexed: &mut Lexed, names: &mut Interner) -> Result<(Ast, Vec<(u32, Tok)>), Box<Diag>> {
+    run(lexed, names, false, true).map(|r| (r.0, r.2))
 }
 
 /// Parses as much as it can of a module with errors, for editors. Missing
 /// expressions become `Expr::Bad`; a broken declaration, statement or
 /// alternative is left out and the ones around it are kept.
 pub fn parse_recover(lexed: &mut Lexed, names: &mut Interner) -> (Ast, Vec<Diag>) {
-    run(lexed, names, true).unwrap_or_else(|e| (Ast::default(), vec![*e]))
+    match run(lexed, names, true, false) {
+        Ok(r) => (r.0, r.1),
+        Err(e) => (Ast::default(), vec![*e]),
+    }
 }
 
-fn run(lexed: &mut Lexed, names: &mut Interner, recover: bool) -> P<(Ast, Vec<Diag>)> {
+fn run(lexed: &mut Lexed, names: &mut Interner, recover: bool, trace: bool) -> P<(Ast, Vec<Diag>, Vec<(u32, Tok)>)> {
     let mut i = |s: &str| names.intern(s);
     let known = Known {
         minus: i("-"),
@@ -85,16 +94,22 @@ fn run(lexed: &mut Lexed, names: &mut Interner, recover: bool) -> P<(Ast, Vec<Di
         errors: Vec::new(),
         brackets: 0,
     };
+    if trace {
+        // The first token may have opened the module's block already.
+        let first = (p.l.cur.kind == Tok::VLBrace).then_some((0, Tok::VLBrace));
+        p.l.trace = Some(first.into_iter().collect());
+    }
     if let Err(e) = p.module() {
         if !recover {
             return Err(e);
         }
         p.report(e);
     }
+    let trace = p.l.trace.take().unwrap_or_default();
     let (mut a, errors) = (p.a, p.errors);
     a.lits = std::mem::take(&mut lexed.lits);
     a.exts = std::mem::take(&mut lexed.exts);
-    Ok((a, errors))
+    Ok((a, errors, trace))
 }
 
 macro_rules! push_node {

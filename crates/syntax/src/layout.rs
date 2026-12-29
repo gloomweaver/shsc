@@ -23,6 +23,8 @@ pub struct Layout<'a> {
     close: bool,
     /// Indentation of `toks[next]` still has to be compared.
     fresh: bool,
+    /// When wanted: each virtual token with the raw token it came before.
+    pub trace: Option<Vec<(u32, Tok)>>,
 }
 
 impl<'a> Layout<'a> {
@@ -37,6 +39,7 @@ impl<'a> Layout<'a> {
             open: !matches!(first, Tok::Module | Tok::LBrace),
             close: false,
             fresh: true,
+            trace: None,
         };
         l.fill();
         l
@@ -53,6 +56,9 @@ impl<'a> Layout<'a> {
         let t = self.toks[self.next];
         let span = Span::new(t.span.lo, t.span.lo);
         self.cur = Token { kind, bol: false, col: t.col, span, val: 0 };
+        if let Some(t) = &mut self.trace {
+            t.push((self.next as u32, kind));
+        }
     }
 
     /// Move past `cur`. Its effect on the block stack happens here and not when
@@ -116,6 +122,10 @@ impl<'a> Layout<'a> {
         let ok = self.in_implicit();
         if ok {
             self.ctx.pop();
+            let real = !matches!(self.cur.kind, Tok::VLBrace | Tok::VRBrace | Tok::VSemi);
+            if let Some(t) = &mut self.trace {
+                t.push(((self.next - real as usize) as u32, Tok::VRBrace));
+            }
         }
         ok
     }

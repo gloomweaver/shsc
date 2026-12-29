@@ -493,3 +493,19 @@ fn packages_of_a_project() {
     e.edit("Main.hs", "import Data.Nice\n", "import Data.Nice\nimport Data.N\n");
     assert!(labels(&e.complete("Data.N\n", 6)).contains(&"Nice"));
 }
+
+#[test]
+fn formatting() {
+    let mut e = Editor::new("formatting", &[("Main.hs", "module Main where\n\nf x  =  x+1 -- é\n\nmain = print (f 1)\n")]);
+    let uri = e.uri("Main.hs");
+    let ask = |e: &mut Editor| e.ask("textDocument/formatting", obj! { "textDocument": obj! { "uri": uri.clone() } });
+    let r = ask(&mut e);
+    assert_eq!(r.items().len(), 1, "{r}");
+    assert_eq!(r[0]["newText"].str(), Some("f x = x + 1 -- é\n"));
+    assert_eq!((r[0]["range"]["start"]["line"].num(), r[0]["range"]["end"]["line"].num()), (Some(2), Some(3)));
+    e.edit("Main.hs", "f x  =  x+1", "f x = x + 1");
+    assert_eq!(ask(&mut e).items().len(), 0);
+    // Unfinished code stays as it is.
+    e.edit("Main.hs", "f x = x + 1", "f x  = (x");
+    assert!(ask(&mut e).is_null());
+}

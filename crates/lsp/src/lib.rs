@@ -331,6 +331,9 @@ impl Server {
         if method == "textDocument/completion" {
             return Ok(self.completion(&f, at_json));
         }
+        if method == "textDocument/formatting" {
+            return Ok(self.format(&f));
+        }
         let i = self.analysis(&f).map_err(|m| (-32803, m))?;
         let a = &mut self.fresh[i];
         let src = a.src().to_string();
@@ -432,6 +435,7 @@ impl Server {
                 "inlayHintProvider": true,
                 "codeLensProvider": obj! { "resolveProvider": false },
                 "codeActionProvider": obj! { "codeActionKinds": vec!["quickfix"] },
+                "documentFormattingProvider": true,
                 "renameProvider": obj! { "prepareProvider": true },
                 "signatureHelpProvider": obj! { "triggerCharacters": vec![" "] },
                 "completionProvider": obj! { "triggerCharacters": vec!["."] },
@@ -439,6 +443,30 @@ impl Server {
             },
             "serverInfo": obj! { "name": "shsc", "version": env!("CARGO_PKG_VERSION") },
         }
+    }
+
+    /// Edits that put the file in the style of `shsc fmt`. Without them, the reason
+    /// goes to the log only: editors ask on every save, also of unfinished code.
+    fn format(&mut self, f: &Path) -> Json {
+        let Some(src) = self.e.text(f) else { return Json::Null };
+        let new = match syntax::fmt::format(&src) {
+            Ok(t) => t,
+            Err(e) => {
+                let m = format!("not formatted: {}", e.render(&f.display().to_string(), &src));
+                notify("window/logMessage", obj! { "type": 3, "message": m });
+                return Json::Null;
+            }
+        };
+        // Leaves the lines alone that are the same at the start and at the end.
+        let (a, b): (Vec<&str>, Vec<&str>) = (src.split_inclusive('\n').collect(), new.split_inclusive('\n').collect());
+        let head = a.iter().zip(&b).take_while(|(a, b)| a == b).count();
+        let tail = a[head..].iter().rev().zip(b[head..].iter().rev()).take_while(|(a, b)| a == b).count();
+        if head == a.len() && head == b.len() {
+            return Json::Arr(vec![]);
+        }
+        let size = |l: &[&str]| l.iter().map(|l| l.len()).sum::<usize>() as u32;
+        let old = Span::new(size(&a[..head]), size(&a[..a.len() - tail]));
+        Json::Arr(vec![obj! { "range": range(&src, old, self.units), "newText": b[head..b.len() - tail].concat() }])
     }
 
     fn completion(&mut self, f: &Path, pos: &Json) -> Json {

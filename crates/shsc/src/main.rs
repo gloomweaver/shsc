@@ -1,3 +1,4 @@
+mod fmt;
 mod packages;
 
 use front::hir::{Hir, ModId};
@@ -74,13 +75,13 @@ fn run() -> ExitCode {
             Ok(())
         }
         ["--help"] => {
-            println!("{USAGE}\n{}", packages::USAGE);
+            println!("{USAGE}\n{}\n{}", packages::USAGE, fmt::USAGE);
             Ok(())
         }
-        ref a => match packages::command(a) {
+        ref a => match packages::command(a).or_else(|| fmt::command(a)) {
             Some(r) => r,
             None => {
-                eprintln!("{USAGE}\n{}", packages::USAGE);
+                eprintln!("{USAGE}\n{}\n{}", packages::USAGE, fmt::USAGE);
                 return ExitCode::from(2);
             }
         },

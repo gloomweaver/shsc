@@ -9,6 +9,7 @@
 - uses, rename across files, outline, search for names in the project
 - completion, which also adds missing imports
 - the types of a function's arguments while you write a call
+- formatting in the style of `shsc fmt`, also on every save if you want
 - quick fixes: add a type signature, import a name, correct a spelling
 
 Modules are looked for next to the file, in the folder its module name implies, in
@@ -34,6 +35,13 @@ editor work on files inside the VM; then the paths in both places are the same.
 The setting `shsc.path` names another `shsc`. "shsc: Restart Language Server" starts
 it again after an update.
 
+To format whenever a file is saved, add this to the settings. A file with a syntax
+error stays as it is; the log of the language server says why.
+
+```json
+"[haskell]": { "editor.formatOnSave": true }
+```
+
 `editors/vscode/pack.sh` builds `shsc.vsix`; it needs Node and pnpm. The compiler
 itself needs neither.
 
@@ -55,7 +63,10 @@ It needs version 0.11 or later and no plugins. Copy `editors/nvim/shsc.lua` to
 | `grn`, `gra` | rename, quick fix |
 | `gO` | outline |
 | `<C-y>` | accept a completion |
+| `<leader>f` | format the file |
 | `<leader>h` | type hints on or off |
+
+To format whenever a file is saved, put `vim.g.shsc_format_on_save = true` in `init.lua`.
 
 ### Others
 

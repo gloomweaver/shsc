@@ -2,6 +2,7 @@
 pub mod ast;
 pub mod colour;
 pub mod dump;
+pub mod fmt;
 pub mod intern;
 pub mod layout;
 pub mod lexer;
