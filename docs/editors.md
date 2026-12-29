@@ -75,7 +75,12 @@ Python 3.11. The compiler itself needs none of them. Where there is no `shsc`, t
 ### Neovim
 
 It needs version 0.11 or later and no plugins. Copy `editors/nvim/shsc.lua` to
-`~/.config/nvim/plugin/`. It is in the archive of each release and in the repository.
+`~/.config/nvim/plugin/`. It is in the archive of each release as
+`nvim/shsc.lua`, and Homebrew puts it here:
+
+```bash
+mkdir -p ~/.config/nvim/plugin && cp "$(brew --prefix)/share/shsc/nvim/shsc.lua" ~/.config/nvim/plugin/
+```
 
 | Keys | |
 | --- | --- |
