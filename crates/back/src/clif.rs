@@ -135,11 +135,19 @@ pub fn target() -> std::sync::Arc<dyn TargetIsa> {
 
 pub fn compile(p: &Program) -> Vec<u8> {
     let isa = target();
-    let mut builder = ObjectBuilder::new(isa.clone(), "hs", cranelift_module::default_libcall_names()).unwrap();
-    // A call reaches 128 MB on ARM; the linker makes longer ones, but only between sections.
-    builder.per_function_section(p.codes.len() > 100_000);
+    if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        let mut m = crate::elf::Module::new(isa.clone());
+        whole(p, &mut m, &*isa);
+        return m.finish().unwrap();
+    }
+    let builder = ObjectBuilder::new(isa.clone(), "hs", cranelift_module::default_libcall_names()).unwrap();
     let mut m = ObjectModule::new(builder);
-    let ids = emit(p, &mut m, &*isa, Use::Program);
+    whole(p, &mut m, &*isa);
+    m.finish().emit().unwrap()
+}
+
+fn whole<M: Module>(p: &Program, m: &mut M, isa: &dyn TargetIsa) {
+    let ids = emit(p, m, isa, Use::Program);
     // What the runtime starts with.
     let main = m.declare_data("hs_main", Linkage::Export, true, false).unwrap();
     let mut d = DataDescription::new();
@@ -148,8 +156,7 @@ pub fn compile(p: &Program) -> Vec<u8> {
     let r = m.declare_data_in_data(ids.0[&p.main], &mut d);
     d.write_data_addr(0, r, 0);
     m.define_data(main, &d).unwrap();
-    exports(p, &mut m, &ids.0);
-    m.finish().emit().unwrap()
+    exports(p, m, &ids.0);
 }
 
 fn export_sig(kinds: &str) -> Signature {
@@ -168,7 +175,7 @@ fn export_sig(kinds: &str) -> Signature {
 
 /// The functions that C finds by name. Each puts its arguments into an array
 /// with room for the result behind them, and lets the runtime call Haskell.
-fn exports(p: &Program, m: &mut ObjectModule, statics: &HashMap<V, DataId>) {
+fn exports<M: Module>(p: &Program, m: &mut M, statics: &HashMap<V, DataId>) {
     let run = c_sig(&[false, false], false);
     let run = m.declare_function("hs_exported", Linkage::Import, &run).unwrap();
     let mut fctx = FunctionBuilderContext::new();
