@@ -15,6 +15,7 @@ shsc link LIB[@RANGE]                  use a C library, see c.md
 shsc fetch FILE.hs [--update]          get the C libraries that its imports name, see c.md
 shsc unlink LIB                        no longer
 shsc build        shsc run [ARGS]      see "Programs and profiles"
+shsc fetch FILE.hs | PACKAGE [--update]   see "Single files"
 shsc pkg list | why P | modules P | verify | update | clean
 ```
 
@@ -38,6 +39,34 @@ programs and module folders that shsc finds in the folder itself, `src`, `app`, 
 `lib`, and no `Main.hs` is added. If there is a project of Cabal or Stack, see below.
 
 `shsc install PACKAGE` in a directory without a project writes only `shsc.yaml`.
+
+## Single files
+
+A program of one file needs no project. Its imports can name packages, with versions:
+
+```haskell
+import "split@0.2.5" Data.List.Split
+import "github.com/user/repo@v1.2" Some.Module
+
+main :: IO ()
+main = print (splitOn "," "a,b")
+```
+
+`shsc run script.hs` fetches what is missing. The string is GHC's `PackageImports`, only the
+version is new; it can be all that `shsc install` takes behind `@`: a version, a range, a
+tag, branch or commit.
+
+- One import with the version is enough. Others can leave it out, or the whole string, also
+  in modules next to the file. Two different versions are an error that shows both places.
+- Without any version it is the newest that fits, and shsc says which. That and the versions
+  of all other packages are remembered in `~/.shsc/files`, so the program stays the same on
+  this machine. There is no lockfile, and nothing is written next to the file. On another
+  machine, versions that the file does not name can be others.
+- `shsc fetch script.hs` only fetches, and with `--update` it chooses versions again.
+- In a project `shsc.yaml` decides. An import that asks for another version, or for a
+  package that is not listed, is an error.
+- At the prompt such imports work as well. Editors and `shsc lint` do not fetch anything;
+  editors offer to do it.
 
 ## From Cabal or Stack
 
