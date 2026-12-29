@@ -103,7 +103,7 @@ c-libs:                          # C libraries of the system, for `import C`
   geo: {path: vendor/geo}
   github.com/raysan5/raylib:     # or only `github.com/raysan5/raylib: "5.5"`
     ref: "5.5"
-    cmake: {PLATFORM: Desktop}
+    cmake: {PLATFORM: Desktop}   # or meson, configure, make, commands, see c.md
 
 profiles:                        # these are the defaults
   dev:
@@ -180,7 +180,9 @@ c-libs:
     source: github.com/user/raymath
     ref: v1.2
     commit: c1ab645c…
-    checksum: 9d1bbce5…          # of all files
+    checksum: 9d1bbce5…          # of all files, with those of submodules
+    submodules:                  # if it has any
+      deps/x: github.com/user/x@4ef89209…
 ```
 
 - If this machine has another version, that is a note, also with `--locked`, and the

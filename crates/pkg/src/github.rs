@@ -242,7 +242,7 @@ fn gitmodules(text: &str, parent: &str) -> Vec<(String, Result<String, String>)>
 fn tagged(t: &str, name: &str) -> Option<Version> {
     let own = t.get(..name.len()).filter(|p| p.eq_ignore_ascii_case(name)).and_then(|_| t[name.len()..].strip_prefix(['-', '_']));
     let t = own.or_else(|| ["version-", "release-"].iter().find_map(|p| t.strip_prefix(p))).unwrap_or(t);
-    Version::parse(t.strip_prefix('v').unwrap_or(t)).filter(|v| v.0.len() > 1)
+    Version::parse(t.strip_prefix('v').unwrap_or(t)).filter(|v| v.0.len() > 1 && !t.contains('-'))
 }
 
 pub fn is_commit(s: &str) -> bool {

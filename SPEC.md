@@ -193,18 +193,29 @@ pragmas for linking: a source file never says where a library is.
   else an error. It happens on each machine; no path is stored.
 - **From source** (`pkg::cbuild`): `import C "x.c"` puts the file itself into the helpers.
   Files and folders in `c-libs` are compiled one by one, with the headers that `cc -MMD`
-  names as inputs. Anything with a `CMakeLists.txt` goes through cmake as a static library;
-  its `.pc` files say how to use it, and cmake's graph of targets which libraries of the
-  system it needs, since an archive does not. Results are in `~/.shsc/c`, keyed by source,
-  options and compiler. Other build systems are refused with a way out.
+  names as inputs. Projects with a build system (`pkg::ctools`: cmake, Meson, autotools,
+  make, or commands from `shsc.yaml`) make a static library; its `.pc` files say how to use
+  it. An archive does not say which libraries of the system it needs: cmake's graph of
+  targets does, and for the others a test link with what the project itself linked. Results
+  are in `~/.shsc/c`, keyed by source, options and compiler.
+- **make and autotools go through scripts for `cc`** that come first in `PATH`. They add
+  `-O2 -fPIC` in front of the project's own flags and write down each call, which gives the
+  list of compiled files that cmake and Meson write themselves. The source is a copy: for a
+  repository a fresh one with all files from the same time, so that make does not want to
+  run autoconf again; for a folder one that is kept and brought up to date.
+- **`make install` runs only after `make -n install`** has shown no path in the system or the
+  home folder. Else the archives and headers are taken from where they were built.
+- **Git submodules** are not in GitHub's archives. GitHub's API is asked for their commits
+  once, when the library is linked; the lockfile keeps them, and all files together are one
+  entry of the store with one hash.
 - **From Haskell to C in two steps.** Go to Definition opens a Haskell file with the types
   of an `import C` (`cimport::view`), made from the module that the compiler uses, and from
   there the C code. Every jump has one target, so that no editor shows a list. The server
   only looks names up in that file; it does not check it.
 - **Bodies of C functions** (`cimport::bodies`), for these jumps: the preprocessor runs
   with the flags of the build and its output is searched for functions, which settles
-  `#if`, included files and macros. After a cmake build of a repository this list is kept
-  next to the library. For files that can change it is made when it is needed.
+  `#if`, included files and macros. After the build of a repository this list is kept next
+  to the library, with the C files that only the build made. For files that can change it is made when it is needed.
 - **The editor builds nothing.** It uses what is there and does not report functions
   of C files in the project as missing.
 - **Packages get no say.** Flags come only from the project's own file. What a package
