@@ -37,11 +37,11 @@ where
 
 import Control.Concurrent
 import Control.Exception (SomeException)
-import Data.Int (Int64)
 import GHC.Conc.IO
 import GHC.Conc.Signal
 import GHC.Conc.Sync (getUncaughtExceptionHandler, setUncaughtExceptionHandler)
 import Shsc.Conc (BlockReason (..), STM (..), TVar (..), ThreadId (..), ThreadStatus (..), atomically, catchSTM, childHandler, forkIO, forkIOWithUnmask, killThread, myThreadId, newTVar, newTVarIO, orElse, readTVar, readTVarIO, retry, threadDelay, threadStatus, throwSTM, throwTo, unsafeIOToSTM, writeTVar, yield)
+import System.Mem (disableAllocationLimit, enableAllocationLimit, getAllocationCounter, setAllocationCounter)
 
 numCapabilities :: Int
 numCapabilities = 1
@@ -64,14 +64,3 @@ par _ b = b
 
 pseq :: a -> b -> b
 pseq = seq
-
--- Allocation is not limited or counted for each thread.
-enableAllocationLimit, disableAllocationLimit :: IO ()
-enableAllocationLimit = return ()
-disableAllocationLimit = return ()
-
-getAllocationCounter :: IO Int64
-getAllocationCounter = return 0
-
-setAllocationCounter :: Int64 -> IO ()
-setAllocationCounter _ = return ()

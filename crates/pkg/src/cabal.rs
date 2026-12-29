@@ -443,7 +443,12 @@ fn fill(ns: &[Node], env: &Env, c: &mut Component) -> Result<(), String> {
                 "extra-libraries" => c.c_libs.extend(words(value)),
                 "main-is" => c.main = value.trim().trim_matches('"').to_string(),
                 "default-language" => c.language = value.trim().to_string(),
-                "ghc-options" => c.ghc_options.extend(words(value)),
+                "ghc-options" => {
+                    // `-optc=-DX=1` and `-optc-DX=1` are for the C compiler.
+                    let (cc, own): (Vec<String>, Vec<String>) = words(value).into_iter().partition(|w| w.starts_with("-optc") && w.len() > 5 && !w.starts_with("-optcxx"));
+                    c.cc_options.extend(cc.into_iter().map(|w| w[5..].trim_start_matches('=').to_string()));
+                    c.ghc_options.extend(own);
+                }
                 "cc-options" | "cxx-options" => {
                     // `-D NAME` is `-DNAME`.
                     let mut l = words(value);
