@@ -32,6 +32,12 @@ pub enum Ev {
     Inst(InstId, Vec<Ty>, Vec<EvId>),
     /// `Typeable` of a constructor applied to arguments with their evidence.
     Typeable(TyConId, Vec<EvId>),
+    /// `Typeable` of an application, from both parts.
+    TypeableApp(EvId, EvId),
+    /// `KnownNat` and the like of a literal, or `Typeable` of one.
+    Lit(Ty),
+    /// `WithDict`, made from the class of its first argument.
+    WithDict(Ty),
     /// `Coercible`: nothing at run time.
     Coercible(Ty),
     Same(EvId),
@@ -161,6 +167,15 @@ pub fn check(h: &Hir, names: &mut Interner, main: Option<VarId>) -> (Typed, Vec<
     let mut tys = Types::default();
     tys.fun = h.known.fun.0;
     (tys.world, tys.ret, tys.pair) = (h.known.world.0, h.known.ret.0, h.known.pair_h.0);
+    let kn = &h.known;
+    use crate::families::Builtin as B;
+    tys.fams.builtin = [
+        (kn.f_add, B::Add), (kn.f_sub, B::Sub), (kn.f_mul, B::Mul), (kn.f_pow, B::Pow), (kn.f_div, B::Div),
+        (kn.f_mod, B::Mod), (kn.f_log2, B::Log2), (kn.f_cmp, B::Cmp), (kn.f_append, B::Append), (kn.f_cons, B::Cons),
+        (kn.f_head, B::Head), (kn.f_tail, B::Tail), (kn.f_ord, B::Ord), (kn.f_chr, B::Chr),
+    ]
+    .into_iter()
+    .collect();
     let kn = &h.known;
     let mut c = |t: TyConId| tys.con(t, &[]);
     let mut k = Tcs {
@@ -393,6 +408,9 @@ impl<'a> Checker<'a> {
                 }
             }
             (TyNode::Fam(..), _) | (_, TyNode::Fam(..)) => {
+                if let Some((x, y)) = self.sums(a, b).or_else(|| self.sums(b, a)) {
+                    return y.is_some_and(|y| self.unify(x, y));
+                }
                 (self.t.tys.has_meta(a) || self.t.tys.has_meta(b)) && self.defer(a, b)
             }
             (TyNode::Con(c, xs), TyNode::Con(d, ys)) if c != d && xs.len + ys.len == 3 => {
@@ -447,6 +465,33 @@ impl<'a> Checker<'a> {
             }
             _ => false,
         }
+    }
+
+    /// `x + 2 ~ 5` says what `x` is, and `x + z ~ y + z` that `x` is `y`.
+    fn sums(&mut self, a: Ty, b: Ty) -> Option<(Ty, Option<Ty>)> {
+        use crate::families::Builtin;
+        let parts = |me: &Self, t: Ty| match me.t.tys.node(t) {
+            TyNode::Fam(c, l) if me.t.tys.fams.builtin.get(&c) == Some(&Builtin::Add) => {
+                let l = me.t.tys.vec(l);
+                Some((l[0], l[1]))
+            }
+            _ => None,
+        };
+        let (x, y) = parts(self, a)?;
+        if let Some(n) = self.t.tys.as_num(b) {
+            for (x, k) in [(x, y), (y, x)] {
+                if let Some(k) = self.t.tys.as_num(k) {
+                    return Some((x, n.checked_sub(k).map(|n| self.t.tys.lit(TyLit::Num(n)))));
+                }
+            }
+        }
+        let (z, w) = parts(self, b)?;
+        for (x, y, z, w) in [(x, y, z, w), (x, y, w, z), (y, x, z, w), (y, x, w, z)] {
+            if y == w && !self.t.tys.has_meta(y) {
+                return Some((x, Some(z)));
+            }
+        }
+        None
     }
 
     /// `?m ~ T (F ?m)` is `?m ~ T ?n` and `F ?m ~ ?n`.
@@ -534,6 +579,7 @@ impl<'a> Checker<'a> {
                 }
                 self.t.tys.vec(ps).into_iter().chain([b]).all(|p| self.adjust(m, level, p))
             }
+            TyNode::Lit(_) => true,
         }
     }
 
@@ -710,6 +756,16 @@ impl<'a> Checker<'a> {
         }
         self.t.tys.dict(c, &args)
     }
+    fn ty_lit(&self, l: &syntax::lexer::Lit) -> Option<TyLit> {
+        use syntax::lexer::Lit;
+        Some(match l {
+            Lit::Int(n) => TyLit::Num(*n as u128),
+            Lit::BigInt(s) => TyLit::Num(u128::from_str_radix(self.names.str(*s), 16).ok()?),
+            Lit::Str(s) => TyLit::Str(s.to_vec()),
+            Lit::Char(c) => TyLit::Char(*c),
+            _ => return None,
+        })
+    }
     fn con_ty(&mut self, c: TyConId, args: Vec<Ty>, span: Span) -> Ty {
         let tc = self.h.tycon(c);
         let n = tc.vars.len();
@@ -727,6 +783,9 @@ impl<'a> Checker<'a> {
             return t;
         }
         let Some(body) = tc.synonym else {
+            if let Some(l) = tc.lit.as_ref().and_then(|l| self.ty_lit(l)) {
+                return self.t.tys.lit(l);
+            }
             // Primitive types may take fewer parameters than declared.
             if args.len() > n && !tc.cons.is_empty() {
                 let last = self.h.con(tc.cons[0]).result.is_some();
@@ -1522,7 +1581,7 @@ impl<'a> Checker<'a> {
                 self.t.tys.list(ps).for_each(|t| self.free_metas(t, out));
                 self.free_metas(b, out);
             }
-            TyNode::Var(_) => {}
+            TyNode::Var(_) | TyNode::Lit(_) => {}
         }
     }
 
@@ -1535,7 +1594,7 @@ impl<'a> Checker<'a> {
             return Some(r);
         }
         match self.shape(t).1 {
-            TyNode::Con(..) | TyNode::Var(_) | TyNode::Forall(..) | TyNode::Dict(..) | TyNode::Eq(..) => {
+            TyNode::Con(..) | TyNode::Var(_) | TyNode::Forall(..) | TyNode::Dict(..) | TyNode::Eq(..) | TyNode::Lit(_) => {
                 let t = self.shape(t).0;
                 self.t.tys.as_fun(t)
             }

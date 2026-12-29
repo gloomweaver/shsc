@@ -4,8 +4,7 @@ module Numeric.Natural.Type (Natural (..), minusNaturalMaybe) where
 import Control.Exception (ArithException (..), throw)
 import Data.Bits
 import Data.Ix
-
-newtype Natural = Natural Integer deriving (Eq, Ord, Ix)
+import Shsc.Base (Natural (..))
 
 natural :: Integer -> Natural
 natural n = if n < 0 then throw Underflow else Natural n

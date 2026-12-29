@@ -56,8 +56,6 @@ import Shsc.Std
 
 type List = []
 
-data Symbol
-
 data SPEC = SPEC | SPEC2
 
 data RuntimeRep

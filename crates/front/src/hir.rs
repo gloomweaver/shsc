@@ -385,7 +385,7 @@ known! {
         pat_error "patError", sel_error "recSelError", con_error "recConError",
         no_method "noMethodError", unpack "unpackCString#", unpack_utf8 "unpackCStringUtf8#",
         eq_string "eqString", mk_ratio "mkRationalLit", big_lit "integerFromWords#",
-        main_wrapper "runMainIO", mk_tr_con "mkTrCon#", callback "callback#", otherwise "otherwise",
+        main_wrapper "runMainIO", mk_tr_con "mkTrCon#", mk_tr_app "mkTrApp#", callback "callback#", otherwise "otherwise",
         tag_to_enum "tagToEnum#",
     }
     cons {
@@ -397,10 +397,14 @@ known! {
         double "Double", float "Float", word "Word", io "IO",
         int_h "Int#", word_h "Word#", char_h "Char#", double_h "Double#", float_h "Float#",
         addr_h "Addr#", world "World#", ret "Ret#", pair_h "(#,#)",
+        f_add "+", f_sub "-", f_mul "*", f_pow "^", f_div "Div", f_mod "Mod", f_log2 "Log2", f_cmp "CmpLit#",
+        f_append "AppendSymbol", f_cons "ConsSymbol", f_head "HeadChar#", f_tail "TailSymbol#",
+        f_ord "CharToNat", f_chr "NatToChar",
     }
     classes {
         c_eq "Eq", c_ord "Ord", c_show "Show", c_num "Num", c_integral "Integral",
         c_fractional "Fractional", c_monad "Monad", c_enum "Enum", c_is_string "IsString", c_typeable "Typeable",
-        c_coercible "Coercible",
+        c_coercible "Coercible", c_nat "KnownNat", c_symbol "KnownSymbol", c_char "KnownChar",
+        c_with_dict "WithDict",
     }
 }

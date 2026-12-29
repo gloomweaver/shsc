@@ -69,7 +69,7 @@ fn metas(t: &front::typecheck::Typed, x: Ty, out: &mut Vec<u32>) {
             t.tys.list(ps).for_each(|y| metas(t, y, out));
             metas(t, b, out);
         }
-        TyNode::Var(_) => {}
+        TyNode::Var(_) | TyNode::Lit(_) => {}
     }
 }
 /// The type of a variable or constructor as written, or as inferred.

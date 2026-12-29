@@ -36,6 +36,27 @@ pub enum TyNode {
     Eq(Ty, Ty),
     /// Application of a type or data family that cannot be reduced yet.
     Fam(TyConId, List<Ty>),
+    /// An index in `Types::lits`.
+    Lit(u32),
+}
+
+/// A number, string or character in a type.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum TyLit {
+    Num(u128),
+    Str(Vec<u32>),
+    Char(u32),
+}
+
+impl TyLit {
+    pub fn text(&self) -> String {
+        let chars = |l: &[u32]| l.iter().map(|c| char::from_u32(*c).unwrap_or('?')).collect::<String>();
+        match self {
+            TyLit::Num(n) => n.to_string(),
+            TyLit::Str(s) => format!("{:?}", chars(s)),
+            TyLit::Char(c) => format!("{:?}", char::from_u32(*c).unwrap_or('?')),
+        }
+    }
 }
 
 const META: u8 = 1;
@@ -62,6 +83,8 @@ pub struct Types {
     pub ret: u32,
     pub pair: u32,
     pub fams: crate::families::Families,
+    pub lits: Vec<TyLit>,
+    lit_ids: FxMap<TyLit, Ty>,
 }
 
 impl Types {
@@ -218,6 +241,30 @@ impl Types {
     pub fn funcs(&mut self, args: &[Ty], r: Ty) -> Ty {
         args.iter().rev().fold(r, |r, a| self.func(*a, r))
     }
+    pub fn lit(&mut self, l: TyLit) -> Ty {
+        if let Some(t) = self.lit_ids.get(&l) {
+            return *t;
+        }
+        self.lits.push(l.clone());
+        let n = self.lits.len() as u32 - 1;
+        self.key.clear();
+        self.key.extend([8, n]);
+        let t = self.intern(0, |_| TyNode::Lit(n), 0..0);
+        self.lit_ids.insert(l, t);
+        t
+    }
+    pub fn as_lit(&self, t: Ty) -> Option<&TyLit> {
+        match self.node(t) {
+            TyNode::Lit(i) => Some(&self.lits[i as usize]),
+            _ => None,
+        }
+    }
+    pub fn as_num(&self, t: Ty) -> Option<u128> {
+        match self.as_lit(t)? {
+            TyLit::Num(n) => Some(*n),
+            _ => None,
+        }
+    }
     pub fn var(&mut self, v: TvId) -> Ty {
         self.key.clear();
         self.key.extend([3, v.0]);
@@ -291,7 +338,7 @@ impl Types {
                 let b = f(self, b);
                 self.forall(&vs, &ps, b)
             }
-            TyNode::Var(_) | TyNode::Meta(_) => t,
+            TyNode::Var(_) | TyNode::Meta(_) | TyNode::Lit(_) => t,
         }
     }
 
@@ -332,7 +379,7 @@ impl Types {
                     }
                 }
             }
-            TyNode::Meta(_) => {}
+            TyNode::Meta(_) | TyNode::Lit(_) => {}
         }
     }
 }
@@ -392,6 +439,7 @@ impl<'a> TyPrinter<'a> {
             // Never determined, so it does not matter which type it is.
             TyNode::Meta(_) if self.plain => "()".into(),
             TyNode::Meta(m) => format!("?{m}"),
+            TyNode::Lit(i) => self.tys.lits[i as usize].text(),
             TyNode::App(f, a) => {
                 let s = format!("{} {}", self.go(f, 1), self.go(a, 2));
                 par(s, 1)

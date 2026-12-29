@@ -26,6 +26,25 @@ pub struct Family {
     pub eqs: Vec<Equation>,
 }
 
+/// Functions on literals. Comparisons give 0, 1 or 2.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Builtin {
+    Add,
+    Sub,
+    Mul,
+    Pow,
+    Div,
+    Mod,
+    Log2,
+    Cmp,
+    Append,
+    Cons,
+    Head,
+    Tail,
+    Ord,
+    Chr,
+}
+
 #[derive(Default)]
 pub struct Families {
     pub map: FxMap<TyConId, Family>,
@@ -34,6 +53,8 @@ pub struct Families {
     /// All equations are known.
     pub ready: bool,
     pub too_deep: bool,
+    /// Families that the compiler computes.
+    pub builtin: FxMap<TyConId, Builtin>,
     depth: u32,
     steps: u32,
 }
@@ -75,7 +96,75 @@ impl Types {
         }
     }
 
+    /// Also for arguments that are not literals, where that needs only one.
+    fn compute(&mut self, b: Builtin, args: &[Ty]) -> Option<Ty> {
+        use Builtin::*;
+        let (x, y) = (args[0], args.get(1).copied().unwrap_or(args[0]));
+        let nums = (self.as_num(x), self.as_num(y));
+        let r = match (b, nums) {
+            (Cmp, _) if x == y => TyLit::Num(1),
+            (Cmp, _) => {
+                use std::cmp::Ordering;
+                let o = match (self.as_lit(x)?, self.as_lit(y)?) {
+                    (TyLit::Num(a), TyLit::Num(b)) => a.cmp(b),
+                    (TyLit::Str(a), TyLit::Str(b)) => a.cmp(b),
+                    (TyLit::Char(a), TyLit::Char(b)) => a.cmp(b),
+                    _ => return None,
+                };
+                TyLit::Num(match o {
+                    Ordering::Less => 0,
+                    Ordering::Equal => 1,
+                    Ordering::Greater => 2,
+                })
+            }
+            (Add, (Some(0), _)) | (Mul, (Some(1), _)) => return Some(y),
+            (Add | Sub, (_, Some(0))) | (Mul | Pow | Div, (_, Some(1))) => return Some(x),
+            (Mul, (Some(0), _) | (_, Some(0))) | (Mod, (_, Some(1))) => TyLit::Num(0),
+            (Pow, (_, Some(0)) | (Some(1), _)) => TyLit::Num(1),
+            (Add, (Some(a), Some(b))) => TyLit::Num(a.checked_add(b)?),
+            (Sub, (Some(a), Some(b))) => TyLit::Num(a.checked_sub(b)?),
+            (Mul, (Some(a), Some(b))) => TyLit::Num(a.checked_mul(b)?),
+            (Pow, (Some(a), Some(b))) => TyLit::Num(a.checked_pow(b.try_into().ok()?)?),
+            (Div, (Some(a), Some(b))) => TyLit::Num(a.checked_div(b)?),
+            (Mod, (Some(a), Some(b))) => TyLit::Num(a.checked_rem(b)?),
+            (Log2, (Some(a), _)) => TyLit::Num(a.checked_ilog2()? as u128),
+            (Append, _) => {
+                let empty = |t: Option<&TyLit>| matches!(t, Some(TyLit::Str(s)) if s.is_empty());
+                if empty(self.as_lit(x)) {
+                    return Some(y);
+                }
+                if empty(self.as_lit(y)) {
+                    return Some(x);
+                }
+                match (self.as_lit(x)?, self.as_lit(y)?) {
+                    (TyLit::Str(a), TyLit::Str(b)) => TyLit::Str([&a[..], b].concat()),
+                    _ => return None,
+                }
+            }
+            (Cons, _) => match (self.as_lit(x)?, self.as_lit(y)?) {
+                (TyLit::Char(a), TyLit::Str(b)) => TyLit::Str([&[*a], &b[..]].concat()),
+                _ => return None,
+            },
+            (Head | Tail, _) => match self.as_lit(x)? {
+                TyLit::Str(s) if s.is_empty() => return None,
+                TyLit::Str(s) if b == Head => TyLit::Char(s[0]),
+                TyLit::Str(s) => TyLit::Str(s[1..].to_vec()),
+                _ => return None,
+            },
+            (Ord, _) => match self.as_lit(x)? {
+                TyLit::Char(c) => TyLit::Num(*c as u128),
+                _ => return None,
+            },
+            (Chr, (Some(a), _)) if a < 0x110000 => TyLit::Char(a as u32),
+            _ => return None,
+        };
+        Some(self.lit(r))
+    }
+
     fn reduce(&mut self, c: TyConId, args: &[Ty]) -> Option<Ty> {
+        if let Some(b) = self.fams.builtin.get(&c) {
+            return self.compute(*b, args);
+        }
         for i in 0..self.fams.map[&c].eqs.len() {
             let e = &self.fams.map[&c].eqs[i];
             let n = e.lhs.len();

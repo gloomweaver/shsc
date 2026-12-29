@@ -615,6 +615,24 @@ impl Checker<'_> {
         if c == self.h.known.c_typeable {
             return self.typeable(w, c, args[0]);
         }
+        if c == self.h.known.c_with_dict {
+            return self.with_dict(w, p, &args);
+        }
+        let kn = &self.h.known;
+        if c == kn.c_nat || c == kn.c_symbol || c == kn.c_char {
+            let ok = match self.t.tys.as_lit(args[0]) {
+                Some(TyLit::Num(_)) => c == kn.c_nat,
+                Some(TyLit::Str(_)) => c == kn.c_symbol,
+                Some(TyLit::Char(_)) => c == kn.c_char,
+                None if self.open_head(args[0]) => return Outcome::Stuck,
+                None => false,
+            };
+            if ok {
+                self.t.evs[w.ev.0 as usize] = Ev::Lit(p);
+                return Outcome::Done;
+            }
+            return Outcome::Impossible;
+        }
         let mut best: Option<(InstId, Vec<(TvId, Ty)>)> = None;
         let mut maybe = false;
         for i in 0..self.by_class[c.0 as usize].len() {
@@ -687,9 +705,35 @@ impl Checker<'_> {
                 self.t.evs[w.ev.0 as usize] = Ev::Typeable(tc, evs);
                 Outcome::Done
             }
+            TyNode::Lit(_) => {
+                self.t.evs[w.ev.0 as usize] = Ev::Lit(self.t.tys.dict(c, &[t]));
+                Outcome::Done
+            }
+            TyNode::App(f, x) if !self.open_head(f) => {
+                let (f, x) = (self.want_class(c, f, w.span), self.want_class(c, x, w.span));
+                self.t.evs[w.ev.0 as usize] = Ev::TypeableApp(f, x);
+                Outcome::Done
+            }
             TyNode::Meta(_) | TyNode::App(..) | TyNode::Fam(..) => Outcome::Stuck,
             _ => Outcome::Impossible,
         }
+    }
+
+    /// `WithDict c m`, where the class `c` has nothing but one method, of type
+    /// `m`.
+    fn with_dict(&mut self, w: &Wanted, p: Ty, args: &[Ty]) -> Outcome {
+        let TyNode::Dict(c, l) = self.t.tys.node(args[0]) else {
+            return if self.open_head(args[0]) { Outcome::Stuck } else { Outcome::Impossible };
+        };
+        let ct = &self.t.classes[c.0 as usize];
+        let ([], [m]) = (&ct.supers[..], &ct.methods[..]) else { return Outcome::Impossible };
+        let s: Vec<(TvId, Ty)> = ct.tvs.iter().copied().zip(self.t.tys.vec(l)).collect();
+        let m = self.t.tys.subst(*m, &s);
+        if !self.unify(m, args[1]) {
+            return Outcome::Impossible;
+        }
+        self.t.evs[w.ev.0 as usize] = Ev::WithDict(p);
+        Outcome::Done
     }
 
     pub fn add_instance(&mut self, i: InstId) {

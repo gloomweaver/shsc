@@ -193,7 +193,7 @@ impl Ds<'_> {
                 let v: Vec<Ty> = self.c.tys.vec(l).into_iter().map(|x| self.ty0(x)).collect();
                 self.c.tys.fam(c, &v)
             }
-            TyNode::Var(_) => t,
+            TyNode::Var(_) | TyNode::Lit(_) => t,
         };
         self.memo[i] = r.0;
         r
@@ -710,7 +710,7 @@ impl Ds<'_> {
                 }
                 self.shared(e)
             }
-            Ev::Typeable(..) => self.shared(e),
+            Ev::Typeable(..) | Ev::TypeableApp(..) | Ev::Lit(_) | Ev::WithDict(_) => self.shared(e),
             Ev::Coercible(p) => {
                 let p = self.ty(p);
                 let TyNode::Dict(cls, l) = self.c.tys.node(p) else { unreachable!() };
@@ -747,53 +747,113 @@ impl Ds<'_> {
                 self.c.app(f, &args)
             }
             Ev::Typeable(tc, evs) => {
-                let t = self.ev_ty(e);
-                let TyNode::Dict(cls, l) = self.c.tys.node(t) else { unreachable!() };
-                let args = self.c.tys.vec(l);
-                let k = self.c.dict_con(cls);
-                let s = self.c.con_subst(k, &args);
-                let mty = self.c.con_of(k).fields[0];
-                let mty = self.c.tys.subst(mty, &s);
-                let (pt, rep) = self.c.as_fun(mty).unwrap();
-                // mkTrCon# "name" [reps of the arguments]
-                let list = self.h.known.list;
-                let nil = ConId(self.h.known.nil.0);
-                let cons = ConId(self.h.known.cons.0);
-                let _ = list;
-                let rts = self.c.mk_tys(&[rep]);
-                let none = self.c.mk::<E>(&[]);
-                let mut l = self.c.e(CE::Con(nil, rts, none));
-                for ev in evs.into_iter().rev() {
-                    let p = self.ev_ty(ev);
-                    let d = self.ev(ev);
-                    let m = self.field_of(d, p, 0);
-                    let TyNode::Dict(_, a) = self.c.tys.node(p) else { unreachable!() };
-                    let a = self.c.tys.vec(a);
-                    let TyNode::Con(proxy, _) = self.c.tys.node(pt) else { unreachable!() };
-                    let ats = self.c.mk_tys(&a);
-                    let pk = ConId(self.h.tycon(proxy).cons[0].0);
-                    let px = self.c.e(CE::Con(pk, ats, none));
-                    let r = self.c.app(m, &[px]);
-                    let fs = self.c.mk(&[r, l]);
-                    l = self.c.e(CE::Con(cons, rts, fs));
-                }
+                let args: Vec<E> = evs.into_iter().map(|e| self.type_rep(e)).collect();
                 let name = self.c.names.str(self.h.tycon(tc).name).to_string();
-                let name = self.addr(name.as_bytes());
-                let f = self.global(self.h.known.mk_tr_con);
-                let f = self.c.var(f);
-                let body = self.c.app(f, &[name, l]);
-                // The representation is shared between uses of the dictionary.
-                let r = self.c.fresh("rep", rep);
-                let x = self.c.fresh("p", pt);
-                let re = self.c.var(r);
-                let m = self.c.lam(&[x], re);
-                let ats = self.c.mk_tys(&args);
-                let fs = self.c.mk(&[m]);
-                let d = self.c.e(CE::Con(k, ats, fs));
-                self.c.e(CE::Let(r, body, d))
+                let r = self.con_rep(&name, &args);
+                self.typeable_dict(e, r)
+            }
+            Ev::TypeableApp(f, x) => {
+                let (f, x) = (self.type_rep(f), self.type_rep(x));
+                let app = self.global(self.h.known.mk_tr_app);
+                let app = self.c.var(app);
+                let r = self.c.app(app, &[f, x]);
+                self.typeable_dict(e, r)
+            }
+            Ev::Lit(p) => {
+                let p = self.ty(p);
+                let TyNode::Dict(c, l) = self.c.tys.node(p) else { unreachable!() };
+                let args = self.c.tys.vec(l);
+                let lit = self.c.tys.as_lit(args[0]).unwrap().clone();
+                if c == self.h.known.c_typeable {
+                    let r = self.con_rep(&lit.text(), &[]);
+                    return self.typeable_dict(e, r);
+                }
+                let x = match lit {
+                    TyLit::Num(n) => self.integer(false, &format!("{n:x}")),
+                    TyLit::Str(s) => self.string(s.into_iter()),
+                    TyLit::Char(c) => self.boxed(self.h.known.c_hash, Lit::Int(c as i64)),
+                };
+                let k = self.c.dict_con(c);
+                let (ts, fs) = (self.c.mk_tys(&args), self.c.mk(&[x]));
+                self.c.e(CE::Con(k, ts, fs))
+            }
+            Ev::WithDict(p) => {
+                // The method takes one and gives the dictionary to a function.
+                let p = self.ty(p);
+                let TyNode::Dict(c, l) = self.c.tys.node(p) else { unreachable!() };
+                let args = self.c.tys.vec(l);
+                let r = self.c.tys.new_tv(Sym(0));
+                let rt = self.c.tys.var(r);
+                let ft = self.c.tys.func(args[0], rt);
+                let (m, f) = (self.c.fresh("m", args[1]), self.c.fresh("k", ft));
+                let TyNode::Dict(inner, l) = self.c.tys.node(args[0]) else { unreachable!() };
+                let ts = self.c.tys.vec(l);
+                let mv = self.c.var(m);
+                let k = self.c.dict_con(inner);
+                let (ts, fs) = (self.c.mk_tys(&ts), self.c.mk(&[mv]));
+                let d = self.c.e(CE::Con(k, ts, fs));
+                let fv = self.c.var(f);
+                let body = self.c.app(fv, &[d]);
+                let body = self.c.lam(&[m, f], body);
+                let body = self.c.ty_lam(&[r], body);
+                let k = self.c.dict_con(c);
+                let (ts, fs) = (self.c.mk_tys(&args), self.c.mk(&[body]));
+                self.c.e(CE::Con(k, ts, fs))
             }
             _ => self.ev(e),
         }
+    }
+    /// `mkTrCon# "name" [args]`
+    fn con_rep(&mut self, name: &str, args: &[E]) -> E {
+        let f = self.global(self.h.known.mk_tr_con);
+        let f = self.c.var(f);
+        let t = self.c.type_of(f);
+        let (_, t) = self.c.as_fun(t).unwrap();
+        let (_, rep) = self.c.as_fun(t).unwrap();
+        let (nil, cons) = (ConId(self.h.known.nil.0), ConId(self.h.known.cons.0));
+        let rts = self.c.mk_tys(&[rep]);
+        let none = self.c.mk::<E>(&[]);
+        let mut l = self.c.e(CE::Con(nil, rts, none));
+        for r in args.iter().rev() {
+            let fs = self.c.mk(&[*r, l]);
+            l = self.c.e(CE::Con(cons, rts, fs));
+        }
+        let name = self.addr(name.as_bytes());
+        self.c.app(f, &[name, l])
+    }
+    /// The representation in a `Typeable` dictionary.
+    fn type_rep(&mut self, ev: EvId) -> E {
+        let p = self.ev_ty(ev);
+        let d = self.ev(ev);
+        let m = self.field_of(d, p, 0);
+        let t = self.c.type_of(m);
+        let (pt, _) = self.c.as_fun(t).unwrap();
+        let TyNode::Con(proxy, a) = self.c.tys.node(pt) else { unreachable!() };
+        let a = self.c.tys.vec(a);
+        let ats = self.c.mk_tys(&a);
+        let none = self.c.mk::<E>(&[]);
+        let px = self.c.e(CE::Con(ConId(self.h.tycon(proxy).cons[0].0), ats, none));
+        self.c.app(m, &[px])
+    }
+    /// The dictionary of `Typeable` for a representation, which is shared
+    /// between uses of the dictionary.
+    fn typeable_dict(&mut self, e: EvId, body: E) -> E {
+        let t = self.ev_ty(e);
+        let TyNode::Dict(cls, l) = self.c.tys.node(t) else { unreachable!() };
+        let args = self.c.tys.vec(l);
+        let k = self.c.dict_con(cls);
+        let s = self.c.con_subst(k, &args);
+        let mty = self.c.con_of(k).fields[0];
+        let mty = self.c.tys.subst(mty, &s);
+        let (pt, rep) = self.c.as_fun(mty).unwrap();
+        let r = self.c.fresh("rep", rep);
+        let x = self.c.fresh("p", pt);
+        let re = self.c.var(r);
+        let m = self.c.lam(&[x], re);
+        let ats = self.c.mk_tys(&args);
+        let fs = self.c.mk(&[m]);
+        let d = self.c.e(CE::Con(k, ats, fs));
+        self.c.e(CE::Let(r, body, d))
     }
     /// The constraint that a piece of evidence proves.
     fn ev_ty(&mut self, e: EvId) -> Ty {
@@ -826,7 +886,17 @@ impl Ds<'_> {
                 let t = self.c.tys.con(tc, &args);
                 self.c.tys.dict(self.h.known.c_typeable, &[t])
             }
-            Ev::Coercible(p) => self.ty(p),
+            Ev::TypeableApp(f, x) => {
+                let mut arg = |e| {
+                    let p = self.ev_ty(e);
+                    let TyNode::Dict(_, l) = self.c.tys.node(p) else { unreachable!() };
+                    self.c.tys.vec(l)[0]
+                };
+                let (f, x) = (arg(f), arg(x));
+                let t = self.c.tys.app(f, x);
+                self.c.tys.dict(self.h.known.c_typeable, &[t])
+            }
+            Ev::Coercible(p) | Ev::Lit(p) | Ev::WithDict(p) => self.ty(p),
             Ev::Unsolved => unreachable!("unsolved constraint"),
         }
     }
