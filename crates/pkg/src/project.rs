@@ -1,8 +1,9 @@
 //! A project: `shsc.yaml`, which people write, and `shsc.lock`, which shsc writes.
 //! Here the versions of its packages are chosen, and what to compile is put together.
 use crate::cabal::{self, Cabal, Component, Dep, Newer};
+use crate::date::Moment;
 use crate::github::Repo;
-use crate::index::Index;
+use crate::index::{Index, Release};
 use crate::solve::{self, Flags, Offer, Pick, Want, ROOT};
 use crate::store::{io, Entry, Home};
 use crate::version::{Range, Version};
@@ -32,6 +33,31 @@ const BUILTIN: [(&str, &str, bool); 11] = [
     ("system-cxx-std-lib", "1.0", true),
     ("pretty", "1.1.3.6", false),
 ];
+
+/// The versions of other libraries that GHC 9.10.3 has. They count whatever
+/// `index-state` says, as they do for Cabal: older ones do not compile with this `base`.
+const WITH_GHC: [&str; 25] = [
+    "Cabal-3.12.1.0", "Cabal-syntax-3.12.1.0", "array-0.5.8.0", "binary-0.8.9.3", "bytestring-0.12.2.0", "containers-0.7", "deepseq-1.5.0.0",
+    "directory-1.3.8.5", "exceptions-0.10.9", "filepath-1.5.4.0", "haskeline-0.8.2.1", "hpc-0.7.0.2", "mtl-2.3.1", "os-string-2.0.7", "parsec-3.1.18.0",
+    "process-1.6.26.1", "semaphore-compat-1.0.0", "stm-2.5.3.1", "terminfo-0.4.1.7", "text-2.1.3", "time-1.12.2", "transformers-0.6.1.1", "unix-2.8.7.0",
+    "xhtml-3000.2.2.1", "pretty-1.1.3.6",
+];
+/// The libraries of which only the version of this GHC, or a newer one, is sure to compile.
+pub fn from_ghc() -> impl Iterator<Item = &'static str> {
+    WITH_GHC.iter().filter_map(|p| p.rsplit_once('-')).map(|p| p.0).filter(|n| !OLDER.contains(n))
+}
+/// What of `allow-newer` counts for a package. The libraries of this GHC fit together, and
+/// choose by the version of one what they need of another, as `file-io` does. For them only entries count
+/// that name them, as in `directory:filepath`.
+fn relaxed(name: &str, v: &Version, newer: &Newer) -> Newer {
+    let ours = name == "file-io" || WITH_GHC.iter().filter_map(|p| p.rsplit_once('-')).any(|p| p.0 == name && Version::parse(p.1).is_some_and(|w| *v >= w));
+    Newer(newer.0.iter().filter(|n| !ours || n.contains(':') && !n.starts_with('*')).cloned().collect())
+}
+fn with_ghc(name: &str, v: &Version) -> bool {
+    WITH_GHC.iter().filter_map(|p| p.rsplit_once('-')).any(|p| p.0 == name && p.1 == v.to_string())
+}
+/// Those of which older versions still compile, and newer ones lack much that old code uses.
+const OLDER: [&str; 2] = ["mtl", "transformers"];
 
 /// Modules of the bundled library that belong to a package of their own. When a
 /// project uses that package, its modules count and these are hidden.
@@ -68,13 +94,26 @@ pub struct Packages<'a> {
     index: OnceCell<Index>,
     fixed: HashMap<String, Fixed>,
     newer: Newer,
+    state: Option<Moment>,
     cache: RefCell<HashMap<String, Option<Rc<Vec<Offer>>>>>,
 }
 
 impl Packages<'_> {
+    /// Was it published after what the project calls its time?
+    fn late(&self, r: &Release) -> bool {
+        self.state.as_ref().is_some_and(|s| r.time.is_none_or(|t| t > s.until))
+    }
     fn index(&self) -> Result<&Index, String> {
         if self.index.get().is_none() {
-            let _ = self.index.set(Index::open(self.home)?);
+            let mut i = Index::open(self.home)?;
+            if self.state.is_some() && !i.dated() {
+                if fetch::offline() {
+                    return Err("the package index on this machine is from an older shsc and has no dates, which `index-state' needs; `shsc pkg update' fetches it again".into());
+                }
+                Index::update(self.home)?;
+                i = Index::open(self.home)?;
+            }
+            let _ = self.index.set(i);
         }
         Ok(self.index.get().unwrap())
     }
@@ -90,10 +129,13 @@ impl solve::Source for Packages<'_> {
         }
         let own = builtin(name).filter(|_| !self.asked.iter().any(|a| a == name));
         let o = self.index()?.package(name)?.map(|p| {
-            let mut rs: Vec<_> = p.releases.into_iter().filter(|r| r.archive.is_some()).collect();
+            let mut rs: Vec<_> = p.releases.into_iter().filter(|r| r.archive.is_some() && (!self.late(r) || with_ghc(name, &r.version))).collect();
+            if OLDER.contains(&name) {
+                rs.sort_by_key(|r| self.late(r));
+            }
             // What the maintainers advise against is the last resort.
             rs.sort_by_key(|r| !p.preferred.has(&r.version));
-            let mut os: Vec<Offer> = rs.iter().map(|r| Offer { version: r.version.clone(), cabal: r.parse().map(|c| Rc::new(Cabal { newer: self.newer.clone(), ..c })) }).collect();
+            let mut os: Vec<Offer> = rs.iter().map(|r| Offer { version: r.version.clone(), cabal: r.parse().map(|c| Rc::new(Cabal { newer: relaxed(name, &r.version, &self.newer), ..c })) }).collect();
             if let Some(v) = own {
                 os.retain(|o| o.version != v);
                 os.insert(0, bare(name, v));
@@ -225,7 +267,8 @@ pub fn resolve(home: &Home, m: &Manifest, old: Option<&Lock>, up: Update) -> Res
     let c_libs = c_libs(home, m, old.filter(|_| up != Update::All))?;
     let lock = match resolve_once(home, m, old, up) {
         // The answer may be in packages published since the index was fetched.
-        Err(e) if e.contains("fit together") && !fetch::offline() && age(home) > 3600 => {
+        // Not if only older ones count.
+        Err(e) if e.contains("fit together") && !fetch::offline() && age(home) > 3600 && !m.state.as_ref().is_some_and(|s| passed(home, s)) => {
             Index::update(home)?;
             resolve_once(home, m, old, up)
         }
@@ -250,6 +293,11 @@ pub fn lock_c(home: &Home, dir: &Path, l: &CLib) -> Result<LockedC, String> {
     Ok(LockedC { name: l.name.clone(), version: None, how: How::Built, pin: Some(pin) })
 }
 
+/// Was the index fetched after this time?
+fn passed(home: &Home, s: &Moment) -> bool {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    s.until < now.saturating_sub(age(home))
+}
 fn age(home: &Home) -> u64 {
     let m = std::fs::metadata(home.dir.join("index/hackage.pack")).and_then(|m| m.modified());
     m.ok().and_then(|t| t.elapsed().ok()).map_or(u64::MAX, |t| t.as_secs())
@@ -263,7 +311,7 @@ pub fn choose<'a>(home: &'a Home, m: &Manifest, old: Option<&Lock>, up: Update) 
         Update::All => false,
     };
     let locked: Vec<&Locked> = old.iter().flat_map(|l| &l.packages).filter(|p| keep(&p.name)).collect();
-    let mut src = Packages { home, roots: Vec::new(), asked: Vec::new(), index: OnceCell::new(), fixed: HashMap::new(), newer: m.newer.clone(), cache: RefCell::default() };
+    let mut src = Packages { home, roots: Vec::new(), asked: Vec::new(), index: OnceCell::new(), fixed: HashMap::new(), newer: m.newer.clone(), state: m.state.clone(), cache: RefCell::default() };
     let mut wants = Vec::new();
     let any = |name: &str| Want { name: name.into(), libs: vec![String::new()], range: Range::Any };
     // Repositories name other repositories; what the project itself says wins.
@@ -350,13 +398,16 @@ pub fn choose<'a>(home: &'a Home, m: &Manifest, old: Option<&Lock>, up: Update) 
         src.fixed.insert(name.clone(), Fixed { offers: Rc::new(vec![bare(name, v.clone())]), from: None });
     }
     let prefer = m.prefer.iter().cloned().chain(locked.iter().map(|l| (l.name.clone(), l.version.clone()))).collect();
-    let picks = solve::solve(&src, &wants, prefer, m.flags.clone().into_iter().collect(), m.tries)?;
+    let picks = solve::solve(&src, &wants, prefer, m.flags.clone().into_iter().collect(), m.tries).map_err(|e| match &m.state {
+        Some(s) => format!("{e}\n  only versions up to {s} and those of GHC 9.10.3 count, because of `index-state' in {FILE}"),
+        None => e,
+    })?;
     Ok((picks, src))
 }
 
 fn resolve_once(home: &Home, m: &Manifest, old: Option<&Lock>, up: Update) -> Result<Lock, String> {
     let (picks, src) = choose(home, m, old, up)?;
-    let mut lock = Lock { flags: m.flags.clone(), ..Lock::default() };
+    let mut lock = Lock { flags: m.flags.clone(), state: m.state.clone(), ..Lock::default() };
     for (name, p) in &picks {
         let from = match src.fixed.get(name) {
             Some(Fixed { from: None, .. }) => continue,
@@ -610,7 +661,7 @@ pub fn units(home: &Home, m: &Manifest, lock: &Lock) -> Result<Vec<Unit>, String
                 c.add_dep(&l.name);
             }
         }
-        c.newer = m.newer.clone();
+        c.newer = relaxed(&l.name, &l.version, &m.newer);
         cabals.push(c);
     }
     let versions: BTreeMap<&str, Version> = BUILTIN

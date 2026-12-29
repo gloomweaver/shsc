@@ -3,10 +3,12 @@
 use crate::{init, packages};
 use front::load::{Loader, Unit};
 use front::{rename, typecheck};
+use pkg::cabal::Newer;
+use pkg::date::Moment;
 use pkg::import::{folder, Package, Project};
-use pkg::project::{self, Lock, Update, FILE};
+use pkg::project::{self, Lock, Require, Update, FILE};
 use pkg::store::Home;
-use pkg::version::Version;
+use pkg::version::{Range, Version};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use syntax::intern::Interner;
@@ -111,6 +113,8 @@ fn versions(root: &Path, p: &mut Project, home: &Home) -> (Vec<String>, Vec<Stri
     let mut known: Vec<(String, Version)> = Vec::new();
     let mut order: Vec<&Package> = p.packages.iter().filter(|k| !k.m.requires.is_empty()).collect();
     order.sort_by_key(|k| std::cmp::Reverse(k.m.requires.len()));
+    // Whose versions are of the date.
+    let mut dated: Vec<String> = Vec::new();
     for k in order {
         let dir = folder(root, k);
         let mut go = || -> Res<()> {
@@ -122,27 +126,91 @@ fn versions(root: &Path, p: &mut Project, home: &Home) -> (Vec<String>, Vec<Stri
             m.links.clear();
             m.tries = Some(20_000);
             let from = k.m.prefer.iter().chain(&known).cloned().collect::<Vec<_>>();
-            m.prefer = from.clone();
-            let mut l = project::resolve(home, &m, None, Update::All);
-            if l.is_err() && !from.is_empty() {
-                m.prefer = known.clone();
-                l = project::resolve(home, &m, None, Update::All);
-            }
-            if let Err(first) = l {
-                // Older projects do not allow the `base' that shsc has.
-                let more: Vec<String> = OURS.iter().filter(|n| !m.newer.covers("", n)).map(|n| n.to_string()).collect();
-                (m.newer.0, m.prefer) = ([m.newer.0.clone(), more].concat(), from);
-                l = project::resolve(home, &m, None, Update::All);
-                if l.is_err() {
-                    return Err(first);
+            let own = m.newer.clone();
+            let fits = |m: &project::Manifest| project::resolve(home, m, None, Update::All);
+            let start = [Some(&from), Some(&known).filter(|k| **k != from)].into_iter().flatten().map(|l| project::Manifest { prefer: l.clone(), ..m.clone() });
+            let mut first = None;
+            let mut found = None;
+            for m in start {
+                match fits(&m) {
+                    Ok(l) => {
+                        found = Some((m, l));
+                        break;
+                    }
+                    Err(e) => first = first.or(Some(e)),
                 }
-                let text = init::manifest(&project::Manifest { newer: m.newer.clone(), ..k.m.clone() });
-                if !k.kept {
+            }
+            m.prefer = from;
+            // Older projects do not allow the `base' that shsc has. What packages from
+            // Hackage say about it is mostly right, so that is ignored last. A date that
+            // nobody chose goes before that.
+            let with = |more: Vec<String>| Newer([own.0.clone(), more.into_iter().filter(|n| !own.covers("", n)).collect()].concat());
+            let of_project = |dep: &dyn Fn(&str) -> bool| {
+                let of = |k: &Package| k.m.requires.iter().filter_map(|r| if let Require::Hackage { name, range, .. } = r { (dep(name) && *range != Range::Any).then(|| format!("{}:{name}", k.m.name)) } else { None }).collect::<Vec<_>>();
+                with(p.packages.iter().flat_map(of).collect())
+            };
+            let ours = of_project(&|n| OURS.contains(&n));
+            let ghcs = of_project(&|n| OURS.contains(&n) || project::from_ghc().any(|g| g == n));
+            let all = with(OURS.into_iter().chain(project::from_ghc()).map(String::from).collect());
+            let guess = p.guessed && m.state.is_some() && !k.kept;
+            let dates = if guess { vec![m.state.clone(), None] } else { vec![m.state.clone()] };
+            let way = |d: &Option<Moment>, n: &Newer| {
+                let mut m = project::Manifest { state: d.clone(), newer: n.clone(), ..m.clone() };
+                let l = fits(&m).ok()?;
+                // Only those that there are.
+                m.newer.0.retain(|n| own.0.contains(n) || n.contains(':') || OURS.contains(&n.as_str()) || l.packages.iter().any(|p| p.name == *n));
+                Some((m, l))
+            };
+            let polite = dates.iter().flat_map(|d| [&own, &ours, &ghcs].map(|n| (d, n)));
+            let mut ways = polite.chain(dates.iter().map(|d| (d, &all))).skip(1);
+            let Some(mut found) = found.or_else(|| ways.find_map(|(d, n)| way(d, n))) else { return Err(first.unwrap()) };
+            if !k.kept {
+                let write = |(m, l): &(project::Manifest, Lock)| -> Res<()> {
+                    let text = init::manifest(&project::Manifest { newer: m.newer.clone(), state: m.state.clone(), requires: m.requires.clone(), ..k.m.clone() });
                     pkg::store::write_file(&dir.join(FILE), text.as_bytes())?;
+                    l.save(&dir)
+                };
+                // Newer packages may not have what the project uses, and older ones may
+                // work although they do not say so. Only compiling tells which is better.
+                let broken = |f: &(project::Manifest, Lock)| -> Res<(bool, usize)> {
+                    write(f)?;
+                    let mut t = Trouble::default();
+                    attempt(&dir, &mut t, &mut Vec::new())?;
+                    Ok((t.0.contains_key(&k.m.name), t.0.len()))
+                };
+                let dropped = guess && found.0.state.is_none();
+                let mtl = older_mtl(&found.0, &found.1);
+                if dropped || mtl.is_some() {
+                    let mut now = broken(&found).unwrap_or((true, usize::MAX));
+                    let mut other = Vec::new();
+                    if now.0 {
+                        other.extend(mtl.and_then(|m| fits(&m).ok().map(|l| (m, l))));
+                        other.extend(dates.first().filter(|_| dropped).and_then(|d| way(d, &all)));
+                    }
+                    for o in other {
+                        if let Some(b) = broken(&o).ok().filter(|b| *b < now) {
+                            (found, now) = (o, b);
+                        }
+                    }
                 }
-                push(&mut changed, format!("No versions allow the {} of shsc in {}, so `allow-newer' there lets them", OURS.join(", "), dir.join(FILE).display()));
+                write(&found)?;
             }
-            let l = l?;
+            let (m, l) = found;
+            let file = dir.join(FILE).display().to_string();
+            if let (None, Some(s)) = (&m.state, &k.m.state) {
+                push(&mut changed, format!("The versions of {s}, when {} was last changed, do not fit shsc, so newer ones were chosen", k.m.name));
+            }
+            if m.newer.covers("", "base") && !own.covers("", "base") {
+                push(&mut changed, format!("No versions allow the base of shsc and the libraries of its GHC, so `allow-newer' in {file} lets them"));
+            } else if m.newer != own {
+                push(&mut changed, format!("{} asks for older libraries of GHC than shsc has, so `allow-newer' in {file} lets it use these", k.m.name));
+            }
+            if !k.kept && m.requires != k.m.requires {
+                push(&mut changed, format!("{} uses what mtl had before 2.3, so {file} asks for an older one", k.m.name));
+            }
+            if m.state.is_some() {
+                push(&mut dated, k.m.name.clone());
+            }
             for q in &l.packages {
                 match k.m.prefer.iter().rev().find(|v| v.0 == q.name) {
                     Some(v) if v.1 == q.version => push(&mut same, q.name.clone()),
@@ -158,6 +226,11 @@ fn versions(root: &Path, p: &mut Project, home: &Home) -> (Vec<String>, Vec<Stri
             push(&mut failed, format!("{}: {e}", k.m.name));
         }
     }
+    if let Some(s) = p.packages[0].m.state.as_ref().filter(|_| !dated.is_empty()) {
+        let from = if p.guessed { "the day of the last commit" } else { "as the project says" };
+        let of = if dated.len() < p.packages.len() { format!(" for {}", dated.join(", ")) } else { String::new() };
+        eprintln!("Versions: the newest of {s}, {from}{of}; `index-state' in {FILE} says so and can be changed or removed");
+    }
     if let Some(from) = &p.versions {
         if !same.is_empty() || !other.is_empty() {
             eprintln!("Versions: {} as in {from}, {} others", same.len(), other.len());
@@ -165,6 +238,20 @@ fn versions(root: &Path, p: &mut Project, home: &Home) -> (Vec<String>, Vec<Stri
         }
     }
     (failed, changed)
+}
+
+/// The same with an older `mtl`, if a new one was chosen. Until 2.3 its modules also had
+/// those of `Control.Monad`, and much code relies on that.
+fn older_mtl(m: &project::Manifest, l: &Lock) -> Option<project::Manifest> {
+    let before = Range::parse("<2.3").unwrap();
+    l.packages.iter().find(|p| p.name == "mtl" && !before.has(&p.version))?;
+    let mut m = m.clone();
+    let range = m.requires.iter_mut().find_map(|r| match r {
+        Require::Hackage { name, range, .. } if name == "mtl" => Some(range),
+        _ => None,
+    })?;
+    *range = if *range == Range::Any { before } else { Range::And(Box::new(range.clone()), Box::new(before)) };
+    Some(m)
 }
 
 /// Packages of which there is only the version that comes with shsc.

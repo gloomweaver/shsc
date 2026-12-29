@@ -30,6 +30,7 @@
 //! ```
 use crate::cabal::{self, Newer};
 use crate::clib::{self, CLib, Origin};
+use crate::date::Moment;
 use crate::github::Repo;
 use crate::solve::Flags;
 use crate::store::{io, write_file};
@@ -91,6 +92,8 @@ pub struct Manifest {
     /// How long to search for versions. Only tools set this.
     pub tries: Option<u32>,
     pub newer: Newer,
+    /// Versions on Hackage published later than this do not count.
+    pub state: Option<Moment>,
 }
 
 impl Require {
@@ -180,7 +183,7 @@ impl Manifest {
     pub fn parse(dir: &Path, text: String) -> Result<Manifest, String> {
         let mut m = Manifest { dir: dir.to_path_buf(), version: "0".into(), ..Manifest::default() };
         let root = yaml::parse(&text)?;
-        for (k, v) in root.only(&["name", "version", "source", "extensions", "cpp-options", "include-dirs", "bins", "dependencies", "allow-newer", "flags", "c-libs", "profiles"])? {
+        for (k, v) in root.only(&["name", "version", "source", "extensions", "cpp-options", "include-dirs", "bins", "dependencies", "allow-newer", "index-state", "flags", "c-libs", "profiles"])? {
             match k.word()? {
                 "name" => m.name = named(v, package_name, "a package")?,
                 "version" => match v.word()? {
@@ -243,6 +246,10 @@ impl Manifest {
                             m.newer.0.push(w.into());
                         }
                     }
+                },
+                "index-state" => match v.word().ok().and_then(Moment::parse) {
+                    None => return at(v.line, "write a date such as 2018-05-01, or a time such as 2018-05-01T12:00:00Z"),
+                    m2 => m.state = m2,
                 },
                 "flags" => {
                     for (p, fs) in v.map()? {

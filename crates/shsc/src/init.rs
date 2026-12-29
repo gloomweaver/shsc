@@ -222,6 +222,9 @@ pub fn manifest(m: &Manifest) -> String {
     if !m.newer.0.is_empty() {
         out += &format!("\n# Packages whose upper bounds do not count, or PACKAGE:DEPENDENCY\n{}", list("allow-newer", &m.newer.0));
     }
+    if let Some(s) = &m.state {
+        out += &format!("\nindex-state: {s}      # only versions that were on Hackage then; without it, the newest\n");
+    }
     if m.flags.is_empty() {
         out += "\n# flags:                     # cabal flags of packages\n#   hashable: {random-initial-seed: true}\n";
     } else {

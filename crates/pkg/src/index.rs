@@ -25,6 +25,8 @@ pub struct Release {
     /// Of the package's archive. Some very old releases have none.
     pub archive: Option<String>,
     pub revision: u32,
+    /// When it was published, in seconds since 1970. Older files here do not say.
+    pub time: Option<u64>,
     pub cabal: Vec<u8>,
 }
 
@@ -51,6 +53,8 @@ pub struct Index {
 struct Entry {
     cabal: Option<(u64, u64)>,
     count: u32,
+    /// When the first one was added.
+    time: u64,
     meta: Option<(u64, u64)>,
 }
 
@@ -131,10 +135,16 @@ impl Index {
                 version: Version::parse(&l[0]).ok_or_else(|| bad(&"damaged"))?,
                 archive: (l[1] != "-").then(|| l[1].clone()),
                 revision: l[2].parse().map_err(|e| bad(&e))?,
+                time: l.get(4).and_then(|t| t.parse().ok()),
                 cabal: body.to_vec(),
             });
         }
         Ok(Some(Package { releases: out, preferred }))
+    }
+
+    /// Whether it says when versions were published. All of a file do, or none.
+    pub fn dated(&self) -> bool {
+        self.table.keys().next().and_then(|n| self.package(n).ok()?).is_none_or(|p| p.releases.iter().any(|r| r.time.is_some()))
     }
 
     /// Fetches the index again.
@@ -229,6 +239,9 @@ fn unpack(gz: &std::path::Path, tar: &std::path::Path) -> Result<HashMap<String,
                     p.meta = at;
                 } else if file.strip_suffix(".cabal") == Some(name) {
                     p.cabal = at;
+                    if p.count == 0 {
+                        p.time = e.header().mtime().unwrap_or(0);
+                    }
                     p.count += 1;
                 }
             }
@@ -300,7 +313,7 @@ fn group(src: &File, name: &str, f: &Found) -> Result<Vec<u8>, String> {
             None => None,
         };
         let body = get(c)?;
-        head.push_str(&format!("{v}\t{}\t{}\t{}\n", hash.as_deref().unwrap_or("-"), e.count - 1, body.len()));
+        head.push_str(&format!("{v}\t{}\t{}\t{}\t{}\n", hash.as_deref().unwrap_or("-"), e.count - 1, body.len(), e.time));
         bodies.extend(body);
         n += 1;
     }

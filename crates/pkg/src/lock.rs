@@ -1,6 +1,7 @@
 //! `shsc.lock`, which shsc writes: one entry for each package, by name, with what it
 //! was made from and what it needs. In the shape of Cargo's lockfile, as YAML.
 use crate::clib::{valid_name, CLib, Found, How, Origin};
+use crate::date::Moment;
 use crate::github::{inner_path, is_commit, repo_path, Module, Repo};
 use crate::manifest::{package_name, Manifest, Require, FILE};
 use crate::project::{builtin, fixed};
@@ -95,6 +96,8 @@ pub struct Lock {
     pub flags: BTreeMap<String, Flags>,
     pub packages: Vec<Locked>,
     pub c_libs: Vec<LockedC>,
+    /// The `index-state` of the project.
+    pub state: Option<Moment>,
 }
 
 impl Lock {
@@ -117,9 +120,10 @@ impl Lock {
             return at(version.line, format!("written by another version of shsc (format {})", version.word()?));
         }
         let mut l = Lock::default();
-        for (k, v) in root.only(&["version", "dependencies", "flags", "packages", "c-libs"])? {
+        for (k, v) in root.only(&["version", "index-state", "dependencies", "flags", "packages", "c-libs"])? {
             match k.word()? {
                 "dependencies" => l.roots = names(v)?,
+                "index-state" => l.state = Some(Moment::parse(v.word()?).map_or_else(|| at(v.line, "bad time"), Ok)?),
                 "flags" => {
                     for (p, fs) in v.map()? {
                         l.flags.insert(p.word()?.into(), flags(fs)?);
@@ -145,6 +149,9 @@ impl Lock {
                 l.iter().for_each(|d| s.push_str(&format!("{ind}  - {d}\n")));
             }
         };
+        if let Some(m) = &self.state {
+            s.push_str(&format!("index-state: {m}\n"));
+        }
         if !self.roots.is_empty() {
             s.push('\n');
             list(&mut s, "", &self.roots);
@@ -243,6 +250,9 @@ impl Lock {
         if self.flags != m.flags {
             return Err(format!("the flags in {FILE} have changed"));
         }
+        if self.state != m.state {
+            return Err(format!("`index-state' in {FILE} has changed"));
+        }
         Ok(())
     }
 }
@@ -337,6 +347,7 @@ mod tests {
     fn example() -> Lock {
         let (h, c) = ("a".repeat(64), "1".repeat(40));
         Lock {
+            state: Moment::parse("2018-05-01"),
             roots: vec!["b".into(), "split".into()],
             flags: [("split".to_string(), [("x".to_string(), true)].into())].into(),
             packages: vec![
@@ -372,7 +383,7 @@ mod tests {
 
     #[test]
     fn notices_changes() {
-        let ok = "name: a\ndependencies:\n  split: ^>=0.2\n  github.com/a/b/d: v1\n  base: \">=4\"\nflags:\n  split: {x: true}\n";
+        let ok = "name: a\nindex-state: 2018-05-01\ndependencies:\n  split: ^>=0.2\n  github.com/a/b/d: v1\n  base: \">=4\"\nflags:\n  split: {x: true}\n";
         let fits = |s: String| example().fits(&Manifest::parse(Path::new("/p"), s).unwrap());
         assert_eq!(fits(ok.into()), Ok(()));
         // Another range that the locked version is in changes nothing.
@@ -384,6 +395,8 @@ mod tests {
             ("x: true", "x: false", "flags"),
             ("base: \">=4\"", "base: \">=5\"", "base is new"),
             ("base:", "mtl:", "mtl is new"),
+            ("05-01", "05-02", "`index-state' in shsc.yaml has changed"),
+            ("index-state: 2018-05-01\n", "", "`index-state' in shsc.yaml has changed"),
         ] {
             let e = fits(ok.replacen(from, to, 1)).unwrap_err();
             assert!(e.contains(why), "{e}");

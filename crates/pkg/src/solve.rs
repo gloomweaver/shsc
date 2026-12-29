@@ -249,6 +249,7 @@ impl Solver<'_> {
         }
         if order.is_empty() {
             let have: Vec<String> = offers.iter().take(6).map(|o| o.version.to_string()).collect();
+            let have = if have.is_empty() { vec!["nothing that may be used".into()] } else { have };
             m.push_str(&format!("    {name} exists as {}{}\n", have.join(", "), if offers.len() > 6 { ", ..." } else { "" }));
         }
         self.fail(st, m + &why);

@@ -37,6 +37,10 @@ impl World {
     }
     /// An index of Hackage with these packages, `(name, version)`, newest first.
     fn index(&self, all: &[(&str, &str)]) {
+        self.index_of(&all.iter().map(|a| (a.0, a.1, None)).collect::<Vec<_>>());
+    }
+    /// The same with the times when they were published.
+    fn index_of(&self, all: &[(&str, &str, Option<u64>)]) {
         // An archive that is not compressed.
         let gz = |b: &[u8]| {
             let crc = !b.iter().fold(!0u32, |c, x| (0..8).fold(c ^ *x as u32, |c, _| if c & 1 == 1 { c >> 1 ^ 0xedb8_8320 } else { c >> 1 }));
@@ -48,10 +52,10 @@ impl World {
         let mut names: Vec<&str> = all.iter().map(|a| a.0).collect();
         names.dedup();
         for name in names {
-            let of: Vec<(&str, &String)> = all.iter().filter(|a| a.0 == name).map(|a| (a.1, cabals.iter().find(|c| c.starts_with(&format!("name: {name}\nversion: {}\n", a.1))).unwrap())).collect();
+            let of: Vec<(&str, Option<u64>, &String)> = all.iter().filter(|a| a.0 == name).map(|a| (a.1, a.2, cabals.iter().find(|c| c.starts_with(&format!("name: {name}\nversion: {}\n", a.1))).unwrap())).collect();
             let mut t = format!(">=0\t{}\n", of.len());
-            of.iter().for_each(|(v, c)| t += &format!("{v}\t{}\t0\t{}\n", sha256(format!("{name}{v}").as_bytes()), c.len()));
-            of.iter().for_each(|(_, c)| t += c);
+            of.iter().for_each(|(v, at, c)| t += &format!("{v}\t{}\t0\t{}{}\n", sha256(format!("{name}{v}").as_bytes()), c.len(), at.map_or(String::new(), |s| format!("\t{s}"))));
+            of.iter().for_each(|(_, _, c)| t += c);
             let z = gz(t.as_bytes());
             table += &format!("{name} {} {}\n", pack.len(), z.len());
             pack.extend(z);
@@ -680,6 +684,105 @@ fn single_files() {
     assert!(text(&w.shsc(&["run", "c.hs"])).contains("abc 1.1\n"));
     fails("import \"abc@1.0\" Abc", "this import asks for abc 1.0, but 1.1 is what is used here; shsc.yaml decides");
     fails("import \"def@2\" Def", "`def' is not among the dependencies here; `shsc install def@2' adds it");
+}
+
+/// `index-state`: versions as of a date.
+#[test]
+fn as_of_a_date() {
+    let w = old_and_new();
+    let yaml = |state: &str| w.write("p/shsc.yaml", &format!("name: demo\ndependencies:\n  abc: \"*\"\n{state}"));
+    w.write("p/Main.hs", "import Abc\nmain = putStrLn abc\n");
+    let run = || text(&w.shsc(&["run"]));
+    yaml("index-state: 2018-05-01\n");
+    assert!(run().contains("abc 1.0\n"));
+    assert!(fs::read_to_string(w.dir.join("p/shsc.lock")).unwrap().contains("\nindex-state: 2018-05-01\n"));
+    assert_eq!(run(), "abc 1.0\n");
+    // Another date is a reason to choose again, but not for more than has to change.
+    yaml("index-state: 2024-01-01T00:00:00Z\n");
+    assert!(text(&w.shsc(&["build", "--locked"])).contains("`index-state' in shsc.yaml has changed"));
+    assert!(run().contains("abc 1.0\n"));
+    assert!(w.shsc(&["install", "--update"]).status.success());
+    assert!(run().contains("abc 2.0\n"));
+    yaml("index-state: 2018-05-01\n");
+    assert!(run().contains("abc 1.0\n"));
+
+    let o = text(&w.shsc(&["install", "abc@2.0"]));
+    assert!(o.contains("abc exists as 1.0") && o.contains("only versions up to 2018-05-01 and those of GHC 9.10.3 count, because of `index-state' in shsc.yaml"), "{o}");
+    yaml("index-state: 2009-01-01\n");
+    let o = text(&w.shsc(&["install"]));
+    assert!(o.contains("abc exists as nothing that may be used") && o.contains("up to 2009-01-01"), "{o}");
+    yaml("index-state: 2018-02-30\n");
+    assert!(run().contains("shsc.yaml:4: write a date such as 2018-05-01"), "{}", run());
+    // An index that an older shsc has fetched.
+    yaml("index-state: 2018-05-02\n");
+    w.index(&[("abc", "2.0"), ("abc", "1.0")]);
+    assert!(run().contains("has no dates, which `index-state' needs; `shsc pkg update'"), "{}", run());
+}
+
+/// `abc`, where 2.0 has not all that 1.0 has.
+fn old_and_new() -> World {
+    let mut w = World::new();
+    let abc = |v: &str| format!("module Abc where\nabc, abc{} :: String\nabc = \"abc {v}\"\nabc{0} = abc\n", &v[..1]);
+    let lib = |base: &str| format!("{LIB}  exposed-modules: Abc\n  build-depends: base {base}\n");
+    w.package("abc", "2.0", &lib(""), &[("src/Abc.hs", &abc("2.0"))]);
+    w.package("abc", "1.0", &lib(""), &[("src/Abc.hs", &abc("1.0"))]);
+    // The same, where the old one does not say that it works with this `base`.
+    w.package("strict", "2.0", &lib(""), &[("src/Abc.hs", &abc("2.0"))]);
+    w.package("strict", "1.0", &lib("<4.12"), &[("src/Abc.hs", &abc("1.0"))]);
+    let (old, new) = (Some(1_400_000_000), Some(1_600_000_000));
+    w.index_of(&[("abc", "2.0", new), ("abc", "1.0", old), ("strict", "2.0", new), ("strict", "1.0", old)]);
+    w
+}
+
+/// `shsc init` in an old project that says nothing about versions.
+#[test]
+fn imports_with_a_date() {
+    let w = old_and_new();
+    let git = |args: &[&str], time: u64| {
+        let mut c = Command::new("git");
+        c.args(["-c", "user.name=a", "-c", "user.email=a@b", "-c", "init.defaultBranch=main", "-c", "commit.gpgSign=false"]).args(args).current_dir(w.dir.join("p"));
+        let o = c.env("GIT_COMMITTER_DATE", format!("{time} +0000")).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap();
+        assert!(o.status.success(), "{}", text(&o));
+    };
+    let start = |dep: &str, uses: &str, time: Option<u64>| {
+        let _ = fs::remove_dir_all(w.dir.join("p"));
+        w.write("p/a.cabal", &format!("name: a\nversion: 1\nexecutable a\n  main-is: Main.hs\n  build-depends: base, {dep}\n"));
+        w.write("p/Main.hs", &format!("import Abc\nmain = putStrLn {uses}\n"));
+        if let Some(t) = time {
+            git(&["init", "-q"], t);
+            git(&["add", "."], t);
+            git(&["commit", "-q", "-m", "x"], t);
+        }
+    };
+    let init = || {
+        let o = text(&w.shsc(&["init"]));
+        (o, fs::read_to_string(w.dir.join("p/shsc.yaml")).unwrap(), text(&w.shsc(&["run"])))
+    };
+    // 2018-05-01.
+    let then = 1_525_170_000;
+    start("abc", "abc1", Some(then));
+    let (o, yaml, ran) = init();
+    assert!(o.contains("the newest of 2018-05-01, the day of the last commit") && yaml.contains("\nindex-state: 2018-05-01 "), "{o}{yaml}");
+    assert_eq!(ran, "abc 1.0\n");
+    // Without git, or where people still work on it, the newest.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    for time in [None, Some(now - 86400)] {
+        start("abc", "abc2", time);
+        let (o, yaml, ran) = init();
+        assert!(!yaml.contains("index-state") && ran == "abc 2.0\n", "{o}{yaml}{ran}");
+    }
+    // What the project says itself.
+    start("abc", "abc1", None);
+    w.write("p/cabal.project", "packages: .\nindex-state: hackage.haskell.org 2018-05-01T10:20:30Z\n");
+    let (o, yaml, ran) = init();
+    assert!(yaml.contains("\nindex-state: 2018-05-01T10:20:30Z ") && ran == "abc 1.0\n", "{o}{yaml}{ran}");
+    // Versions of then that are not for this `base`: only if the newer ones do not do.
+    start("strict", "abc2", Some(then));
+    let (o, yaml, ran) = init();
+    assert!(o.contains("do not fit shsc, so newer ones were chosen") && !yaml.contains("index-state") && ran == "abc 2.0\n", "{o}{yaml}{ran}");
+    start("strict", "abc1", Some(then));
+    let (o, yaml, ran) = init();
+    assert!(yaml.contains("\nindex-state: 2018-05-01 ") && yaml.contains("allow-newer: [base") && ran == "abc 1.0\n", "{o}{yaml}{ran}");
 }
 
 /// `shsc init` where there is a project of Cabal, hpack or Stack.

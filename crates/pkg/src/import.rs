@@ -4,6 +4,7 @@
 //! What has no counterpart becomes a note, so that nothing is lost in silence.
 use crate::cabal::{self, Newer, split_commas, words, Cabal, Component, Env, Node};
 use crate::clib::{self, CLib, Origin};
+use crate::date::Moment;
 use crate::github::Repo;
 use crate::hpack::{self, glob};
 use crate::manifest::{Bin, Manifest, Require};
@@ -39,6 +40,8 @@ pub struct Project {
     pub packages: Vec<Package>,
     /// Where the versions to prefer are from.
     pub versions: Option<String>,
+    /// Whether the `index-state` of the packages is a guess, from the last commit.
+    pub guessed: bool,
     pub notes: Vec<Note>,
 }
 
@@ -56,6 +59,7 @@ struct Whole {
     newer: Newer,
     versions: Vec<(String, Version)>,
     from: Option<String>,
+    state: Option<Moment>,
     notes: Vec<Note>,
 }
 
@@ -126,12 +130,42 @@ pub fn read(dir: &Path) -> Res<Option<Project>> {
     // Nothing of the project itself uses these, but its packages may.
     let used = |n: &str| p.packages.iter().any(|k| k.m.requires.iter().any(|r| matches!(r, Require::Github { repo, .. } if repos.get(n).is_some_and(|x| x.0 == *repo))));
     let more: Vec<Require> = repos.iter().filter(|r| !used(r.0)).map(|(_, (repo, at))| Require::Github { repo: repo.clone(), at: at.clone() }).collect();
+    if w.state.is_none() && w.from.is_none() {
+        w.state = last_commit(dir).filter(|t| old(*t)).map(Moment::of);
+        p.guessed = w.state.is_some();
+    }
+    p.packages.iter_mut().for_each(|k| k.m.state = w.state.clone());
     let all = p.packages.len() == 1;
     for k in p.packages.iter_mut().filter(|k| all || !k.m.bins.is_empty()) {
         k.m.requires.extend(more.iter().cloned());
     }
     (p.files, p.notes) = (w.files, w.notes);
     Ok(Some(p))
+}
+
+/// When the project changed last, if it is in a git repository. The repository may come
+/// from anywhere, so no program that its settings name may run, and nothing is fetched.
+fn last_commit(dir: &Path) -> Option<u64> {
+    let mut c = std::process::Command::new("git");
+    c.args(["--no-pager", "-c", "log.showSignature=false", "-c", "core.fsmonitor=false", "log", "-1", "--no-show-signature", "--format=%ct", "--", "."]);
+    c.current_dir(dir).env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "").env("GIT_TERMINAL_PROMPT", "0").stdin(std::process::Stdio::null());
+    String::from_utf8(c.output().ok().filter(|o| o.status.success())?.stdout).ok()?.trim().parse().ok()
+}
+/// A project that is still worked on should get what is new.
+fn old(time: u64) -> bool {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    time + 182 * 86400 < now
+}
+/// `index-state`, for Hackage if there are several.
+fn state(v: &str, w: &mut Whole) {
+    for s in split_commas(v) {
+        let s = s.trim().strip_prefix("hackage.haskell.org").unwrap_or(s).trim();
+        match Moment::parse(s) {
+            Some(m) => w.state = Some(m),
+            None if s == "HEAD" || s.contains(' ') => {}
+            None => w.notes.push(("settings", format!("index-state: {s}"))),
+        }
+    }
 }
 
 /// A package of a larger project needs its neighbours, which only the project knows.
@@ -493,6 +527,7 @@ fn cabal_project(dir: &Path) -> Res<Whole> {
                 "flags" => signs(&value, &mut w.own_flags),
                 "extra-packages" => split_commas(&value).iter().for_each(|p| w.notes.push(("a package", p.to_string()))),
                 "allow-newer" => newer(&value, &mut w),
+                "index-state" => state(&value, &mut w),
                 "allow-older" | "import" if !value.trim().is_empty() => w.notes.push(("settings", format!("{name}: {}", value.split_whitespace().collect::<Vec<_>>().join(" ")))),
                 _ => {}
             },
@@ -566,6 +601,9 @@ fn freeze(dir: &Path, w: &mut Whole) -> Res<()> {
     let f = "cabal.project.freeze";
     for n in fields(&dir.join(f), 0)? {
         let Node::Field { name, value } = n else { continue };
+        if name == "index-state" && w.state.is_none() {
+            state(&value, w);
+        }
         if name == "constraints" {
             for (name, rest) in split_commas(&value).into_iter().map(constraint) {
                 if let Ok(Range::Eq(v)) = Range::parse(rest) {

@@ -77,12 +77,19 @@ work as before.
 - **Taken over**: name, version, module folders, programs with their own folders and
   extensions, default extensions, dependencies with their ranges, `cpp-options`,
   `include-dirs`, flags, C sources, `extra-libraries` and `pkgconfig-depends`, and
-  `source-repository-package`, `extra-deps` and `allow-newer` of the whole project.
+  `source-repository-package`, `extra-deps`, `allow-newer` and `index-state` of the whole project.
 - **Several packages**: each gets its own `shsc.yaml` and `shsc.lock`, and those that need
   each other do so by `path`. Start `shsc init` in the folder with the project file.
 - **Versions**: those in `cabal.project.freeze`, `stack.yaml` and its Stackage snapshot
-  are tried first. It says which it could not keep. `base` is always the one of shsc; if
-  no versions fit it, `allow-newer` is added for it, with a note.
+  are tried first. It says which it could not keep. `base` is always the one of shsc. If
+  no versions fit it, `allow-newer` is added, first for the project's own ranges and only
+  then for all packages, with a note.
+- **Old projects**: many do not say which versions they need, and the newest packages no
+  longer have what they use. Without a freeze file, snapshot or `index-state`, and with
+  no commit for half a year, `shsc init` sets `index-state` to the day of the last commit.
+  Where versions of then do not allow the `base` of shsc, it takes newer ones, unless the
+  project's own code only compiles with the old ones. In the same way it asks for `mtl`
+  before 2.3 if the code needs that. It says what it did, and all of it is in `shsc.yaml`.
 - **Settled once**: `shsc.yaml` has no conditions. Those on the system, the compiler and
   flags are decided for this machine and listed.
 - **Not taken over**: test suites, benchmarks, code made by `Setup.hs`, alex, happy
@@ -119,6 +126,7 @@ dependencies:
   core: {path: ../core}          # a folder with a shsc.yaml, package.yaml or .cabal file
 
 allow-newer: ["text", "aeson:base"]  # no upper bounds for text, and for base in aeson
+index-state: 2018-05-01          # only versions that were on Hackage then
 
 flags:                           # cabal flags of packages, direct or not
   split: {fast: true}
@@ -281,6 +289,14 @@ lockfile: versions in it are kept until someone asks for others.
 - `base`, `ghc-prim` and the like come with shsc, with the versions of GHC 9.10.3,
   which is also what `impl(ghc)` and `__GLASGOW_HASKELL__` say. `containers`, `array`
   and `pretty` do too, unless some package needs another version.
+
+`index-state` leaves out versions that were published later, as in Cabal. A date is that
+whole day; `2018-05-01T12:00:00Z` is also possible, always in UTC. Versions that come with
+GHC 9.10.3 count in any case, since older ones of `bytestring` and others do not compile
+with its `base`. For `mtl` and `transformers`, which do, the older ones come first.
+Corrections of version ranges on Hackage count even if they are newer. Packages from
+GitHub are not affected. A changed date is a reason to choose again, but versions that are
+still allowed stay; `shsc install --update` chooses all of them again.
 
 `tools/cabal-check.py` compares the resolver with cabal's.
 

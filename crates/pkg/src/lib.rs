@@ -5,6 +5,7 @@ pub mod ctools;
 pub mod cabal;
 pub mod json;
 pub mod version;
+pub mod date;
 pub mod fetch;
 pub mod index;
 pub mod store;
