@@ -135,6 +135,13 @@ dependencies:
   split: ^>=0.2.5
 ```
 
+A program of one file needs no project. Its imports can name packages, and `shsc run` gets
+them:
+
+```haskell
+import "split@0.2.5" Data.List.Split
+```
+
 In a project of Cabal or Stack, `shsc init` makes `shsc.yaml` from what is there, and says
 what shsc cannot compile yet.
 
