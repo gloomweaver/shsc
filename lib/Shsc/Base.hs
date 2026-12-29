@@ -3,6 +3,7 @@
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE RankNTypes #-}
 {-# LANGUAGE NoImplicitPrelude #-}
+{-# LANGUAGE NoStarIsType #-}
 
 -- | Everything the compiler refers to by name, and the bulk of the Prelude.
 -- Other library modules re-export from here.
@@ -3156,7 +3157,7 @@ mkTrApp# (MkRep n as) a = MkRep n (as ++ [a])
 
 -- | `withDict @c @m` gives a dictionary of a class `c` with one method, of type
 -- `m`. Instances come from the compiler.
-class WithDict cls meth where withDict :: forall r. meth -> (cls => r) -> r
+class WithDict cls meth where withDict :: forall r. meth -> ((cls) => r) -> r
 
 -- Literals in types. The compiler computes the families without equations and
 -- makes the instances for literals.
@@ -3177,11 +3178,7 @@ class KnownSymbol s where symbolSing :: SSymbol s
 
 class KnownChar c where charSing :: SChar c
 
-infixl 6 +, -
-
-infixl 7 *, `Div`, `Mod`
-
-infixr 8 ^
+infixl 7 `Div`, `Mod`
 
 type family (a :: Natural) + (b :: Natural) :: Natural
 
@@ -4105,16 +4102,3 @@ class Coercible a b
 
 coerce :: (Coercible a b) => a -> b
 coerce x = unsafeCoerce# x
-
-data ErrorMessage
-  = forall t. Text Symbol
-  | forall t. ShowType t
-  | ErrorMessage :<>: ErrorMessage
-  | ErrorMessage :$$: ErrorMessage
-
-infixl 6 :<>:
-
-infixl 5 :$$:
-
--- | Stands for a type error with the message that the argument describes.
-type family TypeError (a :: ErrorMessage) :: b

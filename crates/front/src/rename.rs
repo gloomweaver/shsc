@@ -716,8 +716,10 @@ impl<'a> Renamer<'a> {
                     for it in items {
                         let n = it.name.n;
                         let ex = &self.scopes[dep].exports;
-                        let val = ex.vals.get(&n).copied();
+                        let val = ex.vals.get(&n).copied().filter(|_| !it.typ);
                         let ty = ex.types.get(&n).copied();
+                        // `(+)` is the function where there is one.
+                        let only_val = it.pattern || matches!(val, Some(v @ Val::Var(_)) if !self.is_syn(v));
                         let mut ok = false;
                         // A plain capitalised name is a type; hiding also hides
                         // a constructor of that name.
@@ -733,7 +735,7 @@ impl<'a> Renamer<'a> {
                             }
                             _ => {}
                         }
-                        if let Some(t) = ty.filter(|_| !it.pattern) {
+                        if let Some(t) = ty.filter(|_| !only_val) {
                             ok = true;
                             only.types.insert(n, t);
                             self.note(it.span, Ref::Ty(t));
@@ -904,7 +906,7 @@ impl<'a> Renamer<'a> {
                         continue;
                     }
                     let first = self.names.str(it.name.n).chars().next().unwrap_or('_');
-                    let is_type = !it.pattern && (first.is_uppercase() || first == ':' || it.subs != Subs::None || !self.find_ty(it.name).is_empty());
+                    let is_type = !it.pattern && (first.is_uppercase() || first == ':' || it.subs != Subs::None || it.typ || self.find_val(it.name).is_empty() && !self.find_ty(it.name).is_empty());
                     if is_type {
                         let Some(t) = self.tyname(it.name, it.span) else { continue };
                         ex.types.insert(it.name.n, t);

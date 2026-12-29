@@ -1,11 +1,13 @@
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE RankNTypes #-}
+{-# LANGUAGE NoStarIsType #-}
 
 -- | Numbers, strings and characters in types.
 module GHC.TypeLits (Natural, Nat, Symbol, KnownNat (natSing), natVal, natVal', KnownSymbol (symbolSing), symbolVal, symbolVal', KnownChar (charSing), charVal, charVal', SomeNat (..), SomeSymbol (..), SomeChar (..), someNatVal, someSymbolVal, someCharVal, sameNat, sameSymbol, sameChar, OrderingI (..), cmpNat, cmpSymbol, cmpChar, SNat, SSymbol, SChar, pattern SNat, pattern SSymbol, pattern SChar, fromSNat, fromSSymbol, fromSChar, withSomeSNat, withSomeSSymbol, withSomeSChar, withKnownNat, withKnownSymbol, withKnownChar, type (<=), type (<=?), type (+), type (*), type (^), type (-), Div, Mod, Log2, AppendSymbol, CmpNat, CmpSymbol, CmpChar, ConsSymbol, UnconsSymbol, CharToNat, NatToChar, TypeError, ErrorMessage (..)) where
 
 import Data.Type.Ord
+import GHC.Prim (Proxy#)
 import GHC.TypeError
 import GHC.TypeLits.Internal
 import Numeric.Natural.Type (Natural)

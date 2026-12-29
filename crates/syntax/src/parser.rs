@@ -467,9 +467,9 @@ impl<'a> Parser<'a> {
             let lo = self.lo();
             if self.eat(Tok::Module) {
                 let n = Name::unqual(self.module_name()?);
-                out.push(Item { name: n, module: true, pattern: false, subs: Subs::None, span: self.since(lo) });
+                out.push(Item { name: n, module: true, pattern: false, typ: false, subs: Subs::None, span: self.since(lo) });
             } else {
-                self.eat(Tok::Type);
+                let typ = self.eat(Tok::Type);
                 let pattern = (self.at_word(self.known.pattern) || self.at(Tok::Data))
                     && matches!(self.l.peek_raw().kind, Tok::ConId | Tok::QConId | Tok::LParen);
                 if pattern {
@@ -523,7 +523,7 @@ impl<'a> Parser<'a> {
                         subs = if all { Subs::Both(l.start, l.len) } else { Subs::Some(l.start, l.len) };
                     }
                 }
-                out.push(Item { name, module: false, pattern, subs, span: self.since(lo) });
+                out.push(Item { name, module: false, pattern, typ, subs, span: self.since(lo) });
             }
             if !self.at(Tok::RParen) {
                 self.expect(Tok::Comma, "`,'")?;

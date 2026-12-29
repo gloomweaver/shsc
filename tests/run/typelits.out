@@ -1,0 +1,23 @@
+5 mod 7
+("abc",3)
+width=3
+(5,5,42,1180591620717411303424,3,2,9)
+foobar
+xyz"Ӓ
+('q','h','-')
+(65,'b')
+LTEQGTGT
+(10,8,3,10)
+(True,3)
+42
+dynamic
+negative
+(Just 12,"hi",'c')
+(Just Refl,Nothing)
+same
+less
+(SNat @5,SSymbol @"x",SChar @'y',Just (SNat @5))
+9
+77
+78
+(Field "abc" Int,Mod' 12,'c')

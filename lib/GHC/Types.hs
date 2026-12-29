@@ -1,6 +1,6 @@
 {-# LANGUAGE MagicHash #-}
-{-# LANGUAGE NoImplicitPrelude #-}
 {-# LANGUAGE UnboxedTuples #-}
+{-# LANGUAGE NoImplicitPrelude #-}
 
 -- | The types that GHC knows. Those that say how a value is represented are
 -- names only: kinds are not checked.
@@ -103,11 +103,11 @@ type family MultMul (m :: Multiplicity) (n :: Multiplicity) :: Multiplicity wher
   MultMul 'Many n = 'Many
   MultMul m 'Many = 'Many
 
-type family Any :: k where {}
+type family Any :: k where
 
 class Total a
 
-data DictBox c = c => MkDictBox
+data DictBox c = (c) => MkDictBox
 
 data WordBox = MkWordBox Word#
 

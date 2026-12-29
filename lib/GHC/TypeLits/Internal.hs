@@ -16,6 +16,7 @@ module GHC.TypeLits.Internal where
 import Data.Type.Coercion (Coercion (..), TestCoercion (..))
 import Data.Type.Equality
 import Data.Type.Ord
+import GHC.Prim (Proxy#)
 import Numeric.Natural.Type (Natural)
 import Shsc.Base
 import Unsafe.Coerce (unsafeCoerce)
@@ -74,18 +75,27 @@ data KnownSymbolInstance n where KnownSymbolInstance :: (KnownSymbol n) => Known
 
 data KnownCharInstance n where KnownCharInstance :: (KnownChar n) => KnownCharInstance n
 
+knownNatInstance :: SNat n -> KnownNatInstance n
+knownNatInstance s = withKnownNat s KnownNatInstance
+
 pattern SNat :: forall n. () => (KnownNat n) => SNat n
-pattern SNat <- ((\s -> withKnownNat s KnownNatInstance) -> KnownNatInstance) where SNat = natSing
+pattern SNat <- (knownNatInstance -> KnownNatInstance) where SNat = natSing
 
 {-# COMPLETE SNat #-}
 
+knownSymbolInstance :: SSymbol n -> KnownSymbolInstance n
+knownSymbolInstance s = withKnownSymbol s KnownSymbolInstance
+
 pattern SSymbol :: forall n. () => (KnownSymbol n) => SSymbol n
-pattern SSymbol <- ((\s -> withKnownSymbol s KnownSymbolInstance) -> KnownSymbolInstance) where SSymbol = symbolSing
+pattern SSymbol <- (knownSymbolInstance -> KnownSymbolInstance) where SSymbol = symbolSing
 
 {-# COMPLETE SSymbol #-}
 
+knownCharInstance :: SChar n -> KnownCharInstance n
+knownCharInstance s = withKnownChar s KnownCharInstance
+
 pattern SChar :: forall n. () => (KnownChar n) => SChar n
-pattern SChar <- ((\s -> withKnownChar s KnownCharInstance) -> KnownCharInstance) where SChar = charSing
+pattern SChar <- (knownCharInstance -> KnownCharInstance) where SChar = charSing
 
 {-# COMPLETE SChar #-}
 

@@ -99,6 +99,3 @@ unsafePtrEquality# = reallyUnsafePtrEquality#
 
 reallyUnsafePtrEquality :: a -> a -> Int#
 reallyUnsafePtrEquality = reallyUnsafePtrEquality#
-
--- | Without instances for now: the compiler does not make any.
-class WithDict cls meth where withDict :: forall r. meth -> ((cls) => r) -> r

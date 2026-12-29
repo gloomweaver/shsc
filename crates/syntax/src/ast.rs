@@ -342,6 +342,8 @@ pub struct Item {
     pub module: bool,
     /// `pattern P`
     pub pattern: bool,
+    /// `type T`
+    pub typ: bool,
     pub subs: Subs,
     pub span: Span,
 }
