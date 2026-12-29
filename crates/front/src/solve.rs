@@ -15,6 +15,12 @@ pub struct Scope {
     pub fams: Vec<(Ty, Ty)>,
     /// This scope or an outer one has equalities.
     pub any_eq: bool,
+    /// There are givens that are variables or families, or quantified.
+    pub open: bool,
+    pub quantified: bool,
+    /// There are givens without variables, or equalities: evidence for a
+    /// constraint without variables may depend on the scope.
+    pub local: bool,
 }
 
 pub struct Wanted {
@@ -67,14 +73,78 @@ impl Checker<'_> {
         }
         let mut givens = Vec::new();
         let classes: Vec<Ty> =
-            preds.iter().copied().filter(|p| matches!(self.t.tys.node(*p), TyNode::Dict(..))).collect();
+            preds.iter().copied().filter(|p| self.t.tys.has_ev(*p)).collect();
         for (d, p) in dicts.iter().zip(classes) {
             let ev = self.new_ev(Ev::Given(*d));
             self.add_given(p, ev, &mut givens);
         }
         let (mark, fam_mark) = (self.active.len(), self.fam_is.len());
         let more = givens.iter().flat_map(|(p, _)| self.super_eqs(*p)).collect::<Vec<_>>();
-        for p in preds.iter().chain(&more) {
+        self.assume_all(preds.iter().chain(&more), mark, fam_mark);
+        let mut open = self.scopes[self.scope.0 as usize].open || givens.iter().any(|(p, _)| self.is_open(*p));
+        if open {
+            self.open_givens(&mut givens, mark, fam_mark);
+            open = self.scopes[self.scope.0 as usize].open || givens.iter().any(|(p, _)| self.is_open(*p));
+        }
+        let quantified = self.scopes[self.scope.0 as usize].quantified
+            || givens.iter().any(|(p, _)| matches!(self.t.tys.node(*p), TyNode::Forall(..)));
+        let eqs: Vec<(TvId, Ty)> =
+            self.active[mark..].iter().map(|v| (*v, self.tv_is[v.0 as usize].unwrap())).collect();
+        for (v, _) in &eqs {
+            self.t.tys.loose[v.0 as usize] = true;
+        }
+        let fams = self.fam_is[fam_mark..].to_vec();
+        let any_eq = !eqs.is_empty() || !fams.is_empty() || self.scopes[self.scope.0 as usize].any_eq;
+        let local = any_eq || self.scopes[self.scope.0 as usize].local || givens.iter().any(|(p, _)| !self.t.tys.has_var(*p));
+        self.scopes.push(Scope { parent: self.scope, givens, eqs, fams, any_eq, open, quantified, local });
+        self.scope = ScopeId(self.scopes.len() as u32 - 1);
+    }
+    /// A constraint that may turn out to be any other.
+    fn is_open(&self, p: Ty) -> bool {
+        matches!(self.t.tys.node(p), TyNode::Var(_) | TyNode::App(..) | TyNode::Fam(..) | TyNode::Meta(_))
+    }
+    /// What the given constraints that are variables or families are by now.
+    fn open_givens(&mut self, givens: &mut Vec<(Ty, EvId)>, mark: usize, fam_mark: usize) {
+        for _ in 0..8 {
+            let mut all: Vec<(Ty, EvId)> = givens.iter().copied().filter(|g| self.is_open(g.0)).collect();
+            let mut s = self.scope;
+            while s.0 != 0 {
+                let sc = &self.scopes[s.0 as usize];
+                if !sc.open {
+                    break;
+                }
+                all.extend(sc.givens.iter().copied().filter(|g| self.is_open(g.0)));
+                s = sc.parent;
+            }
+            let n = givens.len();
+            for (p, ev) in all {
+                let q = self.norm(p);
+                if q != p && !givens.iter().any(|g| g.0 == q) && self.by_given_closed(q).is_none() {
+                    let ev = self.new_ev(Ev::Cast(ev, q));
+                    self.add_given(q, ev, givens);
+                }
+            }
+            if givens.len() == n {
+                return;
+            }
+            let more = givens[n..].to_vec().iter().flat_map(|(p, _)| self.super_eqs(*p)).collect::<Vec<_>>();
+            self.assume_all(more.iter(), mark, fam_mark);
+        }
+    }
+    /// `by_given` without looking at open constraints.
+    fn by_given_closed(&self, p: Ty) -> Option<EvId> {
+        let mut s = self.scope;
+        while s.0 != 0 {
+            let sc = &self.scopes[s.0 as usize];
+            if let Some(g) = sc.givens.iter().find(|g| g.0 == p) {
+                return Some(g.1);
+            }
+            s = sc.parent;
+        }
+        None
+    }
+    fn assume_all<'a>(&mut self, preds: impl Iterator<Item = &'a Ty>, mark: usize, fam_mark: usize) {
+        for p in preds {
             if let TyNode::Eq(a, b) = self.t.tys.node(*p) {
                 self.assume(a, b);
             }
@@ -93,15 +163,6 @@ impl Checker<'_> {
             }
             self.assume(a, b);
         }
-        let eqs: Vec<(TvId, Ty)> =
-            self.active[mark..].iter().map(|v| (*v, self.tv_is[v.0 as usize].unwrap())).collect();
-        for (v, _) in &eqs {
-            self.t.tys.loose[v.0 as usize] = true;
-        }
-        let fams = self.fam_is[fam_mark..].to_vec();
-        let any_eq = !eqs.is_empty() || !fams.is_empty() || self.scopes[self.scope.0 as usize].any_eq;
-        self.scopes.push(Scope { parent: self.scope, givens, eqs, fams, any_eq });
-        self.scope = ScopeId(self.scopes.len() as u32 - 1);
     }
     pub fn set_scope(&mut self, s: ScopeId) {
         if s == self.scope {
@@ -231,11 +292,32 @@ impl Checker<'_> {
         self.add_given_at(p, ev, out, 0);
     }
     fn add_given_at(&mut self, p: Ty, ev: EvId, out: &mut Vec<(Ty, EvId)>, depth: u32) {
+        let p = self.t.tys.pred(p);
         // Superclasses may go on for ever.
         if depth > 12 || out.iter().any(|(q, _)| *q == p) {
             return;
         }
         out.push((p, ev));
+        if let TyNode::Forall(vs, ps, h) = self.t.tys.node(p) {
+            // `forall a. ctx => C a` also has the superclasses of `C a`.
+            let TyNode::Dict(c, args) = self.t.tys.node(h) else { return };
+            let (vs, ps, args) = (self.t.tys.vec(vs), self.t.tys.vec(ps), self.t.tys.vec(args));
+            let ct = &self.t.classes[c.0 as usize];
+            let supers = ct.supers.clone();
+            let s: Vec<(TvId, Ty)> = ct.tvs.iter().copied().zip(args).collect();
+            for (i, q) in supers.into_iter().enumerate() {
+                let q = self.t.tys.subst(q, &s);
+                let dicts = self.dict_vars(&ps);
+                let own: Vec<EvId> = dicts.iter().map(|d| self.new_ev(Ev::Given(*d))).collect();
+                let tys: Vec<Ty> = vs.iter().map(|v| self.t.tys.var(*v)).collect();
+                let e = self.new_ev(Ev::App(ev, tys, own, h));
+                let e = self.new_ev(Ev::Super(e, i as u32));
+                let q = self.t.tys.forall(&vs, &ps, q);
+                let e = self.new_ev(Ev::Abs(q, Abs { tvs: vs.clone(), dicts }, e));
+                self.add_given_at(q, e, out, depth + 1);
+            }
+            return;
+        }
         let TyNode::Dict(c, args) = self.t.tys.node(p) else { return };
         let args = self.t.tys.vec(args);
         let ct = &self.t.classes[c.0 as usize];
@@ -544,7 +626,7 @@ impl Checker<'_> {
     }
     fn solve_scoped(&mut self, w: &Wanted, last: bool) -> Outcome {
         let p = self.norm(w.pred);
-        let closed = !self.t.tys.has_meta(p) && !self.t.tys.has_var(p) && self.fam_is.is_empty();
+        let closed = !self.t.tys.has_meta(p) && !self.t.tys.has_var(p) && !self.scopes[w.scope.0 as usize].local;
         if closed {
             if let Some(e) = self.closed.get(&p) {
                 self.t.evs[w.ev.0 as usize] = Ev::Same(*e);
@@ -563,8 +645,31 @@ impl Checker<'_> {
             self.t.evs[w.ev.0 as usize] = Ev::Same(e);
             return Outcome::Done;
         }
-        let mut p = p;
+        if self.scopes[self.scope.0 as usize].quantified {
+            if let Some(r) = self.by_quantified(w, p, last) {
+                return r;
+            }
+        }
+        let mut p = self.t.tys.pred(p);
         let (c, mut args) = match self.t.tys.node(p) {
+            TyNode::Forall(vs, ps, h) => {
+                let (vs, ps) = (self.t.tys.vec(vs), self.t.tys.vec(ps));
+                let mut s = Vec::new();
+                let mut tvs = Vec::new();
+                for v in vs {
+                    let n = self.new_tv(self.t.tys.tv_names[v.0 as usize]);
+                    tvs.push(n);
+                    s.push((v, self.t.tys.var(n)));
+                }
+                let ps: Vec<Ty> = ps.into_iter().map(|p| self.t.tys.subst(p, &s)).collect();
+                let h = self.t.tys.subst(h, &s);
+                let dicts = self.dict_vars(&ps);
+                let saved = self.enter(&tvs, &dicts, &ps);
+                let e = self.want(h, w.span);
+                self.leave(saved);
+                self.t.evs[w.ev.0 as usize] = Ev::Abs(p, Abs { tvs, dicts }, e);
+                return Outcome::Done;
+            }
             TyNode::Dict(c, l) => (c, self.t.tys.vec(l)),
             TyNode::Eq(a, b) => {
                 let n = self.wanted.len();
@@ -582,6 +687,7 @@ impl Checker<'_> {
                 }
                 return Outcome::Done;
             }
+            _ if self.open_head(p) => return Outcome::Stuck,
             _ => return Outcome::Impossible,
         };
         if c == self.h.known.c_coercible {
@@ -686,6 +792,52 @@ impl Checker<'_> {
         }
         self.t.evs[w.ev.0 as usize] = Ev::Inst(id, tys, evs);
         Outcome::Done
+    }
+
+    /// Quantified constraints among the givens work like instances.
+    fn by_quantified(&mut self, w: &Wanted, p: Ty, last: bool) -> Option<Outcome> {
+        let mut sc = self.scope;
+        let mut stuck = false;
+        while self.scopes[sc.0 as usize].quantified {
+            for i in 0..self.scopes[sc.0 as usize].givens.len() {
+                let (g, ev) = self.scopes[sc.0 as usize].givens[i];
+                let TyNode::Forall(vs, ps, h) = self.t.tys.node(g) else { continue };
+                let (vs, ps) = (self.t.tys.vec(vs), self.t.tys.vec(ps));
+                let mut free = Vec::new();
+                self.t.tys.free_vars(g, &mut free);
+                let mut s = Vec::new();
+                for v in free {
+                    let t = self.t.tys.var(v);
+                    s.push((v, self.norm(t)));
+                }
+                match self.match_ty(h, p, &mut s) {
+                    None => continue,
+                    Some(false) => {
+                        stuck = true;
+                        continue;
+                    }
+                    Some(true) => {}
+                }
+                for v in &vs {
+                    if !s.iter().any(|(w, _)| w == v) {
+                        s.push((*v, self.fresh()));
+                    }
+                }
+                let tys: Vec<Ty> = vs.iter().map(|v| s.iter().find(|(w, _)| w == v).unwrap().1).collect();
+                let mut evs = Vec::new();
+                for q in ps {
+                    let q = self.t.tys.subst(q, &s);
+                    let e = self.want(q, w.span);
+                    if self.t.tys.has_ev(q) {
+                        evs.push(e);
+                    }
+                }
+                self.t.evs[w.ev.0 as usize] = Ev::App(ev, tys, evs, p);
+                return Some(Outcome::Done);
+            }
+            sc = self.scopes[sc.0 as usize].parent;
+        }
+        (stuck && !last).then_some(Outcome::Stuck)
     }
 
     fn open_head(&self, t: Ty) -> bool {
@@ -838,7 +990,20 @@ impl Checker<'_> {
                 let (xs, ys) = (self.t.tys.vec(xs), self.t.tys.vec(ys));
                 self.match_all(&xs, &ys, s)
             }
+            (TyNode::Dict(c, xs), TyNode::Dict(d, ys)) => {
+                if c != d || xs.len != ys.len {
+                    return None;
+                }
+                let (xs, ys) = (self.t.tys.vec(xs), self.t.tys.vec(ys));
+                self.match_all(&xs, &ys, s)
+            }
             (TyNode::App(f, x), TyNode::App(g, y)) => Some(self.match_ty(f, g, s)? & self.match_ty(x, y, s)?),
+            (TyNode::App(f, x), TyNode::Con(_, l) | TyNode::Dict(_, l)) => {
+                let l = self.t.tys.vec(l);
+                let (y, init) = l.split_last()?;
+                let g = self.t.tys.same_head(t, init);
+                Some(self.match_ty(f, g, s)? & self.match_ty(x, *y, s)?)
+            }
             (TyNode::Con(..), TyNode::App(f, _)) if self.open_head(f) => Some(false),
             _ if pat == t => Some(true),
             _ => None,
@@ -1094,7 +1259,7 @@ impl Checker<'_> {
         let mut left = Vec::new();
         for w in self.wanted.split_off(mark) {
             let p = self.zonk(w.pred);
-            if self.t.tys.has_var(p) && matches!(self.t.tys.node(p), TyNode::Dict(..)) {
+            if self.t.tys.has_var(p) && self.t.tys.has_ev(p) {
                 left.push(p);
             }
             // Closed failures are reported when the methods are checked.

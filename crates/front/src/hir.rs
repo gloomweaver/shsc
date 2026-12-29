@@ -8,7 +8,7 @@ use syntax::span::Span;
 
 macro_rules! ids {
     ($($n:ident),*) => {$(
-        #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+        #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord, Default)]
         pub struct $n(pub u32);
         impl From<u32> for $n { fn from(i: u32) -> $n { $n(i) } }
         impl From<$n> for u32 { fn from(i: $n) -> u32 { i.0 } }
@@ -396,7 +396,7 @@ known! {
         list "[]", t_unit "()", fun "->", bool "Bool", char "Char", int "Int", integer "Integer",
         double "Double", float "Float", word "Word", io "IO",
         int_h "Int#", word_h "Word#", char_h "Char#", double_h "Double#", float_h "Float#",
-        addr_h "Addr#", world "World#", ret "Ret#", pair_h "(#,#)",
+        addr_h "Addr#", world "World#", ret "Ret#", pair_h "(#,#)", ev_h "Ev#",
         f_add "+", f_sub "-", f_mul "*", f_pow "^", f_div "Div", f_mod "Mod", f_log2 "Log2", f_cmp "CmpLit#",
         f_append "AppendSymbol", f_cons "ConsSymbol", f_head "HeadChar#", f_tail "TailSymbol#",
         f_ord "CharToNat", f_chr "NatToChar",
@@ -405,6 +405,6 @@ known! {
         c_eq "Eq", c_ord "Ord", c_show "Show", c_num "Num", c_integral "Integral",
         c_fractional "Fractional", c_monad "Monad", c_enum "Enum", c_is_string "IsString", c_typeable "Typeable",
         c_coercible "Coercible", c_nat "KnownNat", c_symbol "KnownSymbol", c_char "KnownChar",
-        c_with_dict "WithDict",
+        c_with_dict "WithDict", c_equal "Equal#", c_unit "CUnit#", c_pair "CPair#",
     }
 }

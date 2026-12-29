@@ -4100,5 +4100,23 @@ modifySTRef' r f = readSTRef r >>= \x -> let x' = f x in x' `seq` writeSTRef r x
 -- | Solved by the compiler: both types look the same at run time.
 class Coercible a b
 
+-- Constraints as types. Evidence for a constraint `c` that is a variable or a
+-- family has the type `Ev# c`, which is the dictionary once `c` is known. A
+-- tuple of constraints is `CPair#` of the first one and the others.
+
+data Ev# c
+
+class (a ~ b) => Equal# a b
+
+instance (a ~ b) => Equal# a b
+
+class CUnit#
+
+instance CUnit#
+
+class (a, b) => CPair# a b
+
+instance (a, b) => CPair# a b
+
 coerce :: (Coercible a b) => a -> b
 coerce x = unsafeCoerce# x

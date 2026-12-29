@@ -88,6 +88,14 @@ impl Lint<'_, '_> {
                     self.eq(x, y, depth + 1)
                 }
             }
+            (TyNode::Con(c, l), _) if c == self.c.h.known.ev_h => {
+                let p = self.c.tys.nth(l, 0);
+                self.eq(p, b, depth + 1)
+            }
+            (_, TyNode::Con(c, l)) if c == self.c.h.known.ev_h => {
+                let p = self.c.tys.nth(l, 0);
+                self.eq(a, p, depth + 1)
+            }
             // Stuck families may be equal by a context.
             (x, y) => [x, y].iter().any(|t| match t {
                 TyNode::Var(v) => self.c.tys.loose[v.0 as usize],
@@ -226,7 +234,8 @@ impl Lint<'_, '_> {
                     if let AltCon::Con(k) = a.con {
                         trust = self.c.con_of(k).gadt as u32;
                         self.trust += trust;
-                        let st = self.c.expose(st);
+                        // Of the variable: evidence for a family has another type.
+                        let st = self.c.expose(bt);
                         let args = match self.c.tys.node(st) {
                             TyNode::Con(_, l) | TyNode::Dict(_, l) => self.c.tys.vec(l),
                             _ => vec![],

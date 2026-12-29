@@ -38,6 +38,12 @@ pub enum Ev {
     Lit(Ty),
     /// `WithDict`, made from the class of its first argument.
     WithDict(Ty),
+    /// For `forall tvs. ctx => p`.
+    Abs(Ty, Abs, EvId),
+    /// Such evidence applied, and what that proves.
+    App(EvId, Vec<Ty>, Vec<EvId>, Ty),
+    /// The same constraint written in another way.
+    Cast(EvId, Ty),
     /// `Coercible`: nothing at run time.
     Coercible(Ty),
     Same(EvId),
@@ -168,6 +174,7 @@ pub fn check(h: &Hir, names: &mut Interner, main: Option<VarId>) -> (Typed, Vec<
     tys.fun = h.known.fun.0;
     (tys.world, tys.ret, tys.pair) = (h.known.world.0, h.known.ret.0, h.known.pair_h.0);
     let kn = &h.known;
+    (tys.ev, tys.tuples, tys.cunit, tys.cpair) = (kn.ev_h.0, (kn.t_unit.0, kn.list.0), kn.c_unit, kn.c_pair);
     use crate::families::Builtin as B;
     tys.fams.builtin = [
         (kn.f_add, B::Add), (kn.f_sub, B::Sub), (kn.f_mul, B::Mul), (kn.f_pow, B::Pow), (kn.f_div, B::Div),
@@ -227,7 +234,7 @@ pub fn check(h: &Hir, names: &mut Interner, main: Option<VarId>) -> (Typed, Vec<
         span: Span::default(),
         wild: false,
         scope: ScopeId(0),
-        scopes: vec![Scope { parent: ScopeId(0), givens: Vec::new(), eqs: Vec::new(), fams: Vec::new(), any_eq: false }],
+        scopes: vec![Scope { parent: ScopeId(0), givens: Vec::new(), eqs: Vec::new(), fams: Vec::new(), any_eq: false, open: false, quantified: false, local: false }],
         wanted: Vec::new(),
         closed: FxMap::default(),
         by_class: vec![Vec::new(); h.classes.len()],
@@ -428,10 +435,10 @@ impl<'a> Checker<'a> {
                 }
             }
             (TyNode::App(f, x), TyNode::App(g, y)) => self.unify(f, g) && self.unify(x, y),
-            (TyNode::App(f, x), TyNode::Con(c, ys)) | (TyNode::Con(c, ys), TyNode::App(f, x)) => {
+            (TyNode::App(f, x), TyNode::Con(_, ys) | TyNode::Dict(_, ys)) | (TyNode::Con(_, ys) | TyNode::Dict(_, ys), TyNode::App(f, x)) => {
                 let ys = self.t.tys.vec(ys);
                 let Some((last, init)) = ys.split_last() else { return false };
-                let g = self.t.tys.con(c, init);
+                let g = self.t.tys.same_head(if matches!(na, TyNode::App(..)) { b } else { a }, init);
                 self.unify(f, g) && self.unify(x, *last)
             }
             (TyNode::Dict(c, xs), TyNode::Dict(d, ys)) => {
@@ -676,6 +683,7 @@ impl<'a> Checker<'a> {
             HTy::Con(c) => self.con_ty(c, vec![], span),
             HTy::App(f, l) => {
                 let args: Vec<Ty> = self.h.list(l).map(|a| self.ty(a)).collect();
+                self.span = span;
                 match self.h.tys[f.0 as usize] {
                     HTy::Con(c) => self.con_ty(c, args, span),
                     HTy::Class(c) => self.dict_ty(c, args, span),
@@ -709,10 +717,11 @@ impl<'a> Checker<'a> {
                 self.quantify(vec![], ps, b)
             }
             HTy::Class(c) => self.dict_ty(c, vec![], span),
+            // `flatten` turns it into an equality where it is a constraint.
             HTy::Equal(a, b) => {
                 let a = self.ty(a);
                 let b = self.ty(b);
-                self.t.tys.eq(a, b)
+                self.t.tys.dict(self.h.known.c_equal, &[a, b])
             }
             HTy::Star => {
                 self.err(span, "kind `*' used as a type");
@@ -735,6 +744,14 @@ impl<'a> Checker<'a> {
                     let l = self.t.tys.vec(l);
                     out.extend(self.flatten(l));
                 }
+                TyNode::Dict(c, l) if c == kn.c_equal && l.len == 2 => {
+                    let l = self.t.tys.vec(l);
+                    out.push(self.t.tys.eq(l[0], l[1]));
+                }
+                TyNode::Dict(c, l) if self.h.class(c).vars.len() > l.len as usize => {
+                    let m = format!("wrong number of arguments for class `{}'", self.names.str(self.h.class(c).name));
+                    self.err(self.span, m);
+                }
                 _ => out.push(p),
             }
         }
@@ -750,7 +767,8 @@ impl<'a> Checker<'a> {
         }
     }
     fn dict_ty(&mut self, c: ClassId, args: Vec<Ty>, span: Span) -> Ty {
-        if self.h.class(c).vars.len() != args.len() {
+        // Fewer are fine for a constraint as a type.
+        if self.h.class(c).vars.len() < args.len() {
             let m = format!("wrong number of arguments for class `{}'", self.names.str(self.h.class(c).name));
             self.err(span, m);
         }
@@ -1214,7 +1232,7 @@ impl<'a> Checker<'a> {
     pub fn dict_vars(&mut self, preds: &[Ty]) -> Vec<DictVar> {
         let mut out = Vec::new();
         for p in preds {
-            if let TyNode::Dict(..) = self.t.tys.node(*p) {
+            if self.t.tys.has_ev(*p) {
                 self.t.dict_ty.push(*p);
                 out.push(DictVar(self.t.dict_ty.len() as u32 - 1));
             }
@@ -1318,7 +1336,7 @@ impl<'a> Checker<'a> {
     }
 
     /// Makes `tvs` skolems of a new level with `preds` as givens.
-    fn enter(&mut self, tvs: &[TvId], dicts: &[DictVar], preds: &[Ty]) -> ScopeId {
+    pub fn enter(&mut self, tvs: &[TvId], dicts: &[DictVar], preds: &[Ty]) -> ScopeId {
         self.level += 1;
         for v in tvs {
             self.tv_level[v.0 as usize] = self.level;
@@ -1327,7 +1345,7 @@ impl<'a> Checker<'a> {
         self.push_givens(dicts, preds);
         saved
     }
-    fn leave(&mut self, saved: ScopeId) {
+    pub fn leave(&mut self, saved: ScopeId) {
         self.level -= 1;
         self.set_scope(saved);
     }

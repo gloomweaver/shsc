@@ -41,6 +41,7 @@ pub fn desugar_part<'a>(h: &'a Hir, t: Typed, names: &'a mut Interner, main: Var
         queue: Vec::new(),
         insts: vec![V::NONE; h.insts.len()],
         dicts: FxMap::default(),
+        given: FxMap::default(),
         module: ModId(0),
         fail: Vec::new(),
         session,
@@ -82,6 +83,7 @@ struct Ds<'a> {
     queue: Vec<Item>,
     insts: Vec<V>,
     dicts: FxMap<Ty, V>,
+    given: FxMap<EvId, bool>,
     module: ModId,
     /// Where to go when a match falls through, innermost last.
     fail: Vec<Fail>,
@@ -166,8 +168,8 @@ impl Ds<'_> {
                 let ps = self.c.tys.vec(ps);
                 let mut r = self.ty0(b);
                 for p in ps.into_iter().rev() {
-                    if let TyNode::Dict(..) = self.c.tys.node(p) {
-                        let p = self.ty0(p);
+                    if self.c.tys.has_ev(p) {
+                        let p = self.pred(p);
                         r = self.c.tys.func(p, r);
                     }
                 }
@@ -198,6 +200,24 @@ impl Ds<'_> {
         self.memo[i] = r.0;
         r
     }
+    /// The type of evidence for a constraint.
+    fn pred(&mut self, p: Ty) -> Ty {
+        let ev = self.h.known.ev_h;
+        let p = self.c.tys.pred(p);
+        let TyNode::Forall(vs, ps, h) = self.c.tys.node(p) else {
+            let t = self.ty(p);
+            return self.c.tys.con(ev, &[t]);
+        };
+        let (vs, ps) = (self.c.tys.vec(vs), self.c.tys.vec(ps));
+        let mut r = self.pred(h);
+        for p in ps.into_iter().rev() {
+            if self.c.tys.has_ev(p) {
+                let p = self.pred(p);
+                r = self.c.tys.func(p, r);
+            }
+        }
+        self.c.tys.forall(&vs, &[], r)
+    }
     fn ety(&mut self, e: EId) -> Ty {
         // An expression checked against a polymorphic type keeps the type of
         // its body here; `expr` builds the abstraction.
@@ -206,7 +226,7 @@ impl Ds<'_> {
     fn dict_params(&mut self, ds: &[DictVar]) -> Vec<V> {
         ds.iter()
             .map(|d| {
-                let t = self.ty(self.t.dict_ty[d.0 as usize]);
+                let t = self.pred(self.t.dict_ty[d.0 as usize]);
                 let n = match self.c.tys.node(t) {
                     TyNode::Dict(c, _) => format!("$d{}", self.c.names.str(self.h.class(c).name)),
                     _ => "$d".into(),
@@ -245,8 +265,8 @@ impl Ds<'_> {
             let mut gadt = false;
             for p in ctx {
                 match self.c.tys.node(p) {
-                    TyNode::Dict(..) => fs.push(self.ty(p)),
-                    _ => gadt = true,
+                    TyNode::Eq(..) => gadt = true,
+                    _ => fs.push(self.pred(p)),
                 }
             }
             let mut strict = vec![false; fs.len()];
@@ -271,7 +291,10 @@ impl Ds<'_> {
             let ct = &self.t.classes[i];
             let (univ, supers, methods) = (ct.tvs.clone(), ct.supers.clone(), ct.methods.clone());
             let mut fields = Vec::new();
-            for t in supers.into_iter().chain(methods) {
+            for t in supers {
+                fields.push(self.pred(t));
+            }
+            for t in methods {
                 fields.push(self.ty(t));
             }
             let vs: Vec<Ty> = univ.iter().map(|v| self.c.tys.var(*v)).collect();
@@ -588,7 +611,7 @@ impl Ds<'_> {
         let args: Vec<Ty> = args.into_iter().map(|t| self.ty(t)).collect();
         let mut t = self.c.tys.dict(inst.class, &args);
         for d in dicts.iter().rev() {
-            let p = self.ty(self.t.dict_ty[d.0 as usize]);
+            let p = self.pred(self.t.dict_ty[d.0 as usize]);
             t = self.c.tys.func(p, t);
         }
         let t = self.c.tys.forall(&tvs, &[], t);
@@ -718,8 +741,34 @@ impl Ds<'_> {
                 let (ats, none) = (self.c.mk_tys(&args), self.c.mk::<E>(&[]));
                 self.c.e(CE::Con(k, ats, none))
             }
+            Ev::Cast(e, _) => self.ev(e),
+            Ev::Abs(_, a, e) => self.abstracted(&[a], |s| s.ev(e)),
+            Ev::App(e, tys, evs, _) => {
+                let f = self.ev(e);
+                let tys: Vec<Ty> = tys.into_iter().map(|t| self.ty(t)).collect();
+                let f = self.c.ty_app(f, &tys);
+                let args: Vec<E> = evs.into_iter().map(|e| self.ev(e)).collect();
+                self.c.app(f, &args)
+            }
             Ev::Unsolved => unreachable!("unsolved constraint"),
         }
+    }
+    /// Whether evidence needs a dictionary parameter.
+    fn by_given(&mut self, e: EvId) -> bool {
+        if let Some(b) = self.given.get(&e) {
+            return *b;
+        }
+        // Evidence may be cyclic.
+        self.given.insert(e, false);
+        let b = match self.t.evs[e.0 as usize].clone() {
+            Ev::Given(_) | Ev::Abs(..) | Ev::App(..) => true,
+            Ev::Super(e, _) | Ev::Same(e) | Ev::Cast(e, _) => self.by_given(e),
+            Ev::Inst(_, _, es) | Ev::Typeable(_, es) => es.into_iter().any(|e| self.by_given(e)),
+            Ev::TypeableApp(a, b) => self.by_given(a) || self.by_given(b),
+            Ev::Lit(_) | Ev::WithDict(_) | Ev::Coercible(_) | Ev::Unsolved => false,
+        };
+        self.given.insert(e, b);
+        b
     }
     fn shared(&mut self, e: EvId) -> E {
         let t = self.ev_ty(e);
@@ -729,6 +778,9 @@ impl Ds<'_> {
         if let Some(v) = self.dicts.get(&t) {
             let v = *v;
             return self.c.var(v);
+        }
+        if self.by_given(e) {
+            return self.ev_node(e);
         }
         let v = self.c.fresh("$d", t);
         self.c.vars[v.0 as usize].global = true;
@@ -859,7 +911,7 @@ impl Ds<'_> {
     fn ev_ty(&mut self, e: EvId) -> Ty {
         match self.t.evs[e.0 as usize].clone() {
             Ev::Same(e) => self.ev_ty(e),
-            Ev::Given(d) => self.ty(self.t.dict_ty[d.0 as usize]),
+            Ev::Given(d) => self.pred(self.t.dict_ty[d.0 as usize]),
             Ev::Super(d, i) => {
                 let p = self.ev_ty(d);
                 let TyNode::Dict(cls, l) = self.c.tys.node(p) else { unreachable!() };
@@ -896,6 +948,7 @@ impl Ds<'_> {
                 let t = self.c.tys.app(f, x);
                 self.c.tys.dict(self.h.known.c_typeable, &[t])
             }
+            Ev::Cast(_, p) | Ev::Abs(p, ..) | Ev::App(_, _, _, p) => self.pred(p),
             Ev::Coercible(p) | Ev::Lit(p) | Ev::WithDict(p) => self.ty(p),
             Ev::Unsolved => unreachable!("unsolved constraint"),
         }
@@ -1492,7 +1545,7 @@ impl Ds<'_> {
         let t = self.ety(e);
         match self.t.gens.get(&e).cloned() {
             Some(a) => {
-                let ds: Vec<Ty> = a.dicts.iter().map(|d| self.ty(self.t.dict_ty[d.0 as usize])).collect();
+                let ds: Vec<Ty> = a.dicts.iter().map(|d| self.pred(self.t.dict_ty[d.0 as usize])).collect();
                 let t = self.c.tys.funcs(&ds, t);
                 self.c.tys.forall(&a.tvs, &[], t)
             }

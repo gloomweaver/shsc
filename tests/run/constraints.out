@@ -1,0 +1,16 @@
+3
+'x'
+3
+True
+["1","'c'","\"s\""]
+["2.5","Just ()"]
+([3,1,2],[1,2,3])
+Fix (Just (Fix (Just (Fix Nothing))))
+(True,False)
+"x"
+"x"
+((4,4),'q')
+42
+('z',True)
+5.0
+(False,Nest (Just (Tree 'a' [])))

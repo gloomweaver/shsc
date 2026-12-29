@@ -171,6 +171,7 @@ impl<'a> Core<'a> {
                     ret_con = ConId(t.cons[0].0);
                     Rep::Ret
                 }
+                "Ev#" => Rep::Dict,
                 _ => Rep::Ptr,
             });
         }

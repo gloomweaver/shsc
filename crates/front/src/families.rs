@@ -210,13 +210,22 @@ impl Types {
                 }
             }
             (TyNode::App(f, x), TyNode::App(g, y)) => self.match_pat(f, g, s) && self.match_pat(x, y, s),
-            (TyNode::App(f, x), TyNode::Con(c, l)) => {
+            (TyNode::App(f, x), TyNode::Con(_, l) | TyNode::Dict(_, l)) => {
                 let l = self.vec(l);
                 let Some((y, init)) = l.split_last() else { return false };
-                let g = self.con(c, init);
+                let g = self.same_head(t, init);
                 self.match_pat(f, g, s) && self.match_pat(x, *y, s)
             }
             _ => pat == t,
+        }
+    }
+
+    /// The constructor or class of `t` applied to other arguments.
+    pub fn same_head(&mut self, t: Ty, args: &[Ty]) -> Ty {
+        match self.node(t) {
+            TyNode::Con(c, _) => self.con(c, args),
+            TyNode::Dict(c, _) => self.dict(c, args),
+            _ => unreachable!(),
         }
     }
 
@@ -260,10 +269,11 @@ impl Types {
             (TyNode::Con(c, xs), TyNode::Con(d, ys)) => c == d && all(self, self.vec(xs), self.vec(ys), s),
             (TyNode::Dict(c, xs), TyNode::Dict(d, ys)) => c == d && all(self, self.vec(xs), self.vec(ys), s),
             (TyNode::App(f, x), TyNode::App(g, y)) => self.unifiable(f, g, s) && self.unifiable(x, y, s),
-            (TyNode::App(f, x), TyNode::Con(c, l)) | (TyNode::Con(c, l), TyNode::App(f, x)) => {
+            (TyNode::App(f, x), TyNode::Con(_, l) | TyNode::Dict(_, l)) | (TyNode::Con(_, l) | TyNode::Dict(_, l), TyNode::App(f, x)) => {
                 let l = self.vec(l);
                 let Some((y, init)) = l.split_last() else { return false };
-                let g = self.con(c, init);
+                let t = if matches!(self.node(a), TyNode::App(..)) { b } else { a };
+                let g = self.same_head(t, init);
                 self.unifiable(f, g, s) && self.unifiable(x, *y, s)
             }
             (TyNode::Forall(..), TyNode::Forall(..)) => true,

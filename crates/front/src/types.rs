@@ -82,6 +82,12 @@ pub struct Types {
     pub world: u32,
     pub ret: u32,
     pub pair: u32,
+    /// For constraints as types: `Ev#`, the first and the last type
+    /// constructor of tuples, and the classes `CUnit#` and `CPair#`.
+    pub ev: u32,
+    pub tuples: (u32, u32),
+    pub cunit: ClassId,
+    pub cpair: ClassId,
     pub fams: crate::families::Families,
     pub lits: Vec<TyLit>,
     lit_ids: FxMap<TyLit, Ty>,
@@ -101,6 +107,9 @@ impl Types {
     }
     pub fn vec<T: From<u32>>(&self, l: List<T>) -> Vec<T> {
         self.list(l).collect()
+    }
+    pub fn nth<T: From<u32>>(&self, l: List<T>, i: u32) -> T {
+        T::from(self.args[(l.start + i) as usize])
     }
     pub fn has_meta(&self, t: Ty) -> bool {
         self.flags[t.0 as usize] & META != 0
@@ -166,11 +175,43 @@ impl Types {
         if c.0 == self.pair && args.len() == 2 && self.is_world(args[0]) {
             return self.con(TyConId(self.ret), &args[1..]);
         }
+        if c.0 == self.ev && args.len() == 1 {
+            let p = self.pred(args[0]);
+            if matches!(self.node(p), TyNode::Dict(..)) {
+                return p;
+            }
+        }
         self.key.clear();
         self.key.extend([0, c.0]);
         self.key.extend(args.iter().map(|t| t.0));
         let n = self.key.len();
         self.intern(0, |s| TyNode::Con(c, s.store(2..n)), 2..n)
+    }
+    /// A tuple of constraints as a class constraint.
+    pub fn pred(&mut self, p: Ty) -> Ty {
+        let TyNode::Con(c, l) = self.node(p) else { return p };
+        if c.0 < self.tuples.0 || c.0 >= self.tuples.1 {
+            return p;
+        }
+        if l.len == 0 && c.0 == self.tuples.0 {
+            return self.dict(self.cunit, &[]);
+        }
+        let l = self.vec(l);
+        self.pred_tuple(&l)
+    }
+    fn pred_tuple(&mut self, l: &[Ty]) -> Ty {
+        match l {
+            [] => self.dict(self.cunit, &[]),
+            [p] => self.pred(*p),
+            [p, rest @ ..] => {
+                let rest = self.pred_tuple(rest);
+                self.dict(self.cpair, &[*p, rest])
+            }
+        }
+    }
+    /// Whether something at run time proves the constraint.
+    pub fn has_ev(&self, p: Ty) -> bool {
+        !matches!(self.node(p), TyNode::Eq(..))
     }
     pub fn dict(&mut self, c: ClassId, args: &[Ty]) -> Ty {
         self.key.clear();
@@ -465,6 +506,16 @@ impl<'a> TyPrinter<'a> {
                     _ => self.head(name, &args, prec),
                 }
             }
+            TyNode::Dict(c, l) if l.len == 2 && c == self.hir.known.c_equal => {
+                let args: Vec<Ty> = self.tys.vec(l);
+                let s = format!("{} ~ {}", self.go(args[0], 1), self.go(args[1], 1));
+                par(s, 0)
+            }
+            TyNode::Dict(c, l) if l.len == 2 && c == self.hir.known.c_pair => {
+                let args: Vec<Ty> = self.tys.vec(l);
+                format!("({}, {})", self.go(args[0], 0), self.go(args[1], 0))
+            }
+            TyNode::Dict(c, _) if c == self.hir.known.c_unit => "()".into(),
             TyNode::Dict(c, l) => {
                 let args: Vec<Ty> = self.tys.vec(l);
                 self.head(self.names.str(self.hir.class(c).name), &args, prec)
