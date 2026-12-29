@@ -55,8 +55,9 @@ fn damage(src: &str, r: &mut Rng) -> String {
 fn compare(e: &mut Engine, f: &Path, src: &str) {
     let mut all = Engine::new(e.lib.clone(), Vec::new());
     all.forgets = true;
-    all.open.insert(f.into(), src.into());
     e.open.insert(f.into(), src.into());
+    // Damaged files from before are still open, and this one may import them.
+    all.open = e.open.clone();
     // Unknown types have numbers, which do not matter.
     let plain = |m: &str| m.split('?').map(|p| p.trim_start_matches(|c: char| c.is_ascii_digit())).collect::<Vec<_>>().join("?");
     let say = |e: &mut Engine| {
