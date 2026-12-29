@@ -241,7 +241,9 @@ fn gitmodules(text: &str, parent: &str) -> Vec<(String, Result<String, String>)>
 /// The version that a tag names: `1.2`, `v1.2`, and for the repository `x' also `x-1.2'.
 fn tagged(t: &str, name: &str) -> Option<Version> {
     let own = t.get(..name.len()).filter(|p| p.eq_ignore_ascii_case(name)).and_then(|_| t[name.len()..].strip_prefix(['-', '_']));
-    let t = own.or_else(|| ["version-", "release-"].iter().find_map(|p| t.strip_prefix(p))).unwrap_or(t);
+    // Such as `curl-8_17_0'.
+    let own = own.map(|t| t.replace('_', "."));
+    let t = own.as_deref().or_else(|| ["version-", "release-"].iter().find_map(|p| t.strip_prefix(p))).unwrap_or(t);
     Version::parse(t.strip_prefix('v').unwrap_or(t)).filter(|v| v.0.len() > 1 && !t.contains('-'))
 }
 
@@ -311,7 +313,7 @@ mod tests {
     #[test]
     fn versions_in_tags() {
         let v = |t: &str| tagged(t, "jq").map(|v| v.to_string()).unwrap_or_default();
-        assert_eq!(["1.8", "v1.8.1", "jq-1.8", "version-3.5.1", "v2", "jq-1.8rc1", "1.8-rc1", "other-1.2", "j", "\u{e9}\u{e9}"].map(v), ["1.8", "1.8.1", "1.8", "3.5.1", "", "", "", "", "", ""]);
+        assert_eq!(["1.8", "v1.8.1", "jq-1.8", "version-3.5.1", "v2", "jq-1.8rc1", "1.8-rc1", "other-1.2", "jq-1_9_0", "\u{e9}\u{e9}"].map(v), ["1.8", "1.8.1", "1.8", "3.5.1", "", "", "", "", "1.9.0", ""]);
     }
     #[test]
     fn submodules() {

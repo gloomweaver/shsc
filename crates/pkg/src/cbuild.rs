@@ -111,7 +111,9 @@ fn kind(l: &CLib, src: &Path) -> Res<Kind> {
     }
     let there = Tool::all(src);
     if let Some(t) = l.tool() {
-        return match there.contains(&t) {
+        // `-C src` or `-f x.mk` says where it is.
+        let elsewhere = t == Tool::Make && l.make.iter().any(|w| w == "-C" || w == "-f");
+        return match there.contains(&t) || elsewhere {
             true => Ok(Kind::Tool(t)),
             false => Err(format!("{name} has nothing for {}, only for: {}", t.name(), if there.is_empty() { "nothing else".into() } else { there.iter().map(|t| t.name()).collect::<Vec<_>>().join(", ") })),
         };
