@@ -19,6 +19,8 @@ pub enum From {
     Hackage { archive: String, cabal: String, revision: u32 },
     /// The hash is of all files.
     Github { repo: Repo, at: String, commit: String, tree: String },
+    /// A folder, from the project's. Its files change, so there is no hash.
+    Path(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -163,6 +165,7 @@ impl Lock {
                 From::Github { repo, at, commit, tree } => {
                     s.push_str(&format!("    source: {}\n    ref: {}\n    commit: {}\n    checksum: {}\n", repo.url(), quote(at), quote(commit), quote(tree)));
                 }
+                From::Path(p) => s.push_str(&format!("    source: path\n    path: {}\n", quote(p))),
             }
             if !p.flags.is_empty() {
                 s.push_str(&format!("    flags: {}\n", flag_text(&p.flags)));
@@ -212,6 +215,10 @@ impl Lock {
                     None if fixed(name) && builtin(name).is_some_and(|v| range.has(&v)) => continue,
                     None => return Err(format!("{name} is new in {FILE}")),
                 },
+                Require::Path { name, path } => {
+                    let is = |l: &&Locked| l.name == *name && l.from == From::Path(path.clone());
+                    self.packages.iter().find(is).ok_or_else(|| format!("{name} in {path} is new in {FILE}"))?
+                }
                 Require::Github { repo, at } => {
                     let is = |l: &&Locked| matches!(&l.from, From::Github { repo: r, at: a, .. } if r == repo && a == at);
                     self.packages.iter().find(is).ok_or_else(|| format!("{} {at} is new in {FILE}", repo.url()))?
@@ -281,7 +288,7 @@ fn pin(n: &Node, source: &Node) -> Result<Pin, String> {
 }
 
 fn package(n: &Node) -> Result<Locked, String> {
-    n.only(&["name", "version", "source", "checksum", "revision", "cabal-checksum", "ref", "commit", "flags", "dependencies"])?;
+    n.only(&["name", "version", "source", "checksum", "revision", "cabal-checksum", "ref", "commit", "path", "flags", "dependencies"])?;
     // These become parts of file names and addresses.
     let name = need(n, "name")?;
     if !package_name(name.word()?) {
@@ -292,6 +299,8 @@ fn package(n: &Node) -> Result<Locked, String> {
     let from = if source.word()? == "hackage" {
         let r = need(n, "revision")?;
         From::Hackage { archive: hash(n, "checksum")?, cabal: hash(n, "cabal-checksum")?, revision: r.word()?.parse().or_else(|_| at(r.line, "bad revision"))? }
+    } else if source.word()? == "path" {
+        From::Path(need(n, "path")?.word()?.into())
     } else {
         let p = pin(n, source)?;
         From::Github { repo: p.repo, at: p.at, commit: p.commit, tree: p.tree }

@@ -117,12 +117,27 @@ fn one_offer(version: Version, c: Cabal) -> Rc<Vec<Offer>> {
 
 /// The description of a package in an unpacked repository.
 fn describe(repo: &Repo, root: &Path) -> Result<(Cabal, Option<Manifest>), String> {
-    let dir = root.join(&repo.dir);
+    describe_in(&root.join(&repo.dir), &repo.url())
+}
+/// The same for a folder of this machine, and where a project says that it is.
+fn describe_path(name: &str, path: &str, base: &Path) -> Result<(Cabal, Option<Manifest>), String> {
+    let r = describe_in(&base.join(path), path)?;
+    if r.0.name != name {
+        return Err(format!("the package in {path} is called {}, not {name}", r.0.name));
+    }
+    Ok(r)
+}
+/// The name of the package in a folder.
+pub fn name_in(dir: &Path, label: &str) -> Result<String, String> {
+    Ok(describe_in(dir, label)?.0.name)
+}
+/// `label` is what to call the folder, and what the ones in it are shown with.
+fn describe_in(dir: &Path, label: &str) -> Result<(Cabal, Option<Manifest>), String> {
     if dir.join(FILE).is_file() {
-        let m = Manifest::read(&dir)?;
+        let m = Manifest::read(dir)?;
         return Ok((Cabal::parse(&m.as_cabal()?)?, Some(m)));
     }
-    let here = cabal_files(&dir);
+    let here = cabal_files(dir);
     match &here[..] {
         [f] => {
             let t = std::fs::read(f).map_err(|e| io(f, e))?;
@@ -130,9 +145,9 @@ fn describe(repo: &Repo, root: &Path) -> Result<(Cabal, Option<Manifest>), Strin
         }
         [] => {
             let mut dirs = Vec::new();
-            for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
                 if !cabal_files(&e.path()).is_empty() || e.path().join(FILE).is_file() {
-                    dirs.push(format!("{}/{}", repo.url(), e.file_name().to_string_lossy()));
+                    dirs.push(format!("{label}/{}", e.file_name().to_string_lossy()));
                 }
             }
             dirs.sort();
@@ -143,15 +158,50 @@ fn describe(repo: &Repo, root: &Path) -> Result<(Cabal, Option<Manifest>), Strin
             } else {
                 String::new()
             };
-            Err(format!("{} has no .cabal or {FILE} file{hint}", repo.url()))
+            Err(format!("{label} has no .cabal or {FILE} file{hint}"))
         }
-        _ => Err(format!("{} has several .cabal files", repo.url())),
+        _ => Err(format!("{label} has several .cabal files")),
     }
 }
 
 fn cabal_files(d: &Path) -> Vec<PathBuf> {
     let it = std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path());
     it.filter(|p| p.extension().is_some_and(|e| e == "cabal") && p.is_file()).collect()
+}
+
+/// Joins paths and takes out `.` and `..`, without asking the disk.
+fn join(a: &str, b: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    let root = b.starts_with('/') || a.starts_with('/');
+    for p in if b.starts_with('/') { "" } else { a }.split('/').chain(b.split('/')).filter(|p| !p.is_empty() && *p != ".") {
+        match p {
+            ".." if out.last().is_some_and(|l| *l != "..") => drop(out.pop()),
+            p => out.push(p),
+        }
+    }
+    match (root, out.is_empty()) {
+        (true, _) => format!("/{}", out.join("/")),
+        (_, true) => ".".into(),
+        _ => out.join("/"),
+    }
+}
+
+/// What a package asks for, as if the project did: a folder is named from another place
+/// there, and one in a repository is that repository.
+fn from_here(r: &Require, of: &From) -> Result<Require, String> {
+    let Require::Path { name, path } = r else { return Ok(r.clone()) };
+    Ok(match of {
+        From::Path(p) => Require::Path { name: name.clone(), path: join(p, path) },
+        From::Github { repo, at, .. } => {
+            let dir = join(&repo.dir, path);
+            if dir.starts_with("..") || dir.starts_with('/') {
+                return Err(format!("{} needs {name} in {path}, which is outside of the repository", repo.url()));
+            }
+            let dir = if dir == "." { String::new() } else { dir };
+            Require::Github { repo: Repo { path: repo.path.clone(), dir }, at: at.clone() }
+        }
+        From::Hackage { .. } => return Err(format!("a package from Hackage needs {name} in the folder {path}")),
+    })
 }
 
 /// What may change in the lockfile.
@@ -211,12 +261,42 @@ pub fn choose<'a>(home: &'a Home, m: &Manifest, old: Option<&Lock>, up: Update) 
     // Repositories name other repositories; what the project itself says wins.
     let mut queue: Vec<(Require, bool)> = m.requires.iter().map(|r| (r.clone(), true)).collect();
     let mut seen: Vec<(Repo, String)> = Vec::new();
+    // Queues what a package wants itself. Its requirements on repositories become
+    // ordinary dependencies; for folders the names are known.
+    let with_repos = |mut c: Cabal, inner: Option<&Manifest>, of: &From, queue: &mut Vec<(Require, bool)>| -> Result<Cabal, String> {
+        for r in inner.iter().flat_map(|m| &m.requires) {
+            queue.push((from_here(r, of)?, false));
+            let Require::Github { repo: r, .. } = r else { continue };
+            let at = queue.iter().find_map(|q| match &q.0 { Require::Github { repo, at } if repo == r => Some(at.clone()), _ => None });
+            let commit = r.commit(at.as_deref())?.0;
+            let (d, _) = describe(r, &r.fetch(home, &commit)?.dir)?;
+            c.add_dep(&d.name);
+        }
+        Ok(c)
+    };
     let mut i = 0;
     while let Some((r, root)) = queue.get(i).cloned() {
         i += 1;
         match r {
             Require::Hackage { name, libs, range } if root => wants.push(Want { name, libs, range }),
             Require::Hackage { .. } => {}
+            Require::Path { name, path } => {
+                if let Some(f) = src.fixed.get(&name) {
+                    // What the project itself says wins.
+                    if f.from != Some(From::Path(path.clone())) && !m.requires.iter().any(|r| matches!(r, Require::Path { name: n, .. } if *n == name)) {
+                        return Err(format!("two places hold a package `{name}'"));
+                    }
+                    continue;
+                }
+                let (c, inner) = describe_path(&name, &path, &m.dir)?;
+                if root {
+                    wants.push(any(&name));
+                }
+                let from = From::Path(path);
+                let c = with_repos(c, inner.as_ref(), &from, &mut queue)?;
+                let version = c.version.clone().unwrap_or(Version(vec![0]));
+                src.fixed.insert(name, Fixed { offers: one_offer(version, c), from: Some(from) });
+            }
             Require::Github { repo, at } => {
                 if let Some(s) = seen.iter().find(|s| s.0 == repo) {
                     if s.1 != at && !m.requires.iter().any(|r| matches!(r, Require::Github { repo: x, .. } if *x == repo)) {
@@ -242,19 +322,8 @@ pub fn choose<'a>(home: &'a Home, m: &Manifest, old: Option<&Lock>, up: Update) 
                 if root {
                     wants.push(any(&name));
                 }
-                let mut c = c;
-                for r in inner.iter().flat_map(|m| &m.requires) {
-                    queue.push((r.clone(), false));
-                }
-                // Its own requirements on repositories become ordinary dependencies.
-                let more: Vec<&Repo> = inner.iter().flat_map(|m| &m.requires).filter_map(|r| if let Require::Github { repo, .. } = r { Some(repo) } else { None }).collect();
-                for r in more {
-                    let at = queue.iter().find_map(|q| match &q.0 { Require::Github { repo, at } if repo == r => Some(at.clone()), _ => None });
-                    let commit = r.commit(at.as_deref())?.0;
-                    let (d, _) = describe(r, &r.fetch(home, &commit)?.dir)?;
-                    c.add_dep(&d.name);
-                }
                 let from = From::Github { repo, at, commit, tree: e.tree };
+                let c = with_repos(c, inner.as_ref(), &from, &mut queue)?;
                 src.fixed.insert(name, Fixed { offers: one_offer(version, c), from: Some(from) });
             }
         }
@@ -299,7 +368,7 @@ fn resolve_once(home: &Home, m: &Manifest, old: Option<&Lock>, up: Update) -> Re
         l.deps.dedup();
     }
     lock.roots = names.into_iter().filter(|n| src.roots.contains(n)).collect();
-    parallel(&lock.packages, |l| entry(home, l))?;
+    parallel(&lock.packages, |l| entry(home, &m.dir, l))?;
     Ok(lock)
 }
 
@@ -323,7 +392,7 @@ pub(crate) fn parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> Result<R
 }
 
 /// The files of a locked package, fetched if this machine does not have them.
-pub fn entry(home: &Home, l: &Locked) -> Result<Entry, String> {
+pub fn entry(home: &Home, dir: &Path, l: &Locked) -> Result<Entry, String> {
     let e = match &l.from {
         From::Hackage { archive, .. } => {
             let label = format!("{}-{}", l.name, l.version);
@@ -337,6 +406,7 @@ pub fn entry(home: &Home, l: &Locked) -> Result<Entry, String> {
             }
         }
         From::Github { repo, commit, .. } => repo.fetch(home, commit)?,
+        From::Path(p) => Entry { dir: dir.join(p), tree: String::new() },
     };
     if let From::Github { tree, .. } = &l.from {
         if e.tree != *tree {
@@ -407,6 +477,7 @@ pub fn ready(home: &Home, m: &Manifest) -> Result<Lock, String> {
     let have = |l: &Locked| match &l.from {
         From::Hackage { archive, .. } => home.by_archive(archive).is_some(),
         From::Github { repo, commit, .. } => repo.fetched(home, commit).is_some(),
+        From::Path(p) => m.dir.join(p).is_dir(),
     };
     if m.requires.is_empty() || l.fits(m).is_ok() && l.packages.iter().all(have) {
         return Ok(l);
@@ -432,23 +503,61 @@ pub struct Unit {
     pub c_libs: Vec<String>,
     pub generated: Vec<(String, String)>,
     pub hidden: Vec<String>,
+    /// Of the project: programs that are compiled apart from its modules.
+    pub apart: Vec<Apart>,
     /// What shsc cannot do for it: C code, and tools that write modules.
     pub warnings: Vec<String>,
 }
 
+/// A program with source folders or extensions of its own.
+#[derive(Clone, Debug, Default)]
+pub struct Apart {
+    pub main: PathBuf,
+    pub dirs: Vec<PathBuf>,
+    pub extensions: Vec<String>,
+}
+
+/// The modules that Cabal would write.
+fn generated(name: &str, version: &Version, synopsis: &str, dir: &Path) -> Vec<(String, String)> {
+    let id = name.replace('-', "_");
+    let ver = version.0.iter().map(u64::to_string).collect::<Vec<_>>().join(", ");
+    let dir = dir.display().to_string();
+    let paths = format!(
+        "module Paths_{id} (version, getDataDir, getDataFileName) where\nimport Data.Version (Version(..))\n\
+         version :: Version\nversion = Version [{ver}] []\n\
+         getDataDir :: IO FilePath\ngetDataDir = return {dir:?}\n\
+         getDataFileName :: FilePath -> IO FilePath\ngetDataFileName n = return ({dir:?} ++ \"/\" ++ n)\n"
+    );
+    let info = format!(
+        "module PackageInfo_{id} where\nimport Data.Version (Version(..))\n\
+         name :: String\nname = {name:?}\nversion :: Version\nversion = Version [{ver}] []\nsynopsis :: String\nsynopsis = {:?}\n",
+        synopsis.chars().filter(char::is_ascii).collect::<String>()
+    );
+    vec![(format!("Paths_{id}"), paths), (format!("PackageInfo_{id}"), info)]
+}
+
 /// The project is unit 0.
 pub fn units(home: &Home, m: &Manifest, lock: &Lock) -> Result<Vec<Unit>, String> {
-    let entries = parallel(&lock.packages, |l| entry(home, l))?;
+    let entries = parallel(&lock.packages, |l| entry(home, &m.dir, l))?;
     let mut cabals: Vec<Cabal> = Vec::new();
     for (l, e) in lock.packages.iter().zip(&entries) {
         let c = match &l.from {
             From::Hackage { cabal, revision, .. } => {
                 let url = format!("{}/package/{}-{}/revision/{revision}.cabal", fetch::HACKAGE, l.name, l.version);
-                Cabal::parse(&home.cabal(cabal, || fetch::get(&url, "text/plain", 16 << 20))?)
+                Cabal::parse(&home.cabal(cabal, || fetch::get(&url, "text/plain", 16 << 20))?).map(|c| (c, None))
             }
-            From::Github { repo, .. } => describe(repo, &e.dir).map(|c| c.0),
+            From::Github { repo, .. } => describe(repo, &e.dir),
+            From::Path(p) => describe_path(&l.name, p, &m.dir),
         };
-        cabals.push(c.map_err(|e| format!("{}: {e}", l.name))?);
+        let (mut c, inner) = c.map_err(|e| format!("{}: {e}", l.name))?;
+        for r in inner.iter().flat_map(|m| &m.requires) {
+            if let Require::Github { repo, .. } = r {
+                let is = |l: &&Locked| matches!(&l.from, From::Github { repo: r, .. } if r == repo);
+                let l = lock.packages.iter().find(is).ok_or_else(|| format!("{LOCK} {MISSING} for {}", repo.url()))?;
+                c.add_dep(&l.name);
+            }
+        }
+        cabals.push(c);
     }
     let versions: BTreeMap<&str, Version> = BUILTIN
         .iter()
@@ -466,16 +575,28 @@ pub fn units(home: &Home, m: &Manifest, lock: &Lock) -> Result<Vec<Unit>, String
                 let l = lock.packages.iter().find(is).ok_or_else(|| format!("{LOCK} has no {}; delete it to make it again", repo.url()))?;
                 Dep { name: l.name.clone(), libs: vec![String::new()], range: Range::Any }
             }
+            Require::Path { name, .. } => Dep { name: name.clone(), libs: vec![String::new()], range: Range::Any },
         });
     }
     let mut b = Builder { lock, entries: &entries, cabals: &cabals, versions, hidden, units: Vec::new(), ids: HashMap::new() };
-    let macros = b.macros(&m.name, &Version::parse(&m.version).unwrap(), &roots, &[]);
+    let version = Version::parse(&m.version).unwrap();
+    let macros = b.macros(&m.name, &version, &roots, &m.cpp_options);
+    let bins: Vec<&Bin> = m.bins.iter().filter(|b| b.apart()).collect();
+    let apart = |b: &&Bin| Apart {
+        main: b.main.clone(),
+        dirs: b.main.parent().map(Path::to_path_buf).into_iter().chain(b.sources.iter().map(|s| m.dir.join(s))).collect(),
+        extensions: b.extensions.clone().unwrap_or_else(|| m.extensions.clone()),
+    };
     b.units.push(Unit {
         name: m.name.clone(),
         dirs: m.source_dirs(),
         extensions: m.extensions.clone(),
         macros,
-        includes: vec![m.dir.clone()],
+        includes: m.include_dirs.iter().map(|d| m.dir.join(d)).chain([m.dir.clone()]).collect(),
+        generated: generated(&m.name, &version, "", &m.dir),
+        // Only programs of their own look at the project from outside.
+        exposed: if bins.is_empty() { None } else { Some(m.modules()?) },
+        apart: bins.iter().map(apart).collect(),
         hidden: b.hidden.clone(),
         ..Unit::default()
     });
@@ -503,7 +624,15 @@ impl Builder<'_> {
         let (p, libs) = match of.and_then(|p| Some((p, solve::internal(&self.cabals[p], d)?))) {
             Some(x) => x,
             None => match self.lock.packages.iter().position(|l| l.name == d.name) {
-                Some(p) => (p, d.libs.clone()),
+                Some(p) => {
+                    // Files of folders change without anyone asking for a new version.
+                    let (l, near) = (&self.lock.packages[p], of.is_some_and(|p| matches!(self.lock.packages[p].from, From::Path(_))));
+                    let now = self.cabals[p].version.as_ref();
+                    if near && !d.range.has(&l.version) || matches!(l.from, From::Path(_)) && now.is_some_and(|v| *v != l.version) {
+                        return Err(format!("{LOCK} {MISSING} `{}' that fits any more", d.name));
+                    }
+                    (p, d.libs.clone())
+                }
                 None if builtin(&d.name).is_some() => return Ok(vec![]),
                 None => return Err(format!("{LOCK} {MISSING} `{}'", d.name)),
             },
@@ -548,20 +677,6 @@ impl Builder<'_> {
         if !matches!(c.build_type.as_str(), "Simple" | "") {
             warnings.push(format!("has a {} build; shsc never runs it", c.build_type));
         }
-        let id = l.name.replace('-', "_");
-        let ver: Vec<String> = l.version.0.iter().map(u64::to_string).collect();
-        let paths = format!(
-            "module Paths_{id} (version, getDataDir, getDataFileName) where\nimport Data.Version (Version(..))\n\
-             version :: Version\nversion = Version [{}] []\n\
-             getDataDir :: IO FilePath\ngetDataDir = return {:?}\n\
-             getDataFileName :: FilePath -> IO FilePath\ngetDataFileName n = return ({:?} ++ \"/\" ++ n)\n",
-            ver.join(", "), dir.display().to_string(), dir.display().to_string()
-        );
-        let info = format!(
-            "module PackageInfo_{id} where\nimport Data.Version (Version(..))\n\
-             name :: String\nname = {:?}\nversion :: Version\nversion = Version [{}] []\nsynopsis :: String\nsynopsis = {:?}\n",
-            l.name, ver.join(", "), c.synopsis.chars().filter(char::is_ascii).collect::<String>()
-        );
         let label = if lib.is_empty() || lib == l.name { format!("{}-{}", l.name, l.version) } else { format!("{}-{}:{lib}", l.name, l.version) };
         let u = Unit {
             name: label,
@@ -570,7 +685,7 @@ impl Builder<'_> {
             extensions: k.extensions.clone(),
             macros: self.macros(&l.name, &l.version, &k.deps, &k.cpp_options),
             includes: within(&k.include_dirs)?.into_iter().chain([dir.clone()]).collect(),
-            generated: vec![(format!("Paths_{id}"), paths), (format!("PackageInfo_{id}"), info)],
+            generated: generated(&l.name, &l.version, &c.synopsis, &dir),
             hidden: self.hidden.clone(),
             c_libs: k.c_libs.clone(),
             warnings,
@@ -683,7 +798,7 @@ mod tests {
 
     #[test]
     fn targets() {
-        let t = |s: &str| target(s).map(|(r, a)| (match r { Require::Hackage { name, .. } => name, Require::Github { repo, .. } => repo.url() }, a.unwrap_or_default()));
+        let t = |s: &str| target(s).map(|(r, a)| (match r { Require::Hackage { name, .. } | Require::Path { name, .. } => name, Require::Github { repo, .. } => repo.url() }, a.unwrap_or_default()));
         let is = |s: &str, a: &str, b: &str| assert_eq!(t(s), Ok((a.into(), b.into())), "{s}");
         is("split", "split", "");
         is("split-0.2.5", "split", "0.2.5");
@@ -694,5 +809,16 @@ mod tests {
         for s in ["gitlab.com/a/b", "a b", "split@", ""] {
             assert!(t(s).is_err(), "{s}");
         }
+    }
+
+    #[test]
+    fn paths() {
+        for (a, b, c) in [("../core", "../util", "../util"), (".", "x/./y/", "x/y"), ("a/b", "../..", "."), ("a", "../../b", "../b"), ("a", "/x/../y", "/y"), ("", "c", "c")] {
+            assert_eq!(join(a, b), c);
+        }
+        let of = From::Github { repo: Repo { path: "a/b".into(), dir: "core".into() }, at: "v1".into(), commit: String::new(), tree: String::new() };
+        let r = |p: &str| from_here(&Require::Path { name: "x".into(), path: p.into() }, &of);
+        assert_eq!(r("../util").unwrap().entry(), ("github.com/a/b/util".into(), "v1".into()));
+        assert!(r("../../x").is_err());
     }
 }

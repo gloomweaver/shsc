@@ -43,13 +43,26 @@ pub const FILE: &str = "shsc.yaml";
 pub enum Require {
     Hackage { name: String, libs: Vec<String>, range: Range },
     Github { repo: Repo, at: String },
+    /// A folder on this machine, usually of the same repository.
+    Path { name: String, path: String },
 }
 
 /// A program: its name, and the file with `main`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Bin {
     pub name: String,
     pub main: PathBuf,
+    /// Folders with modules that only this program sees.
+    pub sources: Vec<String>,
+    /// For the modules of the program itself, in place of the project's.
+    pub extensions: Option<Vec<String>>,
+}
+
+impl Bin {
+    /// Whether its modules are compiled apart from those of the project.
+    pub fn apart(&self) -> bool {
+        self.extensions.is_some() || !self.sources.is_empty()
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -60,7 +73,10 @@ pub struct Manifest {
     pub version: String,
     pub sources: Vec<String>,
     pub extensions: Vec<String>,
-    bins: Vec<Bin>,
+    /// `-DNAME=VALUE`, for modules with CPP.
+    pub cpp_options: Vec<String>,
+    pub include_dirs: Vec<String>,
+    pub(crate) bins: Vec<Bin>,
     pub requires: Vec<Require>,
     pub flags: BTreeMap<String, Flags>,
     /// C libraries, for `import C`.
@@ -75,17 +91,19 @@ impl Require {
     /// Do two entries ask for the same package?
     fn same(&self, o: &Require) -> bool {
         match (self, o) {
-            (Require::Hackage { name: a, .. }, Require::Hackage { name: b, .. }) => a == b,
             (Require::Github { repo: a, .. }, Require::Github { repo: b, .. }) => a == b,
-            _ => false,
+            (Require::Github { .. }, _) | (_, Require::Github { .. }) => false,
+            (Require::Hackage { name: a, .. } | Require::Path { name: a, .. }, Require::Hackage { name: b, .. } | Require::Path { name: b, .. }) => a == b,
         }
     }
     /// Key and value under `dependencies`.
-    fn entry(&self) -> (String, String) {
+    pub fn entry(&self) -> (String, String) {
+        use yaml::quote;
         match self {
-            Require::Hackage { name, libs, range } if *libs == [""] => (name.clone(), range.to_string()),
-            Require::Hackage { name, libs, range } => (format!("{name}:{{{}}}", libs.join(",")), range.to_string()),
-            Require::Github { repo, at } => (repo.url(), at.clone()),
+            Require::Hackage { name, libs, range } if *libs == [""] => (name.clone(), quote(&range.to_string())),
+            Require::Hackage { name, libs, range } => (format!("{name}:{{{}}}", libs.join(",")), quote(&range.to_string())),
+            Require::Github { repo, at } => (repo.url(), quote(at)),
+            Require::Path { name, path } => (name.clone(), format!("{{path: {}}}", if path.contains([',', '}', ']']) { format!("\"{}\"", path.replace('\\', "\\\\").replace('"', "\\\"")) } else { quote(path) })),
         }
     }
     fn read(k: &Node, v: &Node) -> Result<Require, String> {
@@ -97,6 +115,14 @@ impl Require {
             return match v.word() {
                 Ok(r) if !r.is_empty() && !r.contains(char::is_whitespace) => Ok(Require::Github { repo, at: r.into() }),
                 _ => at(v.line, format!("write one tag, branch or commit for {key}")),
+            };
+        }
+        if v.map().is_ok_and(|m| !m.is_empty()) {
+            v.only(&["path"])?;
+            let p = v.get("path").unwrap();
+            return match p.word()? {
+                w if w.is_empty() => at(p.line, "write the folder of the package"),
+                w => Ok(Require::Path { name: named(k, package_name, "a package")?, path: w.into() }),
             };
         }
         let range = match v.word()? {
@@ -141,7 +167,7 @@ impl Manifest {
     pub fn parse(dir: &Path, text: String) -> Result<Manifest, String> {
         let mut m = Manifest { dir: dir.to_path_buf(), version: "0".into(), ..Manifest::default() };
         let root = yaml::parse(&text)?;
-        for (k, v) in root.only(&["name", "version", "source", "extensions", "bins", "dependencies", "flags", "c-libs", "profiles"])? {
+        for (k, v) in root.only(&["name", "version", "source", "extensions", "cpp-options", "include-dirs", "bins", "dependencies", "flags", "c-libs", "profiles"])? {
             match k.word()? {
                 "name" => m.name = named(v, package_name, "a package")?,
                 "version" => match v.word()? {
@@ -153,13 +179,30 @@ impl Manifest {
                         m.sources.push(inside(v, w)?);
                     }
                 }
-                "extensions" => m.extensions = v.words()?.into_iter().map(str::to_string).collect(),
+                "extensions" => m.extensions = strings(v)?,
+                "cpp-options" => {
+                    for w in v.words()? {
+                        if !w.strip_prefix("-D").is_some_and(|d| d.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')) {
+                            return at(v.line, format!("write -DNAME or -DNAME=VALUE, not `{w}'"));
+                        }
+                        m.cpp_options.push(w.into());
+                    }
+                }
+                "include-dirs" => {
+                    for w in v.words()? {
+                        m.include_dirs.push(inside(v, w)?);
+                    }
+                }
                 "bins" => {
                     for b in v.list()? {
-                        b.only(&["name", "main"])?;
+                        b.only(&["name", "main", "source", "extensions"])?;
                         let need = |k: &str| b.get(k).map_or_else(|| at(b.line, format!("this program has no `{k}'")), Ok);
                         let (name, main) = (need("name")?, need("main")?);
-                        let bin = Bin { name: named(name, program_name, "a program")?, main: dir.join(inside(main, main.word()?)?) };
+                        let mut bin = Bin { name: named(name, program_name, "a program")?, main: dir.join(inside(main, main.word()?)?), ..Bin::default() };
+                        if let Some(v) = b.get("source") {
+                            bin.sources = v.words()?.into_iter().map(|w| inside(v, w)).collect::<Result<_, _>>()?;
+                        }
+                        bin.extensions = b.get("extensions").map(strings).transpose()?;
                         if m.bins.iter().any(|x| x.name == bin.name) {
                             return at(name.line, format!("there are two programs `{}'", bin.name));
                         }
@@ -226,14 +269,14 @@ impl Manifest {
                 yaml::change(&self.text, "dependencies", i, None)?
             }
             (Some(i), Some(n)) => {
-                let text = yaml::change(&self.text, "dependencies", i, Some(&yaml::quote(&n.entry().1)))?;
+                let text = yaml::change(&self.text, "dependencies", i, Some(&n.entry().1))?;
                 want[i] = n;
                 text
             }
             (None, Some(n)) => {
                 let (k, v) = n.entry();
                 want.push(n);
-                yaml::add(&self.text, "dependencies", &format!("{}: {}", yaml::quote(&k), yaml::quote(&v)), false)?
+                yaml::add(&self.text, "dependencies", &format!("{}: {v}", yaml::quote(&k)), false)?
             }
         };
         let m = Manifest::parse(&self.dir, text).ok().filter(|m| m.requires.iter().map(Require::entry).eq(want.iter().map(Require::entry)));
@@ -281,7 +324,7 @@ impl Manifest {
             return Ok(self.bins.clone());
         }
         match ["Main.hs", "app/Main.hs", "src/Main.hs"].iter().map(|m| self.dir.join(m)).find(|m| m.is_file()) {
-            Some(main) => Ok(vec![Bin { name: self.name.clone(), main }]),
+            Some(main) => Ok(vec![Bin { name: self.name.clone(), main, ..Bin::default() }]),
             None => Err(format!("{}: there is no Main.hs, app/Main.hs or src/Main.hs; list the project's programs as `bins' in {FILE}", self.dir.display())),
         }
     }
@@ -304,21 +347,28 @@ impl Manifest {
         v
     }
 
-    /// The same package as a `.cabal` file, for projects that depend on it.
-    pub fn as_cabal(&self) -> Result<String, String> {
-        let dirs = self.source_dirs();
+    /// What can be imported from its source folders.
+    pub fn modules(&self) -> Result<Vec<String>, String> {
         let mut mods = Vec::new();
-        for d in &dirs {
+        for d in &self.source_dirs() {
             modules(d, "", &mut mods)?;
         }
         mods.retain(|m| m != "Main");
         mods.sort();
         mods.dedup();
+        Ok(mods)
+    }
+
+    /// The same package as a `.cabal` file, for projects that depend on it.
+    pub fn as_cabal(&self) -> Result<String, String> {
+        let dirs = self.source_dirs();
+        let mods = self.modules()?;
         let deps: Vec<String> = self
             .requires
             .iter()
             .filter_map(|r| match r {
                 Require::Hackage { name, range, .. } => Some(format!("{name} {range}")),
+                Require::Path { name, .. } => Some(name.clone()),
                 Require::Github { .. } => None,
             })
             .collect();
@@ -327,8 +377,8 @@ impl Manifest {
         let c: Vec<&str> = self.links.iter().filter(|l| matches!(l.origin, Origin::Path(_))).map(|l| l.name.as_str()).collect();
         let dirs: Vec<String> = dirs.iter().map(|d| d.strip_prefix(&self.dir).unwrap().display().to_string()).map(|d| if d.is_empty() { ".".into() } else { d }).collect();
         Ok(format!(
-            "name: {}\nversion: {}\nlibrary\n  build-depends: {}\n  hs-source-dirs: {}\n  default-extensions: {}\n  extra-libraries: {}\n  c-sources: {}\n  exposed-modules: {}\n",
-            self.name, self.version, deps.join(", "), dirs.join(", "), self.extensions.join(", "), links.join(", "), c.join(", "), mods.join(", ")
+            "name: {}\nversion: {}\nlibrary\n  build-depends: {}\n  hs-source-dirs: {}\n  default-extensions: {}\n  cpp-options: {}\n  include-dirs: {}\n  extra-libraries: {}\n  c-sources: {}\n  exposed-modules: {}\n",
+            self.name, self.version, deps.join(", "), dirs.join(", "), self.extensions.join(", "), self.cpp_options.join(" "), self.include_dirs.join(", "), links.join(", "), c.join(", "), mods.join(", ")
         ))
     }
 }
@@ -438,6 +488,9 @@ fn named(n: &Node, ok: fn(&str) -> bool, what: &str) -> Result<String, String> {
         w if ok(w) => Ok(w.into()),
         w => at(n.line, format!("`{w}' cannot be the name of {what}")),
     }
+}
+fn strings(n: &Node) -> Result<Vec<String>, String> {
+    Ok(n.words()?.into_iter().map(str::to_string).collect())
 }
 fn inside(n: &Node, p: &str) -> Result<String, String> {
     match Path::new(p).components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)) {

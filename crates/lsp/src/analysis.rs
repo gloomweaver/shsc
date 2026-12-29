@@ -155,7 +155,7 @@ impl Engine {
             self.projects.insert(dir, p);
             units
         });
-        (if units.is_empty() { vec![Unit::default()] } else { units }, 0)
+        (if units.is_empty() { vec![Unit::default()] } else { front::load::units_for(units, file) }, 0)
     }
 
     /// Has the project of an open file changed on disk?
@@ -184,7 +184,8 @@ impl Engine {
         }
         out.push(dir.clone());
         out.extend(self.dirs.iter().cloned());
-        for a in dir.ancestors() {
+        // A project of shsc says itself where its modules are.
+        for a in dir.ancestors().take_while(|a| !a.join("shsc.yaml").is_file()) {
             let cabal = std::fs::read_dir(a).ok().and_then(|d| {
                 d.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "cabal") && p.is_file())
             });

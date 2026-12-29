@@ -422,3 +422,52 @@ fn projects_with_code() {
     assert!(text(&w.shsc(&["init", "lib"])).contains("There is no program"));
     assert!(!w.dir.join("p/lib/src/Main.hs").exists() && !w.dir.join("p/lib/.gitignore").exists());
 }
+
+/// Packages in folders of the same repository, one described by a `.cabal` file.
+#[test]
+fn folders() {
+    let w = World::new();
+    w.write("p/shsc.yaml", "name: demo\nversion: 1.2\ncpp-options: [-DWHO=\"all\"]\ndependencies:\n  core: {path: ../core}\n");
+    w.write("p/Main.hs", "{-# LANGUAGE CPP #-}\nimport Core\nimport Data.Version\nimport Paths_demo (version)\nmain = putStrLn (core WHO) >> putStrLn (showVersion version) >> print (twice 4)\n");
+    w.write("core/shsc.yaml", "name: core\nversion: 0.1\nsource: lib\nextensions: [LambdaCase]\ndependencies:\n  util: {path: ../util}\nc-libs:\n  vec: {sources: [vec.c]}\n");
+    w.write("core/lib/Core.hs", "module Core where\nimport Util\nforeign import ccall \"twice\" twice :: Int -> Int\ncore :: String -> String\ncore = \\case\n  \"\" -> \"\"\n  s -> util s\n");
+    w.write("core/vec.c", "long twice(long x) { return 2 * x; }\n");
+    w.write("util/util.cabal", "name: util\nversion: 3\nlibrary\n  exposed-modules: Util\n  other-modules: Hidden\n  build-depends: base\n  cpp-options: -DMARK='!'\n  default-extensions: CPP\n");
+    w.write("util/Util.hs", "module Util where\nimport Hidden\nutil :: String -> String\nutil s = hello ++ s ++ [MARK]\n");
+    w.write("util/Hidden.hs", "module Hidden where\nhello :: String\nhello = \"hello \"\n");
+    let o = w.shsc(&["run", "--locked"]);
+    assert!(text(&o).contains("there is no shsc.lock"), "{}", text(&o));
+    assert!(w.shsc(&["install"]).status.success());
+    assert_eq!(w.run(), "hello all!\n1.2\n8\n");
+    let lock = fs::read_to_string(w.dir.join("p/shsc.lock")).unwrap();
+    assert!(lock.contains("- name: util\n    version: \"3\"\n    source: path\n    path: ../util\n"), "{lock}");
+    // Files in the folders count, and so does what they need.
+    w.write("util/Hidden.hs", "module Hidden where\nhello :: String\nhello = \"bye \"\n");
+    assert_eq!(w.run(), "bye all!\n1.2\n8\n");
+    w.write("core/shsc.yaml", "name: core\nversion: 0.2\nsource: lib\nextensions: [LambdaCase]\ndependencies:\n  util: {path: ../util}\nc-libs:\n  vec: {sources: [vec.c]}\n");
+    let o = text(&w.shsc(&["run"]));
+    assert!(o.contains("~ core 0.1 -> 0.2") && o.contains("bye all!\n1.2\n8\n"), "{o}");
+    // By command, and with the wrong name.
+    w.write("p/shsc.yaml", "name: demo\nversion: 1.2\ncpp-options: [-DWHO=\"all\"]\n");
+    assert!(text(&w.shsc(&["install", "../core"])).contains("1 package") || w.run().starts_with("bye"));
+    assert!(fs::read_to_string(w.dir.join("p/shsc.yaml")).unwrap().ends_with("dependencies:\n  core: {path: ../core}\n"));
+    w.write("p/shsc.yaml", "name: demo\ndependencies:\n  cor: {path: ../core}\n");
+    assert!(text(&w.shsc(&["install"])).contains("the package in ../core is called core, not cor"));
+}
+
+/// A program with extensions of its own does not share them with the project.
+#[test]
+fn programs_apart() {
+    let w = World::new();
+    w.write("p/shsc.yaml", "name: demo\nsource: src\nextensions: [NoImplicitPrelude]\nbins:\n  - name: demo\n    main: app/Main.hs\n    extensions: []\n  - name: other\n    main: app/Other.hs\n    source: more\n    extensions: [LambdaCase]\n");
+    w.write("p/src/Lib.hs", "module Lib where\nimport Data.Maybe (Maybe(..))\nlength :: Maybe a -> Maybe a\nlength x = x\n");
+    w.write("p/app/Main.hs", "import qualified Lib\nimport Near\nmain = print (Lib.length (Just 3)) >> near\n");
+    w.write("p/app/Near.hs", "module Near where\nnear = print (length \"abcd\")\n");
+    w.write("p/app/Other.hs", "import qualified Lib\nimport More\nmain = print (more 1, Lib.length (Just 1))\n");
+    w.write("p/more/More.hs", "module More where\nmore :: Int -> Int\nmore = \\case { 1 -> 2; n -> n }\n");
+    assert_eq!(text(&w.shsc(&["run", "--bin", "demo"])), "Just 3\n4\n");
+    assert_eq!(text(&w.shsc(&["run", "--bin", "other"])), "(2,Just 1)\n");
+    // `shsc lint' and editors see the same.
+    let o = text(&w.shsc(&["lint", "app", "more", "src"]));
+    assert!(!o.contains("error"), "{o}");
+}

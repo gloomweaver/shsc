@@ -118,7 +118,7 @@ fn install(args: &[&str]) -> Res<()> {
         let s = settle(&home, &m, locked)?;
         return done(&home, &m, &s.lock, &s.units);
     }
-    let targets = names.iter().map(|n| project::target(n)).collect::<Res<Vec<_>>>()?;
+    let targets = names.iter().map(|n| folder(n).unwrap_or_else(|| project::target(n))).collect::<Res<Vec<_>>>()?;
     let mut m = match Manifest::find(&here()?)? {
         Some(m) => m,
         None if names.is_empty() => return manifest().map(|_| ()),
@@ -140,6 +140,11 @@ fn install(args: &[&str]) -> Res<()> {
                 if !m.set(&r, None)? {
                     return Err(format!("{} does not ask for it", project::FILE));
                 }
+            }
+            Require::Path { name, path } => {
+                let path = relative(Path::new(path), &m.dir);
+                only.push(name.clone());
+                m.set(&r, Some(Require::Path { name: name.clone(), path }))?;
             }
             Require::Github { repo, .. } => {
                 let (_, at) = repo.commit(at.as_deref().filter(|a| *a != "latest"))?;
@@ -182,13 +187,40 @@ fn install(args: &[&str]) -> Res<()> {
     done(&home, &m, &lock, &project::units(&home, &m, &lock)?)
 }
 
+/// A package in a folder, given as `../core`. The path is the whole one.
+fn folder(s: &str) -> Option<Res<(Require, Option<String>)>> {
+    if !s.contains('/') && s != ".." || !Path::new(s).is_dir() {
+        return None;
+    }
+    let p = std::fs::canonicalize(s).ok()?;
+    Some(project::name_in(&p, s).map(|name| (Require::Path { name, path: p.display().to_string() }, None)))
+}
+
+/// The C libraries of the project and of the packages in folders that it uses, with
+/// the folder that each is described in. Packages from elsewhere get no say.
+fn links(m: &Manifest, lock: &Lock) -> Vec<(PathBuf, CLib)> {
+    let mut out: Vec<(PathBuf, CLib)> = m.links.iter().map(|l| (m.dir.clone(), l.clone())).collect();
+    for l in &lock.packages {
+        let project::From::Path(p) = &l.from else { continue };
+        let dir = m.dir.join(p);
+        let Ok(inner) = Manifest::read(&dir) else { continue };
+        for l in inner.links {
+            // A repository has to be pinned in this project's lockfile.
+            if !matches!(l.origin, Origin::Github { .. }) && !out.iter().any(|x| x.1.name == l.name) {
+                out.push((dir.clone(), l));
+            }
+        }
+    }
+    out
+}
+
 /// Finds all C libraries of the project, builds those that come as source, and says
 /// where they are not as locked.
 fn c_libs(home: &Home, m: &Manifest, lock: &Lock) -> Res<clib::Found> {
     let (mut all, mut lost) = (clib::Found::default(), Vec::new());
-    for l in &m.links {
+    for (dir, l) in &links(m, lock) {
         let locked = lock.c_lib(l);
-        match cbuild::find(home, &m.dir, l, locked.and_then(|x| x.pin.as_ref()), true) {
+        match cbuild::find(home, dir, l, locked.and_then(|x| x.pin.as_ref()), true) {
             Ok(f) => {
                 let note = locked.filter(|x| x.pin.is_none()).and_then(|x| x.differs(&f));
                 note.iter().for_each(|n| eprintln!("note: {n}"));
@@ -204,7 +236,7 @@ fn c_libs(home: &Home, m: &Manifest, lock: &Lock) -> Res<clib::Found> {
 
 /// Installing cannot bring C libraries of the system, but says which ones are missing.
 fn done(home: &Home, m: &Manifest, lock: &Lock, units: &[project::Unit]) -> Res<()> {
-    unlinked(m, units).iter().for_each(|w| eprintln!("note: {w}"));
+    unlinked(&links(m, lock), units).iter().for_each(|w| eprintln!("note: {w}"));
     for u in units {
         u.warnings.iter().for_each(|w| eprintln!("note: {} {w}, so it may not compile", u.name));
     }
@@ -419,10 +451,10 @@ fn unlink(names: &[&str]) -> Res<()> {
 
 /// C libraries that packages ask for and the project does not link. They are only
 /// named: what goes to the linker is for the project to say.
-fn unlinked(m: &Manifest, us: &[project::Unit]) -> Vec<String> {
+fn unlinked(links: &[(PathBuf, CLib)], us: &[project::Unit]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for u in us {
-        for l in u.c_libs.iter().filter(|l| !clib::always(l) && !m.links.iter().any(|x| x.name.eq_ignore_ascii_case(l) || matches!(&x.origin, Origin::Github { repo, .. } if l.split('@').next() == Some(&repo.url())))) {
+        for l in u.c_libs.iter().filter(|l| !clib::always(l) && !links.iter().any(|(_, x)| x.name.eq_ignore_ascii_case(l) || matches!(&x.origin, Origin::Github { repo, .. } if l.split('@').next() == Some(&repo.url())))) {
             out.push(format!("{} needs the C library {l}; add it with `shsc link {l}'", u.name));
         }
     }
@@ -436,7 +468,7 @@ fn list() -> Res<()> {
     let home = Home::find()?;
     let lock = settle(&home, &m, false)?.lock;
     for l in &lock.packages {
-        println!("{} {}  {}", l.name, l.version, project::entry(&home, l)?.dir.display());
+        println!("{} {}  {}", l.name, l.version, project::entry(&home, &m.dir, l)?.dir.display());
     }
     Ok(())
 }
@@ -511,11 +543,12 @@ impl Project {
         let Some(m) = Manifest::find(dir)? else { return Ok(None) };
         let home = Home::find()?;
         let Settled { lock, units, .. } = settle(&home, &m, locked)?;
-        let unlinked = unlinked(&m, &units);
+        let links = links(&m, &lock);
+        let unlinked = unlinked(&links, &units);
         let units: Vec<load::Unit> = units.into_iter().map(unit).collect();
         // What is in a folder is not known by its files, since there may be new ones.
-        let folders = m.links.iter().filter(|l| l.sources.is_empty()).filter_map(|l| if let Origin::Path(p) = &l.origin { Some(cbuild::stamp_all(&m.dir.join(p))) } else { None });
-        let plan = format!("{units:?} {:?} {:?} {:?}", m.links, lock.c_libs, folders.collect::<Vec<_>>());
+        let folders = links.iter().filter(|l| l.1.sources.is_empty()).filter_map(|(dir, l)| if let Origin::Path(p) = &l.origin { Some(cbuild::stamp_all(&dir.join(p))) } else { None });
+        let plan = format!("{units:?} {:?} {:?} {:?}", links, lock.c_libs, folders.collect::<Vec<_>>());
         Ok(Some(Project { m, home, units, plan, unlinked, lock, c_libs: Default::default() }))
     }
 
@@ -525,7 +558,7 @@ impl Project {
     }
 
     pub fn units(&self, main: &Path, extra: &[PathBuf]) -> Vec<load::Unit> {
-        let mut us = self.units.clone();
+        let mut us = load::units_for(self.units.clone(), main);
         let mut dirs: Vec<PathBuf> = main.parent().map(Path::to_path_buf).into_iter().chain(extra.iter().cloned()).collect();
         dirs.append(&mut us[0].dirs);
         us[0].dirs = dirs;
@@ -623,8 +656,8 @@ pub fn for_editor(dir: &Path) -> Res<Vec<load::Unit>> {
     let lock = project::ready(&home, &m)?;
     let mut us: Vec<load::Unit> = project::units(&home, &m, &lock)?.into_iter().map(unit).collect();
     // One that is missing is a problem of the imports that need it.
-    for l in &m.links {
-        match cbuild::find(&home, &m.dir, l, lock.c_lib(l).and_then(|x| x.pin.as_ref()), false) {
+    for (dir, l) in &links(&m, &lock) {
+        match cbuild::find(&home, dir, l, lock.c_lib(l).and_then(|x| x.pin.as_ref()), false) {
             Ok(f) => {
                 us[0].cflags.extend(f.cflags);
                 us[0].libs.extend(f.libs);
@@ -650,6 +683,7 @@ fn unit(u: project::Unit) -> load::Unit {
         includes: u.includes,
         generated: u.generated,
         hidden: u.hidden,
+        apart: u.apart.into_iter().map(|a| load::Apart { main: a.main, dirs: a.dirs, exts: a.extensions }).collect(),
         ..Default::default()
     }
 }

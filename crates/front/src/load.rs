@@ -75,6 +75,32 @@ pub struct Unit {
     pub c_watch: Vec<PathBuf>,
     /// The sources of C libraries.
     pub c_code: Vec<cimport::bodies::Code>,
+    /// Programs of the project that are compiled apart from its other modules.
+    pub apart: Vec<Apart>,
+}
+
+/// A program with source folders or extensions of its own.
+#[derive(Clone, Default, Debug)]
+pub struct Apart {
+    pub main: PathBuf,
+    pub dirs: Vec<PathBuf>,
+    pub exts: Vec<String>,
+}
+
+/// The units as `file` sees them. If it belongs to a program with folders or extensions
+/// of its own, that program comes first, and the project is a package that it uses.
+pub fn units_for(mut units: Vec<Unit>, file: &Path) -> Vec<Unit> {
+    let Some(first) = units.first().filter(|u| !u.apart.is_empty()) else { return units };
+    let real = |p: &Path| p.canonicalize().unwrap_or(p.into());
+    let file = real(file);
+    let near = |ds: &[PathBuf]| ds.iter().map(|d| real(d)).filter(|d| file.starts_with(d)).map(|d| d.components().count()).max();
+    let mine = first.apart.iter().find(|a| real(&a.main) == file);
+    let Some(a) = mine.or_else(|| first.apart.iter().find(|a| near(&a.dirs) > near(&first.dirs))) else { return units };
+    let mut program = Unit { dirs: a.dirs.clone(), exts: a.exts.clone(), exposed: None, apart: Vec::new(), ..first.clone() };
+    program.deps.push(units.len() as u32);
+    let project = std::mem::replace(&mut units[0], program);
+    units.push(project);
+    units
 }
 
 /// Name, parameters if it takes any, and what replaces it.
