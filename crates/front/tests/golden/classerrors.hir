@@ -19,5 +19,5 @@ instance C Int Bool
 instance C Int Char
   $cc _ = 'x'
 instance P T
-  $cp = $dmp
+  $cp = ($dmp @T)
 derived instance Show A

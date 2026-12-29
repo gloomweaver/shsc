@@ -2,7 +2,7 @@
 # Builds each program with GHC -O0 and shsc, compares stdout and exit code.
 one() {
   root=$1 f=$2 n=$(basename "$2" .hs); d=/tmp/cmp/$n; mkdir -p "$d/o"
-  ~/.ghcup/bin/ghc -v0 -O0 -outputdir "$d/o" -o "$d/g" "$f" 2> "$d/g.err" || { echo "GHC-FAIL $n: $(head -5 "$d/g.err")"; return; }
+  ~/.ghcup/bin/ghc -v0 -O0 -i"$(dirname "$f")" -outputdir "$d/o" -o "$d/g" "$f" 2> "$d/g.err" || { echo "GHC-FAIL $n: $(head -5 "$d/g.err")"; return; }
   "$root/target/debug/shsc" build "$f" -o "$d/h" 2> "$d/h.err" || { echo "BUILD $n: $(head -5 "$d/h.err")"; return; }
   timeout 20 "$d/g" > "$d/g.out" 2> "$d/g.err" < /dev/null; a=$?
   timeout 20 "$d/h" > "$d/h.out" 2> "$d/h.err" < /dev/null; b=$?
