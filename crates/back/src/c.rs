@@ -628,7 +628,13 @@ impl Gen<'_> {
         let body = std::mem::replace(&mut self.o, before);
         let mut params = vec!["me".to_string()];
         params.extend(c.params.iter().map(|v| format!("v{}", v.0)));
-        self.head(&self.codes[i].clone(), &params);
+        let name = self.codes[i].clone();
+        // clang turns `return k + f(..)` in `f` into a loop, and then the other tail
+        // calls of `f` are not in tail position any more, which breaks off compilation.
+        if body.contains("TAIL ") && body.contains(&format!("= {name}(")) {
+            put!(self, "__attribute__((disable_tail_calls))");
+        }
+        self.head(&name, &params);
         for v in &c.params {
             self.vars.remove(&v.0);
         }

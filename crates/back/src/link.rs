@@ -167,7 +167,7 @@ fn assemble_one(clang: &Path, i: usize, text: &str, out: &Path) -> Result<Vec<u8
     }
     // Apple's clang of Xcode 16 knows `preserve_none`, but breaks off at its tail calls.
     let old = |e: &str| e.contains("needs a newer clang") || e.contains("failed to perform tail call elimination");
-    made.map_err(|e| if old(&e) { NEED.into() } else { e })?;
+    made.map_err(|e| if old(&e) { format!("{NEED}\n{}", e.lines().find(|l| old(l)).unwrap_or("")) } else { e })?;
     let code = std::fs::read(&obj).map_err(|e| format!("{}: {e}", obj.display()));
     let _ = std::fs::remove_file(&obj);
     code

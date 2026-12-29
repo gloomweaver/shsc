@@ -1,4 +1,5 @@
 //! Compiles and runs `tests/run/*.hs`; the expected output comes from GHC.
+//! Those that begin with `-- Also with -O.` run as an optimized build as well.
 use std::path::Path;
 use std::process::Command;
 
@@ -22,11 +23,16 @@ fn programs_behave_like_ghc() {
 fn check(f: &Path) -> Option<String> {
     let want = std::fs::read_to_string(f.with_extension("out")).unwrap();
     assert!(!want.is_empty(), "{} has no expected output", f.display());
-    let out = Command::new("timeout").arg("60").arg(env!("CARGO_BIN_EXE_shsc")).arg("run").arg(f).output().unwrap();
-    let got = String::from_utf8_lossy(&out.stdout);
-    if got == want {
-        return None;
+    let optimized = std::fs::read_to_string(f).unwrap().starts_with("-- Also with -O.");
+    for flags in [&[][..], &["-O"]].iter().take(1 + optimized as usize) {
+        let mut c = Command::new("timeout");
+        let out = c.arg("60").arg(env!("CARGO_BIN_EXE_shsc")).arg("run").args(*flags).arg(f).output().unwrap();
+        let got = String::from_utf8_lossy(&out.stdout);
+        if got != want {
+            let line = got.lines().zip(want.lines()).position(|(a, b)| a != b);
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Some(format!("{} {flags:?}: differs at line {line:?}\n{err}", f.display()));
+        }
     }
-    let line = got.lines().zip(want.lines()).position(|(a, b)| a != b);
-    Some(format!("{}: differs at line {line:?}\n{}", f.display(), String::from_utf8_lossy(&out.stderr)))
+    None
 }
