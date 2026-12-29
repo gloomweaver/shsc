@@ -3,6 +3,7 @@
 //! Bidirectional inference with levels for generalisation. The HIR is not
 //! changed: what the desugarer needs (instantiations, dictionary evidence,
 //! abstractions, types) goes into the tables of `Typed`.
+use crate::foreign::Reader;
 use crate::hir::*;
 use crate::solve::{InstTy, Scope, Wanted};
 use crate::types::*;
@@ -587,6 +588,7 @@ impl<'a> Checker<'a> {
             }
         }
         self.derived_contexts();
+        self.foreign_types();
         let mut by_mod: Vec<Vec<GroupId>> = vec![Vec::new(); self.h.modules.len()];
         for g in &self.h.top {
             let b = self.h.parts(*g)[0][0];
@@ -632,6 +634,30 @@ impl<'a> Checker<'a> {
                 }
             }
             self.finish_module();
+        }
+    }
+
+    /// Only types that C understands can cross over to it.
+    fn foreign_types(&mut self) {
+        let h = self.h;
+        for f in h.foreigns.iter().filter(|f| !f.prim) {
+            let ty = self.t.var_ty[f.var.0 as usize];
+            if ty.0 == NO_TY {
+                continue;
+            }
+            let mut r = Reader { h, cons: &self.t.cons, tys: &mut self.t.tys, names: self.names };
+            let bad = match f.entity.as_str() {
+                "wrapper" => match r.wrapper(ty) {
+                    Some(t) => r.signature(t).err(),
+                    None => Some(ty),
+                },
+                _ => r.signature(ty).err(),
+            };
+            if let Some(t) = bad {
+                self.module = h.var(f.var).module;
+                let (t, span) = (self.show(t), h.var(f.var).span);
+                self.err(span, format!("C cannot take or return a value of type `{t}'"));
+            }
         }
     }
 

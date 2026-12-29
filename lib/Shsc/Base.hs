@@ -2520,7 +2520,9 @@ instance Exception BlockedIndefinitelyOnSTM
 
 data IOErrorType
   = AlreadyExists | NoSuchThing | ResourceBusy | ResourceExhausted | EOF | IllegalOperation
-  | PermissionDenied | UserError | OtherError
+  | PermissionDenied | UserError | UnsatisfiedConstraints | SystemError | ProtocolError | OtherError
+  | InvalidArgument | InappropriateType | HardwareFault | UnsupportedOperation | TimeExpired
+  | ResourceVanished | Interrupted
   deriving (Eq, Ord)
 instance Show IOErrorType where
   showsPrec _ e = showString (case e of
@@ -2532,6 +2534,16 @@ instance Show IOErrorType where
     IllegalOperation -> "illegal operation"
     PermissionDenied -> "permission denied"
     UserError -> "user error"
+    UnsatisfiedConstraints -> "unsatisfied constraints"
+    SystemError -> "system error"
+    ProtocolError -> "protocol error"
+    InvalidArgument -> "invalid argument"
+    InappropriateType -> "inappropriate type"
+    HardwareFault -> "hardware fault"
+    UnsupportedOperation -> "unsupported operation"
+    TimeExpired -> "timeout"
+    ResourceVanished -> "resource vanished"
+    Interrupted -> "interrupted"
     OtherError -> "failed")
 
 data IOException = IOError
@@ -2588,14 +2600,91 @@ ioFail t loc msg h = ioError (IOError (Just h) t loc msg Nothing)
 
 errnoError :: String -> Maybe String -> IO a
 errnoError loc file = IO (\w -> case errno# w of
-  Ret# n -> unIO (ioError (IOError Nothing (kind (I# n)) loc (unpackCString# (strerror# n)) file)) w)
-  where
-    kind :: Int -> IOErrorType
-    kind n | n == 2 = NoSuchThing
-           | n == 13 || n == 1 = PermissionDenied
-           | n == 17 = AlreadyExists
-           | n == 16 || n == 26 = ResourceBusy
-           | otherwise = OtherError
+  Ret# n -> unIO (ioError (IOError Nothing (errnoKind (I# n)) loc (unpackCString# (strerror# n)) file)) w)
+
+errnoKind :: Int -> IOErrorType
+errnoKind n = case n of
+  1 -> PermissionDenied
+  2 -> NoSuchThing
+  3 -> NoSuchThing
+  4 -> Interrupted
+  5 -> HardwareFault
+  6 -> NoSuchThing
+  7 -> ResourceExhausted
+  8 -> InvalidArgument
+  9 -> InvalidArgument
+  10 -> NoSuchThing
+  11 -> ResourceExhausted
+  12 -> ResourceExhausted
+  13 -> PermissionDenied
+  15 -> InvalidArgument
+  16 -> ResourceBusy
+  17 -> AlreadyExists
+  18 -> UnsupportedOperation
+  19 -> UnsupportedOperation
+  20 -> InappropriateType
+  21 -> InappropriateType
+  22 -> InvalidArgument
+  23 -> ResourceExhausted
+  24 -> ResourceExhausted
+  25 -> IllegalOperation
+  26 -> ResourceBusy
+  28 -> ResourceExhausted
+  29 -> UnsupportedOperation
+  30 -> PermissionDenied
+  31 -> ResourceExhausted
+  32 -> ResourceVanished
+  33 -> InvalidArgument
+  34 -> UnsupportedOperation
+  35 -> ResourceBusy
+  36 -> InvalidArgument
+  37 -> ResourceExhausted
+  38 -> UnsupportedOperation
+  39 -> UnsatisfiedConstraints
+  40 -> InvalidArgument
+  42 -> NoSuchThing
+  43 -> ResourceVanished
+  60 -> InvalidArgument
+  61 -> NoSuchThing
+  62 -> TimeExpired
+  63 -> ResourceExhausted
+  64 -> NoSuchThing
+  66 -> IllegalOperation
+  67 -> ResourceVanished
+  70 -> ResourceVanished
+  71 -> ProtocolError
+  74 -> InappropriateType
+  78 -> ResourceVanished
+  84 -> InvalidArgument
+  87 -> ResourceExhausted
+  88 -> InvalidArgument
+  89 -> InvalidArgument
+  91 -> ProtocolError
+  92 -> UnsupportedOperation
+  93 -> ProtocolError
+  94 -> UnsupportedOperation
+  95 -> UnsupportedOperation
+  96 -> UnsupportedOperation
+  97 -> UnsupportedOperation
+  98 -> ResourceBusy
+  99 -> ResourceExhausted
+  100 -> ResourceVanished
+  101 -> NoSuchThing
+  102 -> ResourceVanished
+  104 -> ResourceVanished
+  105 -> ResourceExhausted
+  106 -> AlreadyExists
+  107 -> InvalidArgument
+  109 -> ResourceExhausted
+  110 -> TimeExpired
+  111 -> NoSuchThing
+  112 -> NoSuchThing
+  113 -> NoSuchThing
+  114 -> AlreadyExists
+  115 -> AlreadyExists
+  116 -> ResourceVanished
+  122 -> ResourceExhausted
+  _ -> OtherError
 
 -- | Result codes of the C side: -1 end of file, -2 closed, -3 wrong mode, -4 semi-closed.
 checked :: String -> Handle -> Int -> IO Int
@@ -2756,17 +2845,27 @@ getProgName = fmap (reverse . takeWhile (/= '/') . reverse) (getArg 0)
 -- | Wrapped around `main` by the compiler.
 runMainIO :: IO a -> IO ()
 runMainIO m = set 0 (toException NonTermination) >> set 1 (toException BlockedIndefinitelyOnMVar)
-    >> set 2 (toException BlockedIndefinitelyOnSTM) >> catchAny (m >> flushStd) top
+    >> set 2 (toException BlockedIndefinitelyOnSTM) >> catchAny (m >> flushStd) topHandler
   where
     set (I# i) e = IO (\w -> case setException# i e w of Ret# _ -> Ret# ())
-    flushStd = quiet (hFlush stdout) >> quiet (hFlush stderr)
-    quiet a = catchAny a (\_ -> return ())
-    exit (I# n) = IO (\w -> exit# n w)
-    top e = quiet (hFlush stdout) >> (case fromException e of
-      Just ExitSuccess -> quiet (hFlush stderr) >> exit 0
-      Just (ExitFailure n) -> quiet (hFlush stderr) >> exit n
-      Nothing -> catchAny (getProgName >>= \p -> hPutStrLn stderr (p ++ ": " ++ displayException e)) top
-        >> quiet (hFlush stderr) >> exit 1)
+    flushStd = quietly (hFlush stdout) >> quietly (hFlush stderr)
+
+quietly :: IO () -> IO ()
+quietly a = catchAny a (\_ -> return ())
+
+-- | Reports an exception that nobody handles and ends the program.
+topHandler :: SomeException -> IO ()
+topHandler e = quietly (hFlush stdout) >> (case fromException e of
+    Just ExitSuccess -> quietly (hFlush stderr) >> exit 0
+    Just (ExitFailure n) -> quietly (hFlush stderr) >> exit n
+    Nothing -> catchAny (getProgName >>= \p -> hPutStrLn stderr (p ++ ": " ++ displayException e)) topHandler
+      >> quietly (hFlush stderr) >> exit 1)
+  where exit (I# n) = IO (\w -> exit# n w)
+
+-- | Wrapped by the compiler around what C calls: an exception cannot go on
+-- through C code, so it ends the program.
+callback# :: (World# -> Ret# ()) -> World# -> Ret# ()
+callback# f w = unIO (catchAny (IO f) topHandler) w
 
 ------------------------------------------------------------------------------
 -- Ix

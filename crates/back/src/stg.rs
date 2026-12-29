@@ -23,6 +23,24 @@ pub enum Atom {
     Nullary(ConId),
 }
 
+/// How C passes a value.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Int,
+    Double,
+    Float,
+}
+impl Kind {
+    /// From the letters in `Core::exports`.
+    pub fn of(c: char) -> Kind {
+        match c {
+            'f' => Kind::Float,
+            'd' => Kind::Double,
+            _ => Kind::Int,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum Stg {
     /// As it is, without evaluation.
@@ -31,7 +49,7 @@ pub enum Stg {
     Con(ConId, Vec<Atom>),
     Prim(Op, Vec<Atom>),
     /// C function: argument kinds follow from the atoms' variables.
-    CCall(u32, Vec<(Atom, bool)>, bool),
+    CCall(u32, Vec<(Atom, Kind)>, Kind),
     /// Known function with exactly its number of arguments, and its closure.
     Call(u32, Option<Atom>, Vec<Atom>),
     /// Unknown function, which is evaluated first.
@@ -125,6 +143,7 @@ pub struct Program {
     pub main: V,
     /// What each of `Core::keep` has become.
     pub keep: Vec<Atom>,
+    pub exports: Vec<(usize, String, String)>,
     pub strs: Vec<Vec<u8>>,
     pub cfuns: Vec<String>,
     /// Which variables hold doubles.
@@ -252,6 +271,7 @@ pub fn lower(c: &mut Core) -> Program {
         statics: l.statics,
         main,
         keep,
+        exports: l.c.exports.clone(),
         strs: std::mem::take(&mut l.c.strs),
         cfuns: l.c.cfuns.clone(),
         double,
@@ -710,6 +730,13 @@ impl Lower<'_, '_> {
         Stg::Case(Box::new(scrut), b, out, default)
     }
 
+    fn kind(&self, t: Ty) -> Kind {
+        match self.c.tys.node(t) {
+            TyNode::Con(c, _) if c == self.c.h.known.float_h => Kind::Float,
+            _ if self.c.rep(t) == Rep::Double => Kind::Double,
+            _ => Kind::Int,
+        }
+    }
     fn prim(&mut self, p: mid::core::PrimId, l: List<E>) -> Stg {
         let mut bs = Vec::new();
         let op = self.c.prims[p.0 as usize].op;
@@ -717,7 +744,7 @@ impl Lower<'_, '_> {
         let args: Vec<Atom> = es.iter().map(|a| self.arg(*a, &mut bs)).collect();
         let s = match op {
             Op::C(i) => {
-                // World tokens are not passed; the flag marks doubles.
+                // World tokens are not passed.
                 let mut t = self.c.prims[p.0 as usize].ty;
                 if let TyNode::Forall(_, _, b) = self.c.tys.node(t) {
                     t = b;
@@ -727,14 +754,14 @@ impl Lower<'_, '_> {
                     let (x, r) = self.c.as_fun(t).unwrap();
                     t = r;
                     if !matches!(self.c.tys.node(x), TyNode::Con(c, _) if c == self.c.h.known.world) {
-                        out.push((a, self.c.rep(x) == Rep::Double));
+                        out.push((a, self.kind(x)));
                     }
                 }
                 if self.c.rep(t) == Rep::Ret {
                     let TyNode::Con(_, l) = self.c.tys.node(t) else { unreachable!() };
                     t = self.c.tys.vec(l)[0];
                 }
-                Stg::CCall(i, out, self.c.rep(t) == Rep::Double)
+                Stg::CCall(i, out, self.kind(t))
             }
             Op::UnsafeCoerce => {
                 let lifted = {

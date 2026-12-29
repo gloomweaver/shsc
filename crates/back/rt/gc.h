@@ -536,10 +536,12 @@ static int next_piece(void) {
   budget -= n < budget ? n : budget;
   return from != 0;
 }
+static void run_dead_finals(void);
 static void collect_now(int all_of_it) {
   // Registers that calls preserve may hold pointers.
   __builtin_unwind_init();
   collect(all_of_it);
+  run_dead_finals();
   __asm__ volatile("" : : : "memory");
 }
 
@@ -568,9 +570,12 @@ static P alloc(W n) {
 }
 // The slow way to allocate: no room, or the timer has fired.
 W hs_refill(W n) {
+  int e = errno;  // C code may have set it, and Haskell code may ask for it
   if (tick && !held) preempt();
   hs_heap.limit = real_limit;
-  return (W)alloc(n);
+  P p = alloc(n);
+  errno = e;
+  return (W)p;
 }
 // Bytes or numbers without pointers.
 static P alloc_bytes(W n) {

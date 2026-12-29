@@ -1170,6 +1170,7 @@ impl<'a> Renamer<'a> {
                     // Primitive operations are written `foreign import prim`.
                     let text = &self.mods[self.m].src[span.lo as usize..span.hi as usize];
                     let prim = text.split_whitespace().nth(2) == Some("prim");
+                    let entity = if prim { entity } else { c_entity(&entity, self.names.str(n)) };
                     let k = self.h.foreigns.len() as u32;
                     self.h.vars[v.0 as usize].kind = VarKind::Foreign(k);
                     self.h.sigs.insert(v, ty);
@@ -1532,8 +1533,34 @@ impl<'a> Renamer<'a> {
         }
         if top {
             self.h.top.extend(out.iter().copied());
+            for d in decls {
+                if let Decl::Export(n, entity, t) = self.a[*d] {
+                    self.foreign_export(n, entity, t, self.a.decl_span(*d));
+                }
+            }
         }
         out
+    }
+
+    /// `foreign export ccall "f" g :: t` defines a variable `g :: t` of its own,
+    /// so that an overloaded `g` is used at that type.
+    fn foreign_export(&mut self, n: Name, entity: u32, t: TypeId, span: Span) {
+        let entity = match self.a.lits.get(entity as usize) {
+            Some(Lit::Str(s)) => s.iter().filter_map(|c| char::from_u32(*c)).collect(),
+            _ => self.names.str(n.n).to_string(),
+        };
+        let name = self.names.intern(&format!("export${entity}"));
+        let v = self.new_var(name, VarKind::Top, span);
+        let ty = self.ty(t);
+        let e = self.var(n, span);
+        let e = self.e(e, span);
+        let arm = self.arm(&[], e, span);
+        let arms = self.mk(vec![arm]);
+        let b = self.new_bind(BindKind::Fun(v, arms));
+        let g = self.single_group(b, false);
+        self.h.top.push(g);
+        self.h.sigs.insert(v, ty);
+        self.h.foreigns.push(Foreign { var: v, entity: format!("export {entity}"), prim: false, ty });
     }
 
     fn local_binds(&mut self, l: List<DeclId>) -> List<GroupId> {
@@ -2484,4 +2511,22 @@ fn scc_orders_dependencies_first() {
     let e = vec![vec![1], vec![2, 3], vec![1], vec![], vec![0, 4]];
     assert_eq!(scc(&e, &[0, 1, 2, 3, 4]), vec![vec![3], vec![1, 2], vec![0], vec![4]]);
     assert_eq!(scc(&e, &[1, 3]), vec![vec![3], vec![1]]);
+}
+
+/// What a foreign import refers to: `wrapper`, `*` for "dynamic", `&name` for
+/// an address, or the name of a function. The header is of no use without a
+/// C compiler, and the standard makes it optional.
+fn c_entity(s: &str, name: &str) -> String {
+    let mut words: Vec<&str> = s.split_whitespace().collect();
+    if words.first() == Some(&"static") {
+        words.remove(0);
+    }
+    words.retain(|w| !w.ends_with(".h"));
+    match words[..] {
+        [] => name.to_string(),
+        ["dynamic"] => "*".into(),
+        ["&"] => format!("&{name}"),
+        ["&", n] => format!("&{n}"),
+        [n, ..] => n.to_string(),
+    }
 }

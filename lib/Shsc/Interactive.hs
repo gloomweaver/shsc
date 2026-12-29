@@ -6,7 +6,7 @@ import Shsc.Base
 import Data.Char (isAlphaNum, isAlpha, isDigit, isUpper)
 import System.IO (hPutStrLn, hPutStr, hFlush, stdout, stderr, print, putStrLn)
 
-foreign import ccall "hs_repl_failed" replFailed# :: World# -> Ret# Int#
+foreign import prim "c:hs_repl_failed" replFailed# :: World# -> Ret# Int#
 
 -- | Holds the results of a statement, which may be undefined themselves.
 data Results a = Results a

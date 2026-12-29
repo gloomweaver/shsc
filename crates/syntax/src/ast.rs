@@ -221,6 +221,8 @@ pub enum Decl {
     Default(List<TypeId>),
     /// `foreign import`: Haskell name, entity literal or `NONE`, type.
     Foreign(Sym, u32, TypeId),
+    /// `foreign export`: a function for C, its name there and its type.
+    Export(Name, u32, TypeId),
 }
 
 #[derive(Clone, Copy)]

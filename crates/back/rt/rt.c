@@ -58,7 +58,11 @@ static volatile sig_atomic_t interrupted;  // Ctrl-C at the interactive prompt
 static void interrupt(void);
 // Loops that allocate nothing come here when the timer has fired.
 W hs_loop_tick(void) {
-  if (tick && !held) preempt();
+  if (tick && !held) {
+    int e = errno;
+    preempt();
+    errno = e;
+  }
   return 0;
 }
 W hs_new_array(W n, W x) {
@@ -189,6 +193,7 @@ static size_t stack_bytes(void) {
     else if (t->sp) n += t->stack + t->size - (char *)t->sp;
   return n;
 }
+static void ffi_roots(void);
 static void roots(void) {
   char here;
   for (Thread *t = all; t; t = t->all_next)
@@ -199,6 +204,7 @@ static void roots(void) {
     for (Msg *m = t->pending; m; m = m->next) visit(&m->exc);
   }
   for (int i = 0; i < 5; i++) visit(&exceptions[i]);
+  ffi_roots();
 }
 
 // Stacks of finished threads are used again.
@@ -225,14 +231,22 @@ static void drop_dead(void) {
 static void switch_to(Thread *t) {
   if (t == cur) return;
   Thread *old = cur;
+  int e = errno;
   cur = t;
   hs_switch(&old->sp, t->sp);
+  errno = e;
   drop_dead();
 }
 
 // Nobody can run again: tell the blocked threads.
+static int any_finals(void);
 static void deadlock(void) {
   int any = 0;
+  // A finalizer may be what they wait for.
+  if (any_finals()) {
+    collect_now(1);
+    if (run_head) return;
+  }
   for (Thread *t = all; t; t = t->all_next) {
     W e = t->state == ON_MVAR ? exceptions[1] : t->state == ON_CHANGE ? exceptions[2] : 0;
     if (!e || t->doomed) continue;
@@ -1148,6 +1162,8 @@ W hs_handle_set(File *f, W k, W v) {
   return 0;
 }
 // Stable names: objects move, so each one that was asked about gets a number.
+static W survivor(W w);
+#include "ffi.h"
 typedef struct { W obj, id; } Name;
 static Name *names;  // hash table by address
 static size_t name_cap, name_count;
@@ -1167,18 +1183,24 @@ static void rehash(size_t cap) {
     if (old[i].obj) *name_of(old[i].obj) = old[i].id;
   free(old);
 }
+// Where an object is now, or 0 if nothing has reached it.
+static W survivor(W w) {
+  P p = (P)w;
+  U r = region(p);
+  int from = r == 1 || (major && r < 4 && r > 1 && state[old_block(p)] == FROM);
+  if (from && (*p & 7) == 7) return *p - 7;
+  if (from && !(*p & PIN)) return 0;
+  if (major && (r == 4 || r == 5) && !large[large_at[((char *)p - LARGE) / PAGE] - 1].marked) return 0;
+  return w;
+}
 static void stable_moved(void) {
+  ffi_moved();
   if (!name_count) return;
   name_count = 0;
   for (size_t i = 0; i < name_cap; i++) {
     if (!names[i].obj) continue;
     // A `StableName` keeps its object, so what nothing has reached has no name.
-    P p = (P)names[i].obj;
-    U r = region(p);
-    int from = r == 1 || (major && r < 4 && r > 1 && state[old_block(p)] == FROM);
-    if (from && (*p & 7) == 7) names[i].obj = *p - 7;
-    else if (from && !(*p & PIN)) names[i].obj = 0;
-    else if (major && (r == 4 || r == 5) && !large[large_at[((char *)p - LARGE) / PAGE] - 1].marked) names[i].obj = 0;
+    names[i].obj = survivor(names[i].obj);
     name_count += names[i].obj != 0;
   }
   rehash(name_cap);
@@ -1250,6 +1272,7 @@ static void run(void) {
 #endif
 int main(int argc, char **argv) {
   argc_ = argc, argv_ = argv;
+  haskell_thread = 1;
   setlocale(LC_CTYPE, "C.UTF-8");
   file(&std[0], 0, 1, 0), file(&std[1], 1, 0, 1), file(&std[2], 2, 0, 1);
 #ifdef SHSC_REPL

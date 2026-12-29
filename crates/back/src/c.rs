@@ -40,6 +40,10 @@ typedef W *P;
 #define HIGH(p) ((W)((unsigned *)(p))[1])
 #define AT(p, i) (((P)(p))[i])
 #define CODE(p) ((F *)AT(p, 1))
+// Of memory that may not be aligned.
+#define A(t) typedef t any_##t __attribute__((aligned(1)))
+typedef unsigned short ushort;
+A(short); A(ushort); A(int); A(unsigned); A(W); A(float); A(char);
 #define COLD __attribute__((cold, noinline))
 extern struct { W at, limit; } hs_heap;
 extern volatile int hs_tick;
@@ -94,7 +98,7 @@ pub fn compile(p: &Program) -> String {
     for n in 1..=WIDE {
         writeln!(o, "static F hs_apply{n};").unwrap();
     }
-    let mut shapes: Vec<Option<(Vec<bool>, bool)>> = vec![None; p.cfuns.len()];
+    let mut shapes: Vec<Option<(Vec<Kind>, Kind)>> = vec![None; p.cfuns.len()];
     let mut paps: BTreeSet<(u32, u32)> = BTreeSet::new();
     let mut most = p.codes.iter().filter(|c| !c.thunk).map(|c| c.params.len() as u32).max().unwrap_or(1);
     for c in &p.codes {
@@ -121,12 +125,13 @@ pub fn compile(p: &Program) -> String {
         writeln!(o, "static F {};", pap_name(*g, *k)).unwrap();
     }
     writeln!(o, "static W hs_more[{}];", most as usize + 16).unwrap();
-    let c_type = |d: bool| if d { "double" } else { "W" };
     for (i, (n, s)) in p.cfuns.iter().zip(&shapes).enumerate() {
         if let Some((args, r)) = s {
-            let l: Vec<&str> = args.iter().map(|a| c_type(*a)).collect();
-            let l = if l.is_empty() { "void".into() } else { l.join(", ") };
-            writeln!(o, "{} x_{i}({l}) __asm__(\"{n}\");", c_type(*r)).unwrap();
+            let _ = match n.strip_prefix('&') {
+                Some(n) => writeln!(o, "extern char x_{i}[] __asm__(\"{n}\");"),
+                None if n == "*" => Ok(()),
+                None => writeln!(o, "{} x_{i}({}) __asm__(\"{n}\");", c_type(*r), c_types(args)),
+            };
         }
     }
 
@@ -186,11 +191,43 @@ pub fn compile(p: &Program) -> String {
     }
     writeln!(g.o, "P hs_main = (P){};", statics[&p.main]).unwrap();
 
+    for (i, (at, name, kinds)) in p.exports.iter().enumerate() {
+        let f = g.atom(p.keep[*at]);
+        export(&mut g.o, i, name, kinds, &f);
+    }
     g.helpers(&paps);
     for i in 0..p.codes.len() {
         g.function(i);
     }
     g.o
+}
+
+/// How values travel in C, where a `W` stands for all but floating numbers.
+fn c_type(k: Kind) -> &'static str {
+    match k {
+        Kind::Int => "W",
+        Kind::Double => "double",
+        Kind::Float => "float",
+    }
+}
+fn c_types(l: &[Kind]) -> String {
+    if l.is_empty() { "void".into() } else { l.iter().map(|k| c_type(*k)).collect::<Vec<_>>().join(", ") }
+}
+
+/// See `exports` in `clif`.
+fn export(o: &mut String, i: usize, name: &str, kinds: &str, f: &str) {
+    let kinds: Vec<Kind> = kinds.chars().map(Kind::of).collect();
+    let (ret, args) = kinds.split_last().unwrap();
+    let ps: Vec<String> = args.iter().enumerate().map(|(i, k)| format!("{} a{i}", c_type(*k))).collect();
+    let ps = if ps.is_empty() { "void".into() } else { ps.join(", ") };
+    writeln!(o, "W hs_exported(W, W);\n{0} e_{i}({ps}) __asm__(\"{name}\");\n{0} e_{i}({ps}) {{\n  W l[{1}];", c_type(*ret), kinds.len()).unwrap();
+    for (i, k) in args.iter().enumerate() {
+        let x = if *k == Kind::Int { format!("a{i}") } else { format!("B(a{i})") };
+        writeln!(o, "  l[{i}] = {x};").unwrap();
+    }
+    let r = format!("l[{}]", args.len());
+    let r = if *ret == Kind::Int { r } else { format!("D({r})") };
+    writeln!(o, "  hs_exported({f}, (W)l);\n  return {r};\n}}").unwrap();
 }
 
 fn word(n: i64) -> String {
@@ -563,11 +600,18 @@ impl Gen<'_> {
                 let x = self.prim(*op, l);
                 self.hold(&x)
             }
-            Stg::CCall(f, l, ret) => {
+            Stg::CCall(f, kinds, ret) => {
                 let l: Vec<String> =
-                    l.iter().map(|(a, d)| if *d { self.double(*a) } else { self.atom(*a) }).collect();
-                let r = format!("x_{f}({})", l.join(", "));
-                self.hold(&if *ret { format!("B({r})") } else { r })
+                    kinds.iter().map(|(a, k)| if *k == Kind::Int { self.atom(*a) } else { self.double(*a) }).collect();
+                let r = match self.p.cfuns[*f as usize].as_str() {
+                    "*" => {
+                        let ts: Vec<Kind> = kinds[1..].iter().map(|a| a.1).collect();
+                        format!("(({} (*)({})){})({})", c_type(*ret), c_types(&ts), l[0], l[1..].join(", "))
+                    }
+                    n if n.starts_with('&') => format!("(W)x_{f}"),
+                    _ => format!("x_{f}({})", l.join(", ")),
+                };
+                self.hold(&if *ret == Kind::Int { r } else { format!("B({r})") })
             }
             Stg::Call(c, own, l) => {
                 let l = [vec![self.own(*own)], self.atoms(l)].concat();
@@ -833,6 +877,26 @@ impl Gen<'_> {
             }
             Op::BytesWriteU8 => {
                 put!(self, "((unsigned char *){0})[{1} + 16] = {2};\nKEEP({0});", x[0], x[1], x[2]);
+                self.unit()
+            }
+            Op::AddrReadI8 => format!("*(signed char *)({} + {})", x[0], x[1]),
+            Op::AddrReadU8 => format!("*(unsigned char *)({} + {})", x[0], x[1]),
+            Op::AddrReadI16 => format!("*(any_short *)({} + {})", x[0], x[1]),
+            Op::AddrReadU16 => format!("*(any_ushort *)({} + {})", x[0], x[1]),
+            Op::AddrReadI32 => format!("*(any_int *)({} + {})", x[0], x[1]),
+            Op::AddrReadU32 => format!("*(any_unsigned *)({} + {})", x[0], x[1]),
+            Op::AddrRead64 => format!("*(any_W *)({} + {})", x[0], x[1]),
+            Op::AddrReadF32 => format!("B(*(any_float *)({} + {}))", x[0], x[1]),
+            Op::AddrWrite8 | Op::AddrWrite16 | Op::AddrWrite32 | Op::AddrWrite64 | Op::AddrWriteF32 => {
+                let t = match op {
+                    Op::AddrWrite8 => "char",
+                    Op::AddrWrite16 => "short",
+                    Op::AddrWrite32 => "int",
+                    Op::AddrWrite64 => "W",
+                    _ => "float",
+                };
+                let v = if op == Op::AddrWriteF32 { self.double(l[2]) } else { x[2].clone() };
+                put!(self, "*(any_{t} *)({} + {}) = {v};", x[0], x[1]);
                 self.unit()
             }
             Op::Raise => {

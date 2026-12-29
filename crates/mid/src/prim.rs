@@ -2,7 +2,8 @@
 macro_rules! prims {
     ($($v:ident $s:literal $effect:ident,)*) => {
         #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-        pub enum Op { $($v,)* /** C function; index into `Core::cfuns`. */ C(u32),
+        pub enum Op { $($v,)* /** C function; index into `Core::cfuns`. `*` calls the address that
+                comes first, `&name` gives the address of something. */ C(u32),
             /** Address of an object that a session made earlier. */ Live(u64) }
         impl Op {
             pub fn named(s: &str) -> Option<Op> {
@@ -54,4 +55,11 @@ prims! {
     BytesReadI64 "bytes_read_i64" Effect, BytesWriteI64 "bytes_write_i64" Effect,
     BytesReadF64 "bytes_read_f64" Effect, BytesWriteF64 "bytes_write_f64" Effect,
     BytesReadU8 "bytes_read_u8" Effect, BytesWriteU8 "bytes_write_u8" Effect,
+    AddrReadI8 "addr_read_i8" Effect, AddrReadU8 "addr_read_u8" Effect,
+    AddrReadI16 "addr_read_i16" Effect, AddrReadU16 "addr_read_u16" Effect,
+    AddrReadI32 "addr_read_i32" Effect, AddrReadU32 "addr_read_u32" Effect,
+    AddrRead64 "addr_read_64" Effect, AddrReadF32 "addr_read_f32" Effect,
+    AddrWrite8 "addr_write_8" Effect, AddrWrite16 "addr_write_16" Effect,
+    AddrWrite32 "addr_write_32" Effect, AddrWrite64 "addr_write_64" Effect,
+    AddrWriteF32 "addr_write_f32" Effect,
 }

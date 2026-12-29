@@ -26,6 +26,7 @@ struct Known {
     anyclass: Sym,
     via: Sym,
     foreign_words: [Sym; 5],
+    export: Sym,
 }
 
 pub struct Parser<'a> {
@@ -81,6 +82,7 @@ fn run(lexed: &mut Lexed, names: &mut Interner, recover: bool, trace: bool) -> P
         anyclass: i("anyclass"),
         via: i("via"),
         foreign_words: [i("ccall"), i("prim"), i("capi"), i("safe"), i("unsafe")],
+        export: i("export"),
     };
     let mut p = Parser {
         l: Layout::new(&lexed.toks),
@@ -584,14 +586,21 @@ impl<'a> Parser<'a> {
 
     fn foreign(&mut self) -> P<Decl> {
         self.next();
-        self.expect(Tok::Import, "`import'")?;
+        // `export' is a name everywhere else.
+        let export = self.at(Tok::VarId) && self.cur().val == self.known.export.0;
+        if export {
+            self.next();
+        } else {
+            self.expect(Tok::Import, "`import'")?;
+        }
         while self.at(Tok::VarId) && self.known.foreign_words.contains(&Sym(self.cur().val)) {
             self.next();
         }
         let entity = if self.at(Tok::Str) { self.next().val } else { NONE };
         let name = self.var()?;
         self.expect(Tok::DColon, "`::'")?;
-        Ok(Decl::Foreign(name, entity, self.ty_sig()?))
+        let ty = self.ty_sig()?;
+        Ok(if export { Decl::Export(Name::unqual(name), entity, ty) } else { Decl::Foreign(name, entity, ty) })
     }
 
     /// `[ctx =>] T a b`, also for infix heads.

@@ -1,5 +1,6 @@
 //! Type-checked HIR to Core. Works on demand from `main`: a definition that is
 //! never used is never desugared, so a large library costs nothing here.
+mod foreign;
 use crate::core::*;
 use crate::prim::Op;
 use front::hir::*;
@@ -48,6 +49,9 @@ pub fn desugar_part<'a>(h: &'a Hir, t: Typed, names: &'a mut Interner, main: Var
     d.constructors();
     d.bindings();
     d.wrapper(main);
+    if d.session.from == u32::MAX {
+        d.exports();
+    }
     while let Some(i) = d.queue.pop() {
         d.item(i);
     }
@@ -523,14 +527,21 @@ impl Ds<'_> {
         self.c.ty_lam(tvs, e)
     }
 
+    fn cfun(&mut self, name: &str) -> Op {
+        self.c.cfuns.push(name.to_string());
+        Op::C(self.c.cfuns.len() as u32 - 1)
+    }
     fn foreign(&mut self, v: VarId, f: u32) {
         let f = &self.h.foreigns[f as usize];
         let w = self.vmap[v.0 as usize];
         let ty = self.c.vars[w.0 as usize].ty;
         let entity = &f.entity;
-        let op = if let Some(c) = entity.strip_prefix("c:").or((!f.prim).then_some(&entity[..])) {
-            self.c.cfuns.push(c.to_string());
-            Op::C(self.c.cfuns.len() as u32 - 1)
+        if !f.prim {
+            let e = self.foreign_c(entity, ty);
+            return self.top(w, e);
+        }
+        let op = if let Some(c) = entity.strip_prefix("c:") {
+            self.cfun(c)
         } else {
             Op::named(entity).unwrap_or_else(|| panic!("unknown primitive `{entity}'"))
         };

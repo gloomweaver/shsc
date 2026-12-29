@@ -14,7 +14,7 @@ use crate::stg::*;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
     types::*, AbiParam, Block, BlockArg, ExternalName, FuncRef, GlobalValue, GlobalValueData,
-    InstBuilder, MemFlagsData, SigRef, Signature, TrapCode, UserExternalName, UserFuncName, Value,
+    InstBuilder, MemFlagsData, SigRef, Signature, StackSlotData, StackSlotKind, TrapCode, UserExternalName, UserFuncName, Value,
 };
 use cranelift_codegen::isa::{CallConv, TargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
@@ -76,7 +76,7 @@ const UPDATE: usize = 7;
 struct Ids {
     codes: Vec<FuncId>,
     rt: Vec<FuncId>,
-    cfuns: Vec<FuncId>,
+    cfuns: Vec<CFun>,
     eval: FuncId,
     apply: Vec<FuncId>,
     /// Entry code of partial applications by (given, missing).
@@ -88,6 +88,16 @@ struct Ids {
     heap: DataId,
     /// Set by the timer that switches threads.
     tick: DataId,
+}
+
+/// How to reach a C function.
+enum CFun {
+    Direct(FuncId),
+    /// Declared with another signature, by its number in `shapes`.
+    Through(FuncId, Signature),
+    Address(FuncId, Signature),
+    /// The address comes first among the arguments.
+    Dynamic,
 }
 
 /// What a piece of generated code is for.
@@ -133,7 +143,55 @@ pub fn compile(p: &Program) -> Vec<u8> {
     let r = m.declare_data_in_data(ids.0[&p.main], &mut d);
     d.write_data_addr(0, r, 0);
     m.define_data(main, &d).unwrap();
+    exports(p, &mut m, &ids.0);
     m.finish().emit().unwrap()
+}
+
+fn export_sig(kinds: &str) -> Signature {
+    let (args, ret) = kinds.split_at(kinds.len() - 1);
+    call_sig(args.chars().map(Kind::of), Kind::of(ret.chars().next().unwrap()))
+}
+
+/// The functions that C finds by name. Each puts its arguments into an array
+/// with room for the result behind them, and lets the runtime call Haskell.
+fn exports(p: &Program, m: &mut ObjectModule, statics: &HashMap<V, DataId>) {
+    let run = c_sig(&[false, false], false);
+    let run = m.declare_function("hs_exported", Linkage::Import, &run).unwrap();
+    let mut fctx = FunctionBuilderContext::new();
+    for (at, name, kinds) in &p.exports {
+        let (args, ret) = kinds.split_at(kinds.len() - 1);
+        let mut ctx = Context::new();
+        ctx.func.signature = export_sig(kinds);
+        let f = m.declare_function(name, Linkage::Export, &ctx.func.signature).unwrap();
+        let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
+        let block = b.create_block();
+        b.append_block_params_for_function_params(block);
+        b.switch_to_block(block);
+        b.seal_all_blocks();
+        let slot = StackSlotData::new(StackSlotKind::ExplicitSlot, kinds.len() as u32 * 8, 3);
+        let slot = b.create_sized_stack_slot(slot);
+        for (i, k) in args.chars().enumerate() {
+            let mut v = b.block_params(block)[i];
+            if k == 'f' {
+                v = b.ins().fpromote(F64, v);
+            }
+            b.ins().stack_store(I64, v, slot, i as i32 * 8);
+        }
+        let Atom::Static(g) = p.keep[*at] else { panic!("an exported function is not at top level") };
+        let g = m.declare_data_in_func(statics[&g], b.func);
+        let g = b.ins().symbol_value(I64, g);
+        let a = b.ins().stack_addr(I64, slot, 0);
+        let run = m.declare_func_in_func(run, b.func);
+        b.ins().call(run, &[g, a]);
+        let t = if matches!(ret, "f" | "d") { F64 } else { I64 };
+        let mut r = b.ins().stack_load(I64, t, slot, args.len() as i32 * 8);
+        if ret == "f" {
+            r = b.ins().fdemote(F32, r);
+        }
+        b.ins().return_(&[r]);
+        b.finalize(m.target_config());
+        m.define_function(f, &mut ctx).unwrap();
+    }
 }
 
 /// Generates code and data for `p` into `m`. Returns where the top-level
@@ -153,21 +211,41 @@ pub fn emit<M: Module>(
     }
     let import = |m: &mut M, name: &str, s: &Signature| m.declare_function(name, Linkage::Import, s).unwrap();
     let rt = RT.iter().map(|(n, k)| import(m, n, &c_sig(&vec![false; *k], false))).collect();
-    let mut shapes: Vec<Option<(Vec<bool>, bool)>> = vec![None; p.cfuns.len()];
+    let mut shapes: Vec<Option<Signature>> = vec![None; p.cfuns.len()];
     for c in &p.codes {
         c.body.visit(&mut |s| {
             if let Stg::CCall(f, args, r) = s {
-                shapes[*f as usize] = Some((args.iter().map(|a| a.1).collect(), *r));
+                shapes[*f as usize] = Some(call_sig(args.iter().map(|a| a.1), *r));
             }
         });
+    }
+    // One name can be imported with several types, but is declared once.
+    let mut declared: HashMap<&str, (FuncId, Signature)> = HashMap::new();
+    for (n, s) in p.cfuns.iter().zip(&shapes) {
+        if let (Some(s), false) = (s, n.starts_with(['&', '*'])) {
+            declared.entry(n).or_insert_with(|| (import(m, n, s), s.clone()));
+        }
+    }
+    // What the program exports itself is known already.
+    if how == Use::Program {
+        for (_, n, kinds) in &p.exports {
+            let s = export_sig(kinds);
+            declared.insert(n, (m.declare_function(n, Linkage::Export, &s).unwrap(), s));
+        }
     }
     let cfuns = p
         .cfuns
         .iter()
-        .zip(&shapes)
+        .zip(shapes)
         .map(|(n, s)| {
-            let (a, r) = s.clone().unwrap_or_default();
-            import(m, n, &c_sig(&a, r))
+            let Some(s) = s.filter(|_| n != "*") else { return CFun::Dynamic };
+            let name = n.strip_prefix('&').unwrap_or(n);
+            let (f, t) = declared.entry(name).or_insert_with(|| (import(m, name, &s), s.clone())).clone();
+            match name.len() < n.len() {
+                true => CFun::Address(f, t),
+                false if s == t => CFun::Direct(f),
+                false => CFun::Through(f, t),
+            }
         })
         .collect();
     let shared = match how {
@@ -360,6 +438,18 @@ fn c_sig(args: &[bool], ret: bool) -> Signature {
     s
 }
 
+fn call_sig(args: impl Iterator<Item = Kind>, ret: Kind) -> Signature {
+    let t = |k| AbiParam::new(match k {
+        Kind::Int => I64,
+        Kind::Double => F64,
+        Kind::Float => F32,
+    });
+    let mut s = Signature::new(CallConv::SystemV);
+    s.params = args.map(t).collect();
+    s.returns.push(t(ret));
+    s
+}
+
 enum Job {
     Code(usize),
     Eval,
@@ -474,6 +564,8 @@ struct Gen<'a> {
 }
 
 const MEM: MemFlagsData = MemFlagsData::trusted();
+/// Memory of C, at addresses that may be anything.
+const ANY: MemFlagsData = MemFlagsData::new();
 
 impl Gen<'_> {
     fn int(&mut self, n: i64) -> Value {
@@ -959,13 +1051,7 @@ impl Gen<'_> {
             }
             Stg::Con(k, l) => self.con(*k, l),
             Stg::Prim(op, l) => self.prim(*op, l),
-            Stg::CCall(f, l, ret) => {
-                let kinds: Vec<bool> = l.iter().map(|a| a.1).collect();
-                let args: Vec<Value> =
-                    l.iter().map(|(a, d)| if *d { self.double(*a) } else { self.atom(*a) }).collect();
-                let r = self.call(self.ids.cfuns[*f as usize], &args, c_sig(&kinds, *ret));
-                if *ret { self.bits(r) } else { r }
-            }
+            Stg::CCall(f, l, ret) => self.c_call(*f, l, *ret),
             Stg::Call(c, own, l) => {
                 let mut args = vec![self.own(*own)];
                 args.extend(self.atoms(l));
@@ -998,6 +1084,50 @@ impl Gen<'_> {
                 self.expr(s, To::Block(done));
                 self.b.switch_to_block(done);
                 self.b.block_params(done)[0]
+            }
+        }
+    }
+    fn c_call(&mut self, f: u32, l: &[(Atom, Kind)], ret: Kind) -> Value {
+        let mut args = Vec::new();
+        for (a, k) in l {
+            args.push(match k {
+                Kind::Int => self.atom(*a),
+                Kind::Double => self.double(*a),
+                Kind::Float => {
+                    let x = self.double(*a);
+                    self.b.ins().fdemote(F32, x)
+                }
+            });
+        }
+        let kinds = l.iter().map(|a| a.1);
+        let all = self.ids;
+        let i = match &all.cfuns[f as usize] {
+            CFun::Direct(f) => {
+                let f = self.func(*f, call_sig(kinds, ret));
+                self.b.ins().call(f, &args)
+            }
+            CFun::Address(f, s) => {
+                let f = self.func(*f, s.clone());
+                return self.b.ins().func_addr(I64, f);
+            }
+            CFun::Through(f, s) => {
+                let f = self.func(*f, s.clone());
+                let f = self.b.ins().func_addr(I64, f);
+                let s = self.b.import_signature(call_sig(kinds, ret));
+                self.b.ins().call_indirect(s, f, &args)
+            }
+            CFun::Dynamic => {
+                let s = self.b.import_signature(call_sig(kinds.skip(1), ret));
+                self.b.ins().call_indirect(s, args[0], &args[1..])
+            }
+        };
+        let r = self.b.inst_results(i)[0];
+        match ret {
+            Kind::Int => r,
+            Kind::Double => self.bits(r),
+            Kind::Float => {
+                let r = self.b.ins().fpromote(F64, r);
+                self.bits(r)
             }
         }
     }
@@ -1374,6 +1504,44 @@ impl Gen<'_> {
                 let p = slot(self, 0);
                 let x = self.atom(l[2]);
                 self.b.ins().istore8(MEM, x, p, 16);
+                self.atom(Atom::Nullary(self.p.unit))
+            }
+            Op::AddrReadI8 | Op::AddrReadU8 | Op::AddrReadI16 | Op::AddrReadU16 | Op::AddrReadI32
+            | Op::AddrReadU32 | Op::AddrRead64 | Op::AddrReadF32 => {
+                let (p, i) = (self.atom(l[0]), self.atom(l[1]));
+                let p = self.b.ins().iadd(p, i);
+                let i = self.b.ins();
+                match op {
+                    Op::AddrReadI8 => i.sload8(I64, ANY, p, 0),
+                    Op::AddrReadU8 => i.uload8(I64, ANY, p, 0),
+                    Op::AddrReadI16 => i.sload16(I64, ANY, p, 0),
+                    Op::AddrReadU16 => i.uload16(I64, ANY, p, 0),
+                    Op::AddrReadI32 => i.sload32(ANY, p, 0),
+                    Op::AddrReadU32 => i.uload32(ANY, p, 0),
+                    Op::AddrRead64 => i.load(I64, ANY, p, 0),
+                    _ => {
+                        let x = i.load(F32, ANY, p, 0);
+                        let x = self.b.ins().fpromote(F64, x);
+                        self.bits(x)
+                    }
+                }
+            }
+            Op::AddrWrite8 | Op::AddrWrite16 | Op::AddrWrite32 | Op::AddrWrite64 | Op::AddrWriteF32 => {
+                let (p, i) = (self.atom(l[0]), self.atom(l[1]));
+                let p = self.b.ins().iadd(p, i);
+                if op == Op::AddrWriteF32 {
+                    let x = self.double(l[2]);
+                    let x = self.b.ins().fdemote(F32, x);
+                    self.b.ins().store(ANY, x, p, 0);
+                } else {
+                    let x = self.atom(l[2]);
+                    match op {
+                        Op::AddrWrite8 => self.b.ins().istore8(ANY, x, p, 0),
+                        Op::AddrWrite16 => self.b.ins().istore16(ANY, x, p, 0),
+                        Op::AddrWrite32 => self.b.ins().istore32(ANY, x, p, 0),
+                        _ => self.b.ins().store(ANY, x, p, 0),
+                    };
+                }
                 self.atom(Atom::Nullary(self.p.unit))
             }
             Op::Raise => {

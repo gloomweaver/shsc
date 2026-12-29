@@ -22,10 +22,14 @@ pub fn parses(src: &str) -> bool {
 /// The text in standard style.
 pub fn format(src: &str) -> Result<String, Box<Diag>> {
     let whole = |m: &str| Box::new(Diag::new(Span::default(), m));
-    let a = Source::read(src)?;
+    let refuse = |e: &str| Err(whole(&format!("files that use {e} cannot be formatted")));
     // Extensions with text in it that is not made of Haskell tokens.
+    let a = match Source::read(src) {
+        Err(_) if src.lines().any(|l| l.starts_with("{-# LANGUAGE") && l.contains("CPP")) => return refuse("CPP"),
+        a => a?,
+    };
     if let Some(e) = ["CPP", "QuasiQuotes", "Arrows", "MultilineStrings"].iter().find(|e| a.on(e)) {
-        return Err(whole(&format!("files that use {e} cannot be formatted")));
+        return refuse(e);
     }
     let out = Printer::new(&a).run();
     let b = Source::read(&out).map_err(|e| whole(&format!("the formatted text would not parse ({})", e.msg)))?;
@@ -307,7 +311,7 @@ impl<'s, 'a> Printer<'s, 'a> {
         }
         for d in &a.decl.nodes {
             match d {
-                Decl::Sig(_, t) | Decl::Foreign(_, _, t) | Decl::TypeSyn(_, _, t) | Decl::Deriving(_, t) => tail(t),
+                Decl::Sig(_, t) | Decl::Foreign(_, _, t) | Decl::Export(_, _, t) | Decl::TypeSyn(_, _, t) | Decl::Deriving(_, t) => tail(t),
                 _ => {}
             }
         }

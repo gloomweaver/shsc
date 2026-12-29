@@ -328,7 +328,7 @@ known! {
         pat_error "patError", sel_error "recSelError", con_error "recConError",
         no_method "noMethodError", unpack "unpackCString#", unpack_utf8 "unpackCStringUtf8#",
         eq_string "eqString", mk_ratio "mkRationalLit", big_lit "integerFromWords#",
-        main_wrapper "runMainIO", mk_tr_con "mkTrCon#", otherwise "otherwise",
+        main_wrapper "runMainIO", mk_tr_con "mkTrCon#", callback "callback#", otherwise "otherwise",
     }
     cons {
         nil "[]", cons ":", unit "()", true_ "True", false_ "False", i_hash "I#", c_hash "C#",

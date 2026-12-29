@@ -196,6 +196,17 @@ impl Dumper<'_> {
                 self.p("(default");
                 self.many(l, Self::ty);
             }
+            Decl::Export(n, e, t) => {
+                self.p("(export ");
+                self.sym(n.n);
+                self.p(" ");
+                if e != NONE {
+                    self.lit(LitId(e));
+                }
+                self.p(" :: ");
+                self.ty(t);
+                self.p(")");
+            }
             Decl::Foreign(n, e, t) => {
                 self.p("(foreign ");
                 self.sym(n);
