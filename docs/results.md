@@ -22,6 +22,15 @@ than `-O0`'s in 23 and faster than `-O1`'s in one.
 | simple (1,124 lines), time | 64 ms | 470 ms | 1294 ms |
 | simple, compiler memory | 39 MB | 204 MB | 254 MB |
 
+| size of compiled programs, as built / stripped | ghs | `ghc -O0` | `ghc -O1` |
+| --- | --- | --- | --- |
+| hello world | 0.16 / 0.14 MB | 12.5 / 7.4 MB | 12.5 / 7.4 MB |
+| simple | 0.73 / 0.61 MB | 13.5 / 7.9 MB | 12.9 / 7.6 MB |
+| geometric mean of the 73 | 0.33 / 0.27 MB | 13.4 / 7.9 MB | 12.9 / 7.6 MB |
+
+libc and libm are shared in all of them; ghs's also need libgc (0.2 MB), GHC's
+libgmp (0.5 MB). The ghs binary is 30.8 MB, stripped 3.9 MB.
+
 What to keep in mind:
 
 - Other work was running in the VM, and two programs were measured at a time.

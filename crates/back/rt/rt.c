@@ -1159,7 +1159,11 @@ int main(int argc, char **argv) {
   setlocale(LC_CTYPE, "C.UTF-8");
   file(&std[0], 0, 1, 0), file(&std[1], 1, 0, 1), file(&std[2], 2, 0, 1);
   GC_set_all_interior_pointers(0);
+  // Haskell programs allocate far more than they keep: start with room for
+  // that, as GHC does, and let the heap grow to twice the live data.
+  GC_set_free_space_divisor(1);
   GC_INIT();
+  if (GC_get_heap_size() < 16 << 20) GC_expand_hp((16 << 20) - GC_get_heap_size());
   GC_set_start_callback(gc_start);
   GC_set_warn_proc(GC_ignore_warn_proc);
 
