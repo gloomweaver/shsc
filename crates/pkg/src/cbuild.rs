@@ -10,7 +10,7 @@
 //!
 //! Plain C files are only compiled. A cmake project runs its own scripts, so this is
 //! only for libraries that the project itself asks for, and an editor never builds.
-use crate::clib::{always, harmless, pkg_config, CLib, Found, How, Origin};
+use crate::clib::{always, harmless, pkg_config, units, CLib, Found, How, Origin};
 use crate::fetch::sha256;
 use crate::lock::{Pin, LOCK};
 use crate::store::{io, temp, write_file, Home};
@@ -329,7 +329,7 @@ impl Cmake<'_> {
     fn find(&self, id: &str, build: bool) -> Res<Found> {
         let name = &self.l.name;
         let options: Vec<String> = self.l.cmake.iter().map(|(k, v)| format!("-D{k}={v}")).collect();
-        let dir = place(self.home, name, &["cmake 2", id, &compiler()?, &options.join("\0"), &self.cflags.join("\0")])?;
+        let dir = place(self.home, name, &["cmake 3", id, &compiler()?, &options.join("\0"), &self.cflags.join("\0")])?;
         let current = dir.join("current");
         let key = || if self.own { stamp_all(self.src) } else { "1".into() };
         let read = |key: Option<&str>| -> Option<Found> {
@@ -481,13 +481,13 @@ impl Cmake<'_> {
             let n = n.strip_prefix(":lib").and_then(|n| n.strip_suffix(".a")).unwrap_or(n);
             libs.iter().find(|p| ext(p) == "a" && p.file_stem().is_some_and(|s| s.to_str().and_then(|s| s.strip_prefix("lib")) == Some(n)))
         };
-        let mut more = Vec::new();
+        let mut more: Vec<Vec<String>> = Vec::new();
         let mut archives = Vec::new();
-        for w in std::mem::take(&mut f.libs) {
-            match at(&w) {
+        for u in units(&std::mem::take(&mut f.libs)) {
+            match at(&u[0]) {
                 Some(p) => archives.push(p.display().to_string()),
-                None if w.starts_with("-L") && Path::new(&w[2..]).starts_with(&out) => {}
-                None => more.push(w),
+                None if u[0].strip_prefix("-L").is_some_and(|d| Path::new(d).starts_with(&out)) => {}
+                None => more.push(u),
             }
         }
         for p in &libs {
@@ -495,34 +495,35 @@ impl Cmake<'_> {
             if ext(p) == "a" && !archives.contains(&w) {
                 archives.push(w);
             } else if ext(p) != "a" && at(&format!("-l{}", stem(p))).is_none() {
-                let w = format!("-l{}", stem(p));
+                let w = vec![format!("-l{}", stem(p))];
                 if !more.contains(&w) {
                     more.insert(0, w);
                 }
-                let l = format!("-L{}", p.parent().unwrap().display());
+                let l = vec![format!("-L{}", p.parent().unwrap().display())];
                 if !more.contains(&l) {
                     more.insert(0, l);
                 }
             }
         }
-        for w in needed(&fs::read_to_string(&dot).unwrap_or_default()) {
+        for u in needed(&fs::read_to_string(&dot).unwrap_or_default()) {
+            let w = &u[0];
             let own = w.strip_prefix("-l").is_some_and(|n| libs.iter().any(|p| stem(p) == n));
             // Some names are only of targets that cmake lost sight of.
             let there = || w.strip_prefix("-l").is_none_or(|n| always(n) || crate::clib::probe(n).is_some());
-            if !own && !more.contains(&w) && there() {
-                more.push(w);
+            if !own && !more.contains(&u) && there() {
+                more.push(u);
             }
         }
         let mut cpp = false;
         files(work, &mut |p| cpp |= p.to_str().is_some_and(|p| [".cpp.o", ".cc.o", ".cxx.o"].iter().any(|e| p.ends_with(e))));
         if cpp && !archives.is_empty() {
-            more.push(CXX.into());
+            more.push(vec![CXX.into()]);
         }
         if archives.len() > 1 && !cfg!(target_os = "macos") {
             archives.insert(0, "-Wl,--start-group".into());
             archives.push("-Wl,--end-group".into());
         }
-        f.libs = [archives, more].concat();
+        f.libs = [archives, more.concat()].concat();
         sweep(dir, &out, "out-");
         Ok(f)
     }
@@ -564,7 +565,7 @@ fn copy_all(from: &Path, to: &Path) -> Res<()> {
 
 /// Libraries of the system that static libraries need, from cmake's graph of what
 /// uses what. An archive does not say this itself.
-fn needed(dot: &str) -> Vec<String> {
+fn needed(dot: &str) -> Vec<Vec<String>> {
     let quoted = |s: &str| -> Vec<String> { s.split('"').skip(1).step_by(2).map(str::to_string).collect() };
     let (mut nodes, mut edges) = (HashMap::new(), Vec::new());
     let mut order = Vec::new();
@@ -594,18 +595,21 @@ fn needed(dot: &str) -> Vec<String> {
             "OpenGL::GL" if cfg!(target_os = "macos") => vec!["-framework".into(), "OpenGL".into()],
             "OpenGL::GL" => vec!["-lGL".into()],
             l if l.starts_with('/') && ["/usr/lib", "/lib"].iter().any(|d| l.starts_with(d)) && library(Path::new(l)) => vec![format!("-l{}", stem(Path::new(l)))],
+            // The SDK of macOS has descriptions of the system's libraries.
+            l if l.starts_with('/') && l.contains(".sdk/usr/lib/lib") && l.ends_with(".tbd") => vec![format!("-l{}", stem(Path::new(l)))],
             l if l.starts_with('/') && l.ends_with(".framework") => vec!["-framework".into(), Path::new(l).file_stem().unwrap().to_string_lossy().into_owned()],
             l if l.starts_with(['/', '-']) => l.split_whitespace().map(String::from).collect(),
             l if always(l) || crate::clib::valid_name(l) && edges.iter().all(|e| e.0 != n) => vec![format!("-l{l}")],
             _ => continue,
         };
         // A target of the project itself has a shape of its own.
-        let pair = w.len() == 2 && w[0] == "-framework";
-        if (pair || w.iter().all(|w| harmless(w, true) && (w.starts_with('-') || Path::new(w).is_file()))) && !out.contains(&w) {
-            out.push(w);
+        for u in units(&w) {
+            if harmless(&u[0], true) && (u[0].starts_with('-') || Path::new(&u[0]).is_file()) && !out.contains(&u) {
+                out.push(u);
+            }
         }
     }
-    out.concat()
+    out
 }
 
 /// The lines that say why, out of all that a build prints.
@@ -649,13 +653,21 @@ mod tests {
     "node5" -> "node0"  // raylib -> glfw
     "node8" [ label = "-framework Cocoa", shape = septagon ];
     "node5" -> "node8"  // raylib -> -framework Cocoa
+    "node11" [ label = "-framework IOKit -framework CoreFoundation", shape = septagon ];
+    "node5" -> "node11"
+    "node12" [ label = "/System/Library/Frameworks/OpenGL.framework", shape = septagon ];
+    "node5" -> "node12"
+    "node13" [ label = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/lib/libz.tbd", shape = septagon ];
+    "node5" -> "node13"
     "node9" [ label = "test", shape = egg ];
     "node10" [ label = "cunit", shape = septagon ];
     "node9" -> "node10"
 }"#;
         let mut l = needed(dot);
         l.sort();
-        assert_eq!(l, ["-framework", "-lm", "-pthread", "Cocoa"]);
+        let l: Vec<String> = l.iter().map(|u| u.join(" ")).collect();
+        let frameworks = ["Cocoa", "CoreFoundation", "IOKit", "OpenGL"].map(|f| format!("-framework {f}"));
+        assert_eq!(l, [&frameworks[..], &["-lm", "-lz", "-pthread"].map(String::from)].concat());
     }
 
     #[test]

@@ -320,7 +320,7 @@ fn c_projects() {
         return eprintln!("there is no cmake here");
     }
     let mut w = World::new();
-    let cmake = "cmake_minimum_required(VERSION 3.10)\nproject(geo C)\nadd_library(geo src/geo.c)\ntarget_compile_definitions(geo PRIVATE BY=${BY})\ntarget_link_libraries(geo PRIVATE m)\ninstall(TARGETS geo DESTINATION lib)\ninstall(FILES geo.h DESTINATION include)\n";
+    let cmake = "cmake_minimum_required(VERSION 3.10)\nproject(geo C)\nadd_library(geo src/geo.c)\ntarget_compile_definitions(geo PRIVATE BY=${BY})\ntarget_link_libraries(geo PRIVATE m)\nif(APPLE)\ntarget_link_libraries(geo PRIVATE \"-framework IOKit\" \"-framework CoreFoundation\" \"-framework Cocoa\")\nendif()\ninstall(TARGETS geo DESTINATION lib)\ninstall(FILES geo.h DESTINATION include)\n";
     let files = [("CMakeLists.txt", cmake), ("geo.h", "double geo_len(double x);\n"), ("src/geo.c", "#include <math.h>\ndouble geo_len(double x) { return BY * sqrt(x); }\n")];
     w.package("geo", "1", "", &files);
     let store = fs::read_dir(w.dir.join("home/store")).unwrap().next().unwrap().unwrap().path();

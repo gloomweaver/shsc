@@ -198,13 +198,39 @@ pub fn join(l: &[String]) -> String {
 }
 
 /// Flags whose value may be the next word.
-const TAKES: [&str; 11] = ["-I", "-D", "-U", "-L", "-l", "-F", "-isystem", "-iquote", "-idirafter", "-include", "-framework"];
+const TAKES: [&str; 13] =
+    ["-I", "-D", "-U", "-L", "-l", "-F", "-isystem", "-iquote", "-idirafter", "-include", "-framework", "-weak_framework", "-needed_framework"];
+
+/// Flags with the words that belong to them, such as `-framework Cocoa`. Only
+/// these may be compared, left out or put in another order. What compilers take
+/// as one word is one: `-L /x` becomes `-L/x`, and `-Xlinker a -Xlinker b`
+/// becomes `-Wl,a,b`.
+pub(crate) fn units(l: &[String]) -> Vec<Vec<String>> {
+    let mut out: Vec<Vec<String>> = Vec::new();
+    let mut it = l.iter().peekable();
+    while let Some(w) = it.next() {
+        let next = if TAKES.contains(&w.as_str()) || w == "-Xlinker" { it.next() } else { None };
+        out.push(match next {
+            Some(v) if w == "-Xlinker" => {
+                let mut all = format!("-Wl,{v}");
+                while it.next_if(|w| *w == "-Xlinker").is_some() {
+                    it.next().iter().for_each(|v| all += &format!(",{v}"));
+                }
+                vec![all]
+            }
+            Some(v) if w.len() == 2 => vec![format!("{w}{v}")],
+            Some(v) => vec![w.clone(), v.clone()],
+            None => vec![w.clone()],
+        });
+    }
+    out
+}
 
 pub(crate) fn harmless(w: &str, linking: bool) -> bool {
     let starts = |l: &[&str]| l.iter().any(|p| w.starts_with(p));
     if linking {
         let file = |e: &str| w.ends_with(e) || w.contains(&format!("{e}."));
-        return starts(&["-L", "-l", "-F", "-pthread", "-framework"]) || linker(w) || !w.starts_with(['-', '@']) && (w.ends_with(".a") || w.ends_with(".o") || w.ends_with(".dylib") || file(".so"));
+        return starts(&["-L", "-l", "-F", "-pthread", "-framework", "-weak_framework", "-needed_framework"]) || linker(w) || !w.starts_with(['-', '@']) && (w.ends_with(".a") || w.ends_with(".o") || w.ends_with(".dylib") || file(".so"));
     }
     let f = w.starts_with("-f") && !starts(&["-fplugin", "-fpass-plugin", "-fuse-ld", "-fcrash", "-fmodule", "-fprofile", "-fsave", "-foptimization-record-file", "-fdiagnostics"]);
     f || starts(&["-I", "-D", "-U", "-F", "-isystem", "-iquote", "-idirafter", "-include", "-std=", "-pthread", "-m", "-W"]) && !starts(&["-Wl,", "-Wa,", "-Wp,", "-mllvm", "-mlink"])
@@ -227,11 +253,13 @@ fn linker(w: &str) -> bool {
     true
 }
 
-/// Checks flags, and joins those that go together into one word where C
-/// compilers allow it.
+/// Checks flags that were given by hand.
 pub fn check(flags: &[String], linking: bool) -> Result<(), String> {
     let mut it = flags.iter();
     while let Some(w) = it.next() {
+        if w == "-Xlinker" {
+            return Err("write `-Wl,FLAG' for `-Xlinker FLAG'".into());
+        }
         if !harmless(w, linking) {
             let what = if linking { "--libs" } else { "--cflags" };
             return Err(format!("the flag `{w}' is not accepted in {what}"));
@@ -263,7 +291,8 @@ impl CLib {
     }
     /// The flags given by hand.
     pub fn given(&self, dir: &Path) -> (Vec<String>, Vec<String>) {
-        (absolute(&self.cflags, dir), absolute(&self.libs, dir))
+        let all = |l| absolute(&units(l).concat(), dir);
+        (all(&self.cflags), all(&self.libs))
     }
     /// What a person writes for it.
     pub fn address(&self) -> String {
@@ -299,7 +328,6 @@ fn absolute(l: &[String], dir: &Path) -> Vec<String> {
     let one = |w: &String| {
         let join = |p: &str| dir.join(p).display().to_string();
         if std::mem::take(&mut path) || !w.starts_with('-') {
-            // The word after `-framework` or `-l` is no path.
             return join(w);
         }
         let dirs = ["-isystem", "-iquote", "-idirafter", "-I", "-L", "-F"];
@@ -313,7 +341,8 @@ fn absolute(l: &[String], dir: &Path) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut one = one;
     for w in l {
-        let name = out.last().is_some_and(|p| ["-framework", "-l", "-D", "-U"].contains(&p.as_str()));
+        // The word after `-framework` is no path.
+        let name = out.last().is_some_and(|p| ["-framework", "-weak_framework", "-needed_framework"].contains(&p.as_str()));
         out.push(if name { w.clone() } else { one(w) });
     }
     out
@@ -341,14 +370,7 @@ pub(crate) fn pkg_config(names: &[&str], dirs: &[PathBuf]) -> Option<Found> {
         }
         // Leave out what has no place here, such as `-R`.
         let l = words(&String::from_utf8(o.stdout).ok()?).ok()?;
-        let (mut out, mut value) = (Vec::new(), false);
-        for w in l {
-            if std::mem::take(&mut value) || harmless(&w, linking) {
-                value = !value && TAKES.contains(&w.as_str());
-                out.push(w);
-            }
-        }
-        Some(out)
+        Some(units(&l).into_iter().filter(|u| harmless(&u[0], linking)).collect::<Vec<_>>().concat())
     };
     let (cflags, libs) = (ask("--cflags", false)?, ask("--libs", true)?);
     let v = command().arg("--modversion").arg(names[0]).output().ok().and_then(|o| String::from_utf8(o.stdout).ok());
@@ -403,6 +425,17 @@ mod tests {
         for bad in ["^>=3", ">=", ">=1 || <0", "new", ">=1 &&"] {
             assert!(range(bad).is_err(), "{bad}");
         }
+    }
+    #[test]
+    fn flags_with_a_value() {
+        let l = words("-framework IOKit -framework Cocoa -weak_framework Metal -L /l -l x -Xlinker -rpath -Xlinker /r -isystem i -lm").unwrap();
+        let u = units(&l);
+        assert_eq!(u[..3], [["-framework", "IOKit"], ["-framework", "Cocoa"], ["-weak_framework", "Metal"]]);
+        assert_eq!(u[3..].concat(), ["-L/l", "-lx", "-Wl,-rpath,/r", "-isystem", "i", "-lm"]);
+        let c = CLib { libs: words("-framework IOKit -framework Cocoa -L l -l x").unwrap(), cflags: words("-isystem i -include a.h -I j").unwrap(), ..CLib::default() };
+        let (cflags, libs) = c.given(Path::new("/p"));
+        assert_eq!(libs, ["-framework", "IOKit", "-framework", "Cocoa", "-L/p/l", "-lx"]);
+        assert_eq!(cflags, ["-isystem", "/p/i", "-include", "/p/a.h", "-I/p/j"]);
     }
     #[test]
     fn flags() {
