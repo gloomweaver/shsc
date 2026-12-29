@@ -69,7 +69,9 @@ Generated code and `crates/back/rt/rt.c` agree on these.
   collector must not be kept in an `Addr#` or `Int#` alone: keep the array.
 - **Nursery**: allocation is a bump of `hs_heap.at`, inline, once for a whole
   group of `let`s. It has 4 MB at first, and grows to 16 MB while more than 1/32
-  survives. What survives a collection is moved to the old generation at once.
+  survives. What survives is copied within the nursery once, and to the
+  old generation the second time. Otherwise a tail of a lazy list that got old
+  would keep everything alive that is produced after it.
 - **Old generation**: copied when it has grown to twice what was live, but not
   below 16 MB. Objects above 8 KB never move.
 - **Stacks are scanned conservatively**: what a word on a stack may point to or

@@ -1,8 +1,10 @@
 // Garbage collector: two generations, mostly copying.
 //
 // New objects are allocated one after the other in the nursery. When it is
-// full, what is still in use is copied to the old generation, and now and then
-// the old generation is copied as well. Stacks are not described by the
+// full, what is still in use is copied to other blocks of the nursery ("aged"),
+// and to the old generation the next time. This matters for lazy lists: a tail
+// in the old generation keeps all alive that comes after it, though nobody else
+// may want it. Now and then the old generation is copied as well. Stacks are not described by the
 // compiler: any word on them may be a pointer, so objects that they seem to
 // refer to stay where they are ("pinned"). Fields of objects are described by
 // the headers, and are updated when what they refer to moves.
@@ -95,8 +97,12 @@ static size_t young_blocks;    // in the nursery
 static Vec gaps;               // between pinned objects: start, end
 static size_t next_block, next_gap;
 static size_t budget;          // to allocate before the next collection
-// By nursery block: 1 for pinned objects, 2 for ones of the current collection.
-static unsigned char *has_pins;
+// By nursery block. The later two are for the collection that is going on, and
+// become the first two after it.
+enum { PINS = 1, AGED = 2, NEW_PINS = 4, NEW_AGED = 8 };
+static unsigned char *marks;
+static char *aged_at, *aged_end;
+static size_t copied;  // bytes
 
 static void clear(char *from, char *to) {
   if (from < to) *(P)from = FREE | (to - from) / 8 << 32;
@@ -272,6 +278,19 @@ static P old_alloc(W n) {
   old_at += n * 8;
   return p;
 }
+// The same in an unused block of the nursery.
+static P aged_alloc(W n) {
+  if (aged_at + n * 8 > aged_end) {
+    clear(aged_at, aged_end);
+    while (next_block < young_blocks && marks[next_block]) next_block++;
+    if (next_block == young_blocks) grow(&nursery, ++young_blocks * BLOCK);
+    marks[next_block] = NEW_AGED;
+    aged_at = block_start(next_block++), aged_end = aged_at + BLOCK;
+  }
+  P p = (P)aged_at;
+  aged_at += n * 8;
+  return p;
+}
 static void mark_large(P p) {
   unsigned i = large_at[((char *)p - LARGE) / PAGE];
   if (!i || large[i - 1].marked) return;
@@ -301,8 +320,11 @@ static inline void visit(W *slot) {
   }
   W h = *p;
   if (h & PIN) return;
+  int m = young(p) ? marks[block_number(p)] : AGED;
+  if (m & NEW_AGED) return;
   W n = words(p, h);
-  P to = old_alloc(n);
+  P to = m & AGED ? old_alloc(n) : aged_alloc(n);
+  copied += n * 8;
   for (W i = 0; i < n; i++) to[i] = p[i];
   *p = (W)to | 7;
   *slot = (W)to;
@@ -365,7 +387,7 @@ static void pin(W w) {
   *p = h | PIN;
   pinned_bytes += words(p, h) * 8;
   if (r > 1) push(&pinned, b);
-  else if (!(has_pins[b] & 2)) has_pins[b] |= 2, push(&pinned, b);
+  else if (!(marks[b] & NEW_PINS)) marks[b] |= NEW_PINS, push(&pinned, b);
   push(&work, (W)p);
 }
 static void pin_range(void *from, void *to) {
@@ -412,8 +434,7 @@ __attribute__((noinline)) static void collect(int all_of_it) {
     old_used = 0;
     remembered.n = 0;
   }
-  pinned_bytes = 0;
-  size_t before = old_used * BLOCK - (old_end - old_at);
+  pinned_bytes = copied = 0;
   // Everything that stays where it is has to be known before anything moves.
   roots();
   if (major) {
@@ -469,11 +490,12 @@ __attribute__((noinline)) static void collect(int all_of_it) {
   for (size_t i = 0; i < mapped.n; i++) map_of[mapped.v[i]] = 0;
   mapped.n = 0, map_count = 0;
 
-  for (size_t b = 0; b < young_blocks; b++) has_pins[b] >>= 1;
+  clear(aged_at, aged_end);
+  aged_at = aged_end = 0;
+  for (size_t b = 0; b < young_blocks; b++) marks[b] >>= 2;
   pinned.n = 0;
 
-  size_t moved = old_used * BLOCK - (old_end - old_at) - before;
-  if (!major && nursery_size < NURSERY_MOST && moved > nursery_size / 32) nursery_size *= 2;
+  if (!major && nursery_size < NURSERY_MOST && copied > nursery_size / 32) nursery_size *= 2;
   // Deep stacks and many pinned objects are looked at in every collection, so
   // make collections rarer in proportion.
   size_t want = gc_stress ? 64 * 1024 : nursery_size, deep = 4 * (stack_bytes() + pinned_bytes);
@@ -481,7 +503,7 @@ __attribute__((noinline)) static void collect(int all_of_it) {
   size_t room = 0;
   for (size_t i = 0; i < gaps.n; i += 2) room += gaps.v[i + 1] - gaps.v[i];
   for (size_t b = 0; b < young_blocks; b++)
-    if (!has_pins[b]) {
+    if (!marks[b]) {
       clear(block_start(b), block_start(b + 1));
       room += BLOCK;
     }
@@ -494,15 +516,15 @@ __attribute__((noinline)) static void collect(int all_of_it) {
   hs_heap.at = real_limit = 0, hs_heap.limit = 0;
   if (gc_stats) gc_time += now() - t0;
   if (gc_stats > 1)
-    fprintf(stderr, "%s: stacks %zu KB, pinned %zu KB, old %zu KB, nursery %zu KB, next after %zu KB\n", major ? "full" : "small",
-            stack_bytes() >> 10, pinned_bytes >> 10, old_used * BLOCK >> 10, young_blocks * BLOCK >> 10, want >> 10);
+    fprintf(stderr, "%s: copied %zu KB, stacks %zu KB, pinned %zu KB, old %zu KB, nursery %zu KB, next after %zu KB\n", major ? "full" : "small",
+            copied >> 10, stack_bytes() >> 10, pinned_bytes >> 10, old_used * BLOCK >> 10, young_blocks * BLOCK >> 10, want >> 10);
   major ? gc_major++ : gc_minor++;
 }
 // Moves on to the next free piece of the nursery.
 static int next_piece(void) {
   clear(hs_heap.at, real_limit);
   char *from = 0, *to = 0;
-  while (next_block < young_blocks && has_pins[next_block]) next_block++;
+  while (next_block < young_blocks && marks[next_block]) next_block++;
   if (budget && next_block < young_blocks) {
     from = block_start(next_block++), to = from + BLOCK;
   } else if (budget && next_gap < gaps.n) {
@@ -573,7 +595,7 @@ static void gc_init(void) {
   if (gc_stats) atexit(gc_report);
   reserve(&nursery), reserve(&olds), reserve(&larges), reserve(&threadmem);
   state = table(OLD_BLOCKS);
-  has_pins = table((1ul << REGION) / BLOCK);
+  marks = table((1ul << REGION) / BLOCK);
   map_of = table((3ul << REGION) / BLOCK * 4);
   large_at = table((2ul << REGION) / PAGE * 4);
   young_blocks = (gc_stress ? 64 * 1024 : nursery_size) / BLOCK;
