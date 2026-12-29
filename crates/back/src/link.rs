@@ -41,7 +41,7 @@ fn cached(name: &str, ext: &str, text: &str, opts: &[&str], libs: &[&str]) -> Re
     let (src, tmp) = (base.join(format!("{name}-{tag}.c")), base.join(format!("{name}-{tag}.tmp")));
     let text = text.replace("#include \"unicode.h\"", UNICODE).replace("#include \"gc.h\"", GC).replace("#include \"ffi.h\"", FFI);
     std::fs::write(&src, text).map_err(|e| format!("{}: {e}", src.display()))?;
-    let made = run(Command::new("cc").args(["-O2", "-std=gnu11"]).args(opts).arg("-o").arg(&tmp).arg(&src).args(libs));
+    let made = run(Command::new("cc").args(["-O2", "-std=gnu11", "-fno-omit-frame-pointer"]).args(opts).arg("-o").arg(&tmp).arg(&src).args(libs));
     let _ = std::fs::remove_file(&src);
     made?;
     std::fs::rename(&tmp, &obj).map_err(|e| format!("{}: {e}", obj.display()))?;
@@ -85,7 +85,7 @@ pub fn assemble(text: &str, out: &Path) -> Result<Vec<u8>, String> {
     let (src, obj) = (file("c"), file("c.o"));
     std::fs::write(&src, text).map_err(|e| format!("{}: {e}", src.display()))?;
     let flags = ["-O2", "-w", "-std=gnu11", "-fwrapv", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-math-errno"];
-    let more = ["-fbracket-depth=1000000", "-fno-omit-frame-pointer", "-mno-omit-leaf-frame-pointer", "-fno-stack-protector", "-fno-asynchronous-unwind-tables", "-c"];
+    let more = ["-fbracket-depth=1000000", "-fno-omit-frame-pointer", "-mno-omit-leaf-frame-pointer", "-fno-stack-protector", "-fno-asynchronous-unwind-tables"];
     // Arguments without a value are fine (`ANY`). Fields of an object are often
     // read soon after they were written, by separate stores; reading two at once
     // then has to wait, on Apple's processors for longer than it ever saves.
@@ -94,7 +94,23 @@ pub fn assemble(text: &str, out: &Path) -> Result<Vec<u8>, String> {
     } else {
         &["-Xclang", "-no-enable-noundef-analysis", "-fno-slp-vectorize"]
     };
-    let made = run(Command::new(clang()?).args(flags).args(more).args(args_and_pairs).arg("-o").arg(&obj).arg(&src));
+    let clang = clang()?;
+    let mut c = Command::new(&clang);
+    c.args(flags).args(more).args(args_and_pairs).arg(&src);
+    let made = if cfg!(target_arch = "aarch64") {
+        let asm = file("s");
+        let made = run(c.arg("-S").arg("-o").arg(&asm)).and_then(|()| {
+            let text = std::fs::read_to_string(&asm).map_err(|e| format!("{}: {e}", asm.display()))?;
+            std::fs::write(&asm, crate::frames::annotate(&text)).map_err(|e| format!("{}: {e}", asm.display()))?;
+            run(Command::new(&clang).arg("-c").arg("-o").arg(&obj).arg(&asm))
+        });
+        if std::env::var_os("SHSC_KEEP_C").is_none() {
+            let _ = std::fs::remove_file(&asm);
+        }
+        made
+    } else {
+        run(c.arg("-c").arg("-o").arg(&obj))
+    };
     if std::env::var_os("SHSC_KEEP_C").is_none() {
         let _ = std::fs::remove_file(&src);
     }

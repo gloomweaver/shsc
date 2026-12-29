@@ -59,12 +59,8 @@ A(short); A(ushort); A(int); A(unsigned); A(W); A(float); A(char);
 #define COLD __attribute__((cold, noinline))
 // Frames have words that nothing is written to. What earlier calls left there
 // would keep dead objects alive for as long as a thunk is evaluated, so clear
-// the place where its first frames will be.
-#if defined(__aarch64__)
-#define FRESH __asm__ volatile("stp xzr, xzr, [sp, #-16]\n\tstp xzr, xzr, [sp, #-32]\n\t" \
-  "stp xzr, xzr, [sp, #-48]\n\tstp xzr, xzr, [sp, #-64]\n\tstp xzr, xzr, [sp, #-80]\n\t" \
-  "stp xzr, xzr, [sp, #-96]\n\tstp xzr, xzr, [sp, #-112]\n\tstp xzr, xzr, [sp, #-128]" : : : "memory")
-#elif defined(__x86_64__)
+// the place where its first frames will be. For AArch64 there is `frames.rs`.
+#if defined(__x86_64__)
 #define FRESH __asm__ volatile("xorps %%xmm0, %%xmm0\n\tmovups %%xmm0, -16(%%rsp)\n\t" \
   "movups %%xmm0, -32(%%rsp)\n\tmovups %%xmm0, -48(%%rsp)\n\tmovups %%xmm0, -64(%%rsp)\n\t" \
   "movups %%xmm0, -80(%%rsp)\n\tmovups %%xmm0, -96(%%rsp)\n\tmovups %%xmm0, -112(%%rsp)\n\t" \

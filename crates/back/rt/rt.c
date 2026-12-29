@@ -100,6 +100,7 @@ typedef struct Thread {
   W id;
   struct Thread *next, *all_next, *all_prev;
   void *sp;
+  void *fp;  // where to begin looking for frames
   char *stack;
   size_t size;
   Frame *top;
@@ -197,8 +198,8 @@ static void ffi_roots(void);
 static void roots(void) {
   char here;
   for (Thread *t = all; t; t = t->all_next)
-    if (t == cur) pin_range(&here, t->stack + t->size);
-    else if (t->sp) pin_range(t->sp, t->stack + t->size);
+    if (t == cur) pin_stack(&here, __builtin_frame_address(0), t->stack + t->size);
+    else if (t->sp) pin_stack(t->sp, t->fp, t->stack + t->size);
   for (Thread *t = all; t; t = t->all_next) {
     visit((W *)&t->mvar), visit(&t->val), visit(&t->io);
     for (Msg *m = t->pending; m; m = m->next) visit(&m->exc);
@@ -233,6 +234,7 @@ static void switch_to(Thread *t) {
   Thread *old = cur;
   int e = errno;
   cur = t;
+  old->fp = __builtin_frame_address(0);
   hs_switch(&old->sp, t->sp);
   errno = e;
   drop_dead();

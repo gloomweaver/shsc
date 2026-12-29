@@ -395,6 +395,49 @@ static void pin_range(void *from, void *to) {
 }
 
 static void roots(void);
+// Frames of code made by clang have words that are not in use, with leftovers
+// that may point to anything. `frames.rs` says which: a bit for each word below
+// the frame pointer, for the return address in that frame.
+typedef const struct { int at, pad; U dead; } Frame_info;
+extern Frame_info hs_frames[] __attribute__((weak)), hs_frames_end[] __attribute__((weak));
+static Frame_info **frame_table;
+static U frame_mask;
+static U returns_to(Frame_info *f) { return (U)&f->at + f->at; }
+static U dead_words(U address) {
+  if (!frame_table) {
+    size_t n = hs_frames_end - hs_frames, size = 64;
+    while (size < 2 * n) size *= 2;
+    frame_table = calloc(size, sizeof *frame_table);
+    if (!frame_table) die("out of memory", 1);
+    frame_mask = size - 1;
+    for (Frame_info *f = hs_frames; f < hs_frames_end; f++) {
+      U i = returns_to(f) >> 2 & frame_mask;
+      while (frame_table[i]) i = (i + 1) & frame_mask;
+      frame_table[i] = f;
+    }
+  }
+  for (U i = address >> 2 & frame_mask; frame_table[i]; i = (i + 1) & frame_mask)
+    if (returns_to(frame_table[i]) == address) return frame_table[i]->dead;
+  return 0;
+}
+// `f` is the innermost frame: the address of the next one, and a return address.
+static void pin_stack(void *from, void *frame, void *to) {
+#ifdef __aarch64__
+  if (hs_frames)
+    for (W *f = frame, *next; (void *)f >= from && (void *)(f + 2) <= to && !((U)f & 7); f = next) {
+      next = (W *)*f;
+      if (next < f + 2 || (void *)next >= to) break;
+      U dead = dead_words(f[1]);
+      if (!dead) continue;
+      W *s = next - 64 > f + 2 ? next - 64 : f + 2;
+      pin_range(from, s);
+      for (; s < next; s++)
+        if (!(dead >> (next - s - 1) & 1)) pin(*s);
+      from = next;
+    }
+#endif
+  pin_range(from, to);
+}
 static size_t stack_bytes(void);
 static void sweep_threads(void);
 static void stable_moved(void);
@@ -568,19 +611,12 @@ static P alloc(W n) {
     if (!next_piece()) collect_now(0);
   }
 }
-// Frames made by clang have words that nothing was written to. What is there is
-// from earlier calls, and may keep lists alive that nobody needs any more.
-static void __attribute__((noinline)) clear_stack(void) {
-  volatile W junk[64];
-  for (int i = 0; i < 64; i++) junk[i] = 0;
-}
 // The slow way to allocate: no room, or the timer has fired.
 W hs_refill(W n) {
   int e = errno;  // C code may have set it, and Haskell code may ask for it
   if (tick && !held) preempt();
   hs_heap.limit = real_limit;
   P p = alloc(n);
-  clear_stack();
   errno = e;
   return (W)p;
 }

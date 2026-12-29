@@ -85,8 +85,10 @@ Generated code and `crates/back/rt/rt.c` agree on these.
   the closure and seven arguments in registers, others in `hs_more`. The calling
   convention is `preserve_none`. With registers that functions save for their
   callers, dead pointers would get to the stack and keep lazy lists alive.
-  For the same reason there is a frame pointer, and `hs_eval` clears the place of
-  the next frames: clang leaves words in them that nothing is written to.
+  For the same reason, `back::frames` works out from clang's assembly which words
+  of a frame are still needed after each call, and the collector skips the others
+  (table `hs_frames`, found by following the frame pointers; AArch64 only. On
+  x86-64 `hs_eval` clears the place of the next frames, which costs 8%).
 - **Barriers**: `hs_write` after storing a pointer in an object, `hs_update` after
   evaluating a thunk, when these are outside the nursery.
 - **Threads** are switched when a timer empties `hs_heap.limit`, so at an
