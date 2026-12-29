@@ -57,6 +57,8 @@ parser with bracket and keyword matching, so the pass can be tested alone.
    content-addressed caching, lockfiles and Hackage fetching.
 4. **Boss fight.** `TypeFamilies`, `DataKinds`, `CPP`, `TemplateHaskell`,
    `ghc-prim` compatibility, real Hackage libraries.
+   Final exit: ghs compiles GHC's own codebase, and the GHC built that way works:
+   it compiles programs correctly itself.
 
 A stage is done only when its named suites were run and passed. Results, failures
 included, go in `docs/results.md`.

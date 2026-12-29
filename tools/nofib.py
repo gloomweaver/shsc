@@ -31,19 +31,22 @@ def programs():
 
 def run(cmd, cwd, stdin=None, timeout=60, mb=None):
     """Exit code, stdout, stderr, seconds, peak memory in MB."""
-    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err, open(stdin or os.devnull, "rb") as i:
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err, open(stdin or os.devnull, "rb") as i, tempfile.NamedTemporaryFile("r") as mem:
         t = time.perf_counter()
+        # Linux counts the memory of the process that forked, so a direct child
+        # of Python would never show less than Python's own.
+        cmd = ["/usr/bin/time", "-q", "-f", "%M", "-o", mem.name] + cmd
         pre = ["prlimit", "--data=%d" % (mb << 20)] if mb else []
-        p = subprocess.Popen(pre + cmd, cwd=cwd, stdin=i, stdout=out, stderr=err)
-        timer = threading.Timer(timeout, p.kill)
+        p = subprocess.Popen(pre + cmd, cwd=cwd, stdin=i, stdout=out, stderr=err, start_new_session=True)
+        timer = threading.Timer(timeout, lambda: os.killpg(p.pid, 9))
         timer.start()
-        _, st, ru = os.wait4(p.pid, 0)
+        _, st = os.waitpid(p.pid, 0)
         dt = time.perf_counter() - t
         late = not timer.is_alive()
         timer.cancel()
         p.returncode = os.waitstatus_to_exitcode(st)
         out.seek(0), err.seek(0)
-        return "timeout" if late else p.returncode, out.read(), err.read(), dt, ru.ru_maxrss / 1024
+        return "timeout" if late else p.returncode, out.read(), err.read(), dt, int(mem.read().split()[-1:][0] if mem.seek(0) == 0 and os.path.getsize(mem.name) else 0) / 1024
 
 
 def build(p, how):
@@ -114,22 +117,29 @@ def main():
     print("%-14s" % "" + "".join("%26s" % h for h in hows))
     print("%-14s" % "program" + "%9s %8s %7s" % ("compile", "run", "MB") * 3)
     ratios = {h: [] for h in hows}
-    for p in ps:
-        row, ok = [], True
+
+    def measure(p):
+        row = []
         for h in hows:
-            exe, d, b = build(p, h)
+            bs = [build(p, h) for _ in range(2)]
+            exe, d, b = bs[-1]
             if b[0] != 0:
-                ok = False
-                break
-            b2 = min((build(p, h)[2][3] for _ in range(1)), default=b[3])
+                return None
             rs = [execute(p, exe, d) for _ in range(3)]
-            ok = ok and rs[0][0] != "timeout"
-            row.append((min(b[3], b2), min(r[3] for r in rs), max(r[4] for r in rs)))
-        if not ok:
-            continue
-        print("%-14s" % p["name"] + "".join("%8.3fs %7.3fs %7.1f" % r for r in row), flush=True)
-        for h, r in zip(hows, row):
-            ratios[h].append((row[0][0] / r[0], row[0][1] / r[1], row[0][2] / r[2]))
+            if any(r[0] == "timeout" for r in rs):
+                return None
+            row.append((min(b[2][3] for b in bs), min(r[3] for r in rs), max(r[4] for r in rs)))
+        return row
+
+    # Two programs at a time leave most cores idle.
+    with cf.ThreadPoolExecutor(int(os.environ.get("JOBS", "2"))) as ex:
+        for p, row in zip(ps, ex.map(measure, ps)):
+            if row is None:
+                print("%-14s not measured" % p["name"], flush=True)
+                continue
+            print("%-14s" % p["name"] + "".join("%8.3fs %7.3fs %7.1f" % r for r in row), flush=True)
+            for h, r in zip(hows, row):
+                ratios[h].append(tuple(a / b for a, b in zip(row[0], r)))
     for h in hows[1:]:
         g = [1.0, 1.0, 1.0]
         for r in ratios[h]:
