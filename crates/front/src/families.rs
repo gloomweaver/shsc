@@ -6,7 +6,7 @@
 //! an injective function to those.
 use crate::hir::TyConId;
 use crate::types::*;
-use syntax::intern::FxMap;
+use syntax::intern::{FxMap, FxSet};
 
 pub struct Equation {
     pub tvs: Vec<TvId>,
@@ -52,6 +52,8 @@ pub struct Families {
     pub map: FxMap<TyConId, Family>,
     /// Data types of data family instances: the family and its equation.
     pub reps: FxMap<TyConId, (TyConId, u32)>,
+    /// Applications that could not be reduced before there were new equations.
+    pub doubt: FxSet<Ty>,
     /// All equations are known.
     pub ready: bool,
     pub too_deep: bool,
@@ -341,14 +343,16 @@ impl Types {
     }
 
     /// To be called once every equation is there. Returns the equations that
-    /// contradict an earlier one.
-    pub fn families_ready(&mut self) -> Vec<(TyConId, usize)> {
+    /// contradict an earlier one. `known` equations of each family were ready before;
+    /// with `again`, types were built with those.
+    pub fn families_ready(&mut self, known: &FxMap<TyConId, usize>, again: bool) -> Vec<(TyConId, usize)> {
         let mut bad = Vec::new();
-        let ids: Vec<TyConId> = self.fams.map.keys().copied().collect();
+        let mut ids: Vec<TyConId> = self.fams.map.keys().copied().collect();
+        ids.sort_unstable();
         for c in ids {
             let f = &self.fams.map[&c];
             let closed = f.closed;
-            for i in 1..f.eqs.len() {
+            for i in known.get(&c).copied().unwrap_or(0).max(1)..f.eqs.len() {
                 let after: Vec<u32> = (0..i).filter(|j| !self.compatible(c, i, *j)).map(|j| j as u32).collect();
                 if closed {
                     self.fams.map.get_mut(&c).unwrap().eqs[i].after = after;
@@ -358,7 +362,11 @@ impl Types {
             }
         }
         self.fams.ready = true;
-        self.forget_fams();
+        if again {
+            self.doubt_fams();
+        } else {
+            self.forget_fams();
+        }
         bad
     }
 

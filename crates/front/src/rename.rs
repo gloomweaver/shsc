@@ -161,6 +161,18 @@ pub struct Index {
     pub locals: Vec<VarId>,
 }
 
+/// What renaming a module needs to know about earlier ones besides `Hir` and scopes.
+#[derive(Default)]
+pub struct More {
+    pub hidden: FxSet<VarId>,
+    pub promoted: FxMap<DConId, TyConId>,
+    pub ty_lits: Vec<(Lit, TyConId)>,
+    pub bundles: Vec<(Ty, Sym, Val)>,
+    pub assoc: Vec<(ClassId, Sym, Ty)>,
+    pub fam_reps: Vec<(TyConId, TyConId)>,
+}
+
+#[derive(Default)]
 pub struct Output {
     pub hir: Hir,
     pub errors: Vec<(ModId, Diag)>,
@@ -169,6 +181,8 @@ pub struct Output {
     pub scopes: Vec<Scope>,
     /// Filled in by `rename_indexed`.
     pub index: Index,
+    /// For going on with more modules.
+    pub more: More,
 }
 
 pub struct Renamer<'a> {
@@ -227,52 +241,27 @@ const MAX_SUM: u8 = 8;
 pub const DEFAULT_FIXITY: (Assoc, u32) = (Assoc::Left, 9);
 
 pub fn rename(mods: &[Source], names: &mut Interner) -> Output {
-    run(mods, names, false, None)
+    resume(Output::default(), mods, names, mods.len(), false, None)
 }
 
 /// Also fills in `Output::index`, with the locals in scope at `probe`.
 pub fn rename_indexed(mods: &[Source], names: &mut Interner, probe: Option<(usize, u32)>) -> Output {
-    run(mods, names, true, probe)
+    resume(Output::default(), mods, names, mods.len(), true, probe)
 }
 
-fn run(
+/// Goes on after the modules that `done` has, up to `to`. The result is the same as
+/// that of renaming all of them at once.
+pub fn resume(
+    done: Output,
     mods: &[Source],
     names: &mut Interner,
+    to: usize,
     indexed: bool,
     probe: Option<(usize, u32)>,
 ) -> Output {
-    let hir = Hir {
-        modules: Vec::new(),
-        vars: Vec::new(),
-        cons: Vec::new(),
-        tycons: Vec::new(),
-        classes: Vec::new(),
-        insts: Vec::new(),
-        eqns: Vec::new(),
-        syns: Vec::new(),
-        pat_tys: FxMap::default(),
-        syn_of: FxMap::default(),
-        foreigns: Vec::new(),
-        sigs: FxMap::default(),
-        top: Vec::new(),
-        defaults: Vec::new(),
-        exprs: Vec::new(),
-        espans: Vec::new(),
-        pats: Vec::new(),
-        pspans: Vec::new(),
-        tys: Vec::new(),
-        tspans: Vec::new(),
-        stmts: Vec::new(),
-        matches: Vec::new(),
-        mspans: Vec::new(),
-        rhss: Vec::new(),
-        binds: Vec::new(),
-        groups: Vec::new(),
-        lits: Vec::new(),
-        over_strs: Default::default(),
-        extra: Vec::new(),
-        known: Known::default(),
-    };
+    let from = done.hir.modules.len();
+    let Output { hir, errors, scopes, index, more, .. } = done;
+    let More { hidden, promoted, ty_lits, bundles, assoc, fam_reps } = more;
     let base_qual = names.intern(BASE_QUAL);
     let quals = QUALS.map(|(q, m)| (names.intern(q), names.intern(m)));
     let (s_go, s_v) = (names.intern("go"), names.intern("v"));
@@ -280,7 +269,7 @@ fn run(
     let mut r = Renamer {
         h: hir,
         names,
-        scopes: Vec::new(),
+        scopes,
         mods,
         m: 0,
         a: &mods[0].ast,
@@ -294,27 +283,29 @@ fn run(
         base_qual,
         quals,
         lists: None,
-        hidden: FxSet::default(),
+        hidden,
         q: Default::default(),
         empty: Sym(0),
         s_go,
         s_v,
         s_newtype,
         indexed,
-        index: Index::default(),
+        index,
         probe,
-        errors: Vec::new(),
-        promoted: FxMap::default(),
-        ty_lits: Vec::new(),
-        bundles: Vec::new(),
-        assoc: Vec::new(),
-        fam_reps: Vec::new(),
+        errors,
+        promoted,
+        ty_lits,
+        bundles,
+        assoc,
+        fam_reps,
         data_insts: FxMap::default(),
         syn_base: 0,
         apart: Vec::new(),
     };
-    for i in 0..mods.len() {
+    for i in from..to {
         r.module(i);
+        let end = r.h.end();
+        r.h.marks.push(end);
     }
     let s_main = r.names.intern("main");
     // Usually defined in the last module, but it may only pass it on.
@@ -322,7 +313,8 @@ fn run(
         Some(Val::Var(v)) => Some(*v),
         _ => None,
     };
-    Output { hir: r.h, errors: r.errors, main, scopes: r.scopes, index: r.index }
+    let more = More { hidden: r.hidden, promoted: r.promoted, ty_lits: r.ty_lits, bundles: r.bundles, assoc: r.assoc, fam_reps: r.fam_reps };
+    Output { hir: r.h, errors: r.errors, main, scopes: r.scopes, index: r.index, more }
 }
 
 impl<'a> Renamer<'a> {

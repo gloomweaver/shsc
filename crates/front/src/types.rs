@@ -228,7 +228,31 @@ impl Types {
     /// What `fam` found out before.
     pub(crate) fn known_fam(&mut self, c: TyConId, args: &[Ty]) -> Option<Ty> {
         self.fam_key(c, args);
-        self.map.get(&self.key[..]).copied()
+        let t = self.map.get(&self.key[..]).copied()?;
+        // Tried again once; if it is still stuck, it keeps its number.
+        if !self.fams.doubt.is_empty() && self.is_app_of(t, c, args) && self.fams.doubt.remove(&t) {
+            return None;
+        }
+        Some(t)
+    }
+    fn is_app_of(&self, t: Ty, c: TyConId, args: &[Ty]) -> bool {
+        matches!(self.node(t), TyNode::Fam(d, l) if c == d && self.list::<Ty>(l).eq(args.iter().copied()))
+    }
+    /// With new equations: what was stuck may not be any more. Types that were built
+    /// before contain those applications, so they are not made anew.
+    pub(crate) fn doubt_fams(&mut self) {
+        let mut map = std::mem::take(&mut self.map);
+        map.retain(|k, t| {
+            if k[0] != 7 {
+                return true;
+            }
+            let own = matches!(self.node(*t), TyNode::Fam(d, l) if k[1] == d.0 && self.args[l.start as usize..(l.start + l.len) as usize] == k[2..]);
+            if own {
+                self.fams.doubt.insert(*t);
+            }
+            own || !self.has_fam(*t)
+        });
+        self.map = map;
     }
     pub(crate) fn remember_fam(&mut self, c: TyConId, args: &[Ty], t: Ty) {
         self.fam_key(c, args);

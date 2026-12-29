@@ -172,22 +172,28 @@ pub struct Tcs {
     pub addr_h: Ty,
 }
 
+/// The result for the first `modules` modules, from which `resume` can go on.
+pub struct Checked {
+    pub t: Typed,
+    pub errors: Vec<(ModId, Diag)>,
+    pub modules: usize,
+    pub tv_level: Vec<u32>,
+    pub by_class: Vec<Vec<InstId>>,
+}
+
 pub fn check(h: &Hir, names: &mut Interner, main: Option<VarId>) -> (Typed, Vec<(ModId, Diag)>) {
-    let mut tys = Types::default();
-    tys.fun = h.known.fun.0;
-    (tys.world, tys.ret, tys.pair) = (h.known.world.0, h.known.ret.0, h.known.pair_h.0);
+    let c = resume(None, h, names, main, h.modules.len());
+    (c.t, c.errors)
+}
+
+/// Checks the modules after those that are done, up to `to`. Instances and families of
+/// the new ones do not change what was checked before.
+pub fn resume(done: Option<Checked>, h: &Hir, names: &mut Interner, main: Option<VarId>, to: usize) -> Checked {
+    let done = done.unwrap_or_else(|| start(h));
+    let from = done.modules;
+    let mut t = done.t;
+    let mut c = |c: TyConId| t.tys.con(c, &[]);
     let kn = &h.known;
-    (tys.ev, tys.tuples, tys.cunit, tys.cpair) = (kn.ev_h.0, (kn.t_unit.0, kn.list.0), kn.c_unit, kn.c_pair);
-    use crate::families::Builtin as B;
-    tys.fams.builtin = [
-        (kn.f_add, B::Add), (kn.f_sub, B::Sub), (kn.f_mul, B::Mul), (kn.f_pow, B::Pow), (kn.f_div, B::Div),
-        (kn.f_mod, B::Mod), (kn.f_log2, B::Log2), (kn.f_cmp, B::Cmp), (kn.f_append, B::Append), (kn.f_cons, B::Cons),
-        (kn.f_head, B::Head), (kn.f_tail, B::Tail), (kn.f_ord, B::Ord), (kn.f_chr, B::Chr),
-    ]
-    .into_iter()
-    .collect();
-    let kn = &h.known;
-    let mut c = |t: TyConId| tys.con(t, &[]);
     let mut k = Tcs {
         int: c(kn.int),
         integer: c(kn.integer),
@@ -205,33 +211,22 @@ pub fn check(h: &Hir, names: &mut Interner, main: Option<VarId>) -> (Typed, Vec<
         addr_h: c(kn.addr_h),
         string: Ty(0),
     };
-    k.string = tys.con(kn.list, &[k.char]);
-    let none = Ty(NO_TY);
+    k.string = t.tys.con(kn.list, &[k.char]);
+    let (none, end) = (Ty(NO_TY), h.mark(to));
+    t.var_ty.resize(end.vars as usize, none);
+    t.expr_ty.resize(end.exprs as usize, none);
+    t.pat_ty.resize(end.pats as usize, none);
+    let mut by_class = done.by_class;
+    by_class.resize(end.classes as usize, Vec::new());
+    let tv_is = vec![None; done.tv_level.len()];
     let s_t = names.intern("t");
     let mut c = Checker {
         h,
         names,
-        t: Typed {
-            tys,
-            var_ty: vec![none; h.vars.len()],
-            expr_ty: vec![none; h.exprs.len()],
-            pat_ty: vec![none; h.pats.len()],
-            insts: FxMap::default(),
-            gens: FxMap::default(),
-            abs: FxMap::default(),
-            con_pats: FxMap::default(),
-            lit_ev: FxMap::default(),
-            pat_ev: FxMap::default(),
-            evs: Vec::new(),
-            dict_ty: Vec::new(),
-            cons: Vec::new(),
-            classes: Vec::new(),
-            inst_tys: Vec::new(),
-            metas: Vec::new(),
-        },
+        t,
         level: 0,
-        tv_level: Vec::new(),
-        tv_is: Vec::new(),
+        tv_level: done.tv_level,
+        tv_is,
         active: Vec::new(),
         fam_is: Vec::new(),
         span: Span::default(),
@@ -242,7 +237,7 @@ pub fn check(h: &Hir, names: &mut Interner, main: Option<VarId>) -> (Typed, Vec<
         depth: 0,
         too_deep: false,
         closed: FxMap::default(),
-        by_class: vec![Vec::new(); h.classes.len()],
+        by_class,
         eq_classes: Vec::new(),
         tvs: Vec::new(),
         tv_alias: Vec::new(),
@@ -252,8 +247,47 @@ pub fn check(h: &Hir, names: &mut Interner, main: Option<VarId>) -> (Typed, Vec<
         k,
         s_t,
     };
-    c.program(main);
-    (c.t, c.errors)
+    c.errors = done.errors;
+    if from < to {
+        c.program(main, from, to);
+    }
+    Checked { t: c.t, errors: c.errors, modules: to, tv_level: c.tv_level, by_class: c.by_class }
+}
+
+/// Nothing checked yet.
+fn start(h: &Hir) -> Checked {
+    let mut tys = Types::default();
+    tys.fun = h.known.fun.0;
+    (tys.world, tys.ret, tys.pair) = (h.known.world.0, h.known.ret.0, h.known.pair_h.0);
+    let kn = &h.known;
+    (tys.ev, tys.tuples, tys.cunit, tys.cpair) = (kn.ev_h.0, (kn.t_unit.0, kn.list.0), kn.c_unit, kn.c_pair);
+    use crate::families::Builtin as B;
+    tys.fams.builtin = [
+        (kn.f_add, B::Add), (kn.f_sub, B::Sub), (kn.f_mul, B::Mul), (kn.f_pow, B::Pow), (kn.f_div, B::Div),
+        (kn.f_mod, B::Mod), (kn.f_log2, B::Log2), (kn.f_cmp, B::Cmp), (kn.f_append, B::Append), (kn.f_cons, B::Cons),
+        (kn.f_head, B::Head), (kn.f_tail, B::Tail), (kn.f_ord, B::Ord), (kn.f_chr, B::Chr),
+    ]
+    .into_iter()
+    .collect();
+    let t = Typed {
+        tys,
+        var_ty: Vec::new(),
+        expr_ty: Vec::new(),
+        pat_ty: Vec::new(),
+        insts: FxMap::default(),
+        gens: FxMap::default(),
+        abs: FxMap::default(),
+        con_pats: FxMap::default(),
+        lit_ev: FxMap::default(),
+        pat_ev: FxMap::default(),
+        evs: Vec::new(),
+        dict_ty: Vec::new(),
+        cons: Vec::new(),
+        classes: Vec::new(),
+        inst_tys: Vec::new(),
+        metas: Vec::new(),
+    };
+    Checked { t, errors: Vec::new(), modules: 0, tv_level: Vec::new(), by_class: Vec::new() }
 }
 
 pub const NO_TY: u32 = u32::MAX;
@@ -872,19 +906,29 @@ impl<'a> Checker<'a> {
     // ----- declarations -----
 
     /// Equations of type families, and data family instances as equations.
-    fn families(&mut self) {
+    fn families(&mut self, a: Mark, z: Mark) {
         let h = self.h;
-        for (i, c) in h.tycons.iter().enumerate() {
+        for i in a.tycons..z.tycons {
+            let c = &h.tycons[i as usize];
             if let Some(f) = c.family {
                 let f = Family { data: f.data, arity: c.vars.len(), closed: f.closed, eqs: vec![], inj: f.inj };
-                self.t.tys.fams.map.insert(TyConId(i as u32), f);
+                self.t.tys.fams.map.insert(TyConId(i), f);
             }
         }
-        if self.t.tys.fams.map.is_empty() {
+        // Classes of earlier modules may have defaults for new instances.
+        let (old, new) = h.eqns[..z.eqns as usize].split_at(a.eqns as usize);
+        let late = |e: &&TyEqn| {
+            let class = h.tycon(e.fam).family.map(|f| f.class);
+            e.default && h.insts[a.insts as usize..z.insts as usize].iter().any(|i| Some(i.class) == class)
+        };
+        let old: Vec<&TyEqn> = old.iter().filter(late).collect();
+        if self.t.tys.fams.map.is_empty() || a.eqns > 0 && old.is_empty() && new.is_empty() {
             return;
         }
+        self.t.tys.fams.ready = false;
+        let known: FxMap<TyConId, usize> = self.t.tys.fams.map.iter().map(|(c, f)| (*c, f.eqs.len())).collect();
         let mut spans: FxMap<(TyConId, usize), (ModId, Span)> = FxMap::default();
-        for e in &h.eqns {
+        for e in old.into_iter().chain(new) {
             self.module = e.module;
             let mut free = Vec::new();
             for t in &e.lhs {
@@ -923,7 +967,7 @@ impl<'a> Checker<'a> {
             };
             self.tvs.clear();
             if e.default {
-                self.default_type(e, tvs, lhs, rhs, &mut spans);
+                self.default_type(e, tvs, lhs, rhs, &mut spans, a.insts..z.insts);
                 continue;
             }
             let f = self.t.tys.fams.map.get_mut(&e.fam).unwrap();
@@ -932,7 +976,7 @@ impl<'a> Checker<'a> {
         }
         // Synonyms were expanded with families that had no equations.
         self.synonyms.clear();
-        for (c, i) in self.t.tys.families_ready() {
+        for (c, i) in self.t.tys.families_ready(&known, a.eqns > 0) {
             let (m, span) = spans[&(c, i)];
             self.module = m;
             let m = format!("conflicting instances of the family `{}'", self.names.str(h.tycon(c).name));
@@ -947,12 +991,14 @@ impl<'a> Checker<'a> {
         lhs: Vec<Ty>,
         rhs: Ty,
         spans: &mut FxMap<(TyConId, usize), (ModId, Span)>,
+        new: std::ops::Range<u32>,
     ) {
         let h = self.h;
         let fam = h.tycon(e.fam);
         let class = fam.family.unwrap().class;
-        for (i, inst) in h.insts.iter().enumerate() {
-            let own = |x: &TyEqn| x.inst == Some(InstId(i as u32)) && x.fam == e.fam;
+        for i in new {
+            let inst = &h.insts[i as usize];
+            let own = |x: &TyEqn| x.inst == Some(InstId(i)) && x.fam == e.fam;
             if inst.class != class || inst.args.len() != h.class(class).vars.len() || h.eqns.iter().any(own) {
                 continue;
             }
@@ -991,13 +1037,16 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn program(&mut self, main: Option<VarId>) {
-        self.families();
-        self.data_types();
-        self.class_types();
+    /// Checks modules `from..to`.
+    fn program(&mut self, main: Option<VarId>, from: usize, to: usize) {
+        let (a, z) = (self.h.mark(from), self.h.mark(to));
+        self.families(a, z);
+        self.data_types(a.cons..z.cons);
+        self.class_types(a.classes..z.classes);
         self.find_eq_classes();
-        self.instance_heads();
-        let mut order: Vec<_> = self.h.sigs.iter().map(|(v, t)| (*v, *t)).collect();
+        self.instance_heads(a.insts..z.insts);
+        let new = |v: &VarId| (a.vars..z.vars).contains(&v.0);
+        let mut order: Vec<_> = self.h.sigs.iter().filter(|x| new(x.0)).map(|(v, t)| (*v, *t)).collect();
         order.sort_unstable_by_key(|(v, _)| *v);
         for (v, t) in order {
             // Local signatures may mention scoped variables; see `group`.
@@ -1007,28 +1056,27 @@ impl<'a> Checker<'a> {
                 self.t.var_ty[v.0 as usize] = s;
             }
         }
-        self.derived_contexts();
-        self.foreign_types();
-        let mut by_mod: Vec<Vec<GroupId>> = vec![Vec::new(); self.h.modules.len()];
-        for g in &self.h.top {
+        self.derived_contexts(a.insts..z.insts);
+        self.foreign_types(a.foreigns as usize..z.foreigns as usize);
+        let mut by_mod: Vec<Vec<GroupId>> = vec![Vec::new(); to];
+        for g in &self.h.top[a.top as usize..z.top as usize] {
             let b = self.h.parts(*g)[0][0];
             by_mod[self.h.bind(b).module.0 as usize].push(*g);
         }
-        let mut insts: Vec<Vec<InstId>> = vec![Vec::new(); self.h.modules.len()];
-        for (i, inst) in self.h.insts.iter().enumerate() {
+        let mut insts: Vec<Vec<InstId>> = vec![Vec::new(); to];
+        for i in a.insts..z.insts {
+            let inst = &self.h.insts[i as usize];
             if inst.class != ClassId::NONE {
-                insts[inst.module.0 as usize].push(InstId(i as u32));
+                insts[inst.module.0 as usize].push(InstId(i));
             }
         }
-        for m in 0..self.h.modules.len() {
+        for m in from..to {
             self.module = ModId(m as u32);
             for g in &by_mod[m] {
                 self.group(*g);
             }
-            for c in 0..self.h.classes.len() {
-                if self.h.classes[c].module == self.module {
-                    self.default_methods(ClassId(c as u32));
-                }
+            for c in self.h.mark(m).classes..self.h.mark(m + 1).classes {
+                self.default_methods(ClassId(c));
             }
             for i in &insts[m] {
                 self.instance(*i);
@@ -1056,13 +1104,13 @@ impl<'a> Checker<'a> {
             self.finish_module();
             self.too_deep(Span::default());
         }
-        self.one_way_types();
+        self.one_way_types(a.syns as usize..z.syns as usize);
     }
 
     /// Only types that C understands can cross over to it.
-    fn foreign_types(&mut self) {
+    fn foreign_types(&mut self, new: std::ops::Range<usize>) {
         let h = self.h;
-        for f in h.foreigns.iter().filter(|f| !f.prim) {
+        for f in h.foreigns[new].iter().filter(|f| !f.prim) {
             let ty = self.t.var_ty[f.var.0 as usize];
             if ty.0 == NO_TY {
                 continue;
@@ -1084,8 +1132,8 @@ impl<'a> Checker<'a> {
     }
 
     /// The types of synonyms that are only patterns, as if they could build.
-    fn one_way_types(&mut self) {
-        for s in &self.h.syns {
+    fn one_way_types(&mut self, new: std::ops::Range<usize>) {
+        for s in &self.h.syns[new] {
             if s.both || self.t.var_ty[s.matcher.0 as usize].0 == NO_TY {
                 continue;
             }
@@ -1109,9 +1157,9 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn data_types(&mut self) {
-        for i in 0..self.h.cons.len() {
-            let c = &self.h.cons[i];
+    fn data_types(&mut self, new: std::ops::Range<u32>) {
+        for i in new {
+            let c = &self.h.cons[i as usize];
             self.module = c.module;
             let tc = self.h.tycon(c.tycon);
             let mark = self.tvs.len();
@@ -1191,9 +1239,9 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn class_types(&mut self) {
-        for i in 0..self.h.classes.len() {
-            let c = &self.h.classes[i];
+    fn class_types(&mut self, new: std::ops::Range<u32>) {
+        for i in new {
+            let c = &self.h.classes[i as usize];
             self.module = c.module;
             let mut tvs = Vec::new();
             for s in &c.vars {
@@ -1207,7 +1255,7 @@ impl<'a> Checker<'a> {
             let defaults: Vec<Option<Ty>> = c.default_sigs.iter().map(|t| t.map(|t| self.sigma(t).0)).collect();
             self.tvs.clear();
             let vs: Vec<Ty> = tvs.iter().map(|v| self.t.tys.var(*v)).collect();
-            let pred = self.t.tys.dict(ClassId(i as u32), &vs);
+            let pred = self.t.tys.dict(ClassId(i), &vs);
             for (m, t) in c.methods.iter().zip(&methods) {
                 // Not joined with the method's own quantifier: the dictionary
                 // argument comes between the two.
@@ -1224,9 +1272,9 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn instance_heads(&mut self) {
-        for i in 0..self.h.insts.len() {
-            let inst = &self.h.insts[i];
+    fn instance_heads(&mut self, new: std::ops::Range<u32>) {
+        for i in new {
+            let inst = &self.h.insts[i as usize];
             self.module = inst.module;
             let mut free = Vec::new();
             for t in inst.args.iter().chain(&inst.ctx) {
@@ -1249,7 +1297,7 @@ impl<'a> Checker<'a> {
                 if want != inst.args.len() {
                     self.err(inst.span, "wrong number of arguments in instance head");
                 } else {
-                    self.add_instance(InstId(i as u32));
+                    self.add_instance(InstId(i));
                 }
             }
         }

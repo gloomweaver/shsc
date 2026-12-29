@@ -1293,8 +1293,8 @@ impl Checker<'_> {
 
     /// Contexts of derived instances: the least ones that satisfy the
     /// constraints on the fields, found by iteration from empty contexts.
-    pub fn derived_contexts(&mut self) {
-        let todo: Vec<InstId> = (0..self.h.insts.len() as u32)
+    pub fn derived_contexts(&mut self, new: std::ops::Range<u32>) {
+        let todo: Vec<InstId> = new
             .map(InstId)
             .filter(|i| {
                 let i = &self.h.insts[i.0 as usize];

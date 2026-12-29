@@ -253,7 +253,27 @@ pub struct PatSyn {
     pub both: bool,
 }
 
+/// How much of each table of `Hir` there was when a module was done. Tables grow
+/// module by module, so this is where the next module's part starts.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Mark {
+    pub vars: u32,
+    pub cons: u32,
+    pub tycons: u32,
+    pub classes: u32,
+    pub insts: u32,
+    pub eqns: u32,
+    pub foreigns: u32,
+    pub syns: u32,
+    pub top: u32,
+    pub exprs: u32,
+    pub pats: u32,
+}
+
+#[derive(Default)]
 pub struct Hir {
+    /// One for each module.
+    pub marks: Vec<Mark>,
     pub syns: Vec<PatSyn>,
     /// Types given to constructors in patterns, `C @t x`.
     pub pat_tys: syntax::intern::FxMap<PId, Vec<TId>>,
@@ -294,6 +314,25 @@ pub struct Hir {
 }
 
 impl Hir {
+    /// Where the parts of module `m` and those after it start.
+    pub fn mark(&self, m: usize) -> Mark {
+        if m == 0 { Mark::default() } else { self.marks[m - 1] }
+    }
+    pub fn end(&self) -> Mark {
+        Mark {
+            vars: self.vars.len() as u32,
+            cons: self.cons.len() as u32,
+            tycons: self.tycons.len() as u32,
+            classes: self.classes.len() as u32,
+            insts: self.insts.len() as u32,
+            eqns: self.eqns.len() as u32,
+            foreigns: self.foreigns.len() as u32,
+            syns: self.syns.len() as u32,
+            top: self.top.len() as u32,
+            exprs: self.exprs.len() as u32,
+            pats: self.pats.len() as u32,
+        }
+    }
     #[inline]
     pub fn raw<T>(&self, l: List<T>) -> &[u32] {
         &self.extra[l.start as usize..(l.start + l.len) as usize]
