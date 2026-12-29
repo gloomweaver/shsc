@@ -47,6 +47,26 @@ parser with bracket and keyword matching, so the pass can be tested alone.
 - Names are interned (`Sym`). Types are hash-consed.
 - Spans live beside nodes, not in them.
 
+## Interactive prompt
+
+`ghs repl [-iDIR] [FILE.hs | MODULE]` works like ghci. `crates/repl` holds it.
+
+- **Two processes.** The prompt compiles; an evaluator (`rt.c` with `repl.c`)
+  runs the code. Machine code travels over a socket to addresses that
+  `back::live` linked it for. A crash ends the evaluator, not the session.
+- **Every input is a module** behind the library and the user's modules. The
+  front end runs over all of them for each input (5 to 10 ms). Earlier inputs
+  are in scope through `load::Context`, the latest first.
+- **Constants live on.** An input brings all code it needs, except for constants
+  of user modules and earlier inputs. The evaluator keeps those, and later code
+  refers to their addresses (`Op::Live`). So nothing is computed or run twice.
+- **Expressions** become three candidates, as in GHC: run it and print the
+  result, just run it, print it. The first one that type checks is used.
+- The first line of a generated module starts with a form feed and does not
+  count, so messages show the user's own lines.
+- `tests/repl` has transcripts that were compared with ghci's.
+- Not there yet: the debugger (`:break`, `:step`, `:trace`), `:def`, `:cmd`.
+
 ## Stages
 
 1. **Haskell 2010 core.** Exit: 100% of the filtered `compile_and_run` Haskell

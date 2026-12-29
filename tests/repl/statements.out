@@ -12,8 +12,7 @@ ghci> *** Exception: MyE 4
 ghci> ghci> ghci> ghci> ghci> 2
 ghci> ghci> 12586269025
 ghci> [0,1,1,2,3]
-ghci> ghci> ghci> ThreadId 2
-ghci> "from thread"
+ghci> ghci> ghci> ghci> "from thread"
 ghci> ghci> ghci> Just 9
 ghci> ghci> 4500001500000
 ghci> 4500001500000
