@@ -3261,6 +3261,12 @@ impl<'a> Renamer<'a> {
         let span = self.h.espans[a.0 as usize].to(self.h.espans[b.0 as usize]);
         // `f $ x` is `f x`, also for polymorphic arguments as in `runST $ do`.
         if matches!(self.h.exprs[op.0 as usize], HExpr::Var(v) if v == self.h.known.apply) {
+            // `f x $ y` is `f x y`: the type of the result says something about that of `x`.
+            if let HExpr::App(f, l) = self.h.exprs[a.0 as usize] {
+                let mut l: Vec<EId> = self.h.list(l).collect();
+                l.push(b);
+                return self.app(f, &l, span);
+            }
             return self.app(a, &[b], span);
         }
         self.app(op, &[a, b], span)

@@ -8,6 +8,7 @@ import Data.Functor.Product
 import Data.Functor.Sum
 import Data.Monoid (Alt (..))
 import Data.Proxy
+import GHC.Generics (K1 (..), M1 (..), Rec1 (..), U1 (..), V1, (:*:) (..), (:+:) (..), (:.:) (..))
 import Prelude hiding (id, (.))
 
 infixl 4 >$, >$<, >$$<, $<
@@ -41,6 +42,24 @@ instance (Contravariant f, Contravariant g) => Contravariant (Product f g) where
 instance Contravariant (Const a) where contramap _ (Const a) = Const a
 
 instance (Functor f, Contravariant g) => Contravariant (Compose f g) where contramap f (Compose fga) = Compose (fmap (contramap f) fga)
+
+instance Contravariant V1 where contramap _ x = case x of {}
+
+instance Contravariant U1 where contramap _ _ = U1
+
+instance (Contravariant f) => Contravariant (Rec1 f) where contramap f (Rec1 a) = Rec1 (contramap f a)
+
+instance (Contravariant f) => Contravariant (M1 i c f) where contramap f (M1 a) = M1 (contramap f a)
+
+instance Contravariant (K1 i c) where contramap _ (K1 c) = K1 c
+
+instance (Contravariant f, Contravariant g) => Contravariant (f :*: g) where contramap f (xs :*: ys) = contramap f xs :*: contramap f ys
+
+instance (Functor f, Contravariant g) => Contravariant (f :.: g) where contramap f (Comp1 fg) = Comp1 (fmap (contramap f) fg)
+
+instance (Contravariant f, Contravariant g) => Contravariant (f :+: g) where
+  contramap f (L1 xs) = L1 (contramap f xs)
+  contramap f (R1 ys) = R1 (contramap f ys)
 
 instance Contravariant Proxy where contramap _ _ = Proxy
 

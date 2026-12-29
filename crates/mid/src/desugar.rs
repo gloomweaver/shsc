@@ -43,6 +43,7 @@ pub fn desugar_part<'a>(h: &'a Hir, t: Typed, names: &'a mut Interner, main: Var
         opened: vec![],
         dicts: FxMap::default(),
         given: FxMap::default(),
+        making: Vec::new(),
         module: ModId(0),
         fail: Vec::new(),
         session,
@@ -86,6 +87,8 @@ struct Ds<'a> {
     opened: Vec<PId>,
     dicts: FxMap<Ty, V>,
     given: FxMap<EvId, bool>,
+    /// Dictionaries that are being made, with a name if they turned out to need themselves.
+    making: Vec<(EvId, Option<V>)>,
     module: ModId,
     /// Where to go when a match falls through, innermost last.
     fail: Vec<Fail>,
@@ -831,15 +834,50 @@ impl Ds<'_> {
         self.queue.push(Item::Dict(v, e));
         self.c.var(v)
     }
+    fn build_dict(&mut self, i: InstId, tys: &[Ty], evs: &[EvId]) -> E {
+        let v = self.inst_var(i);
+        let v = self.c.var(v);
+        let tys: Vec<Ty> = tys.iter().map(|t| self.ty(*t)).collect();
+        let f = self.c.ty_app(v, &tys);
+        let args: Vec<E> = evs.iter().map(|e| self.ev(*e)).collect();
+        self.c.app(f, &args)
+    }
     fn ev_node(&mut self, e: EvId) -> E {
         match self.t.evs[e.0 as usize].clone() {
             Ev::Inst(i, tys, evs) => {
-                let v = self.inst_var(i);
-                let v = self.c.var(v);
-                let tys: Vec<Ty> = tys.into_iter().map(|t| self.ty(t)).collect();
-                let f = self.c.ty_app(v, &tys);
-                let args: Vec<E> = evs.into_iter().map(|e| self.ev(e)).collect();
-                self.c.app(f, &args)
+                // It may need itself.
+                if let Some(k) = self.making.iter().position(|m| m.0 == e) {
+                    if self.making[k].1.is_none() {
+                        let t = self.ev_ty(e);
+                        self.making[k].1 = Some(self.c.fresh("$d", t));
+                    }
+                    return self.c.var(self.making[k].1.unwrap());
+                }
+                self.making.push((e, None));
+                let d = self.build_dict(i, &tys, &evs);
+                let made = self.making.last().unwrap().1;
+                let d = match made {
+                    Some(v) => {
+                        // Dictionaries are passed evaluated, so this one has to exist before what it
+                        // needs is made: each of its fields makes that for itself.
+                        let p = self.ev_ty(e);
+                        let TyNode::Dict(cls, l) = self.c.tys.node(p) else { unreachable!() };
+                        let k = self.c.dict_con(cls);
+                        let mut fields = Vec::new();
+                        for n in 0..self.c.con_of(k).fields.len() {
+                            let d = self.build_dict(i, &tys, &evs);
+                            fields.push(self.field_of(d, p, n));
+                        }
+                        let ats = self.c.tys.vec(l);
+                        let (ats, fs) = (self.c.mk_tys(&ats), self.c.mk(&fields));
+                        let d = self.c.e(CE::Con(k, ats, fs));
+                        let (vs, es, b) = (self.c.mk(&[v]), self.c.mk(&[d]), self.c.var(v));
+                        self.c.e(CE::Rec(vs, es, b))
+                    }
+                    None => d,
+                };
+                self.making.pop();
+                d
             }
             Ev::Typeable(tc, evs) => {
                 let args: Vec<E> = evs.into_iter().map(|e| self.type_rep(e)).collect();

@@ -144,6 +144,9 @@ pub struct Checker<'a> {
     pub scopes: Vec<Scope>,
     pub wanted: Vec<Wanted>,
     pub depth: u32,
+    /// Constraints without unknowns that instances solved, where, and what needed them.
+    pub chain: Vec<(Ty, EvId, ScopeId, u32)>,
+    pub up: u32,
     /// Some constraint led to too many others.
     pub too_deep: bool,
     /// See `Scope::late`: new ones, and whether there ever were any.
@@ -252,6 +255,8 @@ pub fn resume(done: Option<Checked>, h: &Hir, names: &mut Interner, main: Option
         heads: false,
         wanted: Vec::new(),
         depth: 0,
+        chain: Vec::new(),
+        up: 0,
         too_deep: false,
         closed: FxMap::default(),
         by_class,

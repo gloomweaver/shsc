@@ -30,6 +30,9 @@ pub struct Wanted {
     pub pred: Ty,
     pub ev: EvId,
     pub scope: ScopeId,
+    pub level: u32,
+    /// The instance that needs it, in `chain`.
+    pub up: u32,
     pub span: Span,
     /// How many steps led here.
     pub depth: u32,
@@ -68,7 +71,7 @@ impl Checker<'_> {
     }
     pub fn want(&mut self, pred: Ty, span: Span) -> EvId {
         let ev = self.new_ev(Ev::Unsolved);
-        self.wanted.push(Wanted { pred, ev, scope: self.scope, span, depth: self.depth });
+        self.wanted.push(Wanted { pred, ev, scope: self.scope, level: self.level, span, depth: self.depth, up: self.up });
         ev
     }
 
@@ -729,6 +732,13 @@ impl Checker<'_> {
                 return self.coercible(u.unwrap_or(a), v.unwrap_or(b), last, fuel - 1);
             }
             (TyNode::Fam(..), _) | (_, TyNode::Fam(..)) => {
+                // `newtype N = N (F a)` is like `F a`.
+                if let Some(a) = self.unwrapped(a) {
+                    return self.coercible(a, b, last, fuel - 1);
+                }
+                if let Some(b) = self.unwrapped(b) {
+                    return self.coercible(a, b, last, fuel - 1);
+                }
                 return if self.t.tys.has_meta(a) || self.t.tys.has_meta(b) { Some(false) } else { self.unify(a, b).then_some(true) };
             }
             _ => {}
@@ -816,7 +826,13 @@ impl Checker<'_> {
             return Outcome::Impossible;
         }
         self.depth = w.depth + 1;
+        self.up = w.up;
+        // New variables may stand for the type variables of the place.
+        let level = self.level;
+        self.level = level.max(w.level);
         let r = self.solve_scoped(w, last);
+        self.level = level;
+        self.up = 0;
         self.depth = 0;
         self.set_scope(saved);
         r
@@ -941,6 +957,17 @@ impl Checker<'_> {
             }
             return Outcome::Impossible;
         }
+        // `Eq (Fix f)` may need `Eq (f (Fix f))`, which needs `Eq (Fix f)` again.
+        let fixed = !self.t.tys.has_meta(p);
+        let mut up = if fixed { self.up } else { 0 };
+        while up != 0 {
+            let (q, ev, scope, next) = self.chain[up as usize - 1];
+            if q == p && scope == self.scope {
+                self.t.evs[w.ev.0 as usize] = Ev::Same(ev);
+                return Outcome::Done;
+            }
+            up = next;
+        }
         let mut best: Option<(InstId, Vec<(TvId, Ty)>)> = None;
         let mut maybe = false;
         for i in 0..self.by_class[c.0 as usize].len() {
@@ -982,6 +1009,10 @@ impl Checker<'_> {
         }
         let tys: Vec<Ty> = tvs.iter().map(|v| s.iter().find(|(w, _)| w == v).unwrap().1).collect();
         let mut evs = Vec::new();
+        if fixed && !ctx.is_empty() {
+            self.chain.push((p, w.ev, self.scope, self.up));
+            self.up = self.chain.len() as u32;
+        }
         for q in ctx {
             let q = self.t.tys.subst(q, &s);
             if let TyNode::Eq(a, b) = self.t.tys.node(q) {
