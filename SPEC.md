@@ -10,7 +10,7 @@ Goal: beat GHC's compile times while growing from Haskell 2010 to `GHC2024`.
 | Building shsc itself | debug builds may use rustc's Cranelift backend (`./dev`); it must never be needed | chosen |
 | Measuring compile speed | always with an optimized (`--release`) build of shsc | chosen |
 | Haskell dev builds | Cranelift library, first backend to be built | chosen |
-| Haskell optimized builds | generated C compiled with clang; direct LLVM only if nofib shows the C route holds runtime speed back | chosen |
+| Haskell optimized builds | `shsc build -O`: generated C (`back::c`) compiled with clang 17 or later; direct LLVM only if nofib shows the C route holds runtime speed back | done, being tuned |
 | Compilation unit | whole program: parse and check every module, drop unreachable code, then generate code | chosen for Stage 1 |
 | Garbage collector | our own: two generations, mostly copying, in `crates/back/rt/gc.h`. It took the place of bdwgc, which served the early stages | done |
 | Dependencies | none in the compiler apart from a codegen library | rule |
@@ -81,6 +81,10 @@ Generated code and `crates/back/rt/rt.c` agree on these.
 - **Every object must be on the stack itself** while code still needs it.
   Cranelift computes `p + constant` again after calls, so addresses within a
   group are block parameters (`alloc_all` in `clif.rs`).
+- **C from `back::c`** has one type for all functions, as `musttail` asks for: the
+  closure and arguments in registers, others in `hs_more`. Raising is an ordinary
+  call, because functions that never return do not save registers, and those may
+  hold the thunks that `hs_raise` has to find.
 - **Barriers**: `hs_write` after storing a pointer in an object, `hs_update` after
   evaluating a thunk, when these are outside the nursery.
 - **Threads** are switched when a timer empties `hs_heap.limit`, so at an

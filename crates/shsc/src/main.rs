@@ -7,12 +7,13 @@ use front::{hir_dump, load, rename, typecheck};
 use syntax::span::Diag;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use syntax::intern::Interner;
 use syntax::{layout, lexer, parser};
 
 const USAGE: &str = "shsc, the Slop Haskell Compiler
 
-usage: shsc build [-iDIR] FILE.hs [-o OUT]
+usage: shsc build [-O] [-iDIR] FILE.hs [-o OUT]
        shsc run FILE.hs [ARGS]
        shsci [-iDIR] [FILE.hs | MODULE]    (or shsc repl)
        shsc lsp [-iDIR]
@@ -23,6 +24,8 @@ usage: shsc build [-iDIR] FILE.hs [-o OUT]
 type Inputs = Option<packages::Inputs>;
 
 /// Extra places to look for modules, from `-i`.
+/// Go through C and clang.
+static OPTIMIZE: AtomicBool = AtomicBool::new(false);
 static DIRS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 fn main() -> ExitCode {
@@ -42,6 +45,10 @@ fn run() -> ExitCode {
         args.retain(|a| match a.strip_prefix("-i") {
             Some(d) if !d.is_empty() => {
                 DIRS.lock().unwrap().push(d.into());
+                false
+            }
+            _ if a == "-O" => {
+                OPTIMIZE.store(true, Relaxed);
                 false
             }
             _ => true,
@@ -163,7 +170,13 @@ fn build(file: &str, out: &Path) -> Result<(), String> {
 fn compile(file: &str, out: &Path, project: &Option<packages::Project>, inputs: &Inputs) -> Result<(), String> {
     let p = program("", file, project, inputs)?.unwrap();
     let mut time = Timer::new();
-    let code = back::clif::compile(&p);
+    let code = if OPTIMIZE.load(Relaxed) {
+        let text = back::c::compile(&p);
+        time.lap("C");
+        back::link::assemble(&text, out)?
+    } else {
+        back::clif::compile(&p)
+    };
     time.lap("codegen");
     back::link::link(&code, out)?;
     time.lap("link");

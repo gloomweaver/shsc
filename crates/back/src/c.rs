@@ -1,0 +1,845 @@
+//! C for clang, for optimized builds. Objects are the same as in `clif`, and so
+//! is the runtime.
+//!
+//! All code has one C type, because `musttail` asks for that: the closure and
+//! as many arguments as fit in registers. The rest goes through `hs_more`,
+//! which is read before anything else happens.
+//!
+//! The collector finds objects through words on the stack that point to or into
+//! them. So the address of each object of a group is made opaque (`HIDE`), or
+//! clang would compute it from the first one after a call. Arrays are kept
+//! (`KEEP`) until after each access, as addresses of elements may be computed
+//! from something that lies outside.
+use crate::clif::{header, pap_header, BLACKHOLE, BYTES, CON, FUN, IND, MOST, THUNK, WIDE};
+use crate::stg::*;
+use mid::core::{AltCon, ConId, Lit, V};
+use mid::prim::Op;
+use std::collections::{BTreeSet, HashMap};
+use std::fmt::Write;
+
+/// Words that are passed in registers.
+const REGS: usize = if cfg!(target_arch = "x86_64") { 6 } else { 8 };
+
+/// Partial applications that lack at least as many arguments as this share their
+/// code, which takes the number from the header.
+const MANY: u32 = REGS as u32 - 1;
+fn pap_name(given: u32, missing: u32) -> String {
+    if missing < MANY { format!("hs_pap_{given}_{missing}") } else { format!("hs_pap_{given}_many") }
+}
+
+const START: &str = r#"
+typedef long W;
+typedef unsigned long U;
+typedef W *P;
+#define likely(x) __builtin_expect(!!(x), 1)
+#define HIDE(x) __asm__("" : "+r"(x))
+#define KEEP(x) __asm__ volatile("" : : "r"(x))
+#define ANY __builtin_nondeterministic_value((W)0)
+#define TAIL __attribute__((musttail)) return
+#define KIND(p) (*(unsigned char *)(p))
+#define HIGH(p) ((W)((unsigned *)(p))[1])
+#define AT(p, i) (((P)(p))[i])
+#define CODE(p) ((F *)AT(p, 1))
+#define COLD __attribute__((cold, noinline))
+extern struct { W at, limit; } hs_heap;
+extern volatile int hs_tick;
+W hs_refill(W) COLD;
+W hs_loop(W) COLD;
+W hs_raise(W, W) COLD;
+W hs_catch(W, W);
+W hs_new_array(W, W);
+W hs_write(W);
+W hs_update(W);
+W hs_loop_tick(void) COLD;
+static inline double D(W x) { double d; __builtin_memcpy(&d, &x, 8); return d; }
+static inline W B(double d) { W x; __builtin_memcpy(&x, &d, 8); return x; }
+static inline W to_int(double d) {
+  if (d != d) return 0;
+  if (d >= 0x1p63) return 0x7fffffffffffffff;
+  if (d < -0x1p63) return (W)1 << 63;
+  return (W)d;
+}
+static inline W take(W words) {
+  W p = hs_heap.at, end = p + words * 8;
+  if (likely((U)end <= (U)hs_heap.limit)) {
+    hs_heap.at = end;
+    return p;
+  }
+  return hs_refill(words);
+}
+#define WROTE(p, slot) do { if (!likely((U)(p) >> 36 == 1)) hs_write((W)(slot)); } while (0)
+#define OTHERS do { if (!likely(!hs_tick)) hs_loop_tick(); } while (0)
+"#;
+
+pub fn compile(p: &Program) -> String {
+    let mut o = String::from(START);
+    let regs = vec!["W"; REGS].join(", ");
+    writeln!(o, "typedef W F({regs});\nstatic F hs_eval;").unwrap();
+    let any = ", ANY".repeat(REGS - 1);
+    writeln!(
+        o,
+        "static inline W force(W p) {{\n  W k = KIND(p);\n  if (likely(k < {THUNK})) return p;\n  if (k == {IND}) return AT(p, 1);\n  return hs_eval(p{any});\n}}"
+    )
+    .unwrap();
+
+    // Declarations.
+    let name = |s: &str, i: usize| {
+        let s: String = s.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+        format!("{s}_{i}")
+    };
+    let codes: Vec<String> = p.codes.iter().enumerate().map(|(i, c)| format!("c_{}", name(&c.name, i))).collect();
+    for c in &codes {
+        writeln!(o, "static F {c};").unwrap();
+    }
+    for n in 1..=WIDE {
+        writeln!(o, "static F hs_apply{n};").unwrap();
+    }
+    let mut shapes: Vec<Option<(Vec<bool>, bool)>> = vec![None; p.cfuns.len()];
+    let mut paps: BTreeSet<(u32, u32)> = BTreeSet::new();
+    let mut most = p.codes.iter().filter(|c| !c.thunk).map(|c| c.params.len() as u32).max().unwrap_or(1);
+    for c in &p.codes {
+        c.body.visit(&mut |s| match s {
+            Stg::CCall(f, args, r) => shapes[*f as usize] = Some((args.iter().map(|a| a.1).collect(), *r)),
+            Stg::Let(bs, _) => {
+                for (_, a) in bs {
+                    if let Alloc::Pap(_, n, l) = a {
+                        paps.insert((l.len() as u32, *n));
+                        most = most.max(*n);
+                    }
+                }
+            }
+            _ => {}
+        });
+    }
+    for given in 1..=WIDE as u32 {
+        for missing in 1..=most.saturating_sub(given).min(MANY) {
+            paps.insert((given, missing));
+        }
+    }
+    let paps: BTreeSet<(u32, u32)> = paps.into_iter().map(|(g, k)| (g, k.min(MANY))).collect();
+    for (g, k) in &paps {
+        writeln!(o, "static F {};", pap_name(*g, *k)).unwrap();
+    }
+    writeln!(o, "static W hs_more[{}];", most as usize + 16).unwrap();
+    let c_type = |d: bool| if d { "double" } else { "W" };
+    for (i, (n, s)) in p.cfuns.iter().zip(&shapes).enumerate() {
+        if let Some((args, r)) = s {
+            let l: Vec<&str> = args.iter().map(|a| c_type(*a)).collect();
+            let l = if l.is_empty() { "void".into() } else { l.join(", ") };
+            writeln!(o, "{} x_{i}({l}) __asm__(\"{n}\");", c_type(*r)).unwrap();
+        }
+    }
+
+    // Data.
+    let mut statics = HashMap::new();
+    for (i, (v, s)) in p.statics.iter().enumerate() {
+        let n = format!("d_{}", name(&p.names[v.0 as usize], i));
+        // Constants are overwritten with their value.
+        let (con, size) = match s {
+            Static::Fun(_) => ("const ", 2),
+            Static::Caf(_) => ("", 4),
+            Static::Con(_, l) => ("const ", l.len() + 1),
+        };
+        writeln!(o, "static {con}W {n}[{size}];").unwrap();
+        statics.insert(*v, n);
+    }
+    for (i, k) in p.cons.iter().enumerate().filter(|k| k.1.fields == 0) {
+        writeln!(o, "static const W k_{i}[1] __attribute__((aligned(16))) = {{{}}};", word(header(CON, k.tag, 0, 0))).unwrap();
+    }
+    for (i, s) in p.strs.iter().enumerate() {
+        write!(o, "static const unsigned char s_{i}[{}] = {{", s.len() + 1).unwrap();
+        for b in s {
+            write!(o, "{b},").unwrap();
+        }
+        o.push_str("0};\n");
+    }
+    let mut g = Gen {
+        p,
+        codes: &codes,
+        statics: &statics,
+        o,
+        temps: 0,
+        labels: 0,
+        vars: BTreeSet::new(),
+        joins: HashMap::new(),
+        code: None,
+        me: false,
+    };
+    for (v, s) in &p.statics {
+        let l = match s {
+            Static::Fun(c) => vec![
+                word(header(FUN, p.codes[*c as usize].params.len() as u32, 0, 0)),
+                format!("(W){}", codes[*c as usize]),
+            ],
+            Static::Caf(c) => vec![word(THUNK), format!("(W){}", codes[*c as usize]), "0".into(), "0".into()],
+            Static::Con(k, l) => {
+                let info = &p.cons[k.0 as usize];
+                let mut fields: Vec<_> = l.iter().zip(&info.slots).collect();
+                fields.sort_by_key(|f| *f.1);
+                let mut b = vec![word(header(CON, info.tag, 0, 0))];
+                b.extend(fields.iter().map(|(a, _)| g.atom(**a)));
+                b
+            }
+        };
+        let con = if let Static::Caf(_) = s { "" } else { "const " };
+        writeln!(g.o, "static {con}W {}[{}] __attribute__((aligned(16))) = {{{}}};", statics[v], l.len(), l.join(", ")).unwrap();
+    }
+    writeln!(g.o, "P hs_main = (P){};", statics[&p.main]).unwrap();
+
+    g.helpers(&paps);
+    for i in 0..p.codes.len() {
+        g.function(i);
+    }
+    g.o
+}
+
+fn word(n: i64) -> String {
+    if (0..1 << 31).contains(&n) { n.to_string() } else { format!("(W)0x{n:x}ul") }
+}
+
+/// Where the value of an expression goes.
+#[derive(Clone, Copy)]
+enum To {
+    Return,
+    /// A temporary variable, and the label where its use begins.
+    Var(usize, usize),
+}
+
+struct Gen<'a> {
+    p: &'a Program,
+    codes: &'a [String],
+    statics: &'a HashMap<V, String>,
+    o: String,
+    temps: usize,
+    labels: usize,
+    vars: BTreeSet<u32>,
+    /// Label, parameters, and whether it is a loop.
+    joins: HashMap<V, (usize, Vec<V>, bool)>,
+    code: Option<usize>,
+    /// Is this the code of a thunk?
+    me: bool,
+}
+
+macro_rules! put {
+    ($g:expr, $($t:tt)*) => { writeln!($g.o, $($t)*).unwrap() };
+}
+
+impl Gen<'_> {
+    fn temp(&mut self) -> usize {
+        self.temps += 1;
+        self.temps
+    }
+    fn label(&mut self) -> usize {
+        self.labels += 1;
+        self.labels
+    }
+    /// Puts a value into a temporary, so that it is computed here.
+    fn hold(&mut self, x: &str) -> String {
+        let t = self.temp();
+        put!(self, "t{t} = {x};");
+        format!("t{t}")
+    }
+    fn var(&mut self, v: V) -> String {
+        self.vars.insert(v.0);
+        format!("v{}", v.0)
+    }
+    fn set(&mut self, v: V, x: &str) {
+        let v = self.var(v);
+        put!(self, "{v} = {x};");
+    }
+
+    /// Arguments of a call to code; those without a register are stored first.
+    fn args(&mut self, l: &[String]) -> String {
+        for (i, x) in l.iter().skip(REGS).enumerate() {
+            put!(self, "hs_more[{i}] = {x};");
+        }
+        let regs = (0..REGS).map(|i| l.get(i).map_or("ANY", |x| x));
+        regs.collect::<Vec<_>>().join(", ")
+    }
+    fn call(&mut self, f: &str, l: &[String]) -> String {
+        let l = self.args(l);
+        self.hold(&format!("{f}({l})"))
+    }
+    fn tail_call(&mut self, f: &str, l: &[String]) {
+        let l = self.args(l);
+        put!(self, "TAIL {f}({l});");
+    }
+    /// Head of a function with these parameters, which it assigns.
+    fn head(&mut self, name: &str, params: &[String]) {
+        let l: Vec<String> = (0..REGS).map(|i| format!("W a{i}")).collect();
+        put!(self, "static W {name}({}) {{", l.join(", "));
+        for (i, x) in params.iter().enumerate() {
+            if i < REGS {
+                put!(self, "W {x} = a{i};");
+            } else {
+                put!(self, "W {x} = hs_more[{}];", i - REGS);
+            }
+        }
+    }
+
+    // ----- helpers of every program -----
+
+    fn helpers(&mut self, paps: &BTreeSet<(u32, u32)>) {
+        let names = |s: &str, n: usize| (0..n).map(|i| format!("{s}{i}")).collect::<Vec<_>>();
+        self.head("hs_eval", &["p".into()]);
+        put!(self, "W k = KIND(p);\nif (likely(k == {THUNK})) {{");
+        self.tail_call("CODE(p)", &["p".into()]);
+        put!(self, "}}\nif (k == {IND}) return AT(p, 1);\nif (k < {THUNK}) return p;\nreturn hs_loop(p);\n}}");
+        for n in 1..=WIDE {
+            let xs = names("x", n);
+            self.head(&format!("hs_apply{n}"), &[vec!["f".into(), "raw".into()], xs.clone()].concat());
+            put!(self, "W r;\nf = force(f);\nswitch (HIGH(f)) {{");
+            for i in 1..=n {
+                put!(self, "case {i}: {{");
+                let l = [vec!["f".into()], xs[..i].to_vec()].concat();
+                if i == n {
+                    self.tail_call("CODE(f)", &l);
+                } else {
+                    let l = self.args(&l);
+                    put!(self, "r = CODE(f)({l});");
+                    let rest = [vec!["r".into(), format!("(W)((U)raw >> {i})")], xs[i..].to_vec()].concat();
+                    self.tail_call(&format!("hs_apply{}", n - i), &rest);
+                }
+                put!(self, "}}");
+            }
+            for (_, k) in paps.iter().filter(|p| p.0 as usize == n && p.1 < MANY) {
+                put!(self, "case {}: {{\nr = take({});", n as u32 + k, n + 4);
+                self.fill_pap("r", "f", (n as u32, *k), "raw", &xs);
+                put!(self, "return r;\n}}");
+            }
+            put!(self, "}}");
+            if paps.contains(&(n as u32, MANY)) {
+                put!(self, "W arity = HIGH(f);\nr = take({});", n + 4);
+                self.fill_pap("r", "f", (n as u32, MANY), "raw", &xs);
+                put!(self, "AT(r, 0) = {} | (arity - {n}) << 32;\nreturn r;\n}}", word(pap_header(0)));
+            } else {
+                put!(self, "__builtin_trap();\n}}");
+            }
+        }
+        for (g, _) in paps.iter().copied().filter(|p| p.1 == MANY) {
+            // The arguments move up by `g`.
+            let regs = REGS - 1;
+            let ys = names("y", regs);
+            self.head(&pap_name(g, MANY), &[vec!["me".into()], ys.clone()].concat());
+            put!(self, "W f = AT(me, 3);");
+            put!(self, "__builtin_memmove(hs_more + {g}, hs_more, (HIGH(me) - {regs}) * 8);");
+            let mut l: Vec<String> = (0..g).map(|i| format!("AT(me, {})", i + 4)).collect();
+            l.extend(ys);
+            for (i, x) in l.iter().enumerate().skip(regs) {
+                put!(self, "hs_more[{}] = {x};", i - regs);
+            }
+            put!(self, "TAIL CODE(f)(f, {});\n}}", l[..regs].join(", "));
+        }
+        for (g, k) in paps.iter().filter(|p| p.1 < MANY) {
+            let ys = names("y", *k as usize);
+            self.head(&format!("hs_pap_{g}_{k}"), &[vec!["me".into()], ys.clone()].concat());
+            put!(self, "W f = AT(me, 3);");
+            let mut l = vec!["f".to_string()];
+            for i in 0..*g {
+                put!(self, "W x{i} = AT(me, {});", i + 4);
+                l.push(format!("x{i}"));
+            }
+            l.extend(ys);
+            self.tail_call("CODE(f)", &l);
+            put!(self, "}}");
+        }
+        for n in 0..3 {
+            let xs = names("x", n);
+            let name = if n == 0 { "hs_enter_eval".into() } else { format!("hs_enter_apply{n}") };
+            let ps: Vec<String> = [vec!["f".to_string()], xs.clone()].concat().iter().map(|x| format!("W {x}")).collect();
+            put!(self, "W {name}({}) {{", ps.join(", "));
+            let (f, l) = if n == 0 {
+                ("hs_eval".into(), vec!["f".into()])
+            } else {
+                (format!("hs_apply{n}"), [vec!["f".into(), "0".into()], xs].concat())
+            };
+            let l = self.args(&l);
+            put!(self, "return {f}({l});\n}}");
+        }
+        let l = vec!["W"; REGS - 1].join(", ");
+        put!(self, "W hs_reraise(W p, {l}) {{ return hs_raise(AT(p, 2), 0); }}");
+    }
+    fn fill_pap(&mut self, p: &str, f: &str, (given, missing): (u32, u32), raw: &str, l: &[String]) {
+        put!(self, "AT({p}, 0) = {};", word(pap_header(missing)));
+        put!(self, "AT({p}, 1) = (W){};", pap_name(given, missing));
+        put!(self, "AT({p}, 2) = {raw} << 16 | {given};\nAT({p}, 3) = {f};");
+        for (i, x) in l.iter().enumerate() {
+            put!(self, "AT({p}, {}) = {x};", i + 4);
+        }
+    }
+
+    // ----- code of the program -----
+
+    fn function(&mut self, i: usize) {
+        let p = self.p;
+        let c = &p.codes[i];
+        self.code = Some(i);
+        self.me = c.thunk;
+        self.temps = 0;
+        self.labels = 0;
+        self.vars.clear();
+        self.joins.clear();
+        // The body is made first, to know its variables.
+        let before = std::mem::take(&mut self.o);
+        for (k, v) in c.captures.iter().enumerate() {
+            self.set(*v, &format!("AT(me, {})", k + 2));
+        }
+        if c.thunk {
+            // Being evaluated; what it refers to may be freed meanwhile.
+            let ptrs = c.captures.iter().filter(|v| !p.raw[v.0 as usize]).count();
+            let shape = header(0, 0, ptrs, c.captures.len() - ptrs);
+            put!(self, "AT(me, 0) = {};", word(BLACKHOLE | shape));
+            for k in 0..ptrs {
+                put!(self, "AT(me, {}) = 0;", k + 2);
+            }
+            let (t, l) = (self.temp(), self.label());
+            self.expr(&c.body, To::Var(t, l));
+            put!(self, "l{l}:;\nAT(me, 1) = t{t};\nAT(me, 0) = {};", word(IND | shape));
+            put!(self, "if (!likely((U)me >> 36 == 1)) hs_update(me);\nreturn t{t};");
+        } else {
+            put!(self, "again:;");
+            self.expr(&c.body, To::Return);
+        }
+        let body = std::mem::replace(&mut self.o, before);
+        let mut params = vec!["me".to_string()];
+        params.extend(c.params.iter().map(|v| format!("v{}", v.0)));
+        self.head(&self.codes[i].clone(), &params);
+        for v in &c.params {
+            self.vars.remove(&v.0);
+        }
+        self.vars.remove(&c.me.0);
+        for v in &self.vars {
+            writeln!(self.o, "W v{v};").unwrap();
+        }
+        for t in 1..=self.temps {
+            put!(self, "W t{t};");
+        }
+        self.o.push_str(&body);
+        self.o.push_str("}\n");
+    }
+
+    fn atom(&mut self, a: Atom) -> String {
+        match a {
+            Atom::Var(v) | Atom::Static(v) if self.statics.contains_key(&v) => format!("(W){}", self.statics[&v]),
+            Atom::Var(v) if self.code.is_some_and(|c| self.p.codes[c].me == v) => "me".into(),
+            Atom::Var(v) => self.var(v),
+            Atom::Int(n) => word(n),
+            Atom::Double(n) => word(n as i64),
+            Atom::Str(i) => format!("(W)s_{i}"),
+            Atom::Static(v) => panic!("no object for {}", self.p.names[v.0 as usize]),
+            Atom::Nullary(k) => format!("(W)k_{}", k.0),
+        }
+    }
+    fn atoms(&mut self, l: &[Atom]) -> Vec<String> {
+        l.iter().map(|a| self.atom(*a)).collect()
+    }
+    fn double(&mut self, a: Atom) -> String {
+        format!("D({})", self.atom(a))
+    }
+    fn unit(&mut self) -> String {
+        self.atom(Atom::Nullary(self.p.unit))
+    }
+    fn give(&mut self, x: &str, to: To) {
+        match to {
+            To::Return => put!(self, "return {x};"),
+            To::Var(t, l) => put!(self, "t{t} = {x};\ngoto l{l};"),
+        }
+    }
+    fn unreachable(&mut self) {
+        put!(self, "__builtin_unreachable();");
+    }
+
+    fn expr(&mut self, s: &Stg, to: To) {
+        match s {
+            Stg::Let(bs, b) => {
+                self.lets(bs);
+                self.expr(b, to);
+            }
+            Stg::Case(s, v, alts, d) => self.case(s, *v, alts, d.as_deref(), to),
+            Stg::Join(j, vs, r, b, rec) => {
+                let l = self.label();
+                self.joins.insert(*j, (l, vs.clone(), *rec));
+                self.expr(b, to);
+                put!(self, "l{l}:;");
+                self.expr(r, to);
+            }
+            Stg::Jump(j, l) => {
+                let l = self.atoms(l);
+                let (label, vs, rec) = self.joins[j].clone();
+                if rec {
+                    put!(self, "OTHERS;");
+                }
+                self.assign(&vs, &l);
+                put!(self, "goto l{label};");
+            }
+            Stg::Prim(Op::Raise, l) => {
+                let x = self.atom(l[0]);
+                // Not `noreturn`: such functions do not save registers for
+                // their callers, where the runtime looks for thunks.
+                put!(self, "return hs_raise({x}, {});", if self.me { "me" } else { "0" });
+            }
+            _ => {
+                if let To::Return = to {
+                    if self.tail(s) {
+                        return;
+                    }
+                }
+                let x = self.value(s);
+                self.give(&x, to);
+            }
+        }
+    }
+    /// All at once: the values may mention the variables.
+    fn assign(&mut self, vs: &[V], l: &[String]) {
+        let vs: Vec<String> = vs.iter().map(|v| self.var(*v)).collect();
+        let moves: Vec<(&String, &String)> = vs.iter().zip(l).filter(|(v, x)| v != x).collect();
+        put!(self, "{{");
+        for (i, (_, x)) in moves.iter().enumerate() {
+            put!(self, "W n{i} = {x};");
+        }
+        for (i, (v, _)) in moves.iter().enumerate() {
+            put!(self, "{v} = n{i};");
+        }
+        put!(self, "}}");
+    }
+
+    /// Calls in tail position.
+    fn tail(&mut self, s: &Stg) -> bool {
+        match s {
+            Stg::Eval(a) => {
+                let p = self.atom(*a);
+                put!(self, "if (likely(KIND({p}) < {THUNK})) return {p};");
+                self.tail_call("hs_eval", &[p]);
+            }
+            Stg::Call(c, own, l) => {
+                let l = self.atoms(l);
+                let code = &self.p.codes[*c as usize];
+                if self.code == Some(*c as usize) && own.is_none_or(|a| a == Atom::Var(code.me)) {
+                    put!(self, "OTHERS;");
+                    self.assign(&code.params, &l);
+                    put!(self, "goto again;");
+                    return true;
+                }
+                let own = self.own(*own);
+                let f = self.codes[*c as usize].clone();
+                self.tail_call(&f, &[vec![own], l].concat());
+            }
+            Stg::Apply(f, l) if l.len() <= WIDE => {
+                let raw = self.raw(l);
+                let f = self.atom(*f);
+                let l = self.atoms(l);
+                put!(self, "if (likely(HIGH({f}) == {})) {{", l.len());
+                self.tail_call(&format!("CODE({f})"), &[vec![f.clone()], l.clone()].concat());
+                put!(self, "}}");
+                self.tail_call(&format!("hs_apply{}", l.len()), &[vec![f, raw], l].concat());
+            }
+            _ => return false,
+        }
+        true
+    }
+    fn own(&mut self, a: Option<Atom>) -> String {
+        a.map_or("0".into(), |a| self.atom(a))
+    }
+    /// A bit for each argument that is not a pointer.
+    fn raw(&self, l: &[Atom]) -> String {
+        word(raw_bits(self.p, l))
+    }
+
+    /// Computes the value here, and returns an expression for it.
+    fn value(&mut self, s: &Stg) -> String {
+        match s {
+            Stg::Atom(a) => self.atom(*a),
+            Stg::Eval(a) => {
+                let p = self.atom(*a);
+                self.hold(&format!("force({p})"))
+            }
+            Stg::Con(k, l) => {
+                let t = self.temp();
+                put!(self, "t{t} = take({});", l.len() + 1);
+                self.fill_con(&format!("t{t}"), *k, l);
+                format!("t{t}")
+            }
+            Stg::Prim(op, l) => {
+                let x = self.prim(*op, l);
+                self.hold(&x)
+            }
+            Stg::CCall(f, l, ret) => {
+                let l: Vec<String> =
+                    l.iter().map(|(a, d)| if *d { self.double(*a) } else { self.atom(*a) }).collect();
+                let r = format!("x_{f}({})", l.join(", "));
+                self.hold(&if *ret { format!("B({r})") } else { r })
+            }
+            Stg::Call(c, own, l) => {
+                let l = [vec![self.own(*own)], self.atoms(l)].concat();
+                let f = self.codes[*c as usize].clone();
+                self.call(&f, &l)
+            }
+            Stg::Apply(f, l) => {
+                let mut f = self.atom(*f);
+                for l in l.chunks(WIDE) {
+                    let raw = self.raw(l);
+                    let l = self.atoms(l);
+                    let r = self.temp();
+                    put!(self, "if (likely(HIGH({f}) == {})) {{", l.len());
+                    let x = self.args(&[vec![f.clone()], l.clone()].concat());
+                    put!(self, "t{r} = CODE({f})({x});\n}} else {{");
+                    let x = self.args(&[vec![f, raw], l.clone()].concat());
+                    put!(self, "t{r} = hs_apply{}({x});\n}}", l.len());
+                    f = format!("t{r}");
+                }
+                f
+            }
+            _ => {
+                let (t, l) = (self.temp(), self.label());
+                self.expr(s, To::Var(t, l));
+                put!(self, "l{l}:;");
+                format!("t{t}")
+            }
+        }
+    }
+    fn fill_con(&mut self, p: &str, k: ConId, l: &[Atom]) {
+        let info = &self.p.cons[k.0 as usize];
+        let h = header(CON, info.tag, info.ptrs as usize, info.slots.len() - info.ptrs as usize);
+        put!(self, "AT({p}, 0) = {};", word(h));
+        for (a, slot) in l.iter().zip(&info.slots) {
+            let x = self.atom(*a);
+            put!(self, "AT({p}, {}) = {x};", slot + 1);
+        }
+    }
+
+    fn lets(&mut self, bs: &[(V, Alloc)]) {
+        let sizes: Vec<usize> = bs.iter().map(|b| b.1.words()).collect();
+        let total: usize = sizes.iter().sum();
+        let vs: Vec<String> = bs.iter().map(|b| self.var(b.0)).collect();
+        if total <= MOST {
+            put!(self, "{} = take({total});", vs[0]);
+            let mut at = sizes[0];
+            for (v, n) in vs.iter().zip(&sizes).skip(1) {
+                put!(self, "{v} = {} + {};", vs[0], at * 8);
+                at += n;
+            }
+        } else {
+            // One by one: they pass for bytes until all of them are there.
+            for (v, n) in vs.iter().zip(&sizes) {
+                put!(self, "{v} = take({n});\nAT({v}, 0) = {};", word(BYTES | (*n as i64) << 8));
+            }
+        }
+        for ((_, a), p) in bs.iter().zip(&vs) {
+            match a {
+                Alloc::Con(k, l) => self.fill_con(p, *k, l),
+                Alloc::Fun(c, l) | Alloc::Thunk(c, l) => {
+                    let code = &self.p.codes[*c as usize];
+                    let ptrs = l.iter().filter(|v| !self.p.raw[v.0 as usize]).count();
+                    let kind = if code.thunk { THUNK } else { FUN };
+                    let h = header(kind, code.params.len() as u32, ptrs, l.len() - ptrs);
+                    put!(self, "AT({p}, 0) = {};\nAT({p}, 1) = (W){};", word(h), self.codes[*c as usize]);
+                    for (i, w) in l.iter().enumerate() {
+                        let x = self.atom(Atom::Var(*w));
+                        put!(self, "AT({p}, {}) = {x};", i + 2);
+                    }
+                }
+                Alloc::Pap(f, missing, l) => {
+                    let raw = self.raw(l);
+                    let f = self.atom(*f);
+                    let x = self.atoms(l);
+                    self.fill_pap(p, &f, (l.len() as u32, *missing), &raw, &x);
+                }
+            }
+        }
+        if vs.len() > 1 {
+            for v in &vs {
+                put!(self, "HIDE({v});");
+            }
+        }
+    }
+
+    fn case(&mut self, s: &Stg, v: V, alts: &[Alt], d: Option<&Stg>, to: To) {
+        // Comparisons branch directly.
+        if let (Stg::Prim(op, l), true) = (s, !alts.is_empty()) {
+            if let Some(c) = self.compare(*op, l) {
+                put!(self, "if ({c}) {{");
+                for n in [1, 0] {
+                    self.set(v, &n.to_string());
+                    let hit = alts.iter().find(|a| a.con == AltCon::Lit(Lit::Int(n)));
+                    match hit.map(|a| &a.body).or(d) {
+                        Some(e) => self.expr(e, to),
+                        None => self.unreachable(),
+                    }
+                    put!(self, "{}", if n == 1 { "} else {" } else { "}" });
+                }
+                return;
+            }
+        }
+        let x = self.value(s);
+        self.set(v, &x);
+        if alts.is_empty() {
+            return self.expr(d.unwrap(), to);
+        }
+        let x = self.var(v);
+        if let AltCon::Lit(Lit::Double(_)) = alts[0].con {
+            for a in alts {
+                let AltCon::Lit(Lit::Double(n)) = a.con else { unreachable!() };
+                put!(self, "if (D({x}) == D({})) {{", word(n as i64));
+                self.expr(&a.body, to);
+                put!(self, "}}");
+            }
+            return match d {
+                Some(d) => self.expr(d, to),
+                None => self.unreachable(),
+            };
+        }
+        let on = match alts[0].con {
+            AltCon::Con(k) if self.p.cons[k.0 as usize].family == 1 => return self.alt(&x, &alts[0], to),
+            AltCon::Con(_) => format!("HIGH({x})"),
+            _ => x.clone(),
+        };
+        put!(self, "switch ({on}) {{");
+        for a in alts {
+            match a.con {
+                AltCon::Con(k) => put!(self, "case {}: {{", self.p.cons[k.0 as usize].tag),
+                AltCon::Lit(Lit::Int(n)) => put!(self, "case {}: {{", word(n)),
+                _ => unreachable!(),
+            }
+            self.alt(&x, a, to);
+            put!(self, "}}");
+        }
+        put!(self, "default: {{");
+        match d {
+            Some(d) => self.expr(d, to),
+            None => self.unreachable(),
+        }
+        put!(self, "}}\n}}");
+    }
+    fn alt(&mut self, x: &str, a: &Alt, to: To) {
+        if let AltCon::Con(k) = a.con {
+            let all = self.p;
+            for (slot, v) in all.cons[k.0 as usize].slots.iter().zip(&a.vars) {
+                if let Some(v) = v {
+                    self.set(*v, &format!("AT({x}, {})", slot + 1));
+                }
+            }
+        }
+        self.expr(&a.body, to);
+    }
+
+    fn compare(&mut self, op: Op, l: &[Atom]) -> Option<String> {
+        let (kind, c) = match op {
+            Op::IntEq | Op::PtrEq => ('w', "=="),
+            Op::IntNe => ('w', "!="),
+            Op::IntLt => ('w', "<"),
+            Op::IntLe => ('w', "<="),
+            Op::IntGt => ('w', ">"),
+            Op::IntGe => ('w', ">="),
+            Op::WordLt => ('u', "<"),
+            Op::WordLe => ('u', "<="),
+            Op::DoubleEq => ('d', "=="),
+            Op::DoubleNe => ('d', "!="),
+            Op::DoubleLt => ('d', "<"),
+            Op::DoubleLe => ('d', "<="),
+            Op::DoubleGt => ('d', ">"),
+            Op::DoubleGe => ('d', ">="),
+            _ => return None,
+        };
+        let (a, b) = if kind == 'd' {
+            (self.double(l[0]), self.double(l[1]))
+        } else {
+            (self.atom(l[0]), self.atom(l[1]))
+        };
+        Some(if kind == 'u' { format!("(U){a} {c} (U){b}") } else { format!("{a} {c} {b}") })
+    }
+
+    /// An expression, to be used at once.
+    fn prim(&mut self, op: Op, l: &[Atom]) -> String {
+        if let Some(c) = self.compare(op, l) {
+            return c;
+        }
+        let x: Vec<String> = self.atoms(l);
+        let two = |c: &str| format!("{} {c} {}", x[0], x[1]);
+        let shift = |t: &str, c: &str| format!("(W)(({t}){} {c} ({} & 63))", x[0], x[1]);
+        let real = |c: &str| format!("B(D({}) {c} D({}))", x[0], x[1]);
+        match op {
+            Op::IntAdd => two("+"),
+            Op::IntSub => two("-"),
+            Op::IntMul => two("*"),
+            Op::IntQuot => two("/"),
+            Op::IntRem => two("%"),
+            Op::IntAnd => two("&"),
+            Op::IntOr => two("|"),
+            Op::IntXor => two("^"),
+            Op::IntShl => shift("U", "<<"),
+            Op::IntSra => shift("W", ">>"),
+            Op::IntSrl => shift("U", ">>"),
+            Op::WordQuot => format!("(W)((U){} / (U){})", x[0], x[1]),
+            Op::WordRem => format!("(W)((U){} % (U){})", x[0], x[1]),
+            Op::IntNeg => format!("-{}", x[0]),
+            Op::IntNot => format!("~{}", x[0]),
+            Op::IntPopcnt => format!("__builtin_popcountl({})", x[0]),
+            Op::IntClz => format!("({0} ? __builtin_clzl({0}) : 64)", x[0]),
+            Op::IntCtz => format!("({0} ? __builtin_ctzl({0}) : 64)", x[0]),
+            Op::IntAddOv => format!("({{ W r; __builtin_add_overflow({}, {}, &r); }})", x[0], x[1]),
+            Op::IntSubOv => format!("({{ W r; __builtin_sub_overflow({}, {}, &r); }})", x[0], x[1]),
+            Op::IntMulOv => format!("({{ W r; __builtin_mul_overflow({}, {}, &r); }})", x[0], x[1]),
+            Op::NarrowS8 => format!("(signed char){}", x[0]),
+            Op::NarrowS16 => format!("(short){}", x[0]),
+            Op::NarrowS32 => format!("(int){}", x[0]),
+            Op::NarrowU8 => format!("(unsigned char){}", x[0]),
+            Op::NarrowU16 => format!("(unsigned short){}", x[0]),
+            Op::NarrowU32 => format!("(unsigned){}", x[0]),
+            Op::DoubleAdd => real("+"),
+            Op::DoubleSub => real("-"),
+            Op::DoubleMul => real("*"),
+            Op::DoubleDiv => real("/"),
+            Op::DoubleNeg => format!("B(-D({}))", x[0]),
+            Op::DoubleAbs => format!("B(__builtin_fabs(D({})))", x[0]),
+            Op::DoubleSqrt => format!("B(__builtin_sqrt(D({})))", x[0]),
+            Op::IntToDouble => format!("B((double){})", x[0]),
+            Op::DoubleToInt => format!("to_int(D({}))", x[0]),
+            Op::DoubleToFloat => format!("B((double)(float)D({}))", x[0]),
+            // Doubles already travel as their bits.
+            Op::DoubleBits | Op::DoubleFromBits | Op::Cast | Op::UnsafeCoerce | Op::FloatToDouble => x[0].clone(),
+            Op::IndexU8 => format!("((unsigned char *){})[{}]", x[0], x[1]),
+            Op::DataToTag => format!("HIGH(force({}))", x[0]),
+            Op::World => "0".into(),
+            Op::Live(at) => word(at as i64),
+            Op::Catch => format!("hs_catch({}, {})", x[0], x[1]),
+            Op::NewArray => format!("hs_new_array({}, {})", x[0], x[1]),
+            Op::NewMutVar => {
+                let p = self.hold("take(2)");
+                put!(self, "AT({p}, 0) = {};\nAT({p}, 1) = {};", word(header(CON, 0, 1, 0)), x[0]);
+                p
+            }
+            Op::ReadMutVar | Op::SizeArray | Op::SizeBytes => format!("AT({}, 1)", x[0]),
+            Op::WriteMutVar => {
+                put!(self, "AT({0}, 1) = {1};\nWROTE({0}, &AT({0}, 1));", x[0], x[1]);
+                self.unit()
+            }
+            Op::ReadArray | Op::IndexArray | Op::BytesReadI64 | Op::BytesReadF64 => {
+                let r = self.hold(&format!("AT({}, {} + 2)", x[0], x[1]));
+                put!(self, "KEEP({});", x[0]);
+                r
+            }
+            Op::BytesReadU8 => {
+                let r = self.hold(&format!("((unsigned char *){})[{} + 16]", x[0], x[1]));
+                put!(self, "KEEP({});", x[0]);
+                r
+            }
+            Op::WriteArray => {
+                put!(self, "AT({0}, {1} + 2) = {2};\nWROTE({0}, &AT({0}, {1} + 2));\nKEEP({0});", x[0], x[1], x[2]);
+                self.unit()
+            }
+            Op::BytesWriteI64 | Op::BytesWriteF64 => {
+                put!(self, "AT({0}, {1} + 2) = {2};\nKEEP({0});", x[0], x[1], x[2]);
+                self.unit()
+            }
+            Op::BytesWriteU8 => {
+                put!(self, "((unsigned char *){0})[{1} + 16] = {2};\nKEEP({0});", x[0], x[1], x[2]);
+                self.unit()
+            }
+            Op::Raise => {
+                self.expr(&Stg::Prim(op, l.to_vec()), To::Return);
+                "0".into()
+            }
+            _ => unreachable!("{op:?}"),
+        }
+    }
+}

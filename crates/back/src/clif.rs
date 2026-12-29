@@ -35,21 +35,21 @@ pub const BLACKHOLE: i64 = 5 | 0x0b1ac401 << 32;
 /// Kinds below this are evaluated.
 const EVALUATED: i64 = 3;
 /// Unknown calls pass at most this many arguments at once.
-const WIDE: usize = 6;
+pub const WIDE: usize = 6;
 /// Words that are allocated at once at most.
-const MOST: usize = 2000;
+pub const MOST: usize = 2000;
 /// Objects that hold bytes.
-const BYTES: i64 = 8;
+pub const BYTES: i64 = 8;
 /// Bits of an address below the ones that tell the kind of memory.
 const REGION: i64 = 36;
 const NURSERY: i64 = 1;
 
-fn header(kind: i64, hi: u32, ptrs: usize, raws: usize) -> i64 {
+pub fn header(kind: i64, hi: u32, ptrs: usize, raws: usize) -> i64 {
     assert!(ptrs < 0xfff && raws < 0x7ff, "object with {ptrs} + {raws} fields");
     kind | (hi as i64) << 32 | (ptrs as i64) << 8 | (raws as i64) << 20
 }
 /// A partial application, which describes itself.
-fn pap_header(missing: u32) -> i64 {
+pub fn pap_header(missing: u32) -> i64 {
     FUN | (missing as i64) << 32 | 0xfff << 8
 }
 
@@ -661,13 +661,7 @@ impl Gen<'_> {
     }
     /// A bit for each argument that is not a pointer.
     fn raw(&self, l: &[Atom]) -> i64 {
-        let raw = |a: &Atom| match a {
-            Atom::Var(v) => self.p.raw[v.0 as usize],
-            Atom::Int(_) | Atom::Double(_) | Atom::Str(_) => true,
-            Atom::Static(_) | Atom::Nullary(_) => false,
-        };
-        assert!(l.len() <= 47, "partial application to {} arguments", l.len());
-        l.iter().enumerate().map(|(i, a)| (raw(a) as i64) << i).sum()
+        raw_bits(self.p, l)
     }
     fn pap_code(&mut self, given: usize, params: &[Value]) {
         let me = params[0];
@@ -1027,21 +1021,15 @@ impl Gen<'_> {
     }
 
     fn lets(&mut self, bs: &[(V, Alloc)]) {
-        let size = |a: &Alloc| match a {
-            Alloc::Con(_, l) => l.len() + 1,
-            Alloc::Fun(_, l) => l.len() + 2,
-            Alloc::Thunk(_, l) => l.len().max(1) + 2,
-            Alloc::Pap(_, _, l) => l.len() + 4,
-        };
-        let sizes: Vec<usize> = bs.iter().map(|b| size(&b.1)).collect();
+        let sizes: Vec<usize> = bs.iter().map(|b| b.1.words()).collect();
         if sizes.iter().sum::<usize>() <= MOST {
             let l = self.alloc_all(&sizes);
             self.env.extend(bs.iter().map(|b| b.0).zip(l));
         } else {
             // One by one: they pass for bytes until all of them are there.
             for (v, a) in bs {
-                let p = self.alloc(size(a));
-                let h = self.int(BYTES | (size(a) as i64) << 8);
+                let p = self.alloc(a.words());
+                let h = self.int(BYTES | (a.words() as i64) << 8);
                 self.store(h, p, 0);
                 self.env.insert(*v, p);
             }

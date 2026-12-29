@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """ab.py OLD NEW [NAMES]: run time (CPU time, best of interleaved runs) of nofib
 programs built by two shsc binaries. Meant for a machine with other work on it.
+A binary can have options after it: "target/release/shsc -O".
 With SET="A=1 A=2", instead the programs that NEW builds, run with each setting,
 compared to how they run without."""
 import concurrent.futures as cf
@@ -10,7 +11,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 src = open(here + "/nofib.py").read().rsplit("\nmain()", 1)[0]
 N = {"__file__": here + "/nofib.py", "__name__": "nofib"}
 exec(compile(src, "nofib.py", "exec"), N)
-bins, names = [os.path.abspath(b) for b in sys.argv[1:3]], set(sys.argv[3:])
+bins, names = sys.argv[1:3], set(sys.argv[3:])
 
 
 sets = os.environ.get("SET", "").split()
@@ -32,7 +33,8 @@ def build(p):
         if k and sets:
             exes.append(exes[0])
             continue
-        N["SHSC"] = b
+        N["SHSC"], *N["FLAGS"] = b.split()
+        N["SHSC"] = os.path.abspath(N["SHSC"])
         N["builds"] = lambda k=k: "%s/%d" % (tmp, k)
         exe, d, r = N["build"](p, "shsc")
         if r[0]:

@@ -13,6 +13,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NOFIB = os.environ.get("NOFIB", os.path.expanduser("~/ref/nofib"))
 GHC = os.environ.get("GHC", os.path.expanduser("~/.ghcup/bin/ghc"))
 SHSC = os.environ.get("SHSC", os.path.join(ROOT, "target/release/shsc"))
+FLAGS = os.environ.get("SHSC_FLAGS", "").split()  # -O builds through clang
 WORK = os.path.expanduser("~/.cache/shsc-nofib")
 MODE = os.environ.get("MODE", "FAST")
 EXTRA = MODE.lower() if MODE != "NORM" else ""
@@ -64,7 +65,7 @@ def build(p, how):
             shutil.copy(os.path.join(p["dir"], "..", f), os.path.join(builds(), how))
     exe = os.path.join(d, "prog.exe")
     if how == "shsc":
-        cmd = [SHSC, "build", "-i" + NOFIB + "/nofib-common", p["main"], "-o", exe]
+        cmd = [SHSC, "build", *FLAGS, "-i" + NOFIB + "/nofib-common", p["main"], "-o", exe]
     else:
         cmd = [GHC, "-v0", "-w", how, "-i.:" + NOFIB + "/nofib-common", "-outputdir", ".", "-package", "containers", "-package", "array", "-o", exe, p["main"]]
     r = run(cmd, d, timeout=120)

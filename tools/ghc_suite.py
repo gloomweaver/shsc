@@ -17,6 +17,7 @@ TESTS = os.environ.get("GHC_TESTS", os.path.expanduser("~/ref/ghc/testsuite/test
 LIST = os.path.join(ROOT, "tests/suites/haskell2010.json")
 GHC = os.environ.get("GHC", os.path.expanduser("~/.ghcup/bin/ghc"))
 SHSC = os.environ.get("SHSC", os.path.join(ROOT, "target/release/shsc"))
+FLAGS = os.environ.get("SHSC_FLAGS", "").split()  # -O builds through clang
 JOBS = int(os.environ.get("JOBS", "6"))
 
 
@@ -170,7 +171,7 @@ def check(t, tmp):
         exe = os.path.join(d, "shsc.exe")
         src = os.path.basename(source(t))
         try:
-            r = subprocess.run([SHSC, "build", src, "-o", exe], cwd=d, capture_output=True, timeout=60)
+            r = subprocess.run([SHSC, "build", *FLAGS, src, "-o", exe], cwd=d, capture_output=True, timeout=60)
         except subprocess.TimeoutExpired:
             return "compile", "timeout"
         if r.returncode:

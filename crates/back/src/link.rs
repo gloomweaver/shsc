@@ -55,3 +55,39 @@ pub fn link(code: &[u8], out: &Path) -> Result<(), String> {
     let _ = std::fs::remove_file(&obj);
     done
 }
+
+/// clang: `$SHSC_CC`, or the newest one in `$PATH`.
+pub fn clang() -> Result<PathBuf, String> {
+    if let Some(c) = std::env::var_os("SHSC_CC") {
+        return Ok(c.into());
+    }
+    let mut best: Option<(u32, PathBuf)> = None;
+    for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
+        if dir.join("clang").exists() {
+            return Ok(dir.join("clang"));
+        }
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let n = e.file_name().to_str().and_then(|n| n.strip_prefix("clang-")).and_then(|n| n.parse().ok());
+            if let Some(n) = n.filter(|n| best.as_ref().is_none_or(|b| *n > b.0)) {
+                best = Some((n, e.path()));
+            }
+        }
+    }
+    best.map(|b| b.1).ok_or("optimized builds need clang 17 or later: install it, or set SHSC_CC to its path".into())
+}
+/// Object code from C that `c::compile` made.
+pub fn assemble(text: &str, out: &Path) -> Result<Vec<u8>, String> {
+    let file = |ext: &str| out.with_extension(format!("{}.{ext}", std::process::id()));
+    let (src, obj) = (file("c"), file("c.o"));
+    std::fs::write(&src, text).map_err(|e| format!("{}: {e}", src.display()))?;
+    let flags = ["-O2", "-w", "-std=gnu11", "-fwrapv", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-math-errno"];
+    let more = ["-fbracket-depth=1000000", "-fomit-frame-pointer", "-fno-stack-protector", "-fno-asynchronous-unwind-tables", "-c"];
+    let made = run(Command::new(clang()?).args(flags).args(more).arg("-o").arg(&obj).arg(&src));
+    if std::env::var_os("SHSC_KEEP_C").is_none() {
+        let _ = std::fs::remove_file(&src);
+    }
+    made?;
+    let code = std::fs::read(&obj).map_err(|e| format!("{}: {e}", obj.display()));
+    let _ = std::fs::remove_file(&obj);
+    code
+}

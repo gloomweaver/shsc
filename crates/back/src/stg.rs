@@ -49,6 +49,27 @@ pub enum Alloc {
     /// Function, missing arguments, given ones.
     Pap(Atom, u32, Vec<Atom>),
 }
+impl Alloc {
+    /// Size of the object.
+    pub fn words(&self) -> usize {
+        match self {
+            Alloc::Con(_, l) => l.len() + 1,
+            Alloc::Fun(_, l) => l.len() + 2,
+            Alloc::Thunk(_, l) => l.len().max(1) + 2,
+            Alloc::Pap(_, _, l) => l.len() + 4,
+        }
+    }
+}
+/// A bit for each argument that is not a pointer.
+pub fn raw_bits(p: &Program, l: &[Atom]) -> i64 {
+    let raw = |a: &Atom| match a {
+        Atom::Var(v) => p.raw[v.0 as usize],
+        Atom::Int(_) | Atom::Double(_) | Atom::Str(_) => true,
+        Atom::Static(_) | Atom::Nullary(_) => false,
+    };
+    assert!(l.len() <= 47, "partial application to {} arguments", l.len());
+    l.iter().enumerate().map(|(i, a)| (raw(a) as i64) << i).sum()
+}
 #[derive(Debug)]
 pub struct Alt {
     pub con: AltCon,
