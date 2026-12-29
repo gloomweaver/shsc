@@ -10,8 +10,8 @@ use syntax::span::Diag;
 
 pub const BASE_QUAL: &str = "B'";
 /// The modules that `Generic`, `Data` and `Lift` need, with their qualifiers.
-pub const QUALS: [(&str, &str); 4] =
-    [("T'", "Data.Typeable"), ("G'", "GHC.Generics"), ("D'", "Data.Data"), ("L'", "Language.Haskell.TH.Syntax")];
+pub const QUALS: [(&str, &str); 5] =
+    [(crate::splice::QUAL, crate::splice::RUN), ("T'", "Data.Typeable"), ("G'", "GHC.Generics"), ("D'", "Data.Data"), ("L'", "Language.Haskell.TH.Syntax")];
 
 struct C {
     /// As an expression or pattern head: `Foo` or `(:+:)`.
@@ -23,10 +23,27 @@ struct C {
     infix: bool,
     prec: u32,
     assoc: Assoc,
+    /// For fields without a box: what makes a box around them, and how `show` ends.
+    boxes: Vec<Option<(&'static str, &'static str)>>,
 }
 
 fn is_op(s: &str) -> bool {
     !s.starts_with(|c: char| c.is_alphabetic() || c == '_')
+}
+fn unboxed(a: &Ast, names: &Interner, t: TypeId) -> Option<(&'static str, &'static str)> {
+    match a[t] {
+        Type::Bang(t) => unboxed(a, names, t),
+        Type::Con(n) => match names.str(n.n) {
+            "Int#" => Some(("B'.I#", "#")),
+            "Char#" => Some(("B'.C#", "#")),
+            "Word#" => Some(("B'.W#", "##")),
+            "Double#" => Some(("B'.D#", "##")),
+            "Float#" => Some(("B'.F#", "#")),
+            "Addr#" => Some(("B'.addrWord#", "")),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 fn paren_op(s: &str) -> String {
     if is_op(s) { format!("({s})") } else { s.to_string() }
@@ -37,6 +54,14 @@ fn vars(p: &str, n: usize) -> Vec<String> {
 impl C {
     fn pat(&self, p: &str) -> String {
         format!("({} {})", self.head, vars(p, self.n).join(" "))
+    }
+    /// Field `i` as something that classes know.
+    fn field(&self, p: &str, i: usize) -> String {
+        self.boxes[i].map_or(format!("{p}{i}"), |b| format!("({} {p}{i})", b.0))
+    }
+    fn shown(&self, prec: u32, i: usize) -> String {
+        let end = self.boxes[i].map_or(String::new(), |b| format!(" B'.. B'.showString {:?}", b.1));
+        format!("B'.showsPrec {prec} {}{end}", self.field("a", i))
     }
 }
 
@@ -239,6 +264,7 @@ fn emit(
                 infix: c.infix,
                 prec: prec.map_or(9, |p| p.1),
                 assoc: prec.map_or(Assoc::Left, |p| p.0),
+                boxes: b.list(c.args).map(|t| unboxed(b, names, t)).collect(),
                 plain,
             }
         })
@@ -551,7 +577,7 @@ fn eq(o: &mut String, cons: &[C]) {
             nullary += 1;
             continue;
         }
-        let e: Vec<String> = (0..c.n).map(|i| format!("(a{i} B'.== b{i})")).collect();
+        let e: Vec<String> = (0..c.n).map(|i| format!("({} B'.== {})", c.field("a", i), c.field("b", i))).collect();
         let _ = writeln!(o2, "; {} == {} = {}", c.pat("a"), c.pat("b"), e.join(" B'.&& "));
     }
     let _ = write!(o, "{}", o2.strip_prefix("; ").unwrap_or(&o2));
@@ -569,9 +595,10 @@ fn eq(o: &mut String, cons: &[C]) {
 fn ord(o: &mut String, cons: &[C]) {
     let mut first = true;
     for c in cons.iter().filter(|c| c.n > 0) {
-        let mut e = format!("B'.compare a{0} b{0}", c.n - 1);
+        let cmp = |i: usize| format!("B'.compare {} {}", c.field("a", i), c.field("b", i));
+        let mut e = cmp(c.n - 1);
         for i in (0..c.n - 1).rev() {
-            e = format!("B'.thenCmp (B'.compare a{i} b{i}) ({e})");
+            e = format!("B'.thenCmp ({}) ({e})", cmp(i));
         }
         let _ = writeln!(o, "{}compare {} {} = {e}", if first { "" } else { "; " }, c.pat("a"), c.pat("b"));
         first = false;
@@ -584,7 +611,7 @@ fn ord(o: &mut String, cons: &[C]) {
     if let [c] = cons {
         if c.n == 1 {
             for op in ["<", "<=", ">", ">="] {
-                let _ = writeln!(o, "; {} {op} {} = a0 B'.{op} b0", c.pat("a"), c.pat("b"));
+                let _ = writeln!(o, "; {} {op} {} = {} B'.{op} {}", c.pat("a"), c.pat("b"), c.field("a", 0), c.field("b", 0));
             }
         }
     }
@@ -615,7 +642,7 @@ fn show(o: &mut String, cons: &[C]) {
                 .enumerate()
                 .map(|(i, l)| {
                     let l = paren_op(l);
-                    format!("B'.showString {:?} B'.. B'.showsPrec 0 a{i}", format!("{l} = "))
+                    format!("B'.showString {:?} B'.. {}", format!("{l} = "), c.shown(0, i))
                 })
                 .collect();
             body = format!(
@@ -627,12 +654,13 @@ fn show(o: &mut String, cons: &[C]) {
             limit = c.prec + 1;
             let op = if is_op(&c.plain) { c.plain.clone() } else { format!("`{}`", c.plain) };
             body = format!(
-                "B'.showsPrec {p} a0 B'.. B'.showString {:?} B'.. B'.showsPrec {p} a1",
+                "{} B'.. B'.showString {:?} B'.. {}",
+                c.shown(c.prec + 1, 0),
                 format!(" {op} "),
-                p = c.prec + 1
+                c.shown(c.prec + 1, 1)
             );
         } else {
-            let args: Vec<String> = (0..c.n).map(|i| format!("B'.showsPrec 11 a{i}")).collect();
+            let args: Vec<String> = (0..c.n).map(|i| c.shown(11, i)).collect();
             body = format!(
                 "B'.showString {:?} B'.. {}",
                 format!("{name} "),

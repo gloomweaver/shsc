@@ -134,6 +134,8 @@ struct Lexer<'a> {
     labels: bool,
     unboxed: bool,
     lambda_case: bool,
+    /// The settings outside of a splice's text.
+    around: Option<[bool; 9]>,
     quotes: bool,
     quasi: bool,
     forall: Sym,
@@ -187,6 +189,7 @@ pub fn lex_with(src: &str, names: &mut Interner, reserved: &Reserved, exts: &[St
         labels: false,
         unboxed: false,
         lambda_case: false,
+        around: None,
         quotes: false,
         quasi: false,
         forall: names.intern("forall"),
@@ -445,6 +448,9 @@ impl<'a> Lexer<'a> {
 
     fn block_comment(&mut self) {
         let lo = self.pos;
+        if self.b[lo..].starts_with(b"{-#SPLICE") {
+            return self.splice_mark();
+        }
         if self.b[lo..].starts_with(b"{-#") {
             self.pragma();
         }
@@ -470,6 +476,32 @@ impl<'a> Lexer<'a> {
             }
         }
         self.err(lo, "unterminated `{-'");
+    }
+
+    /// The compiler puts the text of a splice between `{-#SPLICE#-}` and `{-#SPLICED n#-}`.
+    /// That text may use all syntax, and behind it things have the columns that they had.
+    fn splice_mark(&mut self) {
+        let text = &self.src[self.pos..];
+        let len = text.find("#-}").map_or(text.len(), |i| i + 3);
+        let column = text[..len].strip_prefix("{-#SPLICED ").and_then(|t| t.trim_end_matches("#-}").trim().parse::<isize>().ok());
+        match column {
+            None => {
+                self.around = Some([self.magic_hash, self.unboxed, self.lambda_case, self.recursive, self.quotes, self.quasi, self.record_dot, self.labels, self.decimals]);
+                (self.magic_hash, self.unboxed, self.lambda_case, self.recursive) = (true, true, true, true);
+                (self.quotes, self.quasi, self.record_dot, self.labels, self.decimals) = (false, false, false, false, false);
+                let col = self.col();
+                self.pos += len;
+                self.adj -= (self.col() - col) as isize;
+            }
+            Some(c) => {
+                if let Some(a) = self.around.take() {
+                    [self.magic_hash, self.unboxed, self.lambda_case, self.recursive, self.quotes, self.quasi, self.record_dot, self.labels, self.decimals] = a;
+                }
+                self.pos += len;
+                self.line_start = self.pos;
+                self.adj = c - 1;
+            }
+        }
     }
 
     /// Records LANGUAGE names. The text is then skipped as a comment.

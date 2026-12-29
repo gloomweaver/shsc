@@ -245,7 +245,7 @@ pub struct Renamer<'a> {
     /// Every variable use so far, for dependency analysis.
     uses: Vec<VarId>,
     base_qual: Sym,
-    quals: [(Sym, Sym); 4],
+    quals: [(Sym, Sym); 5],
     /// `fromListN`, `fromList` and `toList` with `OverloadedLists`.
     lists: Option<[VarId; 3]>,
     /// Selectors of fields whose type has a hidden type variable: only for patterns.
@@ -523,17 +523,26 @@ impl<'a> Renamer<'a> {
         if q == self.base_qual {
             return Some(0);
         }
-        self.quals.iter().find(|x| x.0 == q).and_then(|x| self.mods.iter().position(|m| m.name == x.1))
+        if let Some(x) = self.quals.iter().find(|x| x.0 == q) {
+            return self.mods.iter().position(|m| m.name == x.1);
+        }
+        None
     }
     pub fn find_val(&self, n: Name) -> Vec<Val> {
         if let Some(m) = self.derived_qual(n.q) {
             return self.scopes[m].tops.vals.get(&n.n).copied().into_iter().collect();
+        }
+        if let Some(q) = crate::splice::parts(self.names.str(n.q)) {
+            return crate::splice::placed(&self.scopes, self.mods, self.names, q, &|s| s.vals.get(&n.n).copied()).into_iter().collect();
         }
         lookup_val(&self.scopes, self.mods, self.m, n)
     }
     pub fn find_ty(&self, n: Name) -> Vec<Ty> {
         if let Some(m) = self.derived_qual(n.q) {
             return self.scopes[m].tops.types.get(&n.n).copied().into_iter().collect();
+        }
+        if let Some(q) = crate::splice::parts(self.names.str(n.q)) {
+            return crate::splice::placed(&self.scopes, self.mods, self.names, q, &|s| s.types.get(&n.n).copied()).into_iter().collect();
         }
         lookup_ty(&self.scopes, self.mods, self.m, n)
     }
@@ -566,7 +575,9 @@ impl<'a> Renamer<'a> {
         if found.len() > 1 {
             self.err(span, format!("ambiguous occurrence `{}'", self.show_name(n)));
         } else if found.is_empty() && !self.excused(n) {
-            self.err(span, format!("{what} not in scope: `{}'", self.show_name(n)));
+            let own = self.mods[self.m].own.as_ref().is_some_and(|o| o.vals.contains_key(&n.n) || o.is_local(n.n, span));
+            let why = if own { "; a splice can only use what other modules define, apart from quotes" } else { "" };
+            self.err(span, format!("{what} not in scope: `{}'{why}", self.show_name(n)));
         }
         let r = found.first().copied();
         self.val_cache.insert(n, r);
@@ -674,7 +685,7 @@ impl<'a> Renamer<'a> {
         self.exports();
         self.fixities();
         for d in src.ast.decls.iter().filter(|d| matches!(src.ast[**d], Decl::Splice(_))) {
-            self.err(src.ast.decl_span(*d), "Template Haskell splices are not supported yet");
+            self.err(src.ast.decl_span(*d), "internal error: a splice was not run");
         }
 
         self.lit_base = self.h.lits.len() as u32;

@@ -799,14 +799,8 @@ liftString s = pure (LitE (StringL s))
 instance (Lift a) => Lift (NonEmpty a) where
   lift (x :| xs) = (\a b -> InfixE (Just a) (ConE nonemptyName) (Just b)) <$> lift x <*> lift xs
 
-instance (Lift a) => Lift (Complex a) where
-  lift (x :+ y) = (\a b -> InfixE (Just a) (ConE (mkNameG_d "ghc-internal" "Data.Complex" ":+")) (Just b)) <$> lift x <*> lift y
-
 instance Lift (Fixed a) where
   lift (MkFixed x) = pure (AppE (ConE (mkNameG_d "base" "Data.Fixed" "MkFixed")) (LitE (IntegerL x)))
-
-instance (Lift a) => Lift (Identity a) where
-  lift (Identity x) = AppE (ConE (mkNameG_d "ghc-internal" "Data.Functor.Identity" "Identity")) <$> lift x
 
 instance Lift Void where lift = pure . absurd
 

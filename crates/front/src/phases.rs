@@ -4,6 +4,7 @@
 use crate::hir::{Hir, ModId};
 use crate::load::{Loader, Source, Unit};
 use crate::saved::{Place, Reads};
+use crate::splice::Progress;
 use crate::{rename, typecheck};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -101,9 +102,10 @@ impl Job<'_> {
         let mut l = self.loader(&mut names, &reads);
         l.all(set)?;
         let mods = std::mem::take(&mut l.mods);
+        let Progress { out, checked } = std::mem::take(&mut l.progress);
         drop(l);
         (self.lap)("parse");
-        let mut done = self.check(Done { names, mods, reads: reads.take(), ..Done::default() }, false)?;
+        let mut done = self.check(Done { names, mods, out, checked, reads: reads.take() }, false)?;
         done.mods.iter_mut().for_each(Source::shed);
         if let Some(s) = saved {
             s.store(set, &done, start);
@@ -119,9 +121,11 @@ impl Job<'_> {
         let reads = Rc::new(RefCell::new(reads));
         let n = mods.len();
         let mut l = self.loader(&mut names, &reads).with_modules(mods);
+        l.progress = Progress { out, checked };
         l.program(self.file)?;
         let exact = if n == 0 { None } else { wrong(&l, n) };
         let mods = std::mem::take(&mut l.mods);
+        let Progress { out, checked } = std::mem::take(&mut l.progress);
         drop(l);
         (self.lap)("parse");
         let done = Done { names, mods, out, checked, reads: reads.take() };

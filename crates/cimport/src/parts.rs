@@ -73,6 +73,73 @@ extern void hs_free_fun_ptr(HsFunPtr p);
 #endif
 #endif
 ";
+/// Which Haskell types those of `Foreign.C.Types` and `System.Posix.Types` have inside.
+const BASE: &str = "\
+#if defined(aarch64_HOST_ARCH) && !defined(darwin_HOST_OS)
+#define HTYPE_CHAR Word8
+#else
+#define HTYPE_CHAR Int8
+#endif
+#define HTYPE_SIGNED_CHAR Int8
+#define HTYPE_UNSIGNED_CHAR Word8
+#define HTYPE_SHORT Int16
+#define HTYPE_UNSIGNED_SHORT Word16
+#define HTYPE_INT Int32
+#define HTYPE_UNSIGNED_INT Word32
+#define HTYPE_LONG Int64
+#define HTYPE_UNSIGNED_LONG Word64
+#define HTYPE_LONG_LONG Int64
+#define HTYPE_UNSIGNED_LONG_LONG Word64
+#define HTYPE_BOOL Word8
+#define HTYPE_FLOAT Float
+#define HTYPE_DOUBLE Double
+#define HTYPE_PTRDIFF_T Int64
+#define HTYPE_SIZE_T Word64
+#if defined(aarch64_HOST_ARCH) && !defined(darwin_HOST_OS)
+#define HTYPE_WCHAR_T Word32
+#else
+#define HTYPE_WCHAR_T Int32
+#endif
+#define HTYPE_SIG_ATOMIC_T Int32
+#define HTYPE_CLOCK_T Int64
+#define HTYPE_TIME_T Int64
+#define HTYPE_USECONDS_T Word32
+#define HTYPE_SUSECONDS_T Int64
+#define HTYPE_INTPTR_T Int64
+#define HTYPE_UINTPTR_T Word64
+#define HTYPE_INTMAX_T Int64
+#define HTYPE_UINTMAX_T Word64
+#define HTYPE_DEV_T Word64
+#define HTYPE_INO_T Word64
+#define HTYPE_MODE_T Word32
+#define HTYPE_OFF_T Int64
+#define HTYPE_PID_T Int32
+#define HTYPE_SSIZE_T Int64
+#define HTYPE_GID_T Word32
+#ifdef x86_64_HOST_ARCH
+#define HTYPE_NLINK_T Word64
+#else
+#define HTYPE_NLINK_T Word32
+#endif
+#define HTYPE_UID_T Word32
+#define HTYPE_CC_T Word8
+#define HTYPE_SPEED_T Word32
+#define HTYPE_TCFLAG_T Word32
+#define HTYPE_RLIM_T Word64
+#ifdef x86_64_HOST_ARCH
+#define HTYPE_BLKSIZE_T Int64
+#else
+#define HTYPE_BLKSIZE_T Int32
+#endif
+#define HTYPE_BLKCNT_T Int64
+#define HTYPE_CLOCKID_T Int32
+#define HTYPE_FSBLKCNT_T Word64
+#define HTYPE_FSFILCNT_T Word64
+#define HTYPE_ID_T Word32
+#define HTYPE_KEY_T Int32
+#define HTYPE_SOCKLEN_T Word32
+#define HTYPE_NFDS_T Word64
+";
 const RTS: &str = "\
 #include <stdio.h>
 #include <stdlib.h>
@@ -178,7 +245,7 @@ fn write(p: &Path, text: &[u8]) -> Res<()> {
 pub fn own_headers() -> Res<PathBuf> {
     let dir = cache().join("include").join(hash(&[include_str!("parts.rs")]));
     if !dir.join("done").is_file() {
-        for (n, t) in [("HsFFI.h", FFI), ("Rts.h", RTS), ("rts/Signals.h", SIGNALS), ("rts/Types.h", ""), ("MachDeps.h", MACH), ("ghcautoconf.h", MACH), ("ghcplatform.h", ""), ("ghcversion.h", ""), ("HsBaseConfig.h", ""), ("done", "")] {
+        for (n, t) in [("HsFFI.h", FFI), ("Rts.h", RTS), ("rts/Signals.h", SIGNALS), ("rts/Types.h", ""), ("MachDeps.h", MACH), ("ghcautoconf.h", MACH), ("ghcplatform.h", ""), ("ghcversion.h", ""), ("HsBaseConfig.h", BASE), ("done", "")] {
             write(&dir.join(n), t.as_bytes())?;
         }
     }

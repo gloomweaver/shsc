@@ -21,6 +21,9 @@ pub struct Scope {
     /// There are givens without variables, or equalities: evidence for a
     /// constraint without variables may depend on the scope.
     pub local: bool,
+    /// Equalities of something that nobody knows yet with hidden types. They say more
+    /// once it is known.
+    pub late: Vec<(Ty, Ty)>,
 }
 
 pub struct Wanted {
@@ -97,9 +100,11 @@ impl Checker<'_> {
             self.t.tys.loose[v.0 as usize] = true;
         }
         let fams = self.fam_is[fam_mark..].to_vec();
-        let any_eq = !eqs.is_empty() || !fams.is_empty() || self.scopes[self.scope.0 as usize].any_eq;
+        let late = std::mem::take(&mut self.late);
+        self.any_late |= !late.is_empty();
+        let any_eq = !eqs.is_empty() || !late.is_empty() || !fams.is_empty() || self.scopes[self.scope.0 as usize].any_eq;
         let local = any_eq || self.scopes[self.scope.0 as usize].local || givens.iter().any(|(p, _)| !self.t.tys.has_var(*p));
-        self.scopes.push(Scope { parent: self.scope, givens, eqs, fams, any_eq, open, quantified, local });
+        self.scopes.push(Scope { parent: self.scope, givens, eqs, fams, any_eq, open, quantified, local, late });
         self.scope = ScopeId(self.scopes.len() as u32 - 1);
     }
     /// A constraint that may turn out to be any other.
@@ -186,6 +191,40 @@ impl Checker<'_> {
             s = &self.scopes[s.parent.0 as usize];
         }
     }
+    /// Whether something here may turn out to be equal that does not look so yet.
+    pub fn waits(&self) -> bool {
+        let mut s = &self.scopes[self.scope.0 as usize];
+        while self.any_late && s.any_eq {
+            if !s.late.is_empty() {
+                return true;
+            }
+            s = &self.scopes[s.parent.0 as usize];
+        }
+        false
+    }
+    /// Uses the late equalities around that say something by now.
+    fn catch_up(&mut self) {
+        let mut around = Vec::new();
+        let mut s = self.scope;
+        while self.scopes[s.0 as usize].any_eq {
+            if !self.scopes[s.0 as usize].late.is_empty() {
+                around.push(s);
+            }
+            s = self.scopes[s.0 as usize].parent;
+        }
+        for s in around.into_iter().rev() {
+            let (mark, fam_mark) = (self.active.len(), self.fam_is.len());
+            let late = std::mem::take(&mut self.scopes[s.0 as usize].late);
+            late.into_iter().for_each(|(a, b)| self.assume(a, b));
+            let eqs: Vec<(TvId, Ty)> = self.active[mark..].iter().map(|v| (*v, self.tv_is[v.0 as usize].unwrap())).collect();
+            eqs.iter().for_each(|(v, _)| self.t.tys.loose[v.0 as usize] = true);
+            let late = std::mem::take(&mut self.late);
+            let sc = &mut self.scopes[s.0 as usize];
+            sc.eqs.extend(eqs);
+            sc.fams.extend(&self.fam_is[fam_mark..]);
+            sc.late = late;
+        }
+    }
     /// Takes `a ~ b` as given by solving a skolem.
     fn assume(&mut self, a: Ty, b: Ty) {
         let ((a, na), (b, nb)) = (self.shape(a), self.shape(b));
@@ -194,7 +233,9 @@ impl Checker<'_> {
         }
         match (na, nb) {
             (TyNode::Meta(_), _) | (_, TyNode::Meta(_)) => {
-                self.unify(a, b);
+                if !self.unify(a, b) {
+                    self.late.push((a, b));
+                }
             }
             (TyNode::Var(v), TyNode::Var(w)) => {
                 // The inner one is defined by the outer one.
@@ -740,6 +781,9 @@ impl Checker<'_> {
     fn solve_one(&mut self, w: &Wanted, last: bool) -> Outcome {
         let saved = self.scope;
         self.set_scope(w.scope);
+        if self.any_late {
+            self.catch_up();
+        }
         self.span = w.span;
         // Where each step asks for several more, one that went too far is enough.
         if w.depth > 200 || self.too_deep && w.depth > 3 {
@@ -1144,6 +1188,8 @@ impl Checker<'_> {
                 let (xs, ys) = (self.t.tys.vec(xs), self.t.tys.vec(ys));
                 self.match_all(&xs, &ys, s)
             }
+            // In a quantified constraint.
+            (TyNode::Fam(..), TyNode::Fam(..)) => Some(self.t.tys.subst(pat, s) == t),
             (_, TyNode::Fam(..)) => Some(false),
             // `instance C (D a)` for every instance of a data family.
             (TyNode::Fam(c, xs), TyNode::Con(r, l)) => {

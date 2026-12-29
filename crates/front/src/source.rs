@@ -192,7 +192,7 @@ impl Cpp {
                         }
                     }
                     // Headers of GHC only define what is built in here.
-                    if !matches!(name, "MachDeps.h" | "HsBaseConfig.h" | "ghcautoconf.h" | "ghcplatform.h") {
+                    if !matches!(name, "MachDeps.h" | "ghcautoconf.h" | "ghcplatform.h") {
                         self.depth += 1;
                         if self.depth > 50 {
                             return Err(err("#include nested too deeply".into()));

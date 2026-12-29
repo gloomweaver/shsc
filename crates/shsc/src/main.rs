@@ -91,6 +91,7 @@ fn run() -> ExitCode {
         args.insert(0, "repl".into());
     }
     // An editor must not wait for a download, and a check should not need one.
+    let _ = front::splice::BUILD.set(splices);
     let ready = args.first().is_some_and(|a| a == "lsp" || a == "lint");
     let _ = load::REMOTE.set(if ready { remote::ready } else { remote::fetch });
     if args.first().is_some_and(|a| a == "build" || a == "run") {
@@ -229,6 +230,35 @@ fn build(file: &str, out: &Path, project: &Option<packages::Project>, o: &Option
     Ok(())
 }
 
+thread_local! {
+    /// The project's C libraries, for programs that run splices.
+    static LIBS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Makes the program that runs the splices of a module.
+fn splices(p: front::splice::Program, out: &Path) -> Result<(), String> {
+    let mut c = mid::desugar::desugar(&p.hir, p.typed, p.names, p.main);
+    let l: Vec<_> = c.capi.iter().map(|(m, h, t)| (p.mods[m.0 as usize].unit, h.clone(), t.clone())).collect();
+    let mut libs = if l.is_empty() { vec![] } else { load::capi(p.units, &l)? };
+    libs.extend(load::archives(p.units, p.mods)?);
+    let check = cfg!(debug_assertions);
+    let mut errors = if check { mid::lint::lint(&mut c) } else { vec![] };
+    if errors.is_empty() {
+        errors = mid::optimise(&mut c, check);
+    }
+    if !errors.is_empty() {
+        return Err(errors.join("\n"));
+    }
+    let code = vec![back::clif::compile(&back::stg::lower(&mut c))];
+    let mut more = Vec::new();
+    for h in p.mods.iter().filter_map(|m| m.c.as_ref()) {
+        more.extend(h.object(false)?);
+    }
+    LIBS.with(|l| libs.extend(l.borrow().iter().cloned()));
+    load::remotes(p.mods).iter().for_each(|r| libs.extend(r.libs.iter().cloned()));
+    back::link::link(&code, out, &more, &libs)
+}
+
 fn compile(file: &str, out: &Path, project: &Option<packages::Project>, o: &Options, optimize: bool, inputs: &Inputs) -> Result<(), String> {
     let (p, headers, remotes, own) = program("", file, project, &o.dirs, inputs)?.unwrap();
     let mut time = Timer::new();
@@ -303,6 +333,7 @@ fn program(what: &str, file: &str, project: &Option<packages::Project>, dirs: &[
             let mut us = p.units(path, dirs);
             let c = p.c_libs()?;
             us[0].cflags = c.cflags.clone();
+            LIBS.with(|l| *l.borrow_mut() = c.libs.clone());
             if let Some(i) = inputs {
                 let mut w = packages::watch(i);
                 c.files.iter().for_each(|f| w(f, std::fs::read(f).ok().as_deref()));

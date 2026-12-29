@@ -1,5 +1,5 @@
 //! Finds, reads and parses the modules a program needs, in dependency order.
-use crate::{derive, quote, source};
+use crate::{derive, quote, source, splice};
 use std::collections::{BTreeSet, HashMap};
 use cimport::CModule;
 use std::path::{Path, PathBuf};
@@ -36,6 +36,8 @@ pub struct Source {
     pub of_boot: Option<usize>,
     /// Stands for a module that was not found; anything may come from it.
     pub missing: bool,
+    /// For the program that runs a module's splices: what that module defines.
+    pub own: Option<Arc<splice::Own>>,
 }
 
 impl Source {
@@ -54,7 +56,7 @@ impl Source {
 /// Without what only text of the prompt and C headers have; those are never saved.
 impl syntax::save::Save for Source {
     fn put(&self, o: &mut syntax::save::Out) {
-        let Source { name, file, src, ast, derived, deps, also, implicit_prelude, unit, repl, c, remote, boot, of_boot, missing } = self;
+        let Source { name, file, src, ast, derived, deps, also, implicit_prelude, unit, repl, c, remote, boot, of_boot, missing, own: _ } = self;
         assert!(repl.is_none() && c.is_none() && remote.is_none() && !missing);
         name.put(o);
         file.put(o);
@@ -86,6 +88,7 @@ impl syntax::save::Save for Source {
             c: None,
             remote: None,
             missing: false,
+            own: None,
         }
     }
 }
@@ -262,7 +265,9 @@ pub struct Loader<'a> {
     pub units: Vec<Unit>,
     lib: PathBuf,
     /// The unit of the module being loaded.
-    unit: u32,
+    pub unit: u32,
+    /// Splices need modules that are ready before all are loaded.
+    pub progress: splice::Progress,
     pub watch: Option<Watch>,
     pub mods: Vec<Source>,
     state: FxMap<(u32, Sym), Option<usize>>,
@@ -392,6 +397,7 @@ impl<'a> Loader<'a> {
             errors: Vec::new(),
             overlay: HashMap::new(),
             remotes: Vec::new(),
+            progress: Default::default(),
         }
     }
 
@@ -612,6 +618,9 @@ impl<'a> Loader<'a> {
             let mut names: Vec<(Option<&str>, &str)> = text.lines().filter_map(imported_name).collect();
             if !text.contains("NoImplicitPrelude") {
                 names.push((None, "Prelude"));
+            }
+            if text.contains("TemplateHaskell") || text.contains("QuasiQuotes") {
+                names.extend([(None, quote::MODULE), (None, splice::RUN)]);
             }
             if text.contains("OverloadedLists") {
                 names.push((None, "GHC.IsList"));
@@ -888,7 +897,47 @@ impl<'a> Loader<'a> {
         None
     }
 
-    fn add(&mut self, file: String, src: String, want: Option<Sym>, repl: Option<Context>, c: Option<Arc<CModule>>) -> Result<usize, String> {
+    /// The instances that `deriving` asks for, as a module's second part.
+    pub fn derived(&mut self, file: &str, src: &str, ast: &Ast, deps: &[usize], also: &mut Vec<usize>) -> Result<Option<Ast>, String> {
+        Ok(match derive::instances(ast, self.names, |n| self.data_type(ast, deps, n)) {
+            Err(e) if self.recover => {
+                self.errors.push((file.to_string(), *e));
+                None
+            }
+            Err(e) => return Err(e.show(file, src)),
+            Ok((text, _)) if text.is_empty() => None,
+            Ok((text, from)) => {
+                let quotes = ["TemplateHaskellQuotes", "MagicHash"].map(String::from);
+                let exts = if text.contains("[|") { &quotes[..] } else { &quotes[1..] };
+                let mut lexed = lexer::lex_with(&text, self.names, &self.reserved, exts);
+                match parser::parse(&mut lexed, self.names) {
+                    Err(_) if self.recover => None,
+                    Err(e) => return Err(format!("internal error in derived code: {}", e.render(file, &text))),
+                    Ok(mut a) => {
+                        // Errors point at the deriving clause.
+                        if quote::used(&a) {
+                            let m = self.names.intern(quote::MODULE);
+                            let i = self.library(m)?;
+                            also.push(i);
+                        }
+                        a.relocate(|s| from[from.partition_point(|f| f.0 <= s.lo).max(1) - 1].1);
+                        Some(a)
+                    }
+                }
+            }
+        })
+    }
+    /// Text of the unit's module, without `recover`.
+    pub fn parse(&mut self, file: &str, src: &str) -> Result<Ast, String> {
+        let exts = self.units.get(self.unit as usize).map_or(&[][..], |u| &u.exts);
+        let mut lexed = lexer::lex_with(src, self.names, &self.reserved, exts);
+        if let Some(e) = lexed.errors.first() {
+            return Err(e.show(file, src));
+        }
+        parser::parse(&mut lexed, self.names).map_err(|e| e.show(file, src))
+    }
+
+    fn add(&mut self, file: String, mut src: String, want: Option<Sym>, repl: Option<Context>, c: Option<Arc<CModule>>) -> Result<usize, String> {
         let exts = self.units.get(self.unit as usize).map_or(&[][..], |u| &u.exts);
         let mut lexed = lexer::lex_with(&src, self.names, &self.reserved, exts);
         let mut ast = if self.recover {
@@ -978,35 +1027,18 @@ impl<'a> Loader<'a> {
         if implicit_prelude {
             deps.push(self.module(self.prelude, &file)?);
         }
-        let derived = match derive::instances(&ast, self.names, |n| self.data_type(&ast, &deps, n)) {
-            Err(e) if self.recover => {
-                self.errors.push((file.clone(), *e));
-                None
-            }
-            Err(e) => return Err(e.show(&file, &src)),
-            Ok((text, _)) if text.is_empty() => None,
-            Ok((text, from)) => {
-                let quotes = ["TemplateHaskellQuotes", "MagicHash"].map(String::from);
-                let exts = if text.contains("[|") { &quotes[..] } else { &[] };
-                let mut lexed = lexer::lex_with(&text, self.names, &self.reserved, exts);
-                match parser::parse(&mut lexed, self.names) {
-                    Err(_) if self.recover => None,
-                    Err(e) => return Err(format!("internal error in derived code: {}", e.render(&file, &text))),
-                    Ok(mut a) => {
-                        // Errors point at the deriving clause.
-                        if quote::used(&a) {
-                            let m = self.names.intern(quote::MODULE);
-                            let i = self.library(m)?;
-                            also.push(i);
-                        }
-                        a.relocate(|s| from[from.partition_point(|f| f.0 <= s.lo).max(1) - 1].1);
-                        Some(a)
-                    }
-                }
-            }
-        };
+        // The program text that splices give takes their place.
+        if !self.recover && !boot && splice::used(&ast) {
+            let m = self.names.intern(splice::RUN);
+            also.push(self.library(m)?);
+            let m = splice::Module { file: &file, src: &src, name, deps: &deps, also: &also, implicit_prelude };
+            src = self.expand(&m, ast)?;
+            ast = self.parse(&file, &src)?;
+            ast.name = name;
+        }
+        let derived = self.derived(&file, &src, &ast, &deps, &mut also)?;
         let i = self.mods.len();
-        self.mods.push(Source { name, file, src, ast, derived, deps, also, implicit_prelude, repl, c, remote: None, missing: false, unit: self.unit, boot, of_boot: None });
+        self.mods.push(Source { name, file, src, ast, derived, deps, also, implicit_prelude, repl, c, remote: None, missing: false, unit: self.unit, boot, of_boot: None, own: None });
         self.open -= 1;
         if boot {
             self.boots.insert((self.unit, name), i);
@@ -1044,6 +1076,7 @@ impl<'a> Loader<'a> {
             of_boot: None,
             c: None,
             remote: None,
+            own: None,
         });
         self.mods.len() - 1
     }

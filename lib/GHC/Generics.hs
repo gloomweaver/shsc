@@ -343,67 +343,22 @@ instance (Semigroup (f (g p))) => Semigroup ((:.:) f g p) where Comp1 a <> Comp1
 
 instance (Monoid (f (g p))) => Monoid ((:.:) f g p) where mempty = Comp1 mempty
 
--- Lifted classes.
-
-instance Eq1 U1 where liftEq _ _ _ = True
-
-instance Ord1 U1 where liftCompare _ _ _ = EQ
-
-instance Eq1 V1 where liftEq _ _ _ = True
-
-instance Ord1 V1 where liftCompare _ _ _ = EQ
-
-instance Eq1 Par1 where liftEq f (Par1 a) (Par1 b) = f a b
-
-instance Ord1 Par1 where liftCompare f (Par1 a) (Par1 b) = f a b
-
-instance (Eq1 f) => Eq1 (Rec1 f) where liftEq f (Rec1 a) (Rec1 b) = liftEq f a b
-
-instance (Ord1 f) => Ord1 (Rec1 f) where liftCompare f (Rec1 a) (Rec1 b) = liftCompare f a b
-
-instance (Eq c) => Eq1 (K1 i c) where liftEq _ (K1 a) (K1 b) = a == b
-
-instance (Ord c) => Ord1 (K1 i c) where liftCompare _ (K1 a) (K1 b) = compare a b
-
-instance (Eq1 f) => Eq1 (M1 i c f) where liftEq f (M1 a) (M1 b) = liftEq f a b
-
-instance (Ord1 f) => Ord1 (M1 i c f) where liftCompare f (M1 a) (M1 b) = liftCompare f a b
-
-instance (Eq1 f, Eq1 g) => Eq1 (f :+: g) where
-  liftEq f (L1 a) (L1 b) = liftEq f a b
-  liftEq f (R1 a) (R1 b) = liftEq f a b
-  liftEq _ _ _ = False
-
-instance (Ord1 f, Ord1 g) => Ord1 (f :+: g) where
-  liftCompare f (L1 a) (L1 b) = liftCompare f a b
-  liftCompare _ (L1 _) (R1 _) = LT
-  liftCompare _ (R1 _) (L1 _) = GT
-  liftCompare f (R1 a) (R1 b) = liftCompare f a b
-
-instance (Eq1 f, Eq1 g) => Eq1 (f :*: g) where liftEq f (a :*: b) (c :*: d) = liftEq f a c && liftEq f b d
-
-instance (Ord1 f, Ord1 g) => Ord1 (f :*: g) where liftCompare f (a :*: b) (c :*: d) = liftCompare f a c <> liftCompare f b d
-
-instance (Eq1 f, Eq1 g) => Eq1 (f :.: g) where liftEq f (Comp1 a) (Comp1 b) = liftEq (liftEq f) a b
-
-instance (Ord1 f, Ord1 g) => Ord1 (f :.: g) where liftCompare f (Comp1 a) (Comp1 b) = liftCompare (liftCompare f) a b
-
 -- Fields without a box.
 
 -- | Fields of the unboxed types.
 data family URec a p
 
-data instance URec (Ptr ()) p = UAddr {uAddr# :: Addr#}
+data instance URec (Ptr ()) p = UAddr {uAddr# :: Addr#} deriving (Eq, Ord, Functor, Foldable, Traversable, Generic, Generic1)
 
-data instance URec Char p = UChar {uChar# :: Char#}
+data instance URec Char p = UChar {uChar# :: Char#} deriving (Eq, Ord, Show, Functor, Foldable, Traversable, Generic, Generic1)
 
-data instance URec Double p = UDouble {uDouble# :: Double#}
+data instance URec Double p = UDouble {uDouble# :: Double#} deriving (Eq, Ord, Show, Functor, Foldable, Traversable, Generic, Generic1)
 
-data instance URec Float p = UFloat {uFloat# :: Float#}
+data instance URec Float p = UFloat {uFloat# :: Float#} deriving (Eq, Ord, Show, Functor, Foldable, Traversable, Generic, Generic1)
 
-data instance URec Int p = UInt {uInt# :: Int#}
+data instance URec Int p = UInt {uInt# :: Int#} deriving (Eq, Ord, Show, Functor, Foldable, Traversable, Generic, Generic1)
 
-data instance URec Word p = UWord {uWord# :: Word#}
+data instance URec Word p = UWord {uWord# :: Word#} deriving (Eq, Ord, Show, Functor, Foldable, Traversable, Generic, Generic1)
 
 type UAddr = URec (Ptr ())
 

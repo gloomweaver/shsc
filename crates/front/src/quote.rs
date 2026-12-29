@@ -7,6 +7,7 @@
 //! A variable of a quote stands for its `Name` in the code that builds the tree.
 use crate::hir::*;
 use crate::load::{BASE, LIB};
+use crate::splice::Kind;
 use crate::rename::{OpTok, Ref, Renamer, Ty, Val, DEFAULT_FIXITY};
 use syntax::ast::*;
 use syntax::intern::{FxMap, FxSet, Sym};
@@ -186,7 +187,7 @@ impl Renamer<'_> {
                 self.node("typeOfSplice", &[v, e], span)
             }
             _ => {
-                self.err(span, "Template Haskell splices are not supported yet");
+                self.err(span, "internal error: a splice was not run");
                 self.e(HExpr::Var(VarId::NONE), span)
             }
         }
@@ -195,6 +196,9 @@ impl Renamer<'_> {
     pub fn name_of(&mut self, n: Name, typ: bool, span: Span) -> EId {
         if typ {
             return self.type_name(n, true, span);
+        }
+        if self.is_local_there(n, span) {
+            return self.free_name(n, span);
         }
         if let Some(v) = self.local.get(&n.n).copied().filter(|v| n.q == Sym(0) && !self.q.names.contains(v)) {
             let m = format!("`{}' is a local variable, so its name means nothing elsewhere", self.names.str(n.n));
@@ -289,6 +293,15 @@ impl Renamer<'_> {
                 return self.node("tupleDataName", &[k], span);
             }
         }
+        if self.is_local_there(n, span) {
+            return self.free_name(n, span);
+        }
+        if self.runs_splices() && self.find_val(n).is_empty() {
+            if let Some(e) = self.own_val(n, span) {
+                return e;
+            }
+        }
+        let must = must && !self.runs_splices();
         let val = if must { self.global(n, span, "variable") } else { self.find_val(n).first().copied() };
         let val = val.or_else(|| self.builtin_con(n.n).filter(|_| n.q == Sym(0)).map(Val::Con));
         let Some(val) = val else { return self.free_name(n, span) };
@@ -312,6 +325,22 @@ impl Renamer<'_> {
             }
         }
     }
+    fn is_own(&self, n: Name) -> bool {
+        n.q == Sym(0) || n.q == self.mods[self.m].name
+    }
+    /// The name of something that the module with the splice defines.
+    fn own_val(&mut self, n: Name, span: Span) -> Option<EId> {
+        if !self.is_own(n) {
+            return None;
+        }
+        let k = *self.mods[self.m].own.as_ref()?.vals.get(&n.n)?;
+        let m = self.own_module();
+        Some(match k {
+            Kind::Var => self.global_name("mkNameG_v", m, None, n.n, span),
+            Kind::Con => self.global_name("mkNameG_d", m, None, n.n, span),
+            Kind::Field(c) => self.global_name("mkNameG_fld", m, Some(c), n.n, span),
+        })
+    }
     fn type_name(&mut self, n: Name, must: bool, span: Span) -> EId {
         if n.q == Sym(0) {
             if let Some(v) = self.q.types.get(&n.n) {
@@ -324,7 +353,18 @@ impl Renamer<'_> {
                 return self.node("tupleTypeName", &[k], span);
             }
         }
+        if self.is_local_there(n, span) {
+            return self.free_name(n, span);
+        }
         let mut found = self.find_ty(n).first().copied();
+        if found.is_none() && self.runs_splices() && self.is_own(n) {
+            let own = self.mods[self.m].own.as_ref();
+            if own.is_some_and(|o| o.types.contains(&n.n)) {
+                let m = self.own_module();
+                return self.global_name("mkNameG_tc", m, None, n.n, span);
+            }
+        }
+        let must = must && !self.runs_splices();
         if found.is_none() && n.q == Sym(0) && matches!(self.names.str(n.n), "[]" | "->") {
             found = self.scopes[0].tops.types.get(&n.n).copied();
         }
@@ -358,6 +398,9 @@ impl Renamer<'_> {
             if self.local.contains_key(&n.n) || self.q.cons.contains_key(&n.n) {
                 return DEFAULT_FIXITY;
             }
+        }
+        if let Some(f) = self.mods[self.m].own.as_ref().and_then(|o| o.fixity.get(&n.n)).filter(|_| self.is_own(n)) {
+            return *f;
         }
         let v = self.find_val(n).first().copied().or_else(|| self.builtin_con(n.n).map(Val::Con));
         match v {
@@ -411,7 +454,7 @@ impl Renamer<'_> {
                 return self.effect(e, span);
             }
         }
-        let known = self.local.contains_key(&n.n) && n.q == Sym(0) || !self.find_val(n).is_empty();
+        let known = self.local.contains_key(&n.n) && n.q == Sym(0) || !self.find_val(n).is_empty() || self.mods[self.m].own.as_ref().is_some_and(|o| o.vals.contains_key(&n.n) || o.is_local(n.n, span));
         let x = self.val_name(n, false, span);
         self.node(if known { "VarE" } else { "UnboundVarE" }, &[x], span)
     }

@@ -146,6 +146,9 @@ pub struct Checker<'a> {
     pub depth: u32,
     /// Some constraint led to too many others.
     pub too_deep: bool,
+    /// See `Scope::late`: new ones, and whether there ever were any.
+    pub late: Vec<(Ty, Ty)>,
+    pub any_late: bool,
     pub closed: FxMap<Ty, EvId>,
     pub by_class: Vec<Vec<InstId>>,
     pub eq_classes: Vec<bool>,
@@ -241,7 +244,9 @@ pub fn resume(done: Option<Checked>, h: &Hir, names: &mut Interner, main: Option
         span: Span::default(),
         wild: false,
         scope: ScopeId(0),
-        scopes: vec![Scope { parent: ScopeId(0), givens: Vec::new(), eqs: Vec::new(), fams: Vec::new(), any_eq: false, open: false, quantified: false, local: false }],
+        scopes: vec![Scope { parent: ScopeId(0), givens: Vec::new(), eqs: Vec::new(), fams: Vec::new(), any_eq: false, open: false, quantified: false, local: false, late: Vec::new() }],
+        late: Vec::new(),
+        any_late: false,
         wanted: Vec::new(),
         depth: 0,
         too_deep: false,
@@ -484,8 +489,9 @@ impl<'a> Checker<'a> {
                     self.unify(l[0], w) && self.unify(l[1], r[0])
                 }
             }
-            (TyNode::Con(c, xs), TyNode::Con(d, ys)) => {
-                c == d && xs.len == ys.len && {
+            (TyNode::Con(c, _), TyNode::Con(d, _)) if c != d => self.waits() && self.defer(a, b),
+            (TyNode::Con(_, xs), TyNode::Con(_, ys)) => {
+                xs.len == ys.len && {
                     let (xs, ys) = (self.t.tys.vec(xs), self.t.tys.vec(ys));
                     xs.into_iter().zip(ys).all(|(x, y)| self.unify(x, y))
                 }
@@ -528,7 +534,7 @@ impl<'a> Checker<'a> {
                 self.level -= 1;
                 ok
             }
-            _ => false,
+            _ => self.waits() && self.defer(a, b),
         }
     }
 
@@ -1952,6 +1958,10 @@ impl<'a> Checker<'a> {
 
     /// Checks against a possibly polymorphic type.
     fn check_sigma(&mut self, e: EId, t: Ty) {
+        self.check_scoped(e, t, false);
+    }
+    /// With the flag, `e` can name the type's variables.
+    fn check_scoped(&mut self, e: EId, t: Ty, scoped: bool) {
         let t = self.head(t);
         let TyNode::Forall(vs, ps, b) = self.t.tys.node(t) else {
             self.expr(e, Some(t));
@@ -1973,7 +1983,12 @@ impl<'a> Checker<'a> {
         let saved = self.scope;
         self.push_givens(&dicts, &ps);
         let mark = self.wanted.len();
+        let names = self.tvs.len();
+        if scoped {
+            self.tvs.extend(self.named(&tvs));
+        }
         self.expr(e, Some(b));
+        self.tvs.truncate(names);
         self.level -= 1;
         self.set_scope(saved);
         self.solve_from(mark);
@@ -2122,15 +2137,7 @@ impl<'a> Checker<'a> {
             }
             HExpr::Sig(x, s) => {
                 let (s, scoped) = self.sigma(s);
-                let mark = self.tvs.len();
-                if scoped {
-                    if let TyNode::Forall(vs, ..) = self.t.tys.node(s) {
-                        let vs = self.t.tys.vec(vs);
-                        self.tvs.extend(self.named(&vs));
-                    }
-                }
-                self.check_sigma(x, s);
-                self.tvs.truncate(mark);
+                self.check_scoped(x, s, scoped);
                 self.instantiate(e, s, span)
             }
             HExpr::TyApp(f, s) => self.type_app(e, f, s, span),

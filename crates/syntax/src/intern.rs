@@ -79,6 +79,10 @@ impl Interner {
         self.map.insert(owned, y);
         y
     }
+    /// If the text is a name already.
+    pub fn known(&self, s: &str) -> Option<Sym> {
+        self.map.get(s).copied()
+    }
     #[inline]
     pub fn str(&self, s: Sym) -> &'static str {
         self.strs[s.0 as usize]

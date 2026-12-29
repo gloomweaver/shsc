@@ -13,7 +13,7 @@ import Text.ParserCombinators.ReadPrec
 import Text.Read.Lex (Lexeme (..))
 import Text.Show (showListWith)
 
-class Eq1 f where
+class (forall a. (Eq a) => Eq (f a)) => Eq1 f where
   liftEq :: (a -> b -> Bool) -> f a -> f b -> Bool
   default liftEq :: (f ~ f' c, Eq2 f', Eq c) => (a -> b -> Bool) -> f a -> f b -> Bool
   liftEq = liftEq2 (==)
@@ -21,7 +21,7 @@ class Eq1 f where
 eq1 :: (Eq1 f, Eq a) => f a -> f a -> Bool
 eq1 = liftEq (==)
 
-class (Eq1 f) => Ord1 f where
+class (Eq1 f, forall a. (Ord a) => Ord (f a)) => Ord1 f where
   liftCompare :: (a -> b -> Ordering) -> f a -> f b -> Ordering
   default liftCompare :: (f ~ f' c, Ord2 f', Ord c) => (a -> b -> Ordering) -> f a -> f b -> Ordering
   liftCompare = liftCompare2 compare
@@ -29,7 +29,7 @@ class (Eq1 f) => Ord1 f where
 compare1 :: (Ord1 f, Ord a) => f a -> f a -> Ordering
 compare1 = liftCompare compare
 
-class Read1 f where
+class (forall a. (Read a) => Read (f a)) => Read1 f where
   {-# MINIMAL liftReadsPrec | liftReadPrec #-}
   liftReadsPrec :: (Int -> ReadS a) -> ReadS [a] -> Int -> ReadS (f a)
   liftReadsPrec rp rl = readPrec_to_S (liftReadPrec (readS_to_Prec rp) (readS_to_Prec (const rl)))
@@ -52,7 +52,7 @@ readsPrec1 = liftReadsPrec readsPrec readList
 readPrec1 :: (Read1 f, Read a) => ReadPrec (f a)
 readPrec1 = liftReadPrec readPrec readListPrec
 
-class Show1 f where
+class (forall a. (Show a) => Show (f a)) => Show1 f where
   liftShowsPrec :: (Int -> a -> ShowS) -> ([a] -> ShowS) -> Int -> f a -> ShowS
   default liftShowsPrec :: (f ~ f' b, Show2 f', Show b) => (Int -> a -> ShowS) -> ([a] -> ShowS) -> Int -> f a -> ShowS
   liftShowsPrec = liftShowsPrec2 showsPrec showList
@@ -62,17 +62,17 @@ class Show1 f where
 showsPrec1 :: (Show1 f, Show a) => Int -> f a -> ShowS
 showsPrec1 = liftShowsPrec showsPrec showList
 
-class Eq2 f where liftEq2 :: (a -> b -> Bool) -> (c -> d -> Bool) -> f a c -> f b d -> Bool
+class (forall a. (Eq a) => Eq1 (f a)) => Eq2 f where liftEq2 :: (a -> b -> Bool) -> (c -> d -> Bool) -> f a c -> f b d -> Bool
 
 eq2 :: (Eq2 f, Eq a, Eq b) => f a b -> f a b -> Bool
 eq2 = liftEq2 (==) (==)
 
-class (Eq2 f) => Ord2 f where liftCompare2 :: (a -> b -> Ordering) -> (c -> d -> Ordering) -> f a c -> f b d -> Ordering
+class (Eq2 f, forall a. (Ord a) => Ord1 (f a)) => Ord2 f where liftCompare2 :: (a -> b -> Ordering) -> (c -> d -> Ordering) -> f a c -> f b d -> Ordering
 
 compare2 :: (Ord2 f, Ord a, Ord b) => f a b -> f a b -> Ordering
 compare2 = liftCompare2 compare compare
 
-class Read2 f where
+class (forall a. (Read a) => Read1 (f a)) => Read2 f where
   {-# MINIMAL liftReadsPrec2 | liftReadPrec2 #-}
   liftReadsPrec2 :: (Int -> ReadS a) -> ReadS [a] -> (Int -> ReadS b) -> ReadS [b] -> Int -> ReadS (f a b)
   liftReadsPrec2 rp1 rl1 rp2 rl2 =
@@ -98,7 +98,7 @@ readsPrec2 = liftReadsPrec2 readsPrec readList readsPrec readList
 readPrec2 :: (Read2 f, Read a, Read b) => ReadPrec (f a b)
 readPrec2 = liftReadPrec2 readPrec readListPrec readPrec readListPrec
 
-class Show2 f where
+class (forall a. (Show a) => Show1 (f a)) => Show2 f where
   liftShowsPrec2 :: (Int -> a -> ShowS) -> ([a] -> ShowS) -> (Int -> b -> ShowS) -> ([b] -> ShowS) -> Int -> f a b -> ShowS
   liftShowList2 :: (Int -> a -> ShowS) -> ([a] -> ShowS) -> (Int -> b -> ShowS) -> ([b] -> ShowS) -> [f a b] -> ShowS
   liftShowList2 sp1 sl1 sp2 sl2 = showListWith (liftShowsPrec2 sp1 sl1 sp2 sl2 0)

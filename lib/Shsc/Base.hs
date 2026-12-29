@@ -145,6 +145,12 @@ foreign import prim "narrow_u32" narrowU32# :: Word# -> Word#
 
 foreign import prim "cast" int2Word# :: Int# -> Word#
 
+foreign import prim "cast" addrBits# :: Addr# -> Word#
+
+-- For deriving: an address as something that can be compared.
+addrWord# :: Addr# -> Word
+addrWord# a = W# (addrBits# a)
+
 foreign import prim "cast" word2Int# :: Word# -> Int#
 
 foreign import prim "cast" ord# :: Char# -> Int#
