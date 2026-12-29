@@ -73,6 +73,9 @@ fn compare(e: &mut Engine, f: &Path, src: &str) {
 fn ask(e: &mut Engine, f: &Path, src: &str, r: &mut Rng) {
     e.open.insert(f.into(), src.into());
     let mut a = e.analyse(f, None).unwrap();
+    // As the server does: positions are lines and columns, and with CPP the text is another one.
+    let file = src;
+    let src = &a.src().to_string()[..];
     let whole = Span::new(0, src.len() as u32);
     for (at, _) in features::hints(&mut a, e, whole) {
         assert!(src.is_char_boundary(at as usize));
@@ -89,8 +92,10 @@ fn ask(e: &mut Engine, f: &Path, src: &str, r: &mut Rng) {
             e.def(&a.f.out, x);
         }
     }
-    let at = text::offset(src, &text::position(src, r.below(src.len() + 1) as u32, text::Units::Utf8), text::Units::Utf8);
+    let place = text::position(file, r.below(file.len() + 1) as u32, text::Units::Utf8);
+    let at = text::offset(file, &place, text::Units::Utf8);
     let mut a = e.analyse(f, Some(at as u32)).unwrap();
+    let at = text::offset(a.src(), &place, text::Units::Utf8);
     features::complete(&mut a, e, &Default::default(), at);
 }
 
