@@ -93,8 +93,15 @@ parser with bracket and keyword matching, so the pass can be tested alone.
   to the top level. Cheap arithmetic on evaluated numbers is never delayed.
 - Dictionaries are passed evaluated.
 - Both kinds of build run the same passes (`mid::optimise`), except that
-  call-pattern specialisation and leaving out `assert` are for `-O` only. Code for
-  splices runs without those as well.
+  lambda set specialisation, call-pattern specialisation and leaving out `assert`
+  are for `-O` only. Code for splices runs without those as well.
+- `lambdas` (lambda sets) makes copies of small global functions for the functions
+  they are given, when that is one known function per call.
+- `sink` moves bindings into the only branch, join point or lazy binding that uses
+  them, and copies slight ones into several branches if another one does without. It
+  never moves anything into a function.
+- `\x -> /\a -> \y -> e` is a function of two arguments in generated code and for
+  the simplifier's arity; Core itself keeps the type binder in between.
 - An `INLINE` pragma allows a much larger body to be inlined, once the function has
   as many arguments as its definition has patterns. Phase numbers are read and
   ignored; there are no rewrite rules.
