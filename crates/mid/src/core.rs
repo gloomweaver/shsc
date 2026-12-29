@@ -262,6 +262,9 @@ impl<'a> Core<'a> {
     pub fn at(&self, e: E) -> CE {
         self.exprs[e.0 as usize]
     }
+    pub fn set(&mut self, e: E, to: CE) {
+        self.exprs[e.0 as usize] = to;
+    }
     #[inline]
     pub fn e(&mut self, e: CE) -> E {
         self.exprs.push(e);
@@ -458,6 +461,37 @@ impl<'a> Core<'a> {
             }
             CE::Let(_, _, b) | CE::Rec(_, _, b) | CE::Join(_, _, _, b, _) => self.type_of(b),
         }
+    }
+
+    /// `e` with `w` in place of `v`.
+    pub fn replace(&mut self, e: E, v: V, w: V) -> E {
+        let list = |s: &mut Self, l: List<E>| {
+            let x: Vec<E> = s.vec(l).into_iter().map(|x| s.replace(x, v, w)).collect();
+            s.mk(&x)
+        };
+        let n = match self.at(e) {
+            CE::Var(x) if x == v => CE::Var(w),
+            CE::Var(_) | CE::Lit(..) => return e,
+            CE::App(f, l) => CE::App(self.replace(f, v, w), list(self, l)),
+            CE::TyApp(f, l) => CE::TyApp(self.replace(f, v, w), l),
+            CE::Lam(vs, b) => CE::Lam(vs, self.replace(b, v, w)),
+            CE::TyLam(vs, b) => CE::TyLam(vs, self.replace(b, v, w)),
+            CE::Con(k, t, l) => CE::Con(k, t, list(self, l)),
+            CE::Prim(k, t, l) => CE::Prim(k, t, list(self, l)),
+            CE::Let(x, r, b) => CE::Let(x, self.replace(r, v, w), self.replace(b, v, w)),
+            CE::Rec(vs, rs, b) => CE::Rec(vs, list(self, rs), self.replace(b, v, w)),
+            CE::Case(s, b, t, alts) => {
+                let s = self.replace(s, v, w);
+                let mut out = self.alts(alts).to_vec();
+                for a in &mut out {
+                    a.body = self.replace(a.body, v, w);
+                }
+                CE::Case(s, b, t, self.mk_alts(&out))
+            }
+            CE::Join(j, vs, r, b, rec) => CE::Join(j, vs, self.replace(r, v, w), self.replace(b, v, w), rec),
+            CE::Jump(j, l, t) => CE::Jump(j, list(self, l), t),
+        };
+        self.e(n)
     }
 
     /// Calls `f` on every direct subexpression.

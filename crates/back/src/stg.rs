@@ -209,9 +209,10 @@ pub fn lower(c: &mut Core) -> Program {
                 l.alias.insert(v, a);
                 continue;
             }
-            CE::Lam(ps, _) => {
+            CE::Lam(..) => {
+                let n = l.lam(e).unwrap().0.len() as u32;
                 l.codes.push(None);
-                l.known.insert(v, (l.codes.len() as u32 - 1, ps.len));
+                l.known.insert(v, (l.codes.len() as u32 - 1, n));
                 l.evald[i] = true;
             }
             CE::Con(k, _, args) if args.len == 0 => {
@@ -225,8 +226,8 @@ pub fn lower(c: &mut Core) -> Program {
     }
     for (v, e) in work {
         match l.c.at(e) {
-            CE::Lam(ps, b) => {
-                let ps = l.c.vec(ps);
+            CE::Lam(..) => {
+                let (ps, b) = l.lam(e).unwrap();
                 let id = l.known[&v].0;
                 let caps = l.code(id, v, ps, b, false);
                 assert!(caps.is_empty(), "top-level function with free variables {caps:?}");
@@ -291,6 +292,29 @@ impl Lower<'_, '_> {
             e = b;
         }
         e
+    }
+    /// Parameters and body of a function. Types between parameters do not matter:
+    /// `\x -> /\a -> \y -> e` takes two arguments.
+    fn lam(&self, e: E) -> Option<(Vec<V>, E)> {
+        let mut e = self.strip(e);
+        let mut ps = Vec::new();
+        while let CE::Lam(l, b) = self.c.at(e) {
+            ps.extend(self.c.list(l));
+            let next = self.strip(b);
+            e = if matches!(self.c.at(next), CE::Lam(..)) { next } else { b };
+        }
+        (!ps.is_empty()).then_some((ps, e))
+    }
+    /// Function and all arguments of a call.
+    fn app(&self, e: E) -> Option<(E, Vec<E>)> {
+        let mut e = self.strip(e);
+        let mut parts = Vec::new();
+        while let CE::App(f, l) = self.c.at(e) {
+            parts.push(l);
+            e = self.strip(f);
+        }
+        let args: Vec<E> = parts.iter().rev().flat_map(|l| self.c.vec(*l)).collect();
+        (!args.is_empty()).then_some((e, args))
     }
     fn lit(&self, l: Lit) -> Atom {
         match l {
@@ -417,7 +441,11 @@ impl Lower<'_, '_> {
             let waits = self.lazy
                 && match self.c.at(x) {
                     CE::Con(j, _, m) if j != self.c.ret_con => m.len > 0 && self.computes(j, m),
-                    CE::App(f, m) if self.partial(f, m.len).is_some() => self.needs(m),
+                    CE::App(..) if self.partial(x).is_some() => {
+                        let l = self.app(x).unwrap().1;
+                        let l = self.c.mk(&l);
+                        self.needs(l)
+                    }
                     _ => false,
                 };
             if waits {
@@ -460,11 +488,11 @@ impl Lower<'_, '_> {
                 let a = self.lit(l);
                 self.alias.insert(v, a);
             }
-            CE::Lam(ps, b) => {
+            CE::Lam(..) => {
+                let (ps, b) = self.lam(e).unwrap();
                 let id = self.new_code();
-                self.known.insert(v, (id, ps.len));
+                self.known.insert(v, (id, ps.len() as u32));
                 self.evald[i] = true;
-                let ps = self.c.vec(ps);
                 let caps = self.code(id, v, ps, b, false);
                 if caps.is_empty() {
                     self.statics.push((v, Static::Fun(id)));
@@ -487,11 +515,12 @@ impl Lower<'_, '_> {
                     bs.push(Bind::Let(v, Alloc::Con(k, args)));
                 }
             }
-            CE::App(f, l) if self.partial(f, l.len).is_some() => {
-                let missing = self.partial(f, l.len).unwrap();
-                let CE::Var(g) = self.c.at(self.strip(f)) else { unreachable!() };
+            CE::App(..) if self.partial(e).is_some() => {
+                let missing = self.partial(e).unwrap();
+                let (f, l) = self.app(e).unwrap();
+                let CE::Var(g) = self.c.at(f) else { unreachable!() };
                 let g = self.atom(g);
-                let args = self.c.vec(l).into_iter().map(|a| self.arg(a, bs)).collect();
+                let args = l.into_iter().map(|a| self.arg(a, bs)).collect();
                 self.evald[i] = true;
                 bs.push(Bind::Let(v, Alloc::Pap(g, missing, args)));
             }
@@ -502,9 +531,11 @@ impl Lower<'_, '_> {
             }
         }
     }
-    /// How many arguments a call with `n` of them lacks.
-    fn partial(&self, f: E, n: u32) -> Option<u32> {
-        let CE::Var(g) = self.c.at(self.strip(f)) else { return None };
+    /// How many arguments a call lacks.
+    fn partial(&self, e: E) -> Option<u32> {
+        let (f, l) = self.app(e)?;
+        let n = l.len() as u32;
+        let CE::Var(g) = self.c.at(f) else { return None };
         let g = match self.alias.get(&g) {
             Some(Atom::Var(w) | Atom::Static(w)) => *w,
             Some(_) => return None,
@@ -553,8 +584,8 @@ impl Lower<'_, '_> {
                 self.wrap(bs, Stg::Con(k, args))
             }
             CE::Prim(p, _, l) => self.prim(p, l),
-            CE::App(f, l) => {
-                if self.partial(f, l.len).is_some() {
+            CE::App(..) => {
+                if self.partial(e).is_some() {
                     let t = self.c.type_of(e);
                     let v = self.new_var("p", t);
                     let mut bs = Vec::new();
@@ -563,7 +594,7 @@ impl Lower<'_, '_> {
                     return self.wrap(bs, Stg::Atom(a));
                 }
                 let mut bs = Vec::new();
-                let f = self.strip(f);
+                let (f, l) = self.app(e).unwrap();
                 let (fa, known) = match self.c.at(f) {
                     CE::Var(g) => {
                         let a = self.atom(g);
@@ -582,7 +613,7 @@ impl Lower<'_, '_> {
                         (self.atom(v), None)
                     }
                 };
-                let mut args: Vec<Atom> = self.c.vec(l).into_iter().map(|a| self.arg(a, &mut bs)).collect();
+                let mut args: Vec<Atom> = l.into_iter().map(|a| self.arg(a, &mut bs)).collect();
                 let s = match known {
                     Some((id, n)) => {
                         let own = (!self.fixed(fa)).then_some(fa);
@@ -654,7 +685,11 @@ impl Lower<'_, '_> {
                 }
                 CE::Lit(..) | CE::Lam(..) => false,
                 CE::Con(j, _, m) if j != self.c.ret_con => m.len > 0 && self.computes(j, m),
-                CE::App(f, m) if self.partial(f, m.len).is_some() => self.needs(m),
+                CE::App(..) if self.partial(x).is_some() => {
+                    let l = self.app(x).unwrap().1;
+                    let l = self.c.mk(&l);
+                    self.needs(l)
+                }
                 _ => self.c.strict_ty(t),
             }
         })
@@ -665,9 +700,10 @@ impl Lower<'_, '_> {
         for (v, r) in vs.iter().zip(&rs) {
             let i = v.0 as usize;
             match self.c.at(*r) {
-                CE::Lam(ps, _) => {
+                CE::Lam(..) => {
+                    let n = self.lam(*r).unwrap().0.len() as u32;
                     let id = self.new_code();
-                    self.known.insert(*v, (id, ps.len));
+                    self.known.insert(*v, (id, n));
                     self.evald[i] = true;
                 }
                 CE::Con(_, _, l) if l.len > 0 => self.evald[i] = true,
@@ -687,9 +723,9 @@ impl Lower<'_, '_> {
         for (v, r) in vs.iter().zip(&rs) {
             let mut bs = Vec::new();
             match self.c.at(*r) {
-                CE::Lam(ps, b) => {
+                CE::Lam(..) => {
+                    let (ps, b) = self.lam(*r).unwrap();
                     let id = self.known[v].0;
-                    let ps = self.c.vec(ps);
                     let caps = self.code(id, *v, ps, b, false);
                     if caps.is_empty() && vs.len() == 1 {
                         self.statics.push((*v, Static::Fun(id)));

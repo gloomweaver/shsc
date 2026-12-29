@@ -644,7 +644,7 @@ static P alloc(W n) {
 // SHSC_GC_STATS=3 prints who allocates: the caller of `hs_fill`, seen once in a
 // block of 32 KB. `tools/prof.py -a` puts names to the addresses.
 static struct { U at; size_t n; } *allocators;
-static void count_allocator(void) {
+static __attribute__((noinline)) void count_allocator(void) {
   W *f = __builtin_frame_address(0);
   U at = ((W *)((W *)f[0])[0])[1];
   if (!allocators) allocators = calloc(1 << 16, sizeof *allocators);

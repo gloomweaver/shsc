@@ -59,8 +59,10 @@ enum Def {
 struct Unf {
     rhs: E,
     size: u32,
-    /// Value parameters.
+    /// Value parameters before a type parameter in between.
     arity: u32,
+    /// All value parameters.
+    full: u32,
     breaker: bool,
     /// The body builds a dictionary.
     dict_fun: bool,
@@ -278,6 +280,7 @@ impl Simp<'_, '_> {
             rhs: e,
             size,
             arity: vs.len,
+            full: self.params(e),
             breaker,
             dict_fun: (vs.len > 0 || tys > 0) && self.is_dict(b),
             keen: 0,
@@ -572,10 +575,10 @@ impl Simp<'_, '_> {
             return self.c.e(CE::TyLam(vs, b));
         }
         let t = self.c.type_of(e);
-        let Some((a, _)) = self.c.as_fun(t) else { return e };
+        let Some((a, _)) = self.c.as_fun(t) else { return if under { self.saturate(e) } else { e } };
         let action = matches!(self.c.tys.node(a), TyNode::Con(c, _) if c == self.world());
         if !action {
-            return e;
+            return if under { self.saturate(e) } else { e };
         }
         if under && self.runs_effects(e) {
             return e;
@@ -617,9 +620,97 @@ impl Simp<'_, '_> {
     fn arity(&self, v: V) -> u32 {
         match self.def[v.0 as usize] {
             Def::Arity(n) => n,
-            Def::Fun(e) => self.peel(e).1.len,
-            _ => self.unf[v.0 as usize].map_or(0, |u| u.arity),
+            Def::Fun(e) => self.params(e),
+            _ => self.unf[v.0 as usize].map_or(0, |u| u.full),
         }
+    }
+    /// All value parameters: two of `\x -> /\ a -> \y -> e`.
+    fn params(&self, mut e: E) -> u32 {
+        let mut n = 0;
+        while let CE::TyLam(_, b) | CE::Lam(_, b) = self.c.at(e) {
+            if let CE::Lam(vs, _) = self.c.at(e) {
+                n += vs.len;
+            }
+            e = b;
+        }
+        n
+    }
+    /// The variable that is called, and the number of arguments.
+    fn spine(&self, mut e: E) -> Option<(V, u32)> {
+        let mut n = 0;
+        loop {
+            match self.c.at(e) {
+                CE::App(f, l) => (e, n) = (f, n + l.len),
+                CE::TyApp(f, _) => e = f,
+                CE::Var(v) => return Some((v, n)),
+                _ => return None,
+            }
+        }
+    }
+    /// A call that lacks arguments gets them, if that repeats no work: `f x` becomes
+    /// `\y -> f x y`, also where types are in between as in `/\ r -> \s -> f x @r s`.
+    fn saturate(&mut self, e: E) -> E {
+        let (CE::App(..) | CE::TyApp(..)) = self.c.at(e) else { return e };
+        let Some((v, n)) = self.spine(e) else { return e };
+        let all = self.arity(v);
+        if n == 0 || all <= n || !self.cheap(e) {
+            return e;
+        }
+        enum Part {
+            Tys(List<TvId>),
+            Vals(Vec<V>),
+        }
+        let mut parts = Vec::new();
+        let mut t = self.c.type_of(e);
+        let mut left = all - n;
+        while left > 0 {
+            if let Some((a, r)) = self.c.as_fun(t) {
+                let name = self.c.names.intern("e");
+                let w = self.nv(name, a);
+                match parts.last_mut() {
+                    Some(Part::Vals(l)) => l.push(w),
+                    _ => parts.push(Part::Vals(vec![w])),
+                }
+                left -= 1;
+                t = r;
+                continue;
+            }
+            let u = self.c.expose(t);
+            let TyNode::Forall(vs, preds, b) = self.c.tys.node(u) else { return e };
+            if preds.len > 0 {
+                return e;
+            }
+            let mut new = Vec::new();
+            let mut s = Vec::new();
+            for v in self.c.tys.list(vs).collect::<Vec<_>>() {
+                let w = self.c.tys.new_tv(self.c.tys.tv_names[v.0 as usize]);
+                new.push(w);
+                s.push((v, self.c.tys.var(w)));
+            }
+            t = self.c.tys.subst(b, &s);
+            parts.push(Part::Tys(self.c.mk_tvs(&new)));
+        }
+        let mut call = e;
+        for p in &parts {
+            call = match p {
+                Part::Tys(l) => {
+                    let ts: Vec<Ty> = self.c.vec(*l).into_iter().map(|v| self.c.tys.var(v)).collect();
+                    self.c.ty_app(call, &ts)
+                }
+                Part::Vals(l) => {
+                    let new: Vec<E> = l.iter().map(|v| self.c.var(*v)).collect();
+                    self.c.app(call, &new)
+                }
+            };
+        }
+        for p in parts.into_iter().rev() {
+            call = match p {
+                Part::Tys(l) => self.c.e(CE::TyLam(l, call)),
+                Part::Vals(l) => self.c.lam(&l, call),
+            };
+        }
+        self.t.local(self.c, call);
+        call
     }
     /// Names the arguments of a partial application that take work, so that
     /// the application itself can be repeated freely.
@@ -664,12 +755,12 @@ impl Simp<'_, '_> {
     fn cheap(&self, e: E) -> bool {
         match self.c.at(e) {
             CE::Var(_) | CE::Lit(..) | CE::Lam(..) | CE::Con(..) => true,
-            CE::TyApp(f, _) => self.cheap(f),
+            CE::TyApp(f, _) | CE::TyLam(_, f) => self.cheap(f),
             CE::App(f, l) => {
-                let f = self.head(f);
-                let CE::Var(v) = self.c.at(f) else { return false };
                 // A partial application.
-                self.arity(v) > l.len && self.c.list(l).all(|a| self.trivial(a) || self.cheap(a))
+                self.spine(e).is_some_and(|(v, n)| self.arity(v) > n)
+                    && self.c.list(l).all(|a| self.trivial(a) || self.cheap(a))
+                    && (matches!(self.c.at(self.head(f)), CE::Var(_)) || self.cheap(f))
             }
             CE::Case(s, _, _, alts) => {
                 matches!(self.c.at(s), CE::Var(v) if !matches!(self.def[v.0 as usize], Def::None))
@@ -957,7 +1048,7 @@ impl Simp<'_, '_> {
                 self.t.local(self.c, r);
                 Def::Fun(r)
             }
-            CE::Lam(vs, _) => Def::Arity(vs.len),
+            CE::Lam(..) => Def::Arity(self.params(r)),
             _ => Def::None,
         };
     }
@@ -1031,8 +1122,8 @@ impl Simp<'_, '_> {
         let mut wraps = extra;
         let mut out = Vec::new();
         for i in &live {
-            if let CE::Lam(ps, _) = self.c.at(rs[*i]) {
-                self.def[vs[*i].0 as usize] = Def::Arity(ps.len);
+            if let CE::Lam(..) = self.c.at(rs[*i]) {
+                self.def[vs[*i].0 as usize] = Def::Arity(self.params(rs[*i]));
             }
         }
         for i in &live {
@@ -1877,8 +1968,10 @@ impl Simp<'_, '_> {
             },
             (Def::Value(x), _) if matches!(self.c.at(x), CE::Lit(..)) => return self.rebuild(x, k),
             (Def::Fun(r), _) => {
-                let (_, vs, _) = self.peel(r);
-                if vs.len > 0 && self.args_in(k).0 >= vs.len && self.depth < 12 {
+                let (_, vs, b) = self.peel(r);
+                // `/\ a -> f @Int @a` is another name of `f`.
+                let alias = vs.len == 0 && self.trivial(b) && matches!(self.ks[k.0 as usize], K::Ty(..));
+                if (vs.len > 0 && self.args_in(k).0 >= vs.len || alias) && self.depth < 12 {
                     let r = self.copy(r, vec![]);
                     self.depth += 1;
                     let e = self.simp(r, k);
@@ -1926,7 +2019,7 @@ impl Simp<'_, '_> {
         if u.arity == 0 {
             // Constants keep their identity; aliases do not.
             return self.trivial(u.rhs) && !matches!(self.c.at(u.rhs), CE::Con(..))
-                || matches!(self.c.at(u.rhs), CE::TyLam(_, b) if self.trivial(b));
+                || matches!(self.c.at(u.rhs), CE::TyLam(..)) && self.trivial(self.peel(u.rhs).2);
         }
         let inline = self.c.vars[v.0 as usize].inline;
         if n < u.arity {

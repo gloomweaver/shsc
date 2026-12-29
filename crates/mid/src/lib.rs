@@ -10,6 +10,7 @@ pub mod occur;
 pub mod patterns;
 pub mod prim;
 pub mod simplify;
+pub mod sink;
 pub mod strict;
 pub mod unpack;
 
@@ -25,8 +26,13 @@ pub fn optimise(c: &mut Core, release: bool, check: bool) -> Vec<String> {
         ("fusion", |c| {
             fusion::fuse(c);
         }),
+        ("sinking", sink::sink),
         ("strictness", strict::strictness),
-        ("simplify again", |c| simplify::simplify(c, 3)),
+        ("simplify again", |c| simplify::simplify(c, 2)),
+        ("sinking again", |c| {
+            sink::sink(c);
+            simplify::simplify(c, 1)
+        }),
     ];
     if release {
         no_assertions(c);

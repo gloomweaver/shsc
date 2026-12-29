@@ -858,38 +858,9 @@ impl Strict<'_, '_> {
                 self.c.e(CE::Lam(vs, b))
             }
             _ => {
-                let e = self.replace(e, v, v2);
+                let e = self.c.replace(e, v, v2);
                 self.c.e(CE::Let(v2, f, e))
             }
         }
-    }
-    fn replace(&mut self, e: E, v: V, w: V) -> E {
-        let list = |s: &mut Self, l: List<E>| {
-            let x: Vec<E> = s.c.vec(l).into_iter().map(|x| s.replace(x, v, w)).collect();
-            s.c.mk(&x)
-        };
-        let n = match self.c.at(e) {
-            CE::Var(x) if x == v => CE::Var(w),
-            CE::Var(_) | CE::Lit(..) => return e,
-            CE::App(f, l) => CE::App(self.replace(f, v, w), list(self, l)),
-            CE::TyApp(f, l) => CE::TyApp(self.replace(f, v, w), l),
-            CE::Lam(vs, b) => CE::Lam(vs, self.replace(b, v, w)),
-            CE::TyLam(vs, b) => CE::TyLam(vs, self.replace(b, v, w)),
-            CE::Con(k, t, l) => CE::Con(k, t, list(self, l)),
-            CE::Prim(k, t, l) => CE::Prim(k, t, list(self, l)),
-            CE::Let(x, r, b) => CE::Let(x, self.replace(r, v, w), self.replace(b, v, w)),
-            CE::Rec(vs, rs, b) => CE::Rec(vs, list(self, rs), self.replace(b, v, w)),
-            CE::Case(s, b, t, alts) => {
-                let s = self.replace(s, v, w);
-                let mut out = self.c.alts(alts).to_vec();
-                for a in &mut out {
-                    a.body = self.replace(a.body, v, w);
-                }
-                CE::Case(s, b, t, self.c.mk_alts(&out))
-            }
-            CE::Join(j, vs, r, b, rec) => CE::Join(j, vs, self.replace(r, v, w), self.replace(b, v, w), rec),
-            CE::Jump(j, l, t) => CE::Jump(j, list(self, l), t),
-        };
-        self.c.e(n)
     }
 }

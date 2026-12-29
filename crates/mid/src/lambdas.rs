@@ -32,7 +32,7 @@ struct Known {
     tys: Vec<Ty>,
     args: Vec<V>,
 }
-type Key = (V, Vec<Option<(V, Vec<Ty>)>>);
+type Key = (V, Vec<Ty>, Vec<Option<(V, Vec<Ty>)>>);
 
 struct Spec<'a, 'b> {
     c: &'a mut Core<'b>,
@@ -417,7 +417,7 @@ impl Spec<'_, '_> {
 
     /// The copy of `g` for these functions.
     fn make(&mut self, g: V, tys: Vec<Ty>, ks: &[Option<Known>]) -> Option<V> {
-        let key: Key = (g, ks.iter().map(|k| k.as_ref().map(|k| (k.f, k.tys.clone()))).collect());
+        let key: Key = (g, tys.clone(), ks.iter().map(|k| k.as_ref().map(|k| (k.f, k.tys.clone()))).collect());
         if let Some(w) = self.made.get(&key) {
             return *w;
         }
