@@ -1,5 +1,101 @@
 # Results
 
+## After tuning the collector, 2026-12-29 (commit 22f245a)
+
+Same method as below. Programs start with a 16 MB heap that grows to twice the
+live data.
+
+| ghs relative to (geometric mean, 73 programs) | compile time | run time | program memory |
+| --- | --- | --- | --- |
+| `ghc -O0` | 0.153 | 0.99 | 1.64 |
+| `ghc -O1` | 0.120 | 3.11 | 1.84 |
+
+Garbage collection still takes 43% of the run time in the median program (69
+programs, sampled with `tools/prof/sample.c`): 86% in integrate, 76% in
+last-piece, 0% in rfib and tak.
+
+```
+                                     ghs                       -O0                       -O1
+program         compile      run      MB  compile      run      MB  compile      run      MB
+bernouilli       0.033s   0.069s    19.7   0.200s   0.045s    11.7   0.239s   0.027s    11.4
+digits-of-e1     0.032s   0.042s    19.7   0.197s   0.082s    11.0   0.228s   0.027s    10.2
+digits-of-e2     0.035s   0.089s    19.8   0.203s   0.053s    11.0   0.238s   0.030s    10.4
+exp3_8           0.032s   0.130s    19.9   0.186s   0.047s    15.0   0.213s   0.052s    14.9
+gen_regexps      0.025s   0.662s    20.0   0.207s   0.398s    10.9   0.235s   0.064s    10.0
+integrate        0.040s   1.040s   166.7   0.194s   0.226s    11.1   0.212s   0.028s    10.8
+kahan            0.033s   0.188s    19.9   0.178s   2.850s    11.0   0.198s   0.066s    10.4
+paraffins        0.039s   0.079s    19.7   0.198s   0.059s    11.1   0.260s   0.028s    10.7
+primes           0.029s   0.175s    28.4   0.177s   0.099s    12.6   0.193s   0.043s    10.8
+queens           0.028s   0.248s    19.7   0.193s   1.306s    12.2   0.198s   0.144s    10.3
+rfib             0.041s   0.112s     2.6   0.159s   0.454s    10.8   0.183s   0.029s     6.6
+tak              0.028s   0.066s     2.3   0.159s   0.453s    10.5   0.186s   0.033s     6.4
+wheel-sieve1     0.032s   0.204s    19.7   0.198s   0.252s    12.6   0.221s   0.038s    10.4
+wheel-sieve2     0.033s   0.071s    19.7   0.202s   0.097s    12.7   0.226s   0.035s    10.9
+x2n1             0.037s   0.305s    19.9   0.196s   1.751s    11.4   0.210s   0.052s     6.2
+ansi             0.031s   0.179s    19.7   0.194s   0.042s    12.6   0.221s   0.050s    10.6
+atom             0.041s   0.203s    20.7   0.184s   0.062s    12.8   0.219s   0.048s    12.3
+awards           0.033s   0.120s    19.7   0.203s   0.091s    10.8   0.223s   0.045s    10.4
+banner           0.026s   0.001s     2.4   0.205s   0.001s     5.9   0.262s   0.001s     6.0
+boyer            0.032s   0.131s    19.9   0.260s   0.102s    12.7   0.334s   0.059s    10.7
+boyer2           0.034s   0.185s    19.7   0.242s   0.121s    12.8   0.323s   0.050s    11.4
+calendar         0.035s   0.139s    19.7   0.226s   0.073s    10.8   0.262s   0.043s    10.1
+cichelli         0.034s   0.158s    19.7   0.227s   0.131s    17.6   0.305s   0.058s    16.2
+circsim          0.037s   0.115s    19.9   0.286s   0.097s    12.8   0.456s   0.058s    11.0
+clausify         0.032s   0.114s    20.0   0.211s   0.156s    12.7   0.247s   0.052s    10.6
+constraints      0.034s   0.308s    19.7   0.235s   0.267s    11.0   0.328s   0.136s    12.4
+cryptarithm1     0.030s   0.392s    56.1   0.186s   0.720s    10.7   0.204s   0.129s    10.2
+cryptarithm2     0.033s   0.316s    19.7   0.229s   0.252s    13.1   0.276s   0.053s    10.8
+cse              0.031s   0.130s    19.7   0.217s   0.096s    10.3   0.262s   0.038s    10.5
+dom-lt           0.061s   0.699s    20.2   0.379s   0.552s    14.3   0.675s   0.081s    12.7
+eliza            0.034s   0.109s    19.8   0.218s   0.102s    11.2   0.308s   0.039s    10.7
+exact-reals      0.045s   0.109s    19.9   0.276s   0.212s    11.6   0.543s   0.026s    11.1
+expert           0.039s   0.128s    19.9   0.266s   0.062s    11.0   0.348s   0.037s    11.0
+fft2             0.047s   0.154s    20.1   0.227s   0.152s    12.6   0.302s   0.051s    11.5
+fibheaps         0.037s   0.308s    19.8   0.216s   0.652s    13.2   0.299s   0.066s    10.6
+fish             0.032s   0.175s    46.1   0.194s   0.093s    12.2   0.292s   0.039s    10.1
+gcd              0.030s   0.045s    19.7   0.180s   0.070s    10.6   0.194s   0.035s    10.4
+integer          0.032s   0.093s    19.7   0.183s   0.089s    10.5   0.202s   0.035s    10.6
+knights          0.032s   0.053s    19.7   0.269s   0.102s    10.7   0.362s   0.067s    10.6
+lambda           0.035s   0.202s    19.7   0.264s   0.249s    13.0   0.353s   0.034s    10.7
+last-piece       0.041s   0.622s   245.2   0.256s   0.316s    12.8   0.336s   0.155s    12.2
+lcss             0.030s   0.128s    19.7   0.182s   0.063s    11.0   0.208s   0.047s    10.9
+life             0.032s   0.056s    19.7   0.188s   0.042s    10.9   0.232s   0.020s    10.6
+mandel           0.039s   0.105s    19.9   0.223s   0.110s    11.4   0.259s   0.036s    10.9
+mandel2          0.034s   0.022s    19.7   0.203s   0.037s    11.0   0.247s   0.004s    10.2
+mate             0.041s   0.019s    19.9   0.307s   0.042s    11.1   0.514s   0.020s    10.5
+minimax        not measured
+multiplier       0.032s   0.093s    19.8   0.253s   0.069s    11.0   0.400s   0.041s    10.4
+para             0.036s   0.185s    19.9   0.286s   0.304s    12.8   0.478s   0.052s    10.7
+power            0.039s   0.102s    19.9   0.225s   0.158s    11.1   0.333s   0.031s    10.7
+pretty           0.023s   0.001s     2.5   0.209s   0.001s     6.6   0.247s   0.001s     6.3
+primetest        0.034s   0.116s    19.7   0.208s   0.038s    11.5   0.249s   0.029s    10.3
+puzzle           0.031s   0.119s    19.7   0.214s   0.194s    12.6   0.303s   0.058s    12.0
+rewrite          0.037s   0.134s    19.9   0.283s   0.150s    10.9   0.416s   0.027s    10.6
+scc              0.022s   0.001s     2.3   0.170s   0.001s     6.1   0.190s   0.001s     6.1
+secretary      not measured
+simple           0.068s   0.281s    80.6   0.495s   0.317s    43.9   1.423s   0.047s    36.1
+sorting          0.037s   0.164s    28.9   0.217s   0.058s    21.1   0.267s   0.044s    21.4
+sphere           0.043s   0.150s    20.0   0.254s   0.364s    12.8   0.441s   0.039s    10.4
+treejoin         0.027s   0.231s    31.7   0.194s   0.210s    14.5   0.228s   0.078s    13.7
+comp_lab_zift    0.041s   0.140s    20.3   0.312s   0.098s    12.7   0.428s   0.047s    10.4
+event            0.035s   0.078s    19.9   0.242s   0.079s    11.3   0.285s   0.040s    10.7
+fft              0.051s   0.078s    19.9   0.264s   0.104s    11.6   0.339s   0.031s    11.0
+genfft           0.038s   0.166s    20.0   0.263s   0.091s    12.1   0.335s   0.034s    10.2
+ida              0.037s   0.103s    19.7   0.259s   0.145s    11.0   0.316s   0.042s    10.4
+listcompr        0.036s   0.097s    19.7   0.261s   0.048s    10.8   0.307s   0.038s    10.2
+listcopy         0.038s   0.112s    19.7   0.259s   0.055s    10.7   0.285s   0.043s    10.2
+nucleic2         0.064s   0.093s    20.2   0.690s   0.145s    12.6   0.736s   0.039s    10.9
+parstof          0.058s   0.201s    19.9   0.530s   0.234s    13.0   0.820s   0.047s    11.5
+sched            0.036s   0.127s    19.7   0.254s   0.109s    11.0   0.298s   0.035s    10.1
+solid            0.055s   0.913s    20.2   0.379s   1.305s    14.1   0.390s   0.086s    11.9
+transform        0.052s   0.087s    20.0   0.461s   0.081s    11.9   0.758s   0.043s    10.7
+typecheck        0.038s   0.232s    42.6   0.268s   0.076s    27.8   0.345s   0.046s    10.3
+wang             0.046s   0.126s    20.0   0.250s   0.100s    11.4   0.297s   0.044s    10.5
+wave4main        0.043s   0.222s    20.0   0.268s   0.271s    11.2   0.321s   0.044s    10.4
+ghs relative to ghc -O0 over 73 programs (geometric mean): compile 0.153, run 0.99, memory 1.64
+ghs relative to ghc -O1 over 73 programs (geometric mean): compile 0.120, run 3.11, memory 1.84
+```
+
 ## Speed against GHC, 2026-12-29 (commit 43e6acc)
 
 `tools/nofib.py bench`: nofib's small and medium programs with their FAST input.
