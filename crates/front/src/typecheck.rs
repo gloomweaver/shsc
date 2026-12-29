@@ -151,6 +151,9 @@ pub struct Checker<'a> {
     pub chain: Vec<(Ty, EvId, ScopeId, u32)>,
     pub up: u32,
     pub guessing: bool,
+    /// See `resume_splices`.
+    pub runs: Option<VarId>,
+    pub fixed: Vec<(u32, Ty)>,
     /// Some constraint led to too many others.
     pub too_deep: bool,
     /// See `Scope::late`: new ones, and whether there ever were any.
@@ -205,6 +208,8 @@ pub struct Checked {
     pub tv_level: Vec<u32>,
     pub by_class: Vec<Vec<InstId>>,
     pub twins: bool,
+    /// See `resume_splices`.
+    pub fixed: Vec<(u32, Ty)>,
 }
 
 pub fn check(h: &Hir, names: &mut Interner, main: Option<VarId>) -> (Typed, Vec<(ModId, Diag)>) {
@@ -215,6 +220,12 @@ pub fn check(h: &Hir, names: &mut Interner, main: Option<VarId>) -> (Typed, Vec<
 /// Checks the modules after those that are done, up to `to`. Instances and families of
 /// the new ones do not change what was checked before.
 pub fn resume(done: Option<Checked>, h: &Hir, names: &mut Interner, main: Option<VarId>, to: usize) -> Checked {
+    resume_splices(done, h, names, main, to, None)
+}
+/// The same, and `fixed` gets the types that `runs`, the function that runs typed splices,
+/// is used at, with the places where the uses begin. Those that only defaulting would tell
+/// are left out: the place of the splice decides about them.
+pub fn resume_splices(done: Option<Checked>, h: &Hir, names: &mut Interner, main: Option<VarId>, to: usize, runs: Option<VarId>) -> Checked {
     let done = done.unwrap_or_else(|| start(h));
     let from = done.modules;
     let mut t = done.t;
@@ -267,6 +278,8 @@ pub fn resume(done: Option<Checked>, h: &Hir, names: &mut Interner, main: Option
         chain: Vec::new(),
         up: 0,
         guessing: false,
+        runs,
+        fixed: Vec::new(),
         too_deep: false,
         closed: FxMap::default(),
         twins: done.twins,
@@ -285,7 +298,7 @@ pub fn resume(done: Option<Checked>, h: &Hir, names: &mut Interner, main: Option
     if from < to {
         c.program(main, from, to);
     }
-    Checked { t: c.t, errors: c.errors, modules: to, tv_level: c.tv_level, by_class: c.by_class, twins: c.twins }
+    Checked { t: c.t, errors: c.errors, modules: to, tv_level: c.tv_level, by_class: c.by_class, twins: c.twins, fixed: c.fixed }
 }
 
 /// Nothing checked yet.
@@ -323,7 +336,7 @@ fn start(h: &Hir) -> Checked {
         inst_tys: Vec::new(),
         metas: Vec::new(),
     };
-    Checked { t, errors: Vec::new(), modules: 0, tv_level: Vec::new(), by_class: Vec::new(), twins: false }
+    Checked { t, errors: Vec::new(), modules: 0, tv_level: Vec::new(), by_class: Vec::new(), twins: false, fixed: Vec::new() }
 }
 
 pub const NO_TY: u32 = u32::MAX;
@@ -2471,5 +2484,5 @@ syntax::save_struct! {
     Typed {
         tys, var_ty, expr_ty, pat_ty, insts, etas, gens, abs, con_pats, lit_ev, pat_ev, pat_insts, evs, dict_ty, cons, classes, inst_tys, metas,
     }
-    Checked { t, errors, modules, tv_level, by_class, twins }
+    Checked { t, errors, modules, tv_level, by_class, twins, fixed }
 }

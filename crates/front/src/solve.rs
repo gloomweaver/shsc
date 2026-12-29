@@ -1424,6 +1424,9 @@ impl Checker<'_> {
             if self.guess(0) {
                 continue;
             }
+            if let Some(v) = self.runs.take() {
+                self.fixed = self.splice_types(v);
+            }
             if !self.default_one() {
                 break;
             }
@@ -1449,6 +1452,15 @@ impl Checker<'_> {
             };
             self.err(w.span, m);
         }
+    }
+
+    /// The types without unknowns that this function is used at.
+    fn splice_types(&mut self, f: VarId) -> Vec<(u32, Ty)> {
+        let used: Vec<(u32, Ty)> = (self.t.insts.iter())
+            .filter(|(e, _)| matches!(self.h.exprs[e.0 as usize], HExpr::Var(v) if v == f))
+            .filter_map(|(e, s)| Some((self.h.espans[e.0 as usize].lo, *s.first()?.tys.first()?)))
+            .collect();
+        used.into_iter().map(|(at, t)| (at, self.zonk(t))).collect::<Vec<_>>().into_iter().filter(|x| !self.t.tys.has_meta(x.1)).collect()
     }
 
     /// The message of a `TypeError` within a type.

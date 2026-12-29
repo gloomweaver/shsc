@@ -5,6 +5,8 @@
 [Red,Green,Blue]
 ["A","B",":*:"]
 81
+22
+((100,[Just True,Nothing]),Nothing)
 quoted "text"
   on two lines
 (7,True,Local 7)

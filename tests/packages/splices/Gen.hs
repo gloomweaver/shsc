@@ -1,8 +1,10 @@
-{-# LANGUAGE TemplateHaskell #-}
+{-# LANGUAGE TemplateHaskell, TypeOperators #-}
 module Gen where
 import Language.Haskell.TH
 import Language.Haskell.TH.Quote
 import Control.Monad
+import Data.Int
+import Language.Haskell.TH.Syntax (Lift)
 
 power :: Int -> Q Exp
 power 0 = [| const 1 |]
@@ -49,3 +51,15 @@ str = QuasiQuoter { quoteExp = stringE, quotePat = litP . stringL, quoteType = \
 
 pairT :: Q Type -> Q Type
 pairT t = [t| ($t, $t) |]
+
+-- | A type that Main does not import by name.
+newtype a :*: b = P2 (a, b)
+
+unP2 :: (a :*: b) -> (a, b)
+unP2 (P2 x) = x
+
+half :: (Lift a, Integral a) => a -> Code Q (a -> a)
+half n = [||\x -> x `quot` n||]
+
+pair :: Code Q (Int8 :*: [Maybe Bool])
+pair = [||P2 (100, [Just True, Nothing])||]

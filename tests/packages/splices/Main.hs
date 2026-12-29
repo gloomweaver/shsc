@@ -1,5 +1,6 @@
 {-# LANGUAGE TemplateHaskell, QuasiQuotes, DataKinds #-}
 module Main where
+import Data.Int
 import Gen
 import Language.Haskell.TH
 
@@ -29,6 +30,10 @@ isHi [str|hi|] = True
 isHi $(litP (stringL "ho")) = True
 isHi _ = False
 
+-- Only the splice tells what `b` is.
+cast :: (Integral a, Integral b) => (b -> b) -> a -> a
+cast f x = fromIntegral (f (fromIntegral x))
+
 main :: IO ()
 main = do
   print ($(power 3) (2 :: Int))
@@ -38,6 +43,8 @@ main = do
   print [minBound .. maxBound :: Colour]
   print $(conNames ''S)
   print ($$(tpower 4) 3)
+  print (cast $$(half (2 :: Int8)) (300 :: Int))
+  print (unP2 $$pair, $$([|| Nothing ||]) :: Maybe Int)
   putStrLn [str|quoted "text"
   on two lines|]
   print (twice (+ 1) (5 :: Int), Local 2 == Local 2, Local 7)

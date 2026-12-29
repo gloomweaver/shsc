@@ -506,8 +506,8 @@ impl Loader<'_> {
         self.mods.push(s);
         let r = self.build(*build);
         self.mods.pop();
-        let folder = r?;
-        self.run(m, &splices, &own, &exts, &folder)
+        let (folder, types) = r?;
+        self.run(m, &splices, &own, &exts, &folder, &types)
     }
 
     /// Renames and checks all modules so far.
@@ -526,12 +526,20 @@ impl Loader<'_> {
         Ok(())
     }
 
-    fn build(&mut self, build: Build) -> Result<Folder, String> {
+    /// The program, and the types of typed splices that say all, with their places.
+    fn build(&mut self, build: Build) -> Result<(Folder, FxMap<u32, String>), String> {
         let n = self.mods.len();
         let out = rename::resume(self.progress.out.clone(), &self.mods, self.names, n, false, None);
         report(&out.hir, &out.errors)?;
-        let c = typecheck::resume(self.progress.checked.clone(), &out.hir, self.names, out.main, n);
+        let typed = self.names.intern("typedS");
+        let runs = self.mods.iter().position(|m| self.names.str(m.name) == RUN).and_then(|i| match out.scopes.get(i)?.tops.vals.get(&typed)? {
+            crate::rename::Val::Var(v) => Some(*v),
+            _ => None,
+        });
+        let c = typecheck::resume_splices(self.progress.checked.clone(), &out.hir, self.names, out.main, n, runs);
         report(&out.hir, &c.errors)?;
+        let asked = reify::Asked::new(&out, Some(&c.t), self.names, &self.mods);
+        let types = c.fixed.iter().filter_map(|(at, t)| Some((*at, asked.source(&c.t, *t)?))).collect();
         static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let k = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("shsc-splice-{}-{k}", std::process::id()));
@@ -540,10 +548,10 @@ impl Loader<'_> {
         let main = out.main.expect("the program for splices has `main'");
         let p = Program { units: &self.units, mods: &self.mods, hir: out.hir, typed: c.t, names: self.names, main };
         build(p, &folder.0.join("splices"))?;
-        Ok(folder)
+        Ok((folder, types))
     }
 
-    fn run(&mut self, m: &Module, splices: &[Splice], own: &Own, exts: &[String], folder: &Folder) -> Result<String, String> {
+    fn run(&mut self, m: &Module, splices: &[Splice], own: &Own, exts: &[String], folder: &Folder, types: &FxMap<u32, String>) -> Result<String, String> {
         let fail = |i: usize, e: String| Diag::new(splices[i.min(splices.len() - 1)].span, e).show(m.file, m.src);
         let mut c = Command::new(folder.0.join("splices"));
         c.stdin(Stdio::piped()).stdout(Stdio::piped());
@@ -568,7 +576,9 @@ impl Loader<'_> {
                     break;
                 }
                 "done" => {
-                    r.texts.push(rest.split_once(' ').map_or("", |x| x.1).into());
+                    let t = rest.split_once(' ').map_or("", |x| x.1);
+                    let typ = splices.get(now).filter(|s| s.place == Place::Typed).and_then(|s| types.get(&s.span.lo));
+                    r.texts.push(typ.map_or(t.into(), |typ| format!("({t} :: {typ})")));
                     continue;
                 }
                 "failed" => break,

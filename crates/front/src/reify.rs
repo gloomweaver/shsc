@@ -364,6 +364,38 @@ impl<'a> Asked<'a> {
         }
     }
 
+    /// Such a type as program text that means the same in any module; none for one that
+    /// has variables or is not made of plain types only.
+    pub fn source(&self, t: &Typed, x: Ty) -> Option<String> {
+        match t.tys.node(x) {
+            TyNode::Con(c, l) => {
+                let con = self.h.tycon(c);
+                let (s, m) = (self.str(con.name), &self.mods[con.module.0 as usize]);
+                if con.lit.is_some() || s.starts_with('\'') {
+                    return None;
+                }
+                let mut o = if con.module.0 == 0 && s == "->" {
+                    "((->)".to_string()
+                } else if con.module.0 == 0 && s.starts_with(['(', '[']) {
+                    format!("({s}")
+                } else {
+                    let place = format!("{}:{}", package(m.unit), self.str(m.name));
+                    let one = |c: char| if c.is_ascii_alphanumeric() { c.to_string() } else { format!("'{:x}'", c as u32) };
+                    let q: String = place.chars().map(one).collect();
+                    let word = s.starts_with(|c: char| c == '_' || c.is_alphabetic());
+                    if word { format!("(Th'{q}.{s}") } else { format!("((Th'{q}.{s})") }
+                };
+                for a in t.tys.vec::<Ty>(l) {
+                    o.push(' ');
+                    o.push_str(&self.source(t, a)?);
+                }
+                Some(o + ")")
+            }
+            TyNode::Meta(m) => t.metas[m as usize].sol.and_then(|s| self.source(t, s)),
+            _ => None,
+        }
+    }
+
     /// How many arguments a parameter of a type takes, from how it is used. Kinds are
     /// not checked, so this is all there is to say about them.
     fn takes(&self, t: Named, i: usize, open: &mut Vec<(Named, usize)>) -> usize {
