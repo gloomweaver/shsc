@@ -378,7 +378,7 @@ impl Project<'_> {
             Tool::Commands => l.commands.join("\0"),
         };
         let results = if l.library.is_empty() && l.include.is_empty() { String::new() } else { format!("{:?} {:?}", l.library, l.include) };
-        let version = if self.tool == Tool::Cmake { "cmake 4".into() } else { format!("{} 1", self.tool.name()) };
+        let version = if self.tool == Tool::Cmake { "cmake 4".into() } else { format!("{} 3", self.tool.name()) };
         let dir = place(self.home, name, &[&version, id, &compiler()?, &options, &(self.cflags.join("\0") + &results)])?;
         let current = dir.join("current");
         let key = || if self.own { stamp_all(self.src) } else { "1".into() };
@@ -460,7 +460,8 @@ impl Project<'_> {
         }
         copy_all(root, &copy)?;
         settle(&copy);
-        let src = copy.join(self.src.strip_prefix(root).unwrap());
+        // Without a slash at the end, as paths are compared.
+        let src: PathBuf = copy.join(self.src.strip_prefix(root).unwrap()).components().collect();
         // Linked before shsc knew about them.
         let empty = fs::read_to_string(root.join(".gitmodules")).is_ok_and(|t| t.lines().filter_map(|l| l.trim().strip_prefix("path")?.trim_start().strip_prefix('=')).any(|p| fs::read_dir(root.join(p.trim())).map_or(true, |mut d| d.next().is_none())));
         let hint = if empty { format!("\nSome of its git submodules are not there, which may be why. If {LOCK} is from an older shsc, `shsc link {}' fetches them.", self.l.address()) } else { String::new() };
@@ -520,6 +521,16 @@ impl Project<'_> {
         let mut own: Vec<String> = headers.iter().map(|d| format!("-I{}", d.display())).collect();
         own.retain(|d| !f.cflags.contains(d));
         f.cflags = [own, f.cflags].concat();
+        // `#include "x.h"' for a header that was installed as `x/x.h'. It comes last, so
+        // that names such as `string.h' still mean those of the system.
+        if self.tool != Tool::Cmake && include.is_dir() && list(&include).is_empty() {
+            let inner: Vec<PathBuf> = fs::read_dir(&include).into_iter().flatten().flatten().map(|e| e.path()).collect();
+            if let [d] = &inner[..] {
+                if !f.cflags.contains(&format!("-I{}", d.display())) {
+                    f.cflags.extend(["-idirafter".to_string(), d.display().to_string()]);
+                }
+            }
+        }
         // Archives by their path, for the same reason.
         let at = |w: &str| {
             let n = w.strip_prefix("-l")?;
@@ -586,7 +597,7 @@ impl Project<'_> {
             archives.push("-Wl,--end-group".into());
         }
         let list = out.join("bodies");
-        write_file(&list, self.bodies(compiled, src, &members).as_bytes())?;
+        write_file(&list, self.bodies(compiled, src, &members, &out.join("src")).as_bytes())?;
         f.code = vec![Code::List(list)];
         // Editors open the headers, and all projects share them.
         files(&out, &mut |p| {
@@ -669,7 +680,7 @@ impl Project<'_> {
         if include.is_dir() {
             return Ok(vec![include.to_path_buf()]);
         }
-        let usual = |d: &Path| ["", "include", "src"].iter().map(|s| d.join(s)).filter(|d| d.is_dir()).collect::<Vec<_>>();
+        let usual = |d: &Path| ["", "include", "src"].iter().map(|s| d.join(s).components().collect::<PathBuf>()).filter(|d| d.is_dir()).collect::<Vec<_>>();
         if self.tool.apart() {
             return Ok(usual(self.src));
         }
@@ -702,18 +713,23 @@ impl Project<'_> {
 
     /// Where the functions of the archives are written. Files that may still change
     /// are only named, with how they are compiled. Nothing here is worth an error.
-    fn bodies(&self, compiled: Vec<Compiled>, src: &Path, members: &BTreeSet<String>) -> String {
+    fn bodies(&self, compiled: Vec<Compiled>, src: &Path, members: &BTreeSet<String>, made: &Path) -> String {
         let units: Vec<Unit> = compiled.into_iter().filter(|c| members.contains(&c.object)).map(|c| c.unit).collect();
         if src == self.src {
             return bodies::list(&units, &[]);
         }
         // The copy that was built goes away, and the store keeps what it was made of.
+        // Files that only the build made are kept next to the library.
         let real = fs::canonicalize(src).unwrap_or_default();
         let mut found = bodies::read_all(&units);
         found.retain_mut(|b| {
-            let Some(p) = b.file.strip_prefix(src).or_else(|_| b.file.strip_prefix(&real)).ok().map(|p| self.src.join(p)) else { return false };
-            b.file = p;
-            b.file.is_file()
+            let Some(p) = b.file.strip_prefix(src).or_else(|_| b.file.strip_prefix(&real)).ok().map(Path::to_path_buf) else { return false };
+            let from = std::mem::replace(&mut b.file, self.src.join(&p));
+            if !b.file.is_file() {
+                b.file = made.join(&p);
+                return b.file.is_file() || copy_archive(&from, &b.file).is_ok();
+            }
+            true
         });
         let mut seen = BTreeSet::new();
         found.retain(|b| seen.insert((b.name.clone(), b.file.clone(), b.line)));

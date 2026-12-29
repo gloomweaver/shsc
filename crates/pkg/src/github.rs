@@ -78,7 +78,7 @@ impl Repo {
         let Some(at) = at else {
             let version = |r: &str| {
                 let t = r.strip_prefix("refs/tags/")?;
-                Version::parse(t.strip_prefix('v').unwrap_or(t)).filter(|v| v.0.len() > 1 && !t.contains('-')).map(|v| (v, t.to_string()))
+                tagged(t, self.path.split('/').nth(1)?).map(|v| (v, t.to_string()))
             };
             if let Some((_, t)) = refs.list.iter().filter_map(|r| version(&r.0)).max() {
                 return Ok((refs.get(&format!("refs/tags/{t}")).unwrap(), t));
@@ -238,6 +238,13 @@ fn gitmodules(text: &str, parent: &str) -> Vec<(String, Result<String, String>)>
     used.filter(|m| inner_path(&m.0)).collect()
 }
 
+/// The version that a tag names: `1.2`, `v1.2`, and for the repository `x' also `x-1.2'.
+fn tagged(t: &str, name: &str) -> Option<Version> {
+    let own = t.get(..name.len()).filter(|p| p.eq_ignore_ascii_case(name)).and_then(|_| t[name.len()..].strip_prefix(['-', '_']));
+    let t = own.or_else(|| ["version-", "release-"].iter().find_map(|p| t.strip_prefix(p))).unwrap_or(t);
+    Version::parse(t.strip_prefix('v').unwrap_or(t)).filter(|v| v.0.len() > 1)
+}
+
 pub fn is_commit(s: &str) -> bool {
     s.len() == 40 && s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
@@ -300,6 +307,11 @@ mod tests {
         for s in ["github.com/a", "github.com/a/..", "github.com/a/b/../c", "gitlab.com/a/b", "github.com/a/b c"] {
             assert!(p(s).is_err(), "{s}");
         }
+    }
+    #[test]
+    fn versions_in_tags() {
+        let v = |t: &str| tagged(t, "jq").map(|v| v.to_string()).unwrap_or_default();
+        assert_eq!(["1.8", "v1.8.1", "jq-1.8", "version-3.5.1", "v2", "jq-1.8rc1", "1.8-rc1", "other-1.2", "j", "\u{e9}\u{e9}"].map(v), ["1.8", "1.8.1", "1.8", "3.5.1", "", "", "", "", "", ""]);
     }
     #[test]
     fn submodules() {

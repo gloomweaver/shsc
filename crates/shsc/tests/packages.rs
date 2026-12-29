@@ -311,9 +311,158 @@ fn c_files() {
     w.write("p/cbits/more.h", "int more(void);\n");
     w.write("p/Main.hs", "import C \"more.h\" as M\nmain = M.more >>= print\n");
     assert_eq!(w.run(), "5\n");
-    w.write("p/cbits/Makefile", "all:\n");
+    // A Makefile that is only for tests.
+    w.write("p/cbits/Makefile", "all:\n\t@echo nothing\n");
     let e = w.run();
-    assert!(e.contains("cbits is built with make (Makefile), which shsc does not run, only cmake"), "{e}");
+    assert!(e.contains("5\n") && e.contains("the Makefile of cbits makes no library, so its C files are compiled"), "{e}");
+    assert_eq!(w.run(), "5\n");
+}
+
+/// The build systems, each for a folder of the project.
+#[test]
+fn c_builds() {
+    let there = |p: &str| Command::new(p).arg("--version").output().is_ok_and(|o| o.status.success());
+    if !there("make") {
+        return eprintln!("there is no make here");
+    }
+    let w = World::new();
+    let link = |args: &[&str]| {
+        let o = w.shsc(&[&["link"], args].concat());
+        assert!(o.status.success(), "{args:?}: {}", text(&o));
+        text(&o)
+    };
+    let bad = |args: &[&str]| {
+        let o = w.shsc(&[&["link"], args].concat());
+        assert!(!o.status.success(), "{args:?}: {}", text(&o));
+        text(&o)
+    };
+    let yaml = || fs::read_to_string(w.dir.join("p/shsc.yaml")).unwrap();
+    let source = |d: &str| {
+        w.write(&format!("p/{d}/{d}.h"), &format!("double {d}_f(double x);\n"));
+        w.write(&format!("p/{d}/{d}.c"), &format!("#include <math.h>\n#include \"{d}.h\"\n#ifndef BY\n#define BY 1\n#endif\ndouble {d}_f(double x) {{ return BY * sqrt(x); }}\n"));
+    };
+    let main = |d: &str| w.write("p/Main.hs", &format!("import C \"{d}.h\" as X\nmain = X.{d}_f 9 >>= print\n"));
+    w.write("p/shsc.yaml", "name: demo\n");
+
+    // The default goal needs what is not here, and nothing says how to install.
+    source("mk");
+    let rules = "all: prog libmk.a\nprog: mk.o\n\t$(CC) mk.o -lno-such-library -o prog\nlibmk.a: mk.o\n\t$(AR) rcs $@ mk.o\n";
+    w.write("p/mk/Makefile", rules);
+    assert_eq!(link(&["./mk"]), "Linked mk, built from mk\nBuilding mk with make\n");
+    main("mk");
+    assert_eq!(w.run(), "3.0\n");
+    // Nothing was written next to the source, and a change is seen.
+    assert_eq!(fs::read_dir(w.dir.join("p/mk")).unwrap().count(), 3);
+    w.write("p/mk/mk.c", "double mk_f(double x) { return x + 1; }\n");
+    assert!(w.run().starts_with("10.0\n"));
+    source("mk");
+    link(&["./mk", "--make", "libmk.a CFLAGS=-DBY=5"]);
+    assert!(yaml().contains("mk: {path: \"mk\", make: \"libmk.a CFLAGS=-DBY=5\"}"), "{}", yaml());
+    assert_eq!(w.run(), "15.0\n");
+
+    // With an install, to where it is told. One that goes to the system is not run.
+    source("inst");
+    let rules = "libinst.a: inst.o\n\t$(AR) rcs $@ inst.o\ninstall: libinst.a\n\tmkdir -p $(PREFIX)/lib $(PREFIX)/include/inst\n\tcp libinst.a $(PREFIX)/lib\n\tcp inst.h $(PREFIX)/include/inst\n\ttouch $(PREFIX)/marker\n";
+    w.write("p/inst/Makefile", rules);
+    link(&["./inst"]);
+    main("inst");
+    assert_eq!(w.run(), "3.0\n");
+    let built = |name: &str, file: &str| {
+        let dirs = fs::read_dir(w.dir.join("home/c")).unwrap().map(|e| e.unwrap().path());
+        let outs = dirs.filter(|d| d.file_name().unwrap().to_string_lossy().starts_with(&format!("{name}-"))).flat_map(|d| fs::read_dir(d).unwrap().map(|e| e.unwrap().path()).collect::<Vec<_>>());
+        outs.filter(|o| o.file_name().unwrap().to_string_lossy().starts_with("out-") && o.join(file).exists()).count()
+    };
+    assert_eq!(built("inst", "marker"), 1);
+    source("sys");
+    let evil = w.dir.join("evil");
+    w.write("p/sys/Makefile", &format!("libsys.a: sys.o\n\t$(AR) rcs $@ sys.o\ninstall: libsys.a\n\ttouch {}\n\tcp libsys.a /usr/local/lib/no-such-folder/x\n", evil.display()));
+    link(&["./sys"]);
+    main("sys");
+    assert_eq!((w.run().as_str(), evil.exists()), ("3.0\n", false));
+
+    // A script `configure' that says what it knows.
+    source("conf");
+    w.write("p/conf/configure", "#!/bin/sh\ncase $1 in --help) echo '  --static  only that'; exit;; esac\nfor a; do case $a in --prefix=*) p=${a#*=};; --static) s=1;; --by=*) b=${a#*=};; *) echo \"unknown $a\"; exit 1;; esac; done\n[ \"$s\" ] || exit 1\nsed \"s|@P@|$p|g;s|@B@|${b:-1}|\" Makefile.in > Makefile\n");
+    w.write("p/conf/Makefile.in", "libconf.a: conf.c\n\t$(CC) -DBY=@B@ -c conf.c\n\t$(AR) rcs $@ conf.o\ninstall: libconf.a\n\tmkdir -p $(DESTDIR)@P@/lib $(DESTDIR)@P@/include\n\tcp libconf.a $(DESTDIR)@P@/lib\n\tcp conf.h $(DESTDIR)@P@/include\n");
+    link(&["./conf", "--configure", "--by=2"]);
+    main("conf");
+    assert_eq!(w.run(), "6.0\n");
+
+    // Commands, and what they make.
+    source("own");
+    w.write("p/own/SConstruct", "");
+    let e = bad(&["./own"]);
+    assert!(e.contains("own is built with SConstruct, which shsc does not know") && e.contains("--command \"scons\""), "{e}");
+    link(&["./own", "--command", "mkdir -p o && cc -DBY=3 -c own.c -o o/own.o", "--command", "ar rcs o/libown.a o/own.o", "--library", "o/libown.a", "--include", "."]);
+    assert!(yaml().contains("library: [o/libown.a]"), "{}", yaml());
+    main("own");
+    assert_eq!(w.run(), "9.0\n");
+    let e = bad(&["./own", "--command", "true", "--library", "o/libx.a"]);
+    assert!(e.contains("left no o/libx.a"), "{e}");
+
+    // What cannot be worked out is said.
+    let e = bad(&["./sys", "--make", "sys.o"]);
+    assert!(e.contains("sys was built with make, but it installed nothing and left no lib*.a") && e.contains("--make \"TARGET\" --library libsys.a"), "{e}");
+    assert!(bad(&["./sys", "--build", "meson"]).contains("sys has nothing for meson, only for: make"));
+    assert!(bad(&["./sys", "-DX=1"]).contains("sys is not built with them"));
+    assert!(bad(&["m", "--make", "x"]).contains("only --cflags and --libs are for a library of the system"));
+
+    // The editor finds the C code of all of them.
+    for lib in ["mk", "inst", "conf", "own"] {
+        assert!(built(lib, "bodies") > 0, "{lib}");
+    }
+    let lists: Vec<String> = fs::read_dir(w.dir.join("home/c")).unwrap().flat_map(|d| fs::read_dir(d.unwrap().path()).unwrap().map(|e| e.unwrap().path()).collect::<Vec<_>>()).filter_map(|o| fs::read_to_string(o.join("bodies")).ok()).collect();
+    for lib in ["mk", "inst", "conf", "own"] {
+        let line = format!("body\t{lib}_f\t6\t{}\n", fs::canonicalize(w.dir.join(format!("p/{lib}/{lib}.c"))).unwrap().display());
+        assert!(lists.iter().any(|l| l.contains(&line)), "{line}{lists:?}");
+    }
+
+    if there("meson") && there("ninja") {
+        source("mes");
+        w.write("p/mes/meson.build", "project('mes', 'c', version: '1.2')\nif get_option('tests')\n  error('no tests')\nendif\nm = meson.get_compiler('c').find_library('m', required: false)\nl = library('mes', 'mes.c', c_args: '-DBY=' + get_option('by'), dependencies: m, install: true)\ninstall_headers('mes.h')\n");
+        w.write("p/mes/meson_options.txt", "option('tests', type: 'boolean', value: true)\noption('by', type: 'string', value: '1')\n");
+        link(&["./mes", "-Dby=4"]);
+        assert!(yaml().contains("meson: {by: \"4\"}"), "{}", yaml());
+        main("mes");
+        assert_eq!(w.run(), "12.0\n");
+    }
+    if there("autoreconf") && there("aclocal") && (there("libtoolize") || there("glibtoolize")) {
+        source("auto");
+        w.write("p/auto/configure.ac", "AC_INIT([auto], [1.0])\nAM_INIT_AUTOMAKE([foreign])\nAC_PROG_CC\nAM_PROG_AR\nLT_INIT\nAC_CONFIG_FILES([Makefile])\nAC_OUTPUT\n");
+        w.write("p/auto/Makefile.am", "lib_LTLIBRARIES = libauto.la\nlibauto_la_SOURCES = auto.c\nlibauto_la_LIBADD = -lm\ninclude_HEADERS = auto.h\n");
+        link(&["./auto", "--cflags", "-DBY=7"]);
+        main("auto");
+        assert_eq!(w.run(), "21.0\n");
+    }
+}
+
+/// A repository with a submodule, both in the store already.
+#[test]
+fn c_submodules() {
+    let mut w = World::new();
+    let commits = ["c".repeat(40), "d".repeat(40)];
+    let mut trees = Vec::new();
+    let mut known = Vec::new();
+    for (i, files) in [&[("top.h", "int top(void);\n"), ("top.c", "#include \"deps/in/in.h\"\nint top(void) { return IN; }\n"), (".gitmodules", "[submodule \"in\"]\n\tpath = deps/in\n\turl = ../in\n")][..], &[("in.h", "#define IN 42\n")]].iter().enumerate() {
+        w.package(["top", "in"][i], "1", "", files);
+        let new = fs::read_dir(w.dir.join("home/store")).unwrap().map(|e| e.unwrap().path()).find(|p| !known.contains(p)).unwrap();
+        let tree = store::tree_hash(&new).unwrap();
+        w.write(&format!("home/archives/github+a+{}+{}", ["top", "in"][i], commits[i]), &format!("{} {tree}\n", new.file_name().unwrap().to_str().unwrap()));
+        known.push(new);
+        trees.push(tree);
+    }
+    // The hash is of all files together.
+    let all = w.dir.join("all");
+    store::copy_all(&known[0], &all).unwrap();
+    store::copy_all(&known[1], &all.join("deps/in")).unwrap();
+    let tree = store::tree_hash(&all).unwrap();
+    w.write("p/shsc.yaml", "name: demo\nc-libs:\n  github.com/a/top: v1\n");
+    w.write("p/Main.hs", "import C \"top.h\" as T\nmain = T.top >>= print\n");
+    let lock = format!("version: 1\n\nc-libs:\n  - name: top\n    source: github.com/a/top\n    ref: v1\n    commit: {}\n    checksum: {tree}\n    submodules:\n      deps/in: github.com/a/in@{}\n", commits[0], commits[1]);
+    w.write("p/shsc.lock", &lock);
+    assert_eq!(text(&w.shsc(&["run", "--locked"])), "42\n");
+    w.write("p/shsc.lock", &lock.replace(&tree, &trees[0]));
+    assert!(w.run().contains("but shsc.lock says"));
 }
 
 /// A repository with cmake that is in the store already, as there is no network here.
