@@ -29,11 +29,39 @@ impl World {
         let entry = format!("{name}-{version}-{}", &tree[..16]);
         fs::create_dir_all(self.dir.join("home/store")).unwrap();
         fs::rename(self.dir.join("tmp"), self.dir.join("home/store").join(&entry)).unwrap();
-        let (archive, hash) = (sha256(name.as_bytes()), sha256(cabal.as_bytes()));
+        let (archive, hash) = (sha256(format!("{name}{version}").as_bytes()), sha256(cabal.as_bytes()));
         self.write(&format!("home/archives/{archive}"), &format!("{entry} {tree}\n"));
         self.write(&format!("home/cabal/{hash}.cabal"), &cabal);
         let deps = if name == "two" { "[one]" } else { "[]" };
         self.lock += &format!("  - name: {name}\n    version: {version}\n    source: hackage\n    checksum: {archive}\n    revision: 0\n    cabal-checksum: {hash}\n    dependencies: {deps}\n");
+    }
+    /// An index of Hackage with these packages, `(name, version)`, newest first.
+    fn index(&self, all: &[(&str, &str)]) {
+        // An archive that is not compressed.
+        let gz = |b: &[u8]| {
+            let crc = !b.iter().fold(!0u32, |c, x| (0..8).fold(c ^ *x as u32, |c, _| if c & 1 == 1 { c >> 1 ^ 0xedb8_8320 } else { c >> 1 }));
+            let n = b.len() as u16;
+            [&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3, 1], &n.to_le_bytes()[..], &(!n).to_le_bytes(), b, &crc.to_le_bytes(), &(b.len() as u32).to_le_bytes()].concat()
+        };
+        let cabals: Vec<String> = fs::read_dir(self.dir.join("home/cabal")).unwrap().map(|e| fs::read_to_string(e.unwrap().path()).unwrap()).collect();
+        let (mut pack, mut table) = (vec![0; 16], String::new());
+        let mut names: Vec<&str> = all.iter().map(|a| a.0).collect();
+        names.dedup();
+        for name in names {
+            let of: Vec<(&str, &String)> = all.iter().filter(|a| a.0 == name).map(|a| (a.1, cabals.iter().find(|c| c.starts_with(&format!("name: {name}\nversion: {}\n", a.1))).unwrap())).collect();
+            let mut t = format!(">=0\t{}\n", of.len());
+            of.iter().for_each(|(v, c)| t += &format!("{v}\t{}\t0\t{}\n", sha256(format!("{name}{v}").as_bytes()), c.len()));
+            of.iter().for_each(|(_, c)| t += c);
+            let z = gz(t.as_bytes());
+            table += &format!("{name} {} {}\n", pack.len(), z.len());
+            pack.extend(z);
+        }
+        let at = pack.len() as u64;
+        pack[..8].copy_from_slice(b"shscidx1");
+        pack[8..16].copy_from_slice(&at.to_le_bytes());
+        pack.extend(table.as_bytes());
+        fs::create_dir_all(self.dir.join("home/index")).unwrap();
+        fs::write(self.dir.join("home/index/hackage.pack"), pack).unwrap();
     }
     fn lock(&self) {
         self.write("p/shsc.lock", &self.lock);
@@ -126,7 +154,7 @@ fn keeps_packages_apart() {
 fn refuses_wrong_files() {
     let w = world();
     // Another archive is not the one in the store, and nothing can be fetched here.
-    let other = w.lock.replacen(&sha256(b"one"), &"0".repeat(64), 1);
+    let other = w.lock.replacen(&sha256(b"one1.2.3"), &"0".repeat(64), 1);
     w.write("p/shsc.lock", &other);
     let e = w.run();
     assert!(e.contains("SHSC_OFFLINE") || e.contains("offline"), "{e}");
@@ -572,6 +600,56 @@ fn projects_with_code() {
     w.write("p/lib/src/A.hs", "module A where\n");
     assert!(text(&w.shsc(&["init", "lib"])).contains("There is no program"));
     assert!(!w.dir.join("p/lib/src/Main.hs").exists() && !w.dir.join("p/lib/.gitignore").exists());
+}
+
+/// Files without a project that name packages in their imports.
+#[test]
+fn single_files() {
+    let mut w = World::new();
+    let abc = |v: &str| format!("module Abc (abc) where\nabc :: String\nabc = \"abc {v}\"\n");
+    let lib = |m: &str| format!("{LIB}  exposed-modules: {m}\n  build-depends: base\n");
+    w.package("abc", "1.1", &lib("Abc"), &[("src/Abc.hs", &abc("1.1"))]);
+    w.package("abc", "1.0", &lib("Abc"), &[("src/Abc.hs", &abc("1.0"))]);
+    w.package("def", "2", &format!("{LIB}  exposed-modules: Def\n  build-depends: base, abc\n"), &[("src/Def.hs", "module Def where\nimport Abc\ndef :: String\ndef = \"def with \" ++ abc\n")]);
+    w.index(&[("abc", "1.1"), ("abc", "1.0"), ("def", "2")]);
+    let main = "import \"abc@1.0\" Abc\nimport \"def\" Def (def)\nimport Near\nimport \"base\" Data.List (sort)\nmain = mapM_ putStrLn (sort [def, abc, near])\n";
+    w.write("p/a.hs", main);
+    w.write("p/Near.hs", "module Near where\nimport \"abc\" Abc\nnear :: String\nnear = \"near \" ++ abc\n");
+    let o = text(&w.shsc(&["run", "a.hs"]));
+    assert!(o.contains("abc 1.0\ndef with abc 1.0\nnear abc 1.0\n") && o.contains("note: def is 2 here") && !o.contains("abc is"), "{o}");
+    // The second time there is nothing to say, and there is nothing new next to the file.
+    assert_eq!(text(&w.shsc(&["run", "a.hs"])), "abc 1.0\ndef with abc 1.0\nnear abc 1.0\n");
+    let mut l: Vec<String> = fs::read_dir(w.dir.join("p")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    l.sort();
+    assert_eq!(l, ["Near.hs", "a.hs"]);
+    assert!(text(&w.shsc(&["run", "--locked", "a.hs"])).contains("--locked is for projects"));
+
+    // A version without a mark stays the same here, also when there is a newer one.
+    w.write("p/b.hs", "import \"abc\" Abc\nmain = putStrLn abc\n");
+    w.index(&[("abc", "1.0")]);
+    assert!(text(&w.shsc(&["run", "b.hs"])).contains("abc 1.0\n"));
+    w.index(&[("abc", "1.1"), ("abc", "1.0"), ("def", "2")]);
+    w.write("p/b.hs", "import \"abc\" Abc\nmain = putStrLn (abc ++ \"!\")\n");
+    assert_eq!(text(&w.shsc(&["run", "b.hs"])), "abc 1.0!\n");
+
+    let fails = |main: &str, why: &str| {
+        w.write("p/c.hs", &format!("{main}\nmain = pure ()\n"));
+        let o = w.shsc(&["build", "c.hs"]);
+        assert!(!o.status.success() && text(&o).contains(why), "{}", text(&o));
+    };
+    fails("import \"abc@1.1\" Abc\nimport \"abc@1.0\" Abc", "c.hs:2:1: error: this asks for abc 1.0, but c.hs:1 asks for 1.1; a program has one version");
+    fails("import \"abc@3\" Abc", "the program needs abc ==3");
+    fails("import \"abc\" Abd", "c.hs:1:1: error: the package `abc' has no module `Abd'");
+    fails("import \"base@3\" Data.List", "base is always the version");
+    fails("import \"a b\" Data.List", "`a b' is not the name of a package");
+    fails("import Abc", "could not find module `Abc'");
+
+    // `shsc.yaml` decides where there is one.
+    w.write("p/shsc.yaml", "name: demo\ndependencies:\n  abc: ==1.1\n");
+    w.write("p/c.hs", "import \"abc@1.1\" Abc\nmain = putStrLn abc\n");
+    assert!(text(&w.shsc(&["run", "c.hs"])).contains("abc 1.1\n"));
+    fails("import \"abc@1.0\" Abc", "this import asks for abc 1.0, but 1.1 is what is used here; shsc.yaml decides");
+    fails("import \"def@2\" Def", "`def' is not among the dependencies here; `shsc install def@2' adds it");
 }
 
 /// `shsc init` where there is a project of Cabal, hpack or Stack.

@@ -642,6 +642,50 @@ fn fetch_c() {
     assert!(!e.reply("workspace/executeCommand", bad)["error"].is_null());
 }
 
+/// Packages that a single file names, which the editor gets when it is told to.
+#[test]
+fn fetch_packages() {
+    let cabal = "name: abc\nversion: 1.0\nbuild-type: Simple\nlibrary\n  exposed-modules: Abc\n  build-depends: base\n";
+    let code = "module Abc (abc) where\n\nabc :: Int\nabc = 1\n";
+    let dir = pkg::store::temp(&std::env::temp_dir(), "abc");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Abc.hs"), code).unwrap();
+    std::fs::write(dir.join("abc.cabal"), cabal).unwrap();
+    let tree = pkg::store::tree_hash(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let (archive, hash) = ("a".repeat(64), pkg::fetch::sha256(cabal.as_bytes()));
+    let main = "import \"abc@1.0\" Abc\nimport \"abc\" Abc qualified as A\n\nmain :: IO ()\nmain = print (abc + A.abc)\n";
+    let files = [
+        ("Main.hs", main), ("home/store/abc/Abc.hs", code), ("home/store/abc/abc.cabal", cabal), (&format!("home/cabal/{hash}.cabal"), cabal),
+        (&format!("home/archives/{archive}"), &format!("abc {tree}\n")),
+        ("shsc.yaml.off", "name: p\n"),
+    ];
+    let mut e = Editor::at_home("fetchp", &files, Some("home"));
+    let p = e.problems("Main.hs");
+    let why = "this package has not been fetched yet; `shsc fetch abc@1.0' gets it";
+    assert_eq!(p, [format!("1:{why}"), format!("2:{why}")]);
+    assert_eq!(titles(&e.actions("import \"abc@")), ["Fetch abc@1.0"]);
+    // What `shsc fetch' leaves behind.
+    let file = std::fs::canonicalize(e.dir.join("Main.hs")).unwrap();
+    let memory = e.dir.join(format!("home/files/Main-{}", &pkg::fetch::sha256(file.to_string_lossy().as_bytes())[..16]));
+    std::fs::create_dir_all(&memory).unwrap();
+    std::fs::write(memory.join("shsc.lock"), format!("version: 1\ndependencies: [abc]\npackages:\n- {{name: abc, version: \"1.0\", source: hackage, checksum: {archive}, cabal-checksum: {hash}, revision: 0}}\n")).unwrap();
+    e.edit("Main.hs", "abc + ", "abc * ");
+    assert_eq!(e.problems("Main.hs"), [""; 0]);
+    assert!(e.hover("abc *", 1).contains("Int"));
+    e.edit("Main.hs", "\"abc\" Abc", "\"abc@2\" Abc");
+    assert!(e.problems("Main.hs")[0].contains("a program has one version of each package"));
+    // In a project it is added there.
+    std::fs::rename(e.dir.join("shsc.yaml.off"), e.dir.join("shsc.yaml")).unwrap();
+    e.edit("Main.hs", "\"abc@2\" Abc", "\"abc@1.0\" Abc");
+    while !e.problems("Main.hs").iter().all(|p| p.contains("`shsc install abc@1.0' adds it")) {}
+    assert_eq!(titles(&e.actions("import \"abc@")), ["Add abc@1.0 to shsc.yaml"]);
+    let bad = |a: &str| obj! { "command": "shsc.getLibrary", "arguments": vec!["install", a, ""] };
+    for a in ["--update", "../x", "abc --update", "a/b"] {
+        assert!(!e.reply("workspace/executeCommand", bad(a))["error"].is_null(), "{a}");
+    }
+}
+
 /// The editor may have less open than the project, and need not say what changes on disk.
 #[test]
 fn projects() {
