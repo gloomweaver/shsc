@@ -726,3 +726,16 @@ fn c_addresses() {
     assert!(e.contains("shsc.yaml links github.com/a/geo at v1, but this import asks for v2"), "{e}");
 >>>>>>> 7309688 (import C can name the repository of its library: github.com/USER/REPO@REF/HEADER)
 }
+
+/// A package cannot have something fetched and built by importing its address.
+#[test]
+fn c_addresses_in_packages() {
+    let mut w = World::new();
+    w.package("one", "1", &format!("{LIB}  exposed-modules: One\n  build-depends: base\n"), &[("src/One.hs", "module One where\nimport C \"github.com/a/geo@v1/geo.h\" as G\none = 1\n")]);
+    w.package("two", "2", &format!("{LIB}  exposed-modules: Two\n  build-depends: base, one\n"), &[("src/Two.hs", "module Two where\nimport One\ntwo = one + 1\n")]);
+    w.write("p/shsc.yaml", "name: demo\ndependencies:\n  two: \"*\"\n");
+    w.write("p/Main.hs", "import Two\nmain = print two\n");
+    w.lock();
+    let e = w.run();
+    assert!(e.contains("One.hs:2:1: error: a package cannot name where a C library is"), "{e}");
+}

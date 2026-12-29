@@ -40,7 +40,36 @@ What is part of every system, such as `math.h`, needs no `shsc link`.
 
 `shsc.yaml` and `shsc.lock` are described in [packages.md](packages.md).
 
-`examples/snake` is a small game with raylib: `shsc run` in that folder starts it.
+## In a single file
+
+A program of one file needs no project. Its import can say where the library is:
+
+```haskell
+import C "github.com/raysan5/raylib@6.2/raylib.h" as R
+```
+
+That is `github.com/USER/REPO@REF/HEADER`, with a tag, a branch or a commit as `REF`.
+`shsc run`, `shsc build` and `shsci` fetch and build the library the first time, as
+described under [C projects from source](#c-projects-from-source), and all your programs
+share it. `examples/snake.hs` is a small game made like this: `shsc run snake.hs`.
+
+- **The header** is one that the library installs, such as `raylib.h`, or else a path in the
+  repository, such as `src/raylib.h`. If the library is in a folder of the repository, that
+  comes before the `@`: `github.com/BLAKE3-team/BLAKE3/c@1.8.2/blake3.h`. The other headers
+  that the file imports see the library as well, so `import C "raymath.h"` works next to it.
+- **Without `@REF`** it is the highest version tag. shsc says once which one that is and what
+  to write to keep to it.
+- **There is no lockfile**, and nothing is written next to your file. What a tag or branch
+  meant is remembered in `~/.shsc/refs`, so a program does not change by itself.
+  `shsc fetch FILE.hs --update` looks again and says if a tag or branch has moved. On another
+  machine a tag means what it means there; a commit is always the same.
+- **One program has one version** of a library. If two of its files name different ones, the
+  error shows both places.
+- **In a project** `shsc.yaml` decides. The import may still name the library, but it has to be
+  linked there with the same `REF`; if it is not, the error gives the `shsc link` command.
+- Options for the build, such as those below, need a project.
+
+`shsc fetch FILE.hs` gets everything ahead of time, for example before you go offline.
 
 ## C files of your own
 
@@ -234,16 +263,21 @@ If the header or the library is missing, the import says so. A library from sour
 up there once `shsc install`, `build` or `run` has built it. After `shsc link` the open
 files are checked again.
 
+If an import names a library that is not there yet, a quick fix on it, `Fetch github.com/...`,
+gets and builds it. The editor never does that by itself.
+
 `import C` works in `shsci` too, with the libraries of the project it is started in.
 
 ## What is trusted
 
-- Only the project's own `shsc.yaml` gives flags to the compiler and the linker. If a
+- Only the project's own `shsc.yaml` gives extra flags to the compiler and the linker. If a
   package needs a C library, `shsc install` says so and names it, and you decide:
   `foo needs the C library bar; add it with 'shsc link bar'`.
 - All build systems run scripts of the project that they build, with your rights. So only
-  what your own `shsc.yaml` lists is built, never what a package asks for, and an editor
-  never builds or fetches anything. `commands` go to a shell, and nothing else does.
+  what your own `shsc.yaml` lists or your own files import is built, never what a package asks
+  for: a package that imports a header by its address is refused. An editor fetches and
+  builds only when you choose that. Before you run a file from somebody else, look at its
+  imports as you would look at the rest of it. `commands` go to a shell, and nothing else does.
 - Flags that could load code into the compiler or write files, such as `-fplugin` or
   `-o`, are refused, also when they come from `shsc.yaml`. An editor uses them too.
 - clang, pkg-config and the linker are started without a shell.

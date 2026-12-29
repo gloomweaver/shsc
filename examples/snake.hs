@@ -1,9 +1,10 @@
 -- Snake. The arrow keys turn, Enter starts again after a game over.
+-- `shsc run snake.hs` is all it needs: the import of raylib says where to get it.
 module Main (main) where
 
 import Control.Monad (forM_, unless, when)
 import Foreign.C.Types (CInt)
-import C "raylib.h" as R
+import C "github.com/raysan5/raylib@6.2/raylib.h" as R
 
 type Cell = (CInt, CInt)
 

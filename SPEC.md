@@ -177,7 +177,8 @@ Comments in Haddock's form, `-- |` before and `-- ^` after, also in `lib/`.
 `import C "x.h" as X` reads a header; `shsc link LIB` says where libraries are.
 `crates/cimport` holds the first, `pkg::clib` the second. `docs/c.md` has the names and
 types; `c-libs` in `shsc.yaml` and `shsc.lock` is in `docs/packages.md`. There are no
-pragmas for linking: a source file never says where a library is.
+pragmas for linking. In a project the source files do not say where a library is; a program of
+one file can, in the import.
 
 - **clang reads the header** and prints its syntax tree, macros and, in a second run,
   sizes, offsets and values of constants. From that comes a Haskell module, written with
@@ -205,6 +206,12 @@ pragmas for linking: a source file never says where a library is.
   run autoconf again; for a folder one that is kept and brought up to date.
 - **`make install` runs only after `make -n install`** has shown no path in the system or the
   home folder. Else the archives and headers are taken from where they were built.
+- **`import C "github.com/USER/REPO@REF/x.h"`** (`pkg::refs`, `load::REMOTE`): the loader asks
+  the program for each address and gets the flags, libraries and commit, which stay with the
+  module of the header (`Source::remote`). The commit of a ref is remembered in `~/.shsc/refs`,
+  in the format of the lockfile, and never next to the source. `shsc lsp` and `shsc lint` get a
+  version of the same function that neither fetches nor builds; a quick fix starts
+  `shsc fetch ADDRESS` as a process of its own.
 - **Git submodules** are not in GitHub's archives. GitHub's API is asked for their commits
   once, when the library is linked; the lockfile keeps them, and all files together are one
   entry of the store with one hash.
@@ -216,7 +223,7 @@ pragmas for linking: a source file never says where a library is.
   with the flags of the build and its output is searched for functions, which settles
   `#if`, included files and macros. After the build of a repository this list is kept next
   to the library, with the C files that only the build made. For files that can change it is made when it is needed.
-- **The editor builds nothing.** It uses what is there and does not report functions
+- **The editor builds nothing by itself.** It uses what is there and does not report functions
   of C files in the project as missing.
 - **Packages get no say.** Flags come only from the project's own file. What a package
   needs is reported by name for the user to link.

@@ -150,7 +150,14 @@ main :: IO ()
 main = print (pureC (M.hypot 3 4))
 ```
 
-More in [docs/c.md](docs/c.md).
+A program of one file can say in the import where a library is, and `shsc run` gets and
+builds it:
+
+```haskell
+import C "github.com/raysan5/raylib@6.2/raylib.h" as R
+```
+
+`examples/snake.hs` is a small game made like that. More in [docs/c.md](docs/c.md).
 
 ## Editors
 

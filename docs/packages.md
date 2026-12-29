@@ -12,6 +12,7 @@ shsc install github.com/user/repo[/dir][@ref]         a tag, branch or commit
 shsc install ../core                    a package in a folder
 shsc install split@none                remove it
 shsc link LIB[@RANGE]                  use a C library, see c.md
+shsc fetch FILE.hs [--update]          get the C libraries that its imports name, see c.md
 shsc unlink LIB                        no longer
 shsc build        shsc run [ARGS]      see "Programs and profiles"
 shsc pkg list | why P | modules P | verify | update | clean
