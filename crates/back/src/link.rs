@@ -1,0 +1,45 @@
+//! Builds the runtime once and links programs against it.
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const RUNTIME: &str = include_str!("../rt/rt.c");
+
+fn run(c: &mut Command) -> Result<(), String> {
+    let out = c.output().map_err(|e| format!("cannot run {:?}: {e}", c.get_program()))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(format!("{:?} failed:\n{}", c.get_program(), String::from_utf8_lossy(&out.stderr)))
+}
+
+/// Object file of the runtime, from the cache if its source has not changed.
+fn runtime() -> Result<PathBuf, String> {
+    let hash = RUNTIME.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cache")))
+        .unwrap_or_else(std::env::temp_dir)
+        .join("hs2");
+    let obj = base.join(format!("rt-{hash:016x}.o"));
+    if obj.exists() {
+        return Ok(obj);
+    }
+    std::fs::create_dir_all(&base).map_err(|e| format!("{}: {e}", base.display()))?;
+    let tag = std::process::id();
+    let (src, tmp) = (base.join(format!("rt-{tag}.c")), base.join(format!("rt-{tag}.o")));
+    std::fs::write(&src, RUNTIME).map_err(|e| format!("{}: {e}", src.display()))?;
+    let made = run(Command::new("cc").args(["-O2", "-std=gnu11", "-c", "-o"]).arg(&tmp).arg(&src));
+    let _ = std::fs::remove_file(&src);
+    made?;
+    std::fs::rename(&tmp, &obj).map_err(|e| format!("{}: {e}", obj.display()))?;
+    Ok(obj)
+}
+
+pub fn link(code: &[u8], out: &Path) -> Result<(), String> {
+    let rt = runtime()?;
+    let obj = out.with_extension(format!("{}.o", std::process::id()));
+    std::fs::write(&obj, code).map_err(|e| format!("{}: {e}", obj.display()))?;
+    let done = run(Command::new("cc").arg("-o").arg(out).arg(&obj).arg(rt).args(["-lgc", "-lm"]));
+    let _ = std::fs::remove_file(&obj);
+    done
+}

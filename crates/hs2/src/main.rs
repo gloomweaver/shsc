@@ -6,7 +6,9 @@ use std::process::ExitCode;
 use syntax::intern::Interner;
 use syntax::{layout, lexer, parser};
 
-const USAGE: &str = "usage: hs2 dump <tokens|layout|ast|hir|types|core|opt> FILE.hs";
+const USAGE: &str = "usage: hs2 build FILE.hs [-o OUT]
+       hs2 run FILE.hs [ARGS]
+       hs2 dump <tokens|layout|ast|hir|types|core|opt|stg> FILE.hs";
 
 fn main() -> ExitCode {
     // Passes recurse over source nesting, so give them room.
@@ -19,7 +21,13 @@ fn run() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let r = match args[..] {
         ["dump", what @ ("tokens" | "layout" | "ast"), file] => dump_file(what, file),
-        ["dump", what @ ("hir" | "types" | "core" | "opt"), file] => dump_program(what, file),
+        ["build", file] => build(file, &Path::new(file).with_extension("")),
+        ["build", file, "-o", out] | ["build", "-o", out, file] => build(file, Path::new(out)),
+        ["run", file, ref rest @ ..] => match run_program(file, rest) {
+            Ok(code) => return code,
+            Err(e) => Err(e),
+        },
+        ["dump", what @ ("hir" | "types" | "core" | "opt" | "stg"), file] => dump_program(what, file),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -71,6 +79,33 @@ fn report(h: &Hir, errors: &[(ModId, Diag)]) -> Result<(), String> {
 }
 
 fn dump_program(what: &str, file: &str) -> Result<(), String> {
+    program(what, file).map(|_| ())
+}
+
+fn build(file: &str, out: &Path) -> Result<(), String> {
+    let p = program("", file)?.unwrap();
+    let mut time = Timer::new();
+    let code = back::clif::compile(&p);
+    time.lap("codegen");
+    back::link::link(&code, out)?;
+    time.lap("link");
+    Ok(())
+}
+
+fn run_program(file: &str, args: &[&str]) -> Result<ExitCode, String> {
+    let stem = Path::new(file).file_stem().unwrap_or_default();
+    let dir = std::env::temp_dir().join(format!("hs2-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let exe = dir.join(stem);
+    let r = build(file, &exe).and_then(|()| {
+        std::process::Command::new(&exe).args(args).status().map_err(|e| e.to_string())
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(ExitCode::from(r?.code().unwrap_or(134) as u8))
+}
+
+/// Runs the passes up to the dump asked for, or all of them for `""`.
+fn program(what: &str, file: &str) -> Result<Option<back::stg::Program>, String> {
     let mut names = Interner::new();
     let path = Path::new(file);
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -85,27 +120,47 @@ fn dump_program(what: &str, file: &str) -> Result<(), String> {
     let last = ModId(mods.len() as u32 - 1);
     if what == "hir" {
         print!("{}", hir_dump::dump(&r.hir, &names, last));
-        return Ok(());
+        return Ok(None);
     }
     let (mut t, errors) = typecheck::check(&r.hir, &mut names, r.main);
     report(&r.hir, &errors)?;
     time.lap("typecheck");
     if what == "types" {
         print!("{}", typecheck::dump(&r.hir, &mut t, &names, last));
-        return Ok(());
+        return Ok(None);
     }
     let main = r.main.ok_or("the program has no `main'")?;
     let mut c = mid::desugar::desugar(&r.hir, t, &mut names, main);
     time.lap("desugar");
-    let mut errors = mid::lint::lint(&mut c);
-    time.lap("lint");
-    if what == "opt" && errors.is_empty() {
-        errors = mid::optimise(&mut c, true);
+    // Checking between passes costs time, so only while developing.
+    let check = !what.is_empty() || cfg!(debug_assertions);
+    let mut errors = vec![];
+    if check {
+        errors = mid::lint::lint(&mut c);
+        time.lap("lint");
+    }
+    if what != "core" && errors.is_empty() {
+        errors = mid::optimise(&mut c, check);
         time.lap("optimise");
     }
     let all = std::env::var_os("HS2_ALL").is_some();
-    print!("{}", mid::dump::dump(&c, |v| all || c.vars[v.0 as usize].own));
-    if errors.is_empty() { Ok(()) } else { Err(errors.join("\n")) }
+    if matches!(what, "core" | "opt") {
+        print!("{}", mid::dump::dump(&c, |v| all || c.vars[v.0 as usize].own));
+    }
+    if !errors.is_empty() {
+        return Err(errors.join("\n"));
+    }
+    if matches!(what, "core" | "opt") {
+        return Ok(None);
+    }
+    let own: Vec<bool> = c.vars.iter().map(|v| v.own).collect();
+    let p = back::stg::lower(&mut c);
+    time.lap("lower");
+    if what == "stg" {
+        print!("{}", back::stg::dump(&p, |v| all || own.get(v.0 as usize) == Some(&true)));
+        return Ok(None);
+    }
+    Ok(Some(p))
 }
 
 /// Pass timings on stderr when `HS2_TIME` is set.

@@ -1,0 +1,16 @@
+Node (Node Leaf 1 (Node Leaf 2 Leaf)) 3 (Node (Node (Node Leaf 5 Leaf) 8 Leaf) 9 Leaf)
+(28,2160,6,9,True)
+(False,LT)
+NN[[1,2],[3]]
+[10,11,12,13,14]
+[Red,Green,Blue]
+[Red,Blue]
+P {px = -3, py = Just 2.5}
+True
+Neg {arg = 3 :+: (-4)}
+square of area 9.0
+shape of area 3.141592653589793
+(Nothing,[[1,2],[1,20],[10,2],[10,20]])
+(["a","b","c"],"x y",["p","q"],[(1,'a',True),(2,'b',False)])
+-9223372036854775808
+9223372036854775807

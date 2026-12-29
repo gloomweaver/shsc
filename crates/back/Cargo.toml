@@ -1,0 +1,13 @@
+[package]
+name = "back"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+syntax = { path = "../syntax" }
+front = { path = "../front" }
+mid = { path = "../mid" }
+cranelift-codegen = { version = "0.139", default-features = false, features = ["std", "host-arch"] }
+cranelift-frontend = { version = "0.139", default-features = false, features = ["std"] }
+cranelift-module = { version = "0.139", default-features = false, features = ["std"] }
+cranelift-object = { version = "0.139", default-features = false }

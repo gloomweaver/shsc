@@ -1,0 +1,17 @@
+[2,3,5,7,11,13,17,19,23,29,31,37,41,43,47,53,59,61,67,71]
+222232244629420445529739893461909967206666939096499764990979600
+(2,3)
+Left boom
+CallStack (from HasCallStack):
+  error, called at tests/run/lazy.hs:15:46 in main:Main
+Left boom
+CallStack (from HasCallStack):
+  error, called at tests/run/lazy.hs:15:46 in main:Main
+Left user error (deep)
+"divide by zero"
+1
+500000500000
+caught user error (x)
+body
+handler inner
+finally
