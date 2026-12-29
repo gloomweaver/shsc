@@ -454,15 +454,15 @@ impl<'a> Checker<'a> {
         }
         match (na, nb) {
             // The unreduced side: a given equality ends with its scope.
-            (TyNode::Meta(m), TyNode::Meta(_)) => self.solve_meta(m, b),
+            (TyNode::Meta(m), TyNode::Meta(n)) => match (self.closed_to(m), self.closed_to(n)) {
+                (false, _) => self.solve_meta(m, b),
+                (true, false) => self.solve_meta(n, a),
+                (true, true) => self.defer(a0, b0),
+            },
             (TyNode::Meta(m), _) | (_, TyNode::Meta(m)) => {
-                let mut m = m;
-                let mut right = matches!(na, TyNode::Meta(_));
+                let right = matches!(na, TyNode::Meta(_));
                 if self.closed_to(m) {
-                    match nb {
-                        TyNode::Meta(n) if right && !self.closed_to(n) => (m, right) = (n, false),
-                        _ => return self.defer(a0, b0),
-                    }
+                    return self.defer(a0, b0);
                 }
                 let (t, t0) = if right { (b, b0) } else { (a, a0) };
                 // A family may lose what is in the way when it is reduced.

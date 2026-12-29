@@ -32,6 +32,18 @@ check b e use = fmap use (go ())
         Left _ -> Nothing
         Right v -> return v
 
+-- The same below `>>=`, where the type of `r` is open as well.
+checkBind :: forall b a r. SBool b -> Either String a -> (If b (Either String a) a -> r) -> Maybe r
+checkBind b e use = fmap use (go (const e))
+  where
+    go f = do
+      r <- Just (f 'x')
+      case b of
+        STrue -> return r
+        SFalse -> case r of
+          Left _ -> Nothing
+          Right v -> return v
+
 type family (.++) (l1 :: [Type]) (l2 :: [Type]) where
   '[] .++ a = a
   (a ': as) .++ b = a ': (as .++ b)
@@ -62,4 +74,6 @@ main :: IO ()
 main = do
   print (check STrue (Left "x" :: Either String Int) (either id show))
   print (check SFalse (Left "x" :: Either String Int) (+ 1), check SFalse (Right 'c') succ)
+  print (checkBind STrue (Left "x" :: Either String Int) (either id show))
+  print (checkBind SFalse (Left "x" :: Either String Int) (+ 1), checkBind SFalse (Right 'c') succ)
   print (withDefault Empty, withDefault ('c' :. False :. Empty))

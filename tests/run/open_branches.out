@@ -1,3 +1,5 @@
 Just "x"
 (Nothing,Just 'd')
+Just "x"
+(Nothing,Just 'd')
 (True,False)
