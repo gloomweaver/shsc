@@ -150,6 +150,14 @@ const MACH: &str = "\
 #define WORD_SIZE_IN_BITS 64
 #define WORD_SIZE_IN_BITS_FLOAT 64
 #define TAG_BITS 3
+#define SIZEOF_VOID_P 8
+#define SIZEOF_CHAR 1
+#define SIZEOF_SHORT 2
+#define SIZEOF_INT 4
+#define SIZEOF_LONG 8
+#define SIZEOF_LONG_LONG 8
+#define SIZEOF_FLOAT 4
+#define SIZEOF_DOUBLE 8
 ";
 
 fn err(p: &Path, e: std::io::Error) -> String {

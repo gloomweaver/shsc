@@ -1,9 +1,9 @@
 {-# LANGUAGE DeriveTraversable #-}
+{-# LANGUAGE FlexibleInstances #-}
 {-# LANGUAGE GADTs #-}
+{-# LANGUAGE KindSignatures #-}
 {-# LANGUAGE RankNTypes #-}
 {-# LANGUAGE StandaloneDeriving #-}
-{-# LANGUAGE FlexibleInstances #-}
-{-# LANGUAGE KindSignatures #-}
 
 import Data.Kind (Type)
 
@@ -41,7 +41,7 @@ deriving instance Eq Ints
 
 deriving instance Ord Ints
 
-data Eql b a = (b ~ a) => Hit a | b ~ Int => Num b | Miss
+data Eql b a = (b ~ a) => Hit a | (b ~ Int) => Num b | Miss
 
 eql :: Eql Int a -> a -> a
 eql (Hit x) _ = x + 1

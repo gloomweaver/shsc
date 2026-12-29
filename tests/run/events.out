@@ -1,0 +1,7 @@
+([evtRead],[evtWrite],[evtRead,evtWrite],[],[MultiShot,OneShot])
+([evtRead],65)
+([evtRead],66)
+([evtRead],67)
+(True,[evtWrite])
+first
+second

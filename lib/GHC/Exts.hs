@@ -41,6 +41,7 @@ import Data.Ord (Down (..))
 import Data.String (IsString (..))
 import GHC.CString
 import GHC.IsList
+import GHC.List (augment, build)
 import GHC.Magic
 import GHC.Prim
 import GHC.Types
@@ -49,12 +50,6 @@ import Shsc.Std hiding (toList)
 
 maxTupleSize :: Int
 maxTupleSize = 64
-
-build :: (forall b. (a -> b -> b) -> b -> b) -> [a]
-build g = g (:) []
-
-augment :: (forall b. (a -> b -> b) -> b -> b) -> [a] -> [a]
-augment g xs = g (:) xs
 
 breakpoint :: a -> a
 breakpoint r = r

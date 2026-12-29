@@ -33,7 +33,7 @@ instance Foldable Maybe -- Defined in ‘Shsc.Base’
 instance Functor Maybe -- Defined in ‘Shsc.Base’
 instance Monad Maybe -- Defined in ‘Shsc.Base’
 instance MonadFail Maybe -- Defined in ‘Shsc.Base’
-instance MonadFix Maybe -- Defined in ‘Control.Monad.Fix’
+instance MonadFix Maybe -- Defined in ‘Shsc.Base’
 instance MonadPlus Maybe -- Defined in ‘Shsc.Base’
 instance Ord a => Ord (Maybe a) -- Defined in ‘Shsc.Base’
 instance Read a => Read (Maybe a) -- Defined in ‘Shsc.Base’

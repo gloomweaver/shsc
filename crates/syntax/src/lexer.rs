@@ -129,6 +129,7 @@ struct Lexer<'a> {
     bol: bool,
     magic_hash: bool,
     decimals: bool,
+    recursive: bool,
     record_dot: bool,
     labels: bool,
     unboxed: bool,
@@ -181,6 +182,7 @@ pub fn lex_with(src: &str, names: &mut Interner, reserved: &Reserved, exts: &[St
         bol: true,
         magic_hash: false,
         decimals: false,
+        recursive: false,
         record_dot: false,
         labels: false,
         unboxed: false,
@@ -490,6 +492,7 @@ impl<'a> Lexer<'a> {
             "QuasiQuotes" => self.quasi = true,
             "OverloadedRecordDot" => self.record_dot = true,
             "OverloadedLabels" => self.labels = true,
+            "RecursiveDo" => self.recursive = true,
             "NumDecimals" => self.decimals = true,
             "LambdaCase" | "GHC2024" => self.lambda_case = true,
             _ => {}
@@ -546,6 +549,11 @@ impl<'a> Lexer<'a> {
                         return self.push(Tok::Cases, lo, col, 0);
                     }
                     self.seek(end);
+                    // `mdo` and `rec` are kinds of `do`.
+                    let sort = if text == "mdo" { 1 } else { u32::from(text == "rec") * 2 };
+                    if self.recursive && sort > 0 {
+                        return self.push(Tok::Do, lo, col, sort);
+                    }
                     return match word {
                         Some(k) => self.push(k, lo, col, 0),
                         None => self.push(Tok::VarId, lo, col, sym.0),

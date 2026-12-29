@@ -16,6 +16,7 @@ module GHC.TypeLits.Internal where
 import Data.Type.Coercion (Coercion (..), TestCoercion (..))
 import Data.Type.Equality
 import Data.Type.Ord
+import Data.Void (Void)
 import GHC.Prim (Proxy#)
 import Numeric.Natural.Type (Natural)
 import Shsc.Base
@@ -203,3 +204,21 @@ instance TestCoercion SNat where testCoercion a b = fmap (\Refl -> Coercion) (te
 instance TestCoercion SSymbol where testCoercion a b = fmap (\Refl -> Coercion) (testEquality a b)
 
 instance TestCoercion SChar where testCoercion a b = fmap (\Refl -> Coercion) (testEquality a b)
+
+-- | Whether two are the same, with a proof either way.
+decideNat :: forall a b proxy1 proxy2. (KnownNat a, KnownNat b) => proxy1 a -> proxy2 b -> Either ((a :~: b) -> Void) (a :~: b)
+decideNat a b = case sameNat a b of
+  Just r -> Right r
+  Nothing -> Left (\r -> case r of Refl -> errorWithoutStackTrace "decideNat: impossible")
+
+-- | Whether two are the same, with a proof either way.
+decideSymbol :: forall a b proxy1 proxy2. (KnownSymbol a, KnownSymbol b) => proxy1 a -> proxy2 b -> Either ((a :~: b) -> Void) (a :~: b)
+decideSymbol a b = case sameSymbol a b of
+  Just r -> Right r
+  Nothing -> Left (\r -> case r of Refl -> errorWithoutStackTrace "decideSymbol: impossible")
+
+-- | Whether two are the same, with a proof either way.
+decideChar :: forall a b proxy1 proxy2. (KnownChar a, KnownChar b) => proxy1 a -> proxy2 b -> Either ((a :~: b) -> Void) (a :~: b)
+decideChar a b = case sameChar a b of
+  Just r -> Right r
+  Nothing -> Left (\r -> case r of Refl -> errorWithoutStackTrace "decideChar: impossible")

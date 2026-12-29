@@ -45,6 +45,8 @@ pub struct Parser<'a> {
     known: Known,
     a: Ast,
     prev_end: u32,
+    /// Where the expressions of the right side of the last `p <- e` start.
+    rhs_from: usize,
     /// Shared stack for lists under construction.
     scratch: Vec<u32>,
     /// Go on after errors, which are collected in `errors`.
@@ -124,6 +126,7 @@ fn run(lexed: &mut Lexed, names: &mut Interner, recover: bool, trace: bool) -> P
         known,
         a: Ast::default(),
         prev_end: 0,
+        rhs_from: 0,
         scratch: Vec::new(),
         recover,
         errors: Vec::new(),
@@ -315,7 +318,8 @@ impl<'a> Parser<'a> {
                 self.next();
                 return Ok(());
             }
-            if !explicit && (ends_block(k) || self.goes_on(k)) && self.may_close(k, depth) && self.l.close_implicit() {
+            // Nothing starts with `|`: it goes on with what is outside.
+            if !explicit && (ends_block(k) || k == Tok::Bar || self.goes_on(k)) && self.may_close(k, depth) && self.l.close_implicit() {
                 return Ok(());
             }
             let (mark, errs, first) = (self.mark(), self.errors.len(), self.l.position());
@@ -1643,7 +1647,7 @@ impl<'a> Parser<'a> {
         let lo = self.lo();
         let t = self.btype()?;
         let t = self.ops_after(t)?;
-        if self.at(Tok::Tilde) || self.at_sym(Tok::VarSym, self.known.heq) {
+        if self.at_equal() {
             self.next();
             let r = self.btype()?;
             let r = self.ops_after(r)?;
@@ -1667,11 +1671,27 @@ impl<'a> Parser<'a> {
         let l = self.list(m);
         Ok(self.mkty(Type::Ops(l), self.since(lo)))
     }
+    /// `~`, `~~` or one of them with a qualifier.
+    fn at_equal(&mut self) -> bool {
+        let t = self.cur();
+        match t.kind {
+            Tok::Tilde => true,
+            Tok::VarSym => Sym(t.val) == self.known.heq,
+            Tok::QVarSym => {
+                let n = self.qual(t).n;
+                n == self.known.heq || self.names.str(n) == "~"
+            }
+            _ => false,
+        }
+    }
     fn type_operator(&mut self) -> P<Option<TypeId>> {
         let lo = self.lo();
         let tick = self.at(Tok::Tick) && matches!(self.l.peek_raw().kind, Tok::ConSym | Tok::QConSym | Tok::Backquote);
         if tick {
             self.next();
+        }
+        if self.at_equal() {
+            return Ok(None);
         }
         let t = self.cur();
         let name = match t.kind {
@@ -1696,6 +1716,10 @@ impl<'a> Parser<'a> {
         };
         let node = if tick { Type::Promoted(name) } else { Type::Con(name) };
         Ok(Some(self.mkty(node, self.since(lo))))
+    }
+    /// The class that `(~)` is.
+    fn type_eq(&mut self) -> Name {
+        Name { q: self.names.intern("B'"), n: self.names.intern("TyEq") }
     }
     fn context(&mut self, t: TypeId) -> P<List<TypeId>> {
         Ok(match self.a[t] {
@@ -1826,6 +1850,16 @@ impl<'a> Parser<'a> {
                     Tok::RParen => {
                         self.next();
                         Type::TupleCon(0)
+                    }
+                    Tok::Tilde if self.l.peek_raw().kind == Tok::RParen => {
+                        self.next();
+                        self.next();
+                        Type::Con(self.type_eq())
+                    }
+                    Tok::VarSym if Sym(self.cur().val) == self.known.heq && self.l.peek_raw().kind == Tok::RParen => {
+                        self.next();
+                        self.next();
+                        Type::Con(self.type_eq())
                     }
                     Tok::RArrow => {
                         self.next();
@@ -2042,14 +2076,19 @@ impl<'a> Parser<'a> {
                 Expr::Case(e, self.alts()?)
             }
             Tok::Do => {
-                self.next();
-                let m = self.mark();
+                let rec = self.next().val == 1;
+                let (m, mut from) = (self.mark(), Vec::new());
                 self.block(|p| {
+                    let at = p.expr_count();
                     let s = p.stmt_item()?;
+                    if rec {
+                        from.push((if matches!(p.a[s], Stmt::Bind(..)) { p.rhs_from } else { at }, p.expr_count()));
+                    }
                     p.save(s);
                     Ok(())
                 })?;
-                Expr::Do(self.list(m))
+                let l: List<StmtId> = self.list(m);
+                Expr::Do(if rec { self.segments(l, &from) } else { l })
             }
             _ => return self.fexp(),
         };
@@ -2079,6 +2118,117 @@ impl<'a> Parser<'a> {
         Ok(self.list(m))
     }
 
+    fn expr_count(&self) -> usize {
+        self.a.expr.nodes.len()
+    }
+    fn stmt_vars(&self, s: StmtId) -> Vec<Sym> {
+        let mut out = Vec::new();
+        match self.a[s] {
+            Stmt::Bind(p, _) => self.a.pat_vars(p, &mut out),
+            Stmt::Let(ds) => {
+                for d in self.a.list(ds) {
+                    match self.a[d] {
+                        Decl::Clause(s, ..) => out.push(s),
+                        Decl::PatBind(p, _) => self.a.pat_vars(p, &mut out),
+                        _ => {}
+                    }
+                }
+            }
+            Stmt::Expr(_) => {}
+        }
+        out.sort_unstable_by_key(|s| s.0);
+        out.dedup();
+        out
+    }
+    /// `rec { ss }` is `vs <- mfix (\ ~vs -> do { ss; return vs })`.
+    fn recursive(&mut self, ss: List<StmtId>, span: Span) -> StmtId {
+        let ss: Vec<StmtId> = self.a.list(ss).collect();
+        let mut vars: Vec<Sym> = ss.iter().flat_map(|s| self.stmt_vars(*s)).collect();
+        vars.sort_unstable_by_key(|s| s.0);
+        vars.dedup();
+        let known = |p: &mut Self, f: &str| {
+            let name = Name { q: p.names.intern("B'"), n: p.names.intern(f) };
+            p.expr(Expr::Var(name), span)
+        };
+        let tuple = |p: &mut Self| {
+            let vs: Vec<PatId> = vars.iter().map(|v| p.pat(Pat::Var(*v), span)).collect();
+            if let [v] = vs[..] {
+                return v;
+            }
+            let m = p.mark();
+            vs.into_iter().for_each(|v| p.save(v));
+            let l = p.list(m);
+            p.pat(Pat::Tuple(l), span)
+        };
+        let vs: Vec<ExprId> = vars.iter().map(|v| self.expr(Expr::Var(Name::unqual(*v)), span)).collect();
+        let all = if let [v] = vs[..] {
+            v
+        } else if vs.is_empty() {
+            let unit = self.tuple_con(0);
+            self.expr(unit, span)
+        } else {
+            let m = self.mark();
+            vs.into_iter().for_each(|v| self.save(v));
+            let l = self.list(m);
+            self.expr(Expr::Tuple(l), span)
+        };
+        let ret = known(self, "return");
+        let l = self.one(all);
+        let ret = self.expr(Expr::App(ret, l), span);
+        let last = self.stmt(Stmt::Expr(ret), span);
+        let m = self.mark();
+        ss.into_iter().for_each(|s| self.save(s));
+        self.save(last);
+        let l = self.list(m);
+        let body = self.expr(Expr::Do(l), span);
+        let arg = tuple(self);
+        let arg = self.pat(Pat::Lazy(arg), span);
+        let l = self.one(arg);
+        let f = self.expr(Expr::Lam(l, body), span);
+        let fix = known(self, "mfix");
+        let l = self.one(f);
+        let e = self.expr(Expr::App(fix, l), span);
+        let p = tuple(self);
+        self.stmt(Stmt::Bind(p, e), span)
+    }
+    /// The statements of `mdo`, the smallest runs that use what comes later as
+    /// `rec`. `from` says which expressions belong to each.
+    fn segments(&mut self, ss: List<StmtId>, from: &[(usize, usize)]) -> List<StmtId> {
+        let ss: Vec<StmtId> = self.a.list(ss).collect();
+        let defs: Vec<Vec<Sym>> = ss.iter().map(|s| self.stmt_vars(*s)).collect();
+        // The last statement that each one needs.
+        let mut upto: Vec<usize> = Vec::new();
+        for (i, (a, b)) in from.iter().enumerate() {
+            let nodes = &self.a.expr.nodes;
+            let uses: Vec<Sym> = nodes[*a..*b].iter().filter_map(|e| if let Expr::Var(Name { q: Sym(0), n }) = *e { Some(n) } else { None }).collect();
+            let own = usize::from(matches!(self.a[ss[i]], Stmt::Let(_)));
+            upto.push((i + own..ss.len()).rev().find(|j| defs[*j].iter().any(|d| uses.contains(d))).map_or(0, |j| j + 1));
+        }
+        let mut out: Vec<StmtId> = Vec::new();
+        let mut i = 0;
+        while i < ss.len() {
+            let (mut k, mut end) = (i, upto.get(i).map_or(0, |u| *u));
+            if end <= i {
+                out.push(ss[i]);
+                i += 1;
+                continue;
+            }
+            while k < end {
+                end = end.max(upto[k]);
+                k += 1;
+            }
+            let m = self.mark();
+            ss[i..end].iter().for_each(|s| self.save(*s));
+            let l = self.list(m);
+            let span = self.a.stmt_span(ss[i]);
+            out.push(self.recursive(l, span));
+            i = end;
+        }
+        let m = self.mark();
+        out.into_iter().for_each(|s| self.save(s));
+        self.list(m)
+    }
+
     /// Statement of a do block, comprehension or guard.
     fn stmt_item(&mut self) -> P<StmtId> {
         let lo = self.lo();
@@ -2093,9 +2243,21 @@ impl<'a> Parser<'a> {
             let e = self.expr(Expr::Let(ds, body), self.since(lo));
             return Ok(self.stmt(Stmt::Expr(e), self.since(lo)));
         }
+        if self.at(Tok::Do) && self.cur().val == 2 {
+            self.next();
+            let m = self.mark();
+            self.block(|p| {
+                let s = p.stmt_item()?;
+                p.save(s);
+                Ok(())
+            })?;
+            let l = self.list(m);
+            return Ok(self.recursive(l, self.since(lo)));
+        }
         let e = self.exp()?;
         if self.eat(Tok::LArrow) {
             let p = self.to_pat(e)?;
+            self.rhs_from = self.expr_count();
             let e = self.exp()?;
             return Ok(self.stmt(Stmt::Bind(p, e), self.since(lo)));
         }
@@ -2393,7 +2555,7 @@ impl<'a> Parser<'a> {
             self.next();
             self.next();
             self.expect(Tok::RParen, "`)'")?;
-            return Ok(Expr::NameOf(Name::unqual(self.names.intern("~")), true));
+            return Ok(Expr::NameOf(self.type_eq(), true));
         }
         if typ {
             let node = self.atype()?;

@@ -492,6 +492,29 @@ impl From<u32> for Sym {
 }
 
 impl Ast {
+    /// The variables that a pattern binds, without those of `..`.
+    pub fn pat_vars(&self, p: PatId, out: &mut Vec<Sym>) {
+        match self[p] {
+            Pat::Var(s) => out.push(s),
+            Pat::As(s, p) => {
+                out.push(s);
+                self.pat_vars(p, out);
+            }
+            Pat::Con(_, l) | Pat::Ops(l) | Pat::Tuple(l) | Pat::Unboxed(l) | Pat::List(l) => self.list(l).for_each(|p| self.pat_vars(p, out)),
+            Pat::Rec(_, fs, _) => {
+                for f in self.list(fs) {
+                    let f = self[f];
+                    if f.val == NONE {
+                        out.push(f.name.n);
+                    } else {
+                        self.pat_vars(PatId(f.val), out);
+                    }
+                }
+            }
+            Pat::Sum(p, ..) | Pat::Lazy(p) | Pat::Bang(p) | Pat::Sig(p, _) | Pat::View(_, p) | Pat::Paren(p) => self.pat_vars(p, out),
+            Pat::Wild | Pat::Lit(_) | Pat::NegLit(_) | Pat::TyArg(_) | Pat::Splice(_) => {}
+        }
+    }
     #[inline]
     pub fn raw<T>(&self, l: List<T>) -> &[u32] {
         &self.extra[l.start as usize..(l.start + l.len) as usize]
