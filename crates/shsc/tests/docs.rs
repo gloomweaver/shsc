@@ -110,7 +110,7 @@ fn run(l: &[Example], with: Option<&str>) -> Vec<String> {
     let answers: Vec<(&str, &str)> = parts.filter_map(|p| p.split_once('\n')).collect();
     for (i, e) in l.iter().enumerate() {
         let a = answers.iter().find(|a| a.0 == i.to_string()).map_or("<nothing>", |a| a.1);
-        let a: Vec<&str> = a.trim_end().lines().map(str::trim).collect();
+        let a: Vec<&str> = a.trim_end().lines().map(str::trim_end).collect();
         if a != e.want {
             bad.push(format!("{}\n  >>> {}\n  got  {a:?}\n  want {:?}", e.of, e.input, e.want));
         }
@@ -123,9 +123,21 @@ fn examples_are_right() {
     let l = examples();
     assert!(l.len() > 100, "only {} examples", l.len());
     let with = std::env::var("SHSC_DOCS_WITH").ok();
+    // Examples of one comment may build on each other, so they stay together.
+    let size = l.len().div_ceil(4);
+    let mut parts: Vec<Vec<Example>> = vec![Vec::new()];
+    let count = l.len();
+    for e in l {
+        let p = parts.last_mut().unwrap();
+        if p.len() >= size && p.last().unwrap().of != e.of {
+            parts.push(vec![e]);
+        } else {
+            p.push(e);
+        }
+    }
     let bad: Vec<String> = std::thread::scope(|s| {
-        let runs: Vec<_> = l.chunks(l.len().div_ceil(4)).map(|c| s.spawn(|| run(c, with.as_deref()))).collect();
+        let runs: Vec<_> = parts.iter().map(|c| s.spawn(|| run(c, with.as_deref()))).collect();
         runs.into_iter().flat_map(|r| r.join().unwrap()).collect()
     });
-    assert!(bad.is_empty(), "{} of {}:\n{}", bad.len(), l.len(), bad.join("\n"));
+    assert!(bad.is_empty(), "{} of {}:\n{}", bad.len(), count, bad.join("\n"));
 }

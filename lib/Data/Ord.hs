@@ -2,11 +2,16 @@
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 {-# LANGUAGE NoImplicitPrelude #-}
 
+-- | Comparing and ordering.
 module Data.Ord (Ord (..), Ordering (..), comparing, Down (..), clamp) where
 
 import Data.Bits (Bits, FiniteBits)
 import Shsc.Base
 
+-- | Turns the order around, for sorting from the largest to the smallest.
+--
+-- >>> sortOn Down [1, 3, 2]
+-- [3,2,1]
 newtype Down a = Down {getDown :: a} deriving newtype (Eq, Bits, FiniteBits, Floating, Fractional, Ix, Real, RealFloat, RealFrac)
 
 instance (Show a) => Show (Down a) where
@@ -51,6 +56,10 @@ instance Foldable Down where foldr f z (Down a) = f a z
 
 instance Traversable Down where traverse f (Down a) = Down <$> f a
 
+-- | Moves a value into a range, given by its lowest and highest value.
+--
+-- >>> map (clamp (0, 10)) [-5, 5, 15]
+-- [0,5,10]
 clamp :: (Ord a) => (a, a) -> a -> a
 clamp (low, high) a = min high (max a low)
 

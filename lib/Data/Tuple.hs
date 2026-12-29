@@ -1,11 +1,14 @@
 {-# LANGUAGE DeriveTraversable #-}
-{-# LANGUAGE NoImplicitPrelude #-}
 {-# LANGUAGE PatternSynonyms #-}
+{-# LANGUAGE NoImplicitPrelude #-}
 
+-- | Pairs, and a tuple with one element.
 module Data.Tuple (Solo (MkSolo, Solo), getSolo, fst, snd, curry, uncurry, swap) where
 
 import Shsc.Base
 
+-- | A tuple with one element. Unlike the element itself, it can be evaluated without
+-- evaluating that.
 data Solo a = MkSolo a deriving (Eq, Ord, Show, Read, Bounded, Functor, Foldable, Traversable)
 
 pattern Solo :: a -> Solo a
@@ -13,6 +16,7 @@ pattern Solo x = MkSolo x
 
 {-# COMPLETE Solo #-}
 
+-- | The element.
 getSolo :: Solo a -> a
 getSolo (MkSolo a) = a
 

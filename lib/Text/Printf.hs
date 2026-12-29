@@ -1,4 +1,8 @@
--- | C's `printf`, for any number of arguments of types that say how.
+-- | C's @printf@, for any number of arguments. The arguments have to fit the format; that is
+-- checked only when the program runs.
+--
+-- >>> printf "%s has %d of %.1f%%\n" "Ann" (3 :: Int) (12.345 :: Double)
+-- Ann has 3 of 12.3%
 module Text.Printf (printf, hPrintf, PrintfArg (..), FieldFormatter, FieldFormat (..), FormatAdjustment (..), FormatSign (..), vFmt, ModifierParser, FormatParse (..), formatString, formatChar, formatInt, formatInteger, formatRealFloat, errorBadFormat, errorShortFormat, errorMissingArgument, errorBadArgument, perror, PrintfType, HPrintfType, IsChar (..)) where
 
 import Data.Char
@@ -30,6 +34,7 @@ data FormatParse = FormatParse {fpModifiers :: String, fpChar :: Char, fpRest ::
 
 type UPrintf = (ModifierParser, FieldFormatter)
 
+-- | Types that 'printf' can print.
 class PrintfArg a where
   {-# MINIMAL formatArg #-}
   formatArg :: a -> FieldFormatter
@@ -79,6 +84,7 @@ instance PrintfArg Float where formatArg = formatRealFloat
 
 instance PrintfArg Double where formatArg = formatRealFloat
 
+-- | What 'printf' can be: a text, an action, or a function that takes more arguments.
 class PrintfType t where spr :: String -> [UPrintf] -> t
 
 instance (IsChar c) => PrintfType [c] where spr fmts args = map fromChar (uprintf fmts (reverse args))
@@ -87,15 +93,30 @@ instance (a ~ ()) => PrintfType (IO a) where spr fmts args = putStr (uprintf fmt
 
 instance (PrintfArg a, PrintfType r) => PrintfType (a -> r) where spr fmts args = \a -> spr fmts ((parseFormat a, formatArg a) : args)
 
+-- | What 'hPrintf' can be: an action, or a function that takes more arguments.
 class HPrintfType t where hspr :: Handle -> String -> [UPrintf] -> t
 
 instance (a ~ ()) => HPrintfType (IO a) where hspr h fmts args = hPutStr h (uprintf fmts (reverse args))
 
 instance (PrintfArg a, HPrintfType r) => HPrintfType (a -> r) where hspr h fmts args = \a -> hspr h fmts ((parseFormat a, formatArg a) : args)
 
+-- | Prints values in a format, or gives the text if a 'String' is expected. Numbers may need
+-- a type.
+--
+-- * @%d@ whole number, @%x@ hexadecimal, @%o@ octal, @%b@ binary, @%c@ character
+-- * @%s@ text, @%v@ whatever fits the argument
+-- * @%f@ fraction, @%e@ with an exponent, @%g@ the shorter of both
+-- * @%5d@ at least 5 wide, @%-5d@ on the left, @%05d@ with zeros, @%+d@ with a sign
+-- * @%.2f@ two digits after the point, @%%@ a percent sign
+--
+-- >>> printf "%5d|%-5d|%05d\n" (42 :: Int) (42 :: Int) (42 :: Int)
+--    42|42   |00042
+-- >>> printf "%.2f" (3.14159 :: Double) :: String
+-- "3.14"
 printf :: (PrintfType r) => String -> r
 printf fmts = spr fmts []
 
+-- | Like 'printf', for a file or 'stderr'.
 hPrintf :: (HPrintfType r) => Handle -> String -> r
 hPrintf h fmts = hspr h fmts []
 
@@ -225,10 +246,13 @@ formatRealFloat x ufmt0 = case c of
     c = fmtChar ufmt
     prec = fmtPrecision ufmt
     alternate = fmtAlternate ufmt
-    real = (if isUpper c then map toUpper else id) (case toLower c of
-      'e' -> showEFloat prec x ""
-      'f' -> (if alternate then showFFloatAlt else showFFloat) prec x ""
-      _ -> (if alternate then showGFloatAlt else showGFloat) prec x "")
+    real =
+      (if isUpper c then map toUpper else id)
+        ( case toLower c of
+            'e' -> showEFloat prec x ""
+            'f' -> (if alternate then showFFloatAlt else showFFloat) prec x ""
+            _ -> (if alternate then showGFloatAlt else showGFloat) prec x ""
+        )
 
 -- | Sign or prefix, and the rest.
 pad :: FieldFormat -> (String, String) -> ShowS

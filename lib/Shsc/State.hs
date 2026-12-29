@@ -14,8 +14,8 @@ instance Functor (StateL s) where fmap f (StateL k) = StateL (\s -> let (s', v) 
 
 instance Applicative (StateL s) where
   pure x = StateL (\s -> (s, x))
-  StateL kf <*> StateL kv = StateL (\s -> let { (s', f) = kf s; (s'', v) = kv s' } in (s'', f v))
-  liftA2 f (StateL kx) (StateL ky) = StateL (\s -> let { (s', x) = kx s; (s'', y) = ky s' } in (s'', f x y))
+  StateL kf <*> StateL kv = StateL (\s -> let (s', f) = kf s; (s'', v) = kv s' in (s'', f v))
+  liftA2 f (StateL kx) (StateL ky) = StateL (\s -> let (s', x) = kx s; (s'', y) = ky s' in (s'', f x y))
 
 newtype StateR s a = StateR (s -> (s, a))
 
@@ -26,8 +26,8 @@ instance Functor (StateR s) where fmap f (StateR k) = StateR (\s -> let (s', v) 
 
 instance Applicative (StateR s) where
   pure x = StateR (\s -> (s, x))
-  StateR kf <*> StateR kv = StateR (\s -> let { (s', v) = kv s; (s'', f) = kf s' } in (s'', f v))
-  liftA2 f (StateR kx) (StateR ky) = StateR (\s -> let { (s', y) = ky s; (s'', x) = kx s' } in (s'', f x y))
+  StateR kf <*> StateR kv = StateR (\s -> let (s', v) = kv s; (s'', f) = kf s' in (s'', f v))
+  liftA2 f (StateR kx) (StateR ky) = StateR (\s -> let (s', y) = ky s; (s'', x) = kx s' in (s'', f x y))
 
 newtype StateT s m a = StateT (s -> m (s, a))
 
@@ -43,6 +43,12 @@ instance (Monad m) => Applicative (StateT s m) where
 instance (Monad m) => Monad (StateT s m) where
   m >>= k = StateT (\s -> runStateT m s >>= \(s', a) -> runStateT (k a) s')
 
-mapAccumL, mapAccumR :: (Traversable t) => (s -> a -> (s, b)) -> s -> t a -> (s, t b)
+-- | Like 'mapAccumL', from right to left.
+mapAccumR :: (Traversable t) => (s -> a -> (s, b)) -> s -> t a -> (s, t b)
+-- | Goes from left to right with a running value and rebuilds the structure on the way.
+--
+-- >>> mapAccumL (\sum x -> (sum + x, sum + x)) 0 [1, 2, 3]
+-- (6,[1,3,6])
+mapAccumL :: (Traversable t) => (s -> a -> (s, b)) -> s -> t a -> (s, t b)
 mapAccumL f s t = runStateL (traverse (\a -> StateL (\s' -> f s' a)) t) s
 mapAccumR f s t = runStateR (traverse (\a -> StateR (\s' -> f s' a)) t) s

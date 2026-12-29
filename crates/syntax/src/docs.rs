@@ -353,10 +353,15 @@ impl Doc {
             } else if t.starts_with(">>>") {
                 let mut l: Vec<(String, Vec<String>)> = Vec::new();
                 i -= 1;
+                // Answers may begin with spaces of their own.
+                let cut = lines[i].len() - lines[i].trim_start().len();
                 while let Some(t) = lines.get(i).map(|l| l.trim()).filter(|t| !t.is_empty()) {
                     match t.strip_prefix(">>>") {
                         Some(e) => l.push((e.trim().into(), vec![])),
-                        None => l.last_mut().unwrap().1.push(if t == "<BLANKLINE>" { String::new() } else { t.into() }),
+                        None => {
+                            let own = lines[i].get(cut..).filter(|r| lines[i].trim_start().len() <= r.len()).unwrap_or(t);
+                            l.last_mut().unwrap().1.push(if t == "<BLANKLINE>" { String::new() } else { own.trim_end().into() });
+                        }
                     }
                     i += 1;
                 }
@@ -694,7 +699,7 @@ f# = id
         let md = |s: &str| Doc::new(s).markdown();
         assert_eq!(md("Like 'foldl'' but /lazy/, don't use @x 'y'@ or \"Data.Map\"."), "Like `foldl'` but *lazy*, don't use `x y` or `Data.Map`.");
         assert_eq!(md("\\(\\mathcal{O}(n \\log n)\\). __Beware__ of a <b>."), "`O(n log n)`. **Beware** of a \\<b>.");
-        assert_eq!(md("Text:\n\n>>> 1 + 1\n2\n\n>>> 3\n3\n\nEnd."), "Text:\n\n```haskell\n>>> 1 + 1\n2\n>>> 3\n3\n```\n\nEnd.");
+        assert_eq!(md("Text:\n\n  >>> 1 + 1\n  2\n\n>>> 3\n  3\n\nEnd."), "Text:\n\n```haskell\n>>> 1 + 1\n2\n>>> 3\n  3\n```\n\nEnd.");
         assert_eq!(md("> f x\n>   = 1\n\n@\nlet 'x' = 1\n  in x\n@\n\n@since 4.8"), "```haskell\nf x\n  = 1\n```\n\n```haskell\nlet x = 1\n  in x\n```");
         assert_eq!(md("* one\ntwo\n* three\n\n[a]: b\n\n(2) c"), "- one\n  two\n- three\n- **a** b\n2. c");
         assert_eq!(md("See <https://x.org the page> and and/or either/or."), "See [the page](https://x.org) and and/or either/or.");

@@ -67,6 +67,9 @@ where
 import Data.Set
 import Prelude (Int)
 
+-- | A set of 'Int's. In shsc it is the same type as a 'Set' of them, so all functions of
+-- "Data.Set" fit too. With GHC it is a type of its own.
 type IntSet = Set Int
 
+-- | The type of the elements.
 type Key = Int

@@ -1,3 +1,4 @@
+-- | Maps from keys to values, which are kept unevaluated. The same as "Data.Map".
 module Data.Map.Lazy
   ( Map,
     empty,

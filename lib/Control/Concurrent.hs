@@ -1,3 +1,5 @@
+-- | Threads. They are light, so thousands of them are fine. The program ends when the main
+-- thread ends, whatever the others are doing; use an 'MVar' to wait for them.
 module Control.Concurrent
   ( ThreadId,
     myThreadId,
@@ -34,18 +36,21 @@ import Control.Concurrent.QSemN
 import Shsc.Conc
 import System.Mem.Weak
 
+-- | Starts a thread, like 'forkIO'. The number of the processor is not used.
 forkOn :: Int -> IO () -> IO ThreadId
 forkOn _ = forkIO
 
 forkOnWithUnmask :: Int -> ((forall a. IO a -> IO a) -> IO ()) -> IO ThreadId
 forkOnWithUnmask _ io = forkIOWithUnmask io
 
+-- | Starts a thread, like 'forkIO'.
 forkOS :: IO () -> IO ThreadId
 forkOS = forkIO
 
 forkOSWithUnmask :: ((forall a. IO a -> IO a) -> IO ()) -> IO ThreadId
 forkOSWithUnmask io = forkIOWithUnmask io
 
+-- | How many threads can run at the same time.
 getNumCapabilities :: IO Int
 getNumCapabilities = return 1
 

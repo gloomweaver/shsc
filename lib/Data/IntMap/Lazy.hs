@@ -119,7 +119,9 @@ where
 import Data.Map.Lazy
 import Prelude (Int)
 
--- | Int keys share the implementation of "Data.Map".
+-- | A map with 'Int' keys. In shsc it is the same type as a 'Map' with such keys, so all
+-- functions of "Data.Map" fit too. With GHC it is a type of its own.
 type IntMap = Map Int
 
+-- | The type of the keys.
 type Key = Int

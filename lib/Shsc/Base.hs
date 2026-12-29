@@ -4871,8 +4871,8 @@ isEOF = hIsEOF stdin
 interact :: (String -> String) -> IO ()
 interact f = getContents >>= \s -> putStr (f s)
 
--- | The contents of a file, read only as they are needed. Writing to the same file before
--- all of it was read fails.
+-- | The contents of a file, read only as they are needed. Do not write to the same file
+-- before all of it was read: with GHC that fails, here the text may change.
 readFile :: FilePath -> IO String
 readFile name = openFile name ReadMode >>= hGetContents
 
