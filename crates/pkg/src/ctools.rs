@@ -278,10 +278,15 @@ impl Build<'_> {
         }
         let mut text = fs::read(&configure).unwrap_or_default();
         // Some ask git for their version, which cannot say it for an archive.
-        let unknown = b"\nPACKAGE_VERSION=''\n";
-        if let Some(i) = text.windows(unknown.len()).position(|w| w == unknown) {
-            let at = i + unknown.len() - 2;
-            text.splice(at..at, version(self.l).bytes());
+        let mut patched = false;
+        for unknown in ["\nPACKAGE_VERSION=''\n", "\n VERSION=''\n"].map(str::as_bytes) {
+            if let Some(i) = text.windows(unknown.len()).position(|w| w == unknown) {
+                let at = i + unknown.len() - 2;
+                text.splice(at..at, version(self.l).bytes());
+                patched = true;
+            }
+        }
+        if patched {
             fs::write(&configure, &text).map_err(|e| io(&configure, e))?;
         }
         let made = self.own.join("configured");
