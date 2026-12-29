@@ -366,8 +366,7 @@ fn missing_library(mut e: String, headers: &[Arc<CModule>], project: &Option<pac
 
 fn run_program(file: &str, args: &[&str], project: &Option<packages::Project>, o: &Options) -> Result<ExitCode, String> {
     let stem = Path::new(file).file_stem().unwrap_or_default();
-    let dir = std::env::temp_dir().join(format!("shsc-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let dir = cimport::private_folder("run").map_err(|e| format!("a folder for temporary files: {e}"))?;
     let exe = dir.join(stem);
     let r = build(file, &exe, project, o).and_then(|()| {
         std::process::Command::new(&exe).args(args).status().map_err(|e| e.to_string())
