@@ -180,6 +180,13 @@ impl Lint<'_, '_> {
                 let s = self.c.con_subst(k, &tys);
                 for (i, x) in self.c.vec(l).into_iter().enumerate() {
                     let t = self.expr(x, &[]);
+                    // Whoever takes it out does not evaluate it again.
+                    let con = self.c.con_of(k);
+                    let lazy = matches!(self.c.at(x), CE::Case(..) | CE::Let(..) | CE::Rec(..) | CE::Join(..) | CE::App(..) | CE::Prim(..));
+                    if lazy && con.strict.get((i + con.strict.len()).wrapping_sub(l.len as usize)) == Some(&true) && !self.c.strict_ty(t) {
+                        let m = format!("strict field {i} of `{}' has to be evaluated first", self.c.names.str(con.name));
+                        self.err(m);
+                    }
                     let Some(f) = self.c.con_of(k).fields.get(i).copied() else { continue };
                     let f = self.c.tys.subst(f, &s);
                     let name = self.c.con_of(k).name;

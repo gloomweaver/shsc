@@ -102,7 +102,7 @@ pub fn strictness(c: &mut Core) {
                 out.push((v, e));
             }
             None => {
-                let e = s.rewrite(e);
+                let e = s.rewrite_value(e);
                 out.push((v, e));
             }
         }
@@ -693,10 +693,14 @@ impl Strict<'_, '_> {
         self.c.mk(&v)
     }
     /// Evaluates the strict and the cheap arguments of a call beforehand.
-    fn strict_args(&mut self, sig: Option<&Sig>, args: &mut [E]) -> Vec<(V, E)> {
+    /// So that a strict field still holds a value: a constructor in it may have
+    /// got something to do first.
+    fn strict_args(&mut self, sig: Option<&Sig>, args: &mut [E], con: Option<ConId>) -> Vec<(V, E)> {
+        let fields = con.map_or(vec![], |k| self.c.con_of(k).strict.clone());
+        let first = args.len() - fields.len().min(args.len());
         let mut evals = Vec::new();
         for (i, a) in args.iter_mut().enumerate() {
-            let s = sig.is_some_and(|s| s.strict.get(i) == Some(&true)) || self.cheap(*a);
+            let s = sig.is_some_and(|s| s.strict.get(i) == Some(&true)) || i >= first && fields.get(i - first) == Some(&true) || self.cheap(*a);
             let trivial = matches!(self.c.at(*a), CE::Var(_) | CE::Lit(..) | CE::Con(..) | CE::Lam(..) | CE::TyApp(..));
             if s && !(trivial && !self.cheap(*a)) && !self.unlifted(*a) {
                 let t = self.c.type_of(*a);
@@ -714,6 +718,14 @@ impl Strict<'_, '_> {
         e
     }
 
+    /// Like `rewrite`, but a constructor stays one, as nothing can go before it.
+    fn rewrite_value(&mut self, e: E) -> E {
+        let CE::Con(k, t, l) = self.c.at(e) else { return self.rewrite(e) };
+        let l = self.c.vec(l).into_iter().map(|x| self.rewrite_value(x)).collect::<Vec<_>>();
+        let l = self.c.mk(&l);
+        self.c.e(CE::Con(k, t, l))
+    }
+
     fn rewrite(&mut self, e: E) -> E {
         let n = match self.c.at(e) {
             CE::Var(_) | CE::Lit(..) => return e,
@@ -723,7 +735,7 @@ impl Strict<'_, '_> {
                 let sig = known.and_then(|v| self.sigs[v.0 as usize].clone()).filter(|s| s.arity <= l.len);
                 let f = if known.is_some() { f } else { self.rewrite(f) };
                 let mut args = self.c.vec(l);
-                let ev = self.strict_args(sig.as_ref(), &mut args);
+                let ev = self.strict_args(sig.as_ref(), &mut args, None);
                 if !ev.is_empty() {
                     let l = self.c.mk(&args);
                     let e = self.c.e(CE::App(f, l));
@@ -738,7 +750,7 @@ impl Strict<'_, '_> {
             CE::Con(k, t, l) => {
                 let l = self.list(l);
                 let mut args = self.c.vec(l);
-                let ev = self.strict_args(None, &mut args);
+                let ev = self.strict_args(None, &mut args, Some(k));
                 let l = self.c.mk(&args);
                 let e = self.c.e(CE::Con(k, t, l));
                 let t = self.c.type_of(e);
@@ -753,9 +765,12 @@ impl Strict<'_, '_> {
                     let b = self.c.e(CE::Let(v, f, b));
                     CE::Let(p.worker, w, b)
                 } else {
+                    let value = matches!(self.c.at(r), CE::Con(..));
                     let r = self.rewrite(r);
                     let b = self.rewrite(b);
-                    if self.early[v.0 as usize] || self.cheap(r) {
+                    // Others rely on it that a value stays one.
+                    let value = value && !matches!(self.c.at(r), CE::Con(..));
+                    if self.early[v.0 as usize] || value || self.cheap(r) {
                         let t = self.c.type_of(b);
                         return self.c.eval(r, v, t, b);
                     }
@@ -775,7 +790,7 @@ impl Strict<'_, '_> {
                         wraps.push((*v, *r, p));
                     } else {
                         nvs.push(*v);
-                        nrs.push(self.rewrite(*r));
+                        nrs.push(self.rewrite_value(*r));
                     }
                 }
                 let mut b = self.rewrite(b);
@@ -821,7 +836,7 @@ impl Strict<'_, '_> {
                 let l2 = self.list(l);
                 let Some(sig) = self.sigs[j.0 as usize].clone() else { return self.c.e(CE::Jump(j, l2, t)) };
                 let mut args = self.c.vec(l2);
-                let ev = self.strict_args(Some(&sig), &mut args);
+                let ev = self.strict_args(Some(&sig), &mut args, None);
                 let e = match self.plans[j.0 as usize].clone() {
                     None => {
                         let l = self.c.mk(&args);
