@@ -1,0 +1,21 @@
+module Broken
+import Data.Map (Map)
+(data T
+  (con A Int))
+(class C a
+  (sig n :: a))
+(instance (C Int)
+  (clause m = <error>)
+  (clause n = 4))
+(clause foo n = n)
+(sig bar :: Int)
+(clause bar = 1)
+error:2:21: error: parse error: unexpected end of a block item (possibly wrong indentation), expected `,'
+error:3:7: error: parse error: unexpected end of a block item (possibly wrong indentation), expected a module name
+error:4:29: error: parse error: unexpected end of a block item (possibly wrong indentation), expected a module name
+error:8:1: error: parse error: unexpected Data, expected a type
+error:11:12: error: parse error: unexpected end of a block item (possibly wrong indentation), expected a type
+error:15:6: error: parse error: unexpected end of a block item (possibly wrong indentation), expected an expression
+error:18:14: error: parse error: unexpected end of a block item (possibly wrong indentation), expected a type
+error:21:1: error: parse error: unexpected RParen, expected an expression
+error:25:7: error: parse error: unexpected end of a block item (possibly wrong indentation), expected a type

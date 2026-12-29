@@ -1,0 +1,438 @@
+//! Runs the front end over a file and everything it imports, errors or not.
+//!
+//! The whole program is renamed and checked again each time, which takes a few
+//! milliseconds. Only the parsed library is kept between runs.
+use crate::text::{narrow, words, Word};
+use front::hir::{ModId, VarId};
+use front::load::{Loader, Source};
+use front::rename::{self, Ref, Ty, Val};
+use front::typecheck;
+use repl::Front;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use syntax::intern::{FxMap, Interner, Sym};
+use syntax::lexer::{self, Reserved};
+use syntax::span::{Diag, Span};
+
+pub struct Engine {
+    pub names: Interner,
+    reserved: Reserved,
+    pub lib: PathBuf,
+    /// Extra source folders, from `-i`.
+    pub dirs: Vec<PathBuf>,
+    /// Text of the open files.
+    pub open: HashMap<PathBuf, String>,
+    /// Library modules parsed so far; their `deps` are indices into this.
+    pool: Vec<Source>,
+    pooled: FxMap<Sym, usize>,
+    /// Library modules that each file needed the last time.
+    needs: HashMap<PathBuf, Vec<Sym>>,
+}
+
+pub struct Analysis {
+    pub file: PathBuf,
+    pub f: Front,
+    /// The file's module.
+    pub m: usize,
+    /// The modules that are not from the pool, and where they start.
+    pub tail: Vec<Source>,
+    pub first: usize,
+    pub words: Vec<Word>,
+    /// Uses of names in the file, in order, each with the span of the name.
+    pub refs: Vec<(Span, Ref)>,
+    pub errors: Vec<(String, Diag)>,
+}
+
+/// Where a name is defined.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Def {
+    pub file: String,
+    pub span: Span,
+}
+
+impl Engine {
+    pub fn new(lib: PathBuf, dirs: Vec<PathBuf>) -> Engine {
+        let mut names = Interner::new();
+        let reserved = Reserved::new(&mut names);
+        Engine {
+            names,
+            reserved,
+            lib,
+            dirs,
+            open: HashMap::new(),
+            pool: Vec::new(),
+            pooled: FxMap::default(),
+            needs: HashMap::new(),
+        }
+    }
+
+    /// Drops the parsed library, which may have been lost in a crash.
+    pub fn reset(&mut self) {
+        self.pool.clear();
+        self.pooled.clear();
+        self.needs.clear();
+    }
+
+    pub fn words(&mut self, src: &str) -> Vec<Word> {
+        words(&lexer::lex(src, &mut self.names, &self.reserved), &self.names)
+    }
+    /// The declarations in a text, without looking at its imports.
+    pub fn outline(&mut self, src: &str) -> Vec<crate::features::Symbol> {
+        let mut l = lexer::lex(src, &mut self.names, &self.reserved);
+        let ws = words(&l, &self.names);
+        let (ast, _) = syntax::parser::parse_recover(&mut l, &mut self.names);
+        crate::features::symbols(&ast, src, &ws, &self.names)
+    }
+    pub fn text(&self, p: &Path) -> Option<String> {
+        self.open.get(p).cloned().or_else(|| std::fs::read_to_string(p).ok())
+    }
+
+    /// Folders to look for the imports of `file` in.
+    pub fn roots(&self, file: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let dir = file.parent().unwrap_or(Path::new("")).to_path_buf();
+        // `src/A/B.hs` with `module A.B` makes `src` a source folder.
+        let text = self.text(file).unwrap_or_default();
+        if let Some(name) = module_name(&text) {
+            let mut root = file.with_extension("");
+            if name.rsplit('.').all(|part| {
+                let fits = root.file_name().is_some_and(|f| f == part);
+                fits && root.pop()
+            }) {
+                out.push(root);
+            }
+        }
+        out.push(dir.clone());
+        out.extend(self.dirs.iter().cloned());
+        for a in dir.ancestors() {
+            let cabal = std::fs::read_dir(a).ok().and_then(|d| {
+                d.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "cabal") && p.is_file())
+            });
+            if let Some(c) = cabal {
+                let text = std::fs::read_to_string(c).unwrap_or_default();
+                out.extend(source_dirs(&text).into_iter().map(|d| a.join(d)));
+                break;
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        out.retain(|d| seen.insert(d.clone()));
+        out
+    }
+
+    /// Takes the library modules of `want`, with what they import, out of the
+    /// pool. The second result says where each came from.
+    fn borrow(&mut self, want: &[Sym]) -> (Vec<Source>, Vec<usize>) {
+        let mut on = vec![false; self.pool.len()];
+        for w in want {
+            if let Some(i) = self.pooled.get(w) {
+                on[*i] = true;
+            }
+        }
+        for i in (0..on.len()).rev() {
+            if on[i] {
+                self.pool[i].deps.iter().for_each(|d| on[*d] = true);
+            }
+        }
+        let from: Vec<usize> = (0..on.len()).filter(|i| on[*i]).collect();
+        let mut at = vec![0; on.len()];
+        from.iter().enumerate().for_each(|(k, i)| at[*i] = k);
+        let mods = from
+            .iter()
+            .map(|i| {
+                let mut s = std::mem::replace(&mut self.pool[*i], hollow());
+                s.deps.iter_mut().for_each(|d| *d = at[*d]);
+                s
+            })
+            .collect();
+        (mods, from)
+    }
+    /// Puts library modules back and adds new ones; returns the others.
+    fn give_back(&mut self, mods: Vec<Source>, from: Vec<usize>) -> (usize, Vec<Source>) {
+        let mut at = Vec::new();
+        let mut tail = Vec::new();
+        let mut first = 0;
+        for (k, mut s) in mods.into_iter().enumerate() {
+            let known = from.get(k).copied();
+            if tail.is_empty() && (known.is_some() || !s.missing && Path::new(&s.file).starts_with(&self.lib)) {
+                s.deps.iter_mut().for_each(|d| *d = at[*d]);
+                let i = known.unwrap_or(self.pool.len());
+                let name = s.name;
+                if known.is_some() {
+                    self.pool[i] = s;
+                } else {
+                    self.pool.push(s);
+                    self.pooled.insert(name, i);
+                }
+                at.push(i);
+                first = k + 1;
+            } else {
+                tail.push(s);
+            }
+        }
+        (first, tail)
+    }
+
+    /// Loads `file` with its imports, then hands over to `then`.
+    fn with<T>(
+        &mut self,
+        file: &Path,
+        then: impl FnOnce(&[Source], usize, Vec<(String, Diag)>, &mut Interner) -> T,
+    ) -> Result<(T, usize, Vec<Source>), String> {
+        let mut dirs = self.roots(file);
+        dirs.push(self.lib.clone());
+        // The pool holds the library as it is on disk.
+        let own_lib = self.open.keys().any(|p| p.starts_with(&self.lib)) || file.starts_with(&self.lib);
+        if own_lib {
+            self.reset();
+        }
+        let key = file.to_path_buf();
+        let mut want = self.needs.get(&key).cloned().unwrap_or_default();
+        loop {
+            let (mods, from) = self.borrow(&want);
+            let mut l = Loader::resume(&mut self.names, dirs.clone(), mods);
+            l.recover = true;
+            l.overlay = std::mem::take(&mut self.open);
+            let base = l.names.intern(front::load::BASE);
+            let mut r = l.module(base, "");
+            // Modules needed last time go first, so that they stay in the pool.
+            for w in &want {
+                r = r.and_then(|_| l.module(*w, ""));
+            }
+            let name = file.display().to_string();
+            let r = r.and_then(|_| match l.mods.iter().position(|m| m.file == name) {
+                Some(i) => Ok(i),
+                None => l.file(file, None),
+            });
+            let (mods, errors) = (std::mem::take(&mut l.mods), std::mem::take(&mut l.errors));
+            self.open = std::mem::take(&mut l.overlay);
+            let m = match r {
+                Ok(m) => m,
+                Err(e) => {
+                    self.give_back(mods, from);
+                    return Err(e);
+                }
+            };
+            let is_lib = |s: &Source| !s.missing && Path::new(&s.file).starts_with(&self.lib);
+            let mut now: Vec<Sym> = Vec::new();
+            for s in mods.iter().filter(|s| !is_lib(s)) {
+                for d in s.deps.iter().map(|d| &mods[*d]).filter(|d| is_lib(d)) {
+                    if !now.contains(&d.name) {
+                        now.push(d.name);
+                    }
+                }
+            }
+            now.sort();
+            // Imports have gone away or are new: do it again, so that exactly
+            // the right instances are there.
+            if now != want && !own_lib {
+                self.give_back(mods, from);
+                self.needs.insert(key.clone(), now.clone());
+                want = now;
+                continue;
+            }
+            let out = then(&mods, m, errors, &mut self.names);
+            let (first, tail) = if own_lib { (0, mods) } else { self.give_back(mods, from) };
+            return Ok((out, first, tail));
+        }
+    }
+
+    /// `at` is an offset for which the local variables in scope are wanted.
+    pub fn analyse(&mut self, file: &Path, at: Option<u32>) -> Result<Analysis, String> {
+        let (r, first, tail) = self.with(file, |mods, m, mut errors, names| {
+            let out = rename::rename_indexed(mods, names, at.map(|o| (m, o)));
+            let (typed, wrong) = typecheck::check(&out.hir, names, out.main);
+            let later = out.errors.iter().chain(&wrong).map(|(m, d)| (mods[m.0 as usize].file.clone(), d.clone()));
+            let texts: HashMap<&str, &str> = mods.iter().map(|m| (m.file.as_str(), m.src.as_str())).collect();
+            let later: Vec<_> = later
+                // Next to a syntax error they mostly say the same again.
+                .filter(|(f, d)| {
+                    let part = |o: u32| item_start(texts.get(f.as_str()).copied().unwrap_or(""), o);
+                    !errors.iter().any(|(g, e)| f == g && part(e.span.lo) == part(d.span.lo))
+                })
+                .collect();
+            errors.extend(later);
+            (Front { out, typed, at: m }, m, errors)
+        })?;
+        let (f, m, errors) = r;
+        let src = f.out.hir.modules[m].src.clone();
+        let words = self.words(&src);
+        let refs = refs_of(&f.out, &words, m);
+        Ok(Analysis { file: file.into(), f, m, first, tail, words, refs, errors })
+    }
+
+    /// All uses in the file of what is defined at `def`, and its name there.
+    pub fn uses(&mut self, file: &Path, def: &Def) -> Vec<(Span, Ref)> {
+        let r = self.with(file, |mods, m, _, names| (rename::rename_indexed(mods, names, None), m));
+        let Ok(((out, m), ..)) = r else { return Vec::new() };
+        let src = out.hir.modules[m].src.clone();
+        let words = self.words(&src);
+        let refs = refs_of(&out, &words, m);
+        let mut same: HashMap<String, bool> = HashMap::new();
+        refs.into_iter()
+            .filter(|(_, r)| *same.entry(format!("{r:?}")).or_insert_with(|| self.def(&out, *r).as_ref() == Some(def)))
+            .collect()
+    }
+
+    /// The definition of what a name refers to.
+    pub fn def(&mut self, out: &rename::Output, r: Ref) -> Option<Def> {
+        let h = &out.hir;
+        let (module, span) = match r {
+            Ref::Mod(m) => {
+                let m = &h.modules[m];
+                return (!m.file.is_empty()).then(|| Def { file: m.file.clone(), span: Span::default() });
+            }
+            Ref::Val(Val::Var(v)) => (h.var(v).module, h.var(v).span),
+            Ref::Val(Val::Con(c)) => (h.con(c).module, h.con(c).span),
+            Ref::Ty(Ty::Con(c)) => (h.tycon(c).module, h.tycon(c).span),
+            Ref::Ty(Ty::Class(c)) => (h.class(c).module, h.class(c).span),
+        };
+        // Built-in syntax has no place.
+        if span == Span::default() {
+            return None;
+        }
+        let m = &h.modules[module.0 as usize];
+        let name = name_of(out, r)?;
+        // Only the definition's own text, which may lie in a long file.
+        let text = m.src.get(span.lo as usize..span.hi as usize)?;
+        let ws = self.words(text);
+        let all = Span::new(0, text.len() as u32);
+        let s = match narrow(&ws, all, name) {
+            Some(s) => Span::new(s.lo + span.lo, s.hi + span.lo),
+            // From a record wildcard.
+            None => span,
+        };
+        Some(Def { file: m.file.clone(), span: s })
+    }
+}
+
+fn hollow() -> Source {
+    Source {
+        name: Sym(0),
+        file: String::new(),
+        src: String::new(),
+        ast: Default::default(),
+        derived: None,
+        deps: Vec::new(),
+        implicit_prelude: false,
+        repl: None,
+        missing: true,
+    }
+}
+
+/// Start of the top-level declaration around `at`: the last line that begins in
+/// the first column.
+fn item_start(src: &str, at: u32) -> usize {
+    let mut at = (at as usize).min(src.len());
+    while !src.is_char_boundary(at) {
+        at -= 1;
+    }
+    loop {
+        let lo = src[..at].rfind('\n').map_or(0, |i| i + 1);
+        let first = src[lo..].chars().next();
+        if lo == 0 || first.is_some_and(|c| !c.is_whitespace()) {
+            return lo;
+        }
+        at = lo - 1;
+    }
+}
+
+/// The name in the `module` header, found without parsing.
+pub fn module_name(src: &str) -> Option<String> {
+    let mut depth = 0;
+    let mut rest = src;
+    loop {
+        let c = rest.chars().next()?;
+        if rest.starts_with("{-") {
+            depth += 1;
+            rest = &rest[2..];
+        } else if depth > 0 && rest.starts_with("-}") {
+            depth -= 1;
+            rest = &rest[2..];
+        } else if depth > 0 || c.is_whitespace() {
+            rest = &rest[c.len_utf8()..];
+        } else if rest.starts_with("--") {
+            rest = &rest[rest.find('\n')?..];
+        } else {
+            let r = rest.strip_prefix("module")?.trim_start();
+            let end = r.find(|c: char| !crate::text::is_word(c) && c != '.').unwrap_or(r.len());
+            return (end > 0).then(|| r[..end].to_string());
+        }
+    }
+}
+
+fn source_dirs(cabal: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut lines = cabal.lines().peekable();
+    while let Some(l) = lines.next() {
+        let t = l.trim_start();
+        let Some((k, v)) = t.split_once(':') else { continue };
+        if !k.trim().eq_ignore_ascii_case("hs-source-dirs") {
+            continue;
+        }
+        let indent = l.len() - t.len();
+        let mut v = v.to_string();
+        // The value may go on, or start, on deeper lines.
+        while let Some(n) = lines.peek().filter(|n| !n.trim().is_empty() && n.len() - n.trim_start().len() > indent) {
+            v += " ";
+            v += n.trim();
+            lines.next();
+        }
+        out.extend(v.split([' ', ',']).filter(|d| !d.is_empty()).map(String::from));
+    }
+    out
+}
+
+pub fn name_of(out: &rename::Output, r: Ref) -> Option<Sym> {
+    let h = &out.hir;
+    Some(match r {
+        Ref::Val(Val::Var(v)) => h.var(v).name,
+        Ref::Val(Val::Con(c)) => h.con(c).name,
+        Ref::Ty(Ty::Con(c)) => h.tycon(c).name,
+        Ref::Ty(Ty::Class(c)) => h.class(c).name,
+        Ref::Mod(_) => return None,
+    })
+}
+
+/// Uses and definitions in module `m`, each with exactly the name's span.
+fn refs_of(out: &rename::Output, ws: &[Word], m: usize) -> Vec<(Span, Ref)> {
+    use syntax::lexer::Tok;
+    let h = &out.hir;
+    let src = &h.modules[m].src;
+    let id = ModId(m as u32);
+    let mut v: Vec<(Span, Ref)> = Vec::new();
+    for (_, s, r) in out.index.refs.iter().filter(|r| r.0 == id) {
+        let at = match r {
+            Ref::Mod(_) => {
+                let i = ws.partition_point(|w| w.start < s.lo);
+                let mut named = ws[i..].iter().filter(|w| matches!(w.kind, Tok::ConId | Tok::QConId));
+                named.next().map(|w| Span::new(w.start, w.span.hi)).filter(|w| w.hi <= s.hi)
+            }
+            r => name_of(out, *r).and_then(|n| narrow(ws, *s, n)),
+        };
+        v.extend(at.map(|s| (s, *r)));
+    }
+    // Names at their definition.
+    let own = &out.index.own[m].vars;
+    for i in own.clone() {
+        let x = h.var(VarId(i));
+        // Variables that desugaring made up have the span of something else.
+        let s = narrow(ws, x.span, x.name).filter(|s| {
+            let plain = *s == x.span || src[s.hi as usize..].starts_with('@');
+            x.kind != front::hir::VarKind::Local || plain
+        });
+        v.extend(s.map(|s| (s, Ref::Val(Val::Var(VarId(i))))));
+    }
+    let of = |s: Span, n: Sym, r: Ref| narrow(ws, s, n).map(|s| (s, r));
+    for (i, c) in h.cons.iter().enumerate().filter(|(_, c)| c.module == id) {
+        v.extend(of(c.span, c.name, Ref::Val(Val::Con(front::hir::DConId(i as u32)))));
+    }
+    for (i, c) in h.tycons.iter().enumerate().filter(|(_, c)| c.module == id) {
+        v.extend(of(c.span, c.name, Ref::Ty(Ty::Con(front::hir::TyConId(i as u32)))));
+    }
+    for (i, c) in h.classes.iter().enumerate().filter(|(_, c)| c.module == id) {
+        v.extend(of(c.span, c.name, Ref::Ty(Ty::Class(front::hir::ClassId(i as u32)))));
+    }
+    v.sort_by_key(|(s, _)| (s.lo, s.hi));
+    v.dedup();
+    v
+}

@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 back = { path = "../back" }
 front = { path = "../front" }
+lsp = { path = "../lsp" }
 mid = { path = "../mid" }
 repl = { path = "../repl" }
 syntax = { path = "../syntax" }

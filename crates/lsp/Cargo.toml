@@ -1,0 +1,9 @@
+[package]
+name = "lsp"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+front = { path = "../front" }
+repl = { path = "../repl" }
+syntax = { path = "../syntax" }

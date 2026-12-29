@@ -11,6 +11,7 @@ const USAGE: &str = "shsc, the Slop Haskell Compiler
 usage: shsc build [-iDIR] FILE.hs [-o OUT]
        shsc run FILE.hs [ARGS]
        shsci [-iDIR] [FILE.hs | MODULE]    (or shsc repl)
+       shsc lsp [-iDIR]
        shsc dump <tokens|layout|ast|hir|types|core|opt|stg> FILE.hs
        shsc --help | --version";
 
@@ -49,6 +50,11 @@ fn run() -> ExitCode {
             Err(e) => Err(e),
         },
         ["repl" | "--interactive", ref rest @ ..] => return repl::run(lib_dir(), rest),
+        // Editors add `--stdio` out of habit.
+        ["lsp", ref rest @ ..] if rest.iter().all(|a| *a == "--stdio" || a.starts_with("-i")) => {
+            let dirs = rest.iter().filter_map(|a| a.strip_prefix("-i")).map(PathBuf::from);
+            return lsp::main(lib_dir(), dirs.collect());
+        }
         ["dump", what @ ("hir" | "types" | "core" | "opt" | "stg"), file] => dump_program(what, file),
         ["--version"] => {
             println!("shsc {} (Slop Haskell Compiler)", env!("CARGO_PKG_VERSION"));

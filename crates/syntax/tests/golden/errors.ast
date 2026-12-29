@@ -1,1 +1,1 @@
-error:2:1: error: parse error: unexpected end of a block item (possibly wrong indentation), expected an expression
+error:5:1: error: parse error: unexpected end of a block item (possibly wrong indentation), expected an expression

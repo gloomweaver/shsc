@@ -1,0 +1,34 @@
+module Broken
+import Data.List (sort)
+(clause f x = (ops x + <error>))
+(clause g y = (list 1 2))
+(clause h = 3)
+(clause k = (let
+  (clause a = 1)
+  (clause b = <error>)
+  (clause c = 3)
+in (ops a + c)))
+(clause d = (do
+  (<- x foo)
+  (let
+    (clause y = <error>))
+  (print x)
+  (if x <error> <error>)
+  (return y)))
+(clause e x = (case x
+  (alt (Just y) = (ops y + <error>))
+  (alt Nothing = 0)))
+(clause w = x
+  where
+    (clause x = y)
+    (clause y = 1))
+(clause last' = 5)
+error:3:23: error: parse error: unexpected end of a block item (possibly wrong indentation), expected `,'
+error:5:11: error: parse error: unexpected end of a block item (possibly wrong indentation), expected an expression
+error:7:12: error: parse error: unexpected end of a block item (possibly wrong indentation), expected `]'
+error:11:12: error: parse error: unexpected end of a block item (possibly wrong indentation), expected an expression
+error:17:10: error: parse error: unexpected end of a block item (possibly wrong indentation), expected an expression
+error:18:11: error: parse error: unexpected end of a block item (possibly wrong indentation), expected `)'
+error:19:12: error: parse error: unexpected end of a block item (possibly wrong indentation), expected an expression
+error:23:16: error: parse error: unexpected end of a block item (possibly wrong indentation), expected an expression
+error:27:9: error: parse error: unexpected RBrace, expected `;' or the end of the block

@@ -1,5 +1,5 @@
-‹{› a =
-‹;› b = b'
+‹{› a = "unterminated"
+‹;› b = '\0' b'
 ‹;› c = "bad  escape"
 ‹;› d =
 ‹}›
