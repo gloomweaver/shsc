@@ -180,6 +180,7 @@ typedef struct Thread {
   W mask, state;
   W died;    // by an exception
   W doomed;  // deadlocked: gets its exception even when masked
+  W hit;     // an exception ended its wait
   P mvar;    // what it waits for
   W val;     // what it gives or got
   W op;      // take, read or put
@@ -425,7 +426,7 @@ static void interrupt(void) {
   m->exc = exceptions[4];
   while (*p) p = &(*p)->next;
   *p = m;
-  if (first.state != RUNNING && first.state != ON_HOLE && first.mask < 2) wake(&first);
+  if (first.state != RUNNING && first.state != ON_HOLE && first.mask < 2) first.hit = 1, wake(&first);
 }
 static void preempt(void) {
   tick = 0;
@@ -442,12 +443,14 @@ W hs_yield(void) {
   preempt();
   return 0;
 }
-// Waits in some state; an exception may end the wait.
+// Waits in some state; an exception may end the wait. One that comes after the wait is
+// over, but before this thread runs, is not for a masked thread: it has what it waited for.
 static void block(W state) {
   if (cur->pending && cur->mask < 2) deliver();
+  cur->hit = 0;
   cur->state = state;
   reschedule();
-  if (cur->pending && (cur->mask < 2 || cur->doomed)) {
+  if (cur->pending && (!cur->mask || cur->hit || cur->doomed)) {
     cur->doomed = 0;
     deliver();
   }
@@ -573,6 +576,7 @@ W hs_throw_to(Thread *t, W exc) {
   *p = m;
   int waits = t->state != RUNNING && t->state != ON_HOLE;
   if (waits && t->mask < 2) {
+    t->hit = 1;
     wake(t);
   } else if (t->mask) {
     m->from = cur;
@@ -617,12 +621,7 @@ static Thread *dequeue(P m) {
 static W wait_on(P m, W op, W val) {
   if (cur->pending && cur->mask < 2) deliver();
   enqueue(m, op, val);
-  cur->state = ON_MVAR;
-  reschedule();
-  if (cur->pending && (cur->mask < 2 || cur->doomed)) {
-    cur->doomed = 0;
-    deliver();
-  }
+  block(ON_MVAR);
   return cur->val;
 }
 W hs_take_mvar(P m) {

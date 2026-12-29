@@ -1,0 +1,20 @@
+(Status {statusCode = 200, statusMessage = "OK"},HTTP/1.1,Just "yes","Hello, web!")
+(201,"fed cba")
+[("a",Just "1"),("b",Just "x y"),("c",Nothing)]
+404
+300000
+[("n",Just "20")]
+thrown: Status {statusCode = 404, statusMessage = "Not Found"}
+
+reverse
+  gives back the list when done twice [✔]
+    +++ OK, passed 100 tests.
+  keeps the length [✔]
+  throws nothing [✔]
+  has something to do [‐]
+    # PENDING: No reason given
+errors
+  are seen [✔]
+
+5 examples, 0 failures, 1 pending
+(5,0)
