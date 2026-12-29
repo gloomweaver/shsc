@@ -12,19 +12,19 @@ import Control.Monad.IO.Class (MonadIO (..))
 import Data.Char (chr, isAlphaNum, isAscii, ord)
 import Data.Dynamic
 import Data.IORef
+import Foreign.C.String (peekCString)
+import Foreign.C.Types (CChar, CSize (..))
+import Foreign.Marshal.Alloc (allocaBytes)
+import Foreign.Ptr (Ptr)
+import GHC.IO.Handle.FD (fdToHandle)
 import Language.Haskell.TH.LanguageExtensions (Extension)
 import Language.Haskell.TH.Syntax
 import Numeric (readHex, showHex)
 import Shsc.Quote (QuasiQuoter (..))
 import Shsc.TH.Print
-import Foreign.C.String (peekCString)
-import Foreign.C.Types (CChar, CSize (..))
-import Foreign.Marshal.Alloc (allocaBytes)
-import Foreign.Ptr (Ptr)
 import System.IO
 import System.IO.Unsafe (unsafePerformIO)
 import System.Posix.Internals (c_dup, c_dup2)
-import GHC.IO.Handle.FD (fdToHandle)
 
 -- | A splice, which gives program text.
 type Splice = M String
