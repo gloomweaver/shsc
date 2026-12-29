@@ -568,12 +568,19 @@ static P alloc(W n) {
     if (!next_piece()) collect_now(0);
   }
 }
+// Frames made by clang have words that nothing was written to. What is there is
+// from earlier calls, and may keep lists alive that nobody needs any more.
+static void __attribute__((noinline)) clear_stack(void) {
+  volatile W junk[64];
+  for (int i = 0; i < 64; i++) junk[i] = 0;
+}
 // The slow way to allocate: no room, or the timer has fired.
 W hs_refill(W n) {
   int e = errno;  // C code may have set it, and Haskell code may ask for it
   if (tick && !held) preempt();
   hs_heap.limit = real_limit;
   P p = alloc(n);
+  clear_stack();
   errno = e;
   return (W)p;
 }

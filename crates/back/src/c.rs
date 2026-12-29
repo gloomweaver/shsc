@@ -5,6 +5,11 @@
 //! as many arguments as fit in registers. The rest goes through `hs_more`,
 //! which is read before anything else happens.
 //!
+//! Its calling convention has no registers that functions save for their callers.
+//! With those, a register could keep a pointer that its owner no longer needs,
+//! like the start of a long lazy list, and the collector would find it on the
+//! stack.
+//!
 //! The collector finds objects through words on the stack that point to or into
 //! them. So the address of each object of a group is made opaque (`HIDE`), or
 //! clang would compute it from the first one after a call. Arrays are kept
@@ -18,7 +23,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 
 /// Words that are passed in registers.
-const REGS: usize = if cfg!(target_arch = "x86_64") { 6 } else { 8 };
+const REGS: usize = 8;
 
 /// Partial applications that lack at least as many arguments as this share their
 /// code, which takes the number from the header.
@@ -28,13 +33,20 @@ fn pap_name(given: u32, missing: u32) -> String {
 }
 
 const START: &str = r#"
+#if !__has_attribute(preserve_none)
+#error shsc needs a newer clang
+#endif
+#define CC __attribute__((preserve_none))
+#pragma GCC visibility push(hidden)
 typedef long W;
 typedef unsigned long U;
 typedef W *P;
 #define likely(x) __builtin_expect(!!(x), 1)
 #define HIDE(x) __asm__("" : "+r"(x))
 #define KEEP(x) __asm__ volatile("" : : "r"(x))
-#define ANY __builtin_nondeterministic_value((W)0)
+// No value at all: registers that a call does not use are left as they are.
+static inline __attribute__((always_inline)) W any(void) { W x; return x; }
+#define ANY any()
 #define TAIL __attribute__((musttail)) return
 #define KIND(p) (*(unsigned char *)(p))
 #define HIGH(p) ((W)((unsigned *)(p))[1])
@@ -45,6 +57,21 @@ typedef W *P;
 typedef unsigned short ushort;
 A(short); A(ushort); A(int); A(unsigned); A(W); A(float); A(char);
 #define COLD __attribute__((cold, noinline))
+// Frames have words that nothing is written to. What earlier calls left there
+// would keep dead objects alive for as long as a thunk is evaluated, so clear
+// the place where its first frames will be.
+#if defined(__aarch64__)
+#define FRESH __asm__ volatile("stp xzr, xzr, [sp, #-16]\n\tstp xzr, xzr, [sp, #-32]\n\t" \
+  "stp xzr, xzr, [sp, #-48]\n\tstp xzr, xzr, [sp, #-64]\n\tstp xzr, xzr, [sp, #-80]\n\t" \
+  "stp xzr, xzr, [sp, #-96]\n\tstp xzr, xzr, [sp, #-112]\n\tstp xzr, xzr, [sp, #-128]" : : : "memory")
+#elif defined(__x86_64__)
+#define FRESH __asm__ volatile("xorps %%xmm0, %%xmm0\n\tmovups %%xmm0, -16(%%rsp)\n\t" \
+  "movups %%xmm0, -32(%%rsp)\n\tmovups %%xmm0, -48(%%rsp)\n\tmovups %%xmm0, -64(%%rsp)\n\t" \
+  "movups %%xmm0, -80(%%rsp)\n\tmovups %%xmm0, -96(%%rsp)\n\tmovups %%xmm0, -112(%%rsp)\n\t" \
+  "movups %%xmm0, -128(%%rsp)" : : : "memory", "xmm0")
+#else
+#define FRESH
+#endif
 extern struct { W at, limit; } hs_heap;
 extern volatile int hs_tick;
 W hs_refill(W) COLD;
@@ -78,7 +105,7 @@ static inline W take(W words) {
 pub fn compile(p: &Program) -> String {
     let mut o = String::from(START);
     let regs = vec!["W"; REGS].join(", ");
-    writeln!(o, "typedef W F({regs});\nstatic F hs_eval;").unwrap();
+    writeln!(o, "typedef CC W F({regs});\nstatic F hs_eval;").unwrap();
     let any = ", ANY".repeat(REGS - 1);
     writeln!(
         o,
@@ -128,9 +155,9 @@ pub fn compile(p: &Program) -> String {
     for (i, (n, s)) in p.cfuns.iter().zip(&shapes).enumerate() {
         if let Some((args, r)) = s {
             let _ = match n.strip_prefix('&') {
-                Some(n) => writeln!(o, "extern char x_{i}[] __asm__(\"{n}\");"),
+                Some(n) => writeln!(o, "__attribute__((visibility(\"default\"))) extern char x_{i}[] __asm__(\"{n}\");"),
                 None if n == "*" => Ok(()),
-                None => writeln!(o, "{} x_{i}({}) __asm__(\"{n}\");", c_type(*r), c_types(args)),
+                None => writeln!(o, "__attribute__((visibility(\"default\"))) {} x_{i}({}) __asm__(\"{n}\");", c_type(*r), c_types(args)),
             };
         }
     }
@@ -304,7 +331,7 @@ impl Gen<'_> {
     /// Head of a function with these parameters, which it assigns.
     fn head(&mut self, name: &str, params: &[String]) {
         let l: Vec<String> = (0..REGS).map(|i| format!("W a{i}")).collect();
-        put!(self, "static W {name}({}) {{", l.join(", "));
+        put!(self, "static CC W {name}({}) {{", l.join(", "));
         for (i, x) in params.iter().enumerate() {
             if i < REGS {
                 put!(self, "W {x} = a{i};");
@@ -319,7 +346,7 @@ impl Gen<'_> {
     fn helpers(&mut self, paps: &BTreeSet<(u32, u32)>) {
         let names = |s: &str, n: usize| (0..n).map(|i| format!("{s}{i}")).collect::<Vec<_>>();
         self.head("hs_eval", &["p".into()]);
-        put!(self, "W k = KIND(p);\nif (likely(k == {THUNK})) {{");
+        put!(self, "W k = KIND(p);\nif (likely(k == {THUNK})) {{\nFRESH;");
         self.tail_call("CODE(p)", &["p".into()]);
         put!(self, "}}\nif (k == {IND}) return AT(p, 1);\nif (k < {THUNK}) return p;\nreturn hs_loop(p);\n}}");
         for n in 1..=WIDE {
@@ -394,7 +421,7 @@ impl Gen<'_> {
             put!(self, "return {f}({l});\n}}");
         }
         let l = vec!["W"; REGS - 1].join(", ");
-        put!(self, "W hs_reraise(W p, {l}) {{ return hs_raise(AT(p, 2), 0); }}");
+        put!(self, "CC W hs_reraise(W p, {l}) {{ return hs_raise(AT(p, 2), 0); }}");
     }
     fn fill_pap(&mut self, p: &str, f: &str, (given, missing): (u32, u32), raw: &str, l: &[String]) {
         put!(self, "AT({p}, 0) = {};", word(pap_header(missing)));
@@ -511,8 +538,6 @@ impl Gen<'_> {
             }
             Stg::Prim(Op::Raise, l) => {
                 let x = self.atom(l[0]);
-                // Not `noreturn`: such functions do not save registers for
-                // their callers, where the runtime looks for thunks.
                 put!(self, "return hs_raise({x}, {});", if self.me { "me" } else { "0" });
             }
             _ => {

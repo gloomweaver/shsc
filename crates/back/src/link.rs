@@ -64,30 +64,41 @@ pub fn clang() -> Result<PathBuf, String> {
     }
     let mut best: Option<(u32, PathBuf)> = None;
     for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
-        if dir.join("clang").exists() {
-            return Ok(dir.join("clang"));
-        }
         for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let n = e.file_name().to_str().and_then(|n| n.strip_prefix("clang-")).and_then(|n| n.parse().ok());
+            // Plain `clang` comes after all that tell their version.
+            let n = match e.file_name().to_str() {
+                Some("clang") => Some(0),
+                Some(n) => n.strip_prefix("clang-").and_then(|n| n.parse().ok()),
+                None => None,
+            };
             if let Some(n) = n.filter(|n| best.as_ref().is_none_or(|b| *n > b.0)) {
                 best = Some((n, e.path()));
             }
         }
     }
-    best.map(|b| b.1).ok_or("optimized builds need clang 17 or later: install it, or set SHSC_CC to its path".into())
+    best.map(|b| b.1).ok_or(format!("cannot find clang; {NEED}"))
 }
+const NEED: &str = "optimized builds need clang 20 or later. Install it, or set SHSC_CC to its path";
 /// Object code from C that `c::compile` made.
 pub fn assemble(text: &str, out: &Path) -> Result<Vec<u8>, String> {
     let file = |ext: &str| out.with_extension(format!("{}.{ext}", std::process::id()));
     let (src, obj) = (file("c"), file("c.o"));
     std::fs::write(&src, text).map_err(|e| format!("{}: {e}", src.display()))?;
     let flags = ["-O2", "-w", "-std=gnu11", "-fwrapv", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-math-errno"];
-    let more = ["-fbracket-depth=1000000", "-fomit-frame-pointer", "-fno-stack-protector", "-fno-asynchronous-unwind-tables", "-c"];
-    let made = run(Command::new(clang()?).args(flags).args(more).arg("-o").arg(&obj).arg(&src));
+    let more = ["-fbracket-depth=1000000", "-fno-omit-frame-pointer", "-mno-omit-leaf-frame-pointer", "-fno-stack-protector", "-fno-asynchronous-unwind-tables", "-c"];
+    // Arguments without a value are fine (`ANY`). Fields of an object are often
+    // read soon after they were written, by separate stores; reading two at once
+    // then has to wait, on Apple's processors for longer than it ever saves.
+    let args_and_pairs: &[&str] = if cfg!(target_arch = "aarch64") {
+        &["-Xclang", "-no-enable-noundef-analysis", "-fno-slp-vectorize", "-mllvm", "-aarch64-enable-ldst-opt=false"]
+    } else {
+        &["-Xclang", "-no-enable-noundef-analysis", "-fno-slp-vectorize"]
+    };
+    let made = run(Command::new(clang()?).args(flags).args(more).args(args_and_pairs).arg("-o").arg(&obj).arg(&src));
     if std::env::var_os("SHSC_KEEP_C").is_none() {
         let _ = std::fs::remove_file(&src);
     }
-    made?;
+    made.map_err(|e| if e.contains("needs a newer clang") { NEED.into() } else { e })?;
     let code = std::fs::read(&obj).map_err(|e| format!("{}: {e}", obj.display()));
     let _ = std::fs::remove_file(&obj);
     code
