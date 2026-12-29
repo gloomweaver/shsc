@@ -2573,6 +2573,8 @@ impl<'a> Renamer<'a> {
         let mut next = self.h.insts.len() - count;
         for d in &self.a.decls {
             match self.a[*d] {
+                // An `.hs-boot` file only says which methods there are.
+                Decl::Class(_) if self.mods[self.m].boot => {}
                 Decl::Class(i) => {
                     let c = self.a.class[i as usize];
                     let Ty::Class(cls) = self.own_type(c.name) else { continue };

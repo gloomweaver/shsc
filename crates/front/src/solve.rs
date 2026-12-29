@@ -1654,7 +1654,12 @@ impl Checker<'_> {
                 }
             }
             if is_data {
-                for t in &targs {
+                let kinds = &self.h.tycon(tc).kinds;
+                for (i, t) in targs.iter().enumerate() {
+                    // Not for `s` of `T (s :: Scheme)`.
+                    if kinds.get(i).is_some_and(|k| matches!(self.plain_kind(*k), crate::hir::Kind::Con(_))) {
+                        continue;
+                    }
                     if matches!(self.t.tys.node(*t), TyNode::Var(_)) && !heads.contains(t) {
                         preds.push(self.t.tys.dict(inst.class, &[*t]));
                     }

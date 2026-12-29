@@ -33,6 +33,8 @@ struct Known {
     role: Sym,
     percent: Sym,
     heq: Sym,
+    /// With MonadComprehensions.
+    monads: bool,
     /// With LexicalNegation (true) or NegativeLiterals.
     negative: Option<bool>,
     /// `*` is an operator.
@@ -123,6 +125,7 @@ fn run(lexed: &mut Lexed, names: &mut Interner, recover: bool, trace: bool) -> P
         role: i("role"),
         percent: i("%"),
         heq: i("~~"),
+        monads: false,
         negative: None,
         no_star: false,
         synonyms: false,
@@ -137,6 +140,7 @@ fn run(lexed: &mut Lexed, names: &mut Interner, recover: bool, trace: bool) -> P
     };
     let mut known = known;
     for e in &lexed.exts {
+        known.monads |= names.str(*e) == "MonadComprehensions";
         known.arrows |= names.str(*e) == "Arrows";
         match names.str(*e) {
             "LexicalNegation" => known.negative = Some(true),
@@ -2441,6 +2445,40 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// `[e | s, c]` is `do {s; guard c; return e}`.
+    fn monad_comp(&mut self, e: ExprId, l: List<StmtId>) -> Expr {
+        let base = self.names.intern("B'");
+        let call = |me: &mut Self, f: &str, x: ExprId| {
+            let span = me.a.expr_span(x);
+            let f = Name { q: base, n: me.names.intern(f) };
+            let f = me.expr(Expr::Var(f), span);
+            let l = me.list_of(x);
+            me.expr(Expr::App(f, l), span)
+        };
+        let mut out = Vec::new();
+        for s in self.a.list(l).collect::<Vec<_>>() {
+            out.push(match self.a[s] {
+                Stmt::Expr(c) => {
+                    let g = call(self, "guard", c);
+                    let span = self.a.expr_span(c);
+                    self.stmt(Stmt::Expr(g), span)
+                }
+                _ => s,
+            });
+        }
+        let r = call(self, "return", e);
+        let span = self.a.expr_span(e);
+        out.push(self.stmt(Stmt::Expr(r), span));
+        let m = self.mark();
+        out.into_iter().for_each(|s| self.save(s));
+        Expr::Do(self.list(m))
+    }
+    fn list_of(&mut self, x: ExprId) -> List<ExprId> {
+        let m = self.mark();
+        self.save(x);
+        self.list(m)
+    }
+
     /// The `-` of `f -x` with LexicalNegation, or of `f -1` with NegativeLiterals.
     fn tight_minus(&self) -> bool {
         self.known.negative.is_some_and(|all| {
@@ -2925,7 +2963,11 @@ impl<'a> Parser<'a> {
                     }
                     l = self.parallel(groups, self.since(lo));
                 }
-                Expr::ListComp(first, l)
+                if self.known.monads {
+                    self.monad_comp(first, l)
+                } else {
+                    Expr::ListComp(first, l)
+                }
             }
             _ => {
                 self.save(first);
