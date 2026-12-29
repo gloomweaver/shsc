@@ -3,24 +3,39 @@ pub mod constants;
 pub mod core;
 pub mod desugar;
 pub mod dump;
-
-pub mod prim;
+pub mod fusion;
 pub mod lint;
 pub mod occur;
+pub mod patterns;
+pub mod prim;
 pub mod simplify;
 pub mod strict;
+pub mod unpack;
 
 use crate::core::Core;
 
 /// The optimisation pipeline. With `check`, Core is checked between passes and
-/// the first problems found are returned.
-pub fn optimise(c: &mut Core, check: bool) -> Vec<String> {
-    let passes: [(&str, fn(&mut Core)); 4] = [
+/// the first problems found are returned. `release` adds what takes longer than
+/// it saves in a program that is built often.
+pub fn optimise(c: &mut Core, release: bool, check: bool) -> Vec<String> {
+    let mut passes: Vec<(&str, fn(&mut Core))> = vec![
+        ("unpack", unpack::unpack),
         ("simplify", |c| simplify::simplify(c, 3)),
+        ("fusion", |c| {
+            fusion::fuse(c);
+        }),
         ("strictness", strict::strictness),
         ("simplify again", |c| simplify::simplify(c, 3)),
-        ("constants", constants::constants),
     ];
+    if release {
+        no_assertions(c);
+        passes.push(("call patterns", |c| {
+            if patterns::patterns(c) {
+                simplify::simplify(c, 2)
+            }
+        }));
+    }
+    passes.push(("constants", constants::constants));
     for (name, f) in passes {
         f(c);
         if check {
@@ -31,4 +46,14 @@ pub fn optimise(c: &mut Core, check: bool) -> Vec<String> {
         }
     }
     vec![]
+}
+
+/// `assert` only gives its second argument back, as in ghc's optimized builds.
+fn no_assertions(c: &mut Core) {
+    let Some(i) = c.assert.and_then(|v| c.tops.iter().position(|t| t.0 == v)) else { return };
+    let core::CE::TyLam(a, b) = c.at(c.tops[i].1) else { return };
+    let core::CE::Lam(vs, _) = c.at(b) else { return };
+    let x = c.var(c.nth(vs, 1));
+    let f = c.e(core::CE::Lam(vs, x));
+    c.tops[i].1 = c.e(core::CE::TyLam(a, f));
 }

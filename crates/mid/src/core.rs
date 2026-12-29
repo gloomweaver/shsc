@@ -92,6 +92,8 @@ pub struct Var {
     pub global: bool,
     /// Defined in the module being compiled, not in a library.
     pub own: bool,
+    /// Has an INLINE pragma: one more than how many arguments its equations show.
+    pub inline: u8,
 }
 
 pub struct Con {
@@ -104,6 +106,8 @@ pub struct Con {
     /// Dictionaries of the context come first.
     pub fields: Vec<Ty>,
     pub strict: Vec<bool>,
+    /// Those with an UNPACK pragma.
+    pub unpack: Vec<bool>,
     pub result: Ty,
     pub newtype: bool,
     pub dict: bool,
@@ -148,6 +152,8 @@ pub struct Core<'a> {
     pub main: V,
     /// Definitions that stay even when `main` does not need them.
     pub keep: Vec<V>,
+    /// `assert`, if the program uses it.
+    pub assert: Option<V>,
     /// `foreign export`: place in `keep`, name for C, how arguments and result
     /// travel (see `adapter`).
     pub exports: Vec<(usize, String, String)>,
@@ -193,6 +199,7 @@ impl<'a> Core<'a> {
             tops: Vec::new(),
             main: V::NONE,
             keep: Vec::new(),
+            assert: None,
             exports: Vec::new(),
             capi: Vec::new(),
             tc_rep,
@@ -261,7 +268,7 @@ impl<'a> Core<'a> {
         E(self.exprs.len() as u32 - 1)
     }
     pub fn new_var(&mut self, name: Sym, ty: Ty) -> V {
-        self.vars.push(Var { name, ty, global: false, own: false });
+        self.vars.push(Var { name, ty, global: false, own: false, inline: 0 });
         V(self.vars.len() as u32 - 1)
     }
     pub fn fresh(&mut self, name: &str, ty: Ty) -> V {

@@ -78,6 +78,10 @@ pub struct Lexed {
     pub quasi: Vec<(Sym, Sym, u32)>,
     /// Names from LANGUAGE pragmas, in order.
     pub exts: Vec<Sym>,
+    /// Names from INLINE pragmas, and where each pragma is.
+    pub inline: Vec<(Sym, u32)>,
+    /// What follows each UNPACK pragma starts here.
+    pub unpack: Vec<u32>,
     pub errors: Vec<Diag>,
 }
 
@@ -530,15 +534,32 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// Records LANGUAGE names. The text is then skipped as a comment.
+    /// Records names from LANGUAGE and INLINE. The text is then skipped as a comment.
     fn pragma(&mut self) {
         let body = &self.src[self.pos + 3..];
         let Some(end) = body.find("#-}") else { return };
+        let after = &body[end + 3..];
         let body = body[..end].trim();
         let split = body.find(char::is_whitespace).unwrap_or(body.len());
         if body[..split].eq_ignore_ascii_case("language") {
             for e in body[split..].split(',').map(str::trim).filter(|e| !e.is_empty()) {
                 self.extension(e);
+            }
+        } else if body.eq_ignore_ascii_case("unpack") {
+            self.out.unpack.push((self.src.len() - after.trim_start().len()) as u32);
+        } else if body[..split].eq_ignore_ascii_case("inline") {
+            // `INLINE CONLIKE [~1] f`
+            let mut rest = body[split..].trim_start();
+            rest = rest.strip_prefix("CONLIKE").unwrap_or(rest).trim_start();
+            if rest.starts_with('[') {
+                rest = rest.find(']').map_or("", |i| &rest[i + 1..]);
+            }
+            for f in rest.split(',') {
+                let f = f.trim().trim_start_matches('(').trim_end_matches(')').trim();
+                if !f.is_empty() {
+                    let s = self.names.intern(f);
+                    self.out.inline.push((s, self.pos as u32));
+                }
             }
         }
     }

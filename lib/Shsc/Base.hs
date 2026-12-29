@@ -1492,13 +1492,11 @@ instance Integral Integer where
     0# -> divZeroError
     -1# -> 0
     _ -> IS (modInt# a b)
-  mod a b = case divMod a b of (_, r) -> r
+  mod a b = case rem a b of r -> if signum r == negate (signum b) then r + b else r
   quotRem a b = case b of
     IS 0# -> divZeroError
-    _ ->
-      let !q = quot a b
-          !r = rem a b
-       in (q, r)
+    IS _ | IS _ <- a -> let !q = quot a b; !r = rem a b in (q, r)
+    _ -> let !q = quot a b; !r = a - q * b in (q, r)
   divMod a b = case quotRem a b of
     qr@(q, r) -> if signum r == negate (signum b) then (q - 1, r + b) else qr
 

@@ -681,6 +681,35 @@ impl Checker<'_> {
 
     /// Whether values of `a` and `b` look the same at run time. `Some(false)`
     /// when that is not known yet.
+    /// Whether no constructor has a parameter in what it holds.
+    fn phantom(&self, c: TyConId, i: usize, seen: &mut Vec<(TyConId, usize)>) -> bool {
+        if seen.contains(&(c, i)) {
+            return true;
+        }
+        seen.push((c, i));
+        let cons = &self.h.tycon(c).cons;
+        !cons.is_empty()
+            && cons.iter().all(|k| {
+                let k = &self.t.cons[k.0 as usize];
+                let Some(v) = k.univ.get(i) else { return false };
+                let mut free = Vec::new();
+                k.ctx.iter().for_each(|p| self.t.tys.free_vars(*p, &mut free));
+                !free.contains(v) && k.fields.iter().all(|f| self.lacks(*f, *v, seen))
+            })
+    }
+    /// Whether a type is the same at run time whatever `v` is.
+    fn lacks(&self, t: Ty, v: TvId, seen: &mut Vec<(TyConId, usize)>) -> bool {
+        let mut free = Vec::new();
+        self.t.tys.free_vars(t, &mut free);
+        if !free.contains(&v) {
+            return true;
+        }
+        match self.t.tys.node(t) {
+            TyNode::Con(d, l) => self.t.tys.vec(l).into_iter().enumerate().all(|(i, x)| self.lacks(x, v, seen) || self.phantom(d, i, seen)),
+            TyNode::Forall(_, ps, b) => ps.len == 0 && self.lacks(b, v, seen),
+            _ => false,
+        }
+    }
     fn coercible(&mut self, a: Ty, b: Ty, last: bool, fuel: u32) -> Option<bool> {
         let ((a, na), (b, nb)) = (self.shape(a), self.shape(b));
         if a == b {
@@ -702,7 +731,10 @@ impl Checker<'_> {
             (TyNode::Con(c, xs), TyNode::Con(d, ys)) if c == d && xs.len == ys.len => {
                 let (xs, ys) = (self.t.tys.vec(xs), self.t.tys.vec(ys));
                 let mut all = Some(true);
-                for (x, y) in xs.into_iter().zip(ys) {
+                for (i, (x, y)) in xs.into_iter().zip(ys).enumerate() {
+                    if x != y && self.phantom(c, i, &mut Vec::new()) {
+                        continue;
+                    }
                     all = match (all, self.coercible(x, y, last, fuel - 1)) {
                         (Some(p), Some(q)) => Some(p && q),
                         _ => None,
@@ -1654,7 +1686,12 @@ impl Checker<'_> {
                 }
             }
             if is_data {
-                for t in &targs {
+                let kinds = &self.h.tycon(tc).kinds;
+                for (i, t) in targs.iter().enumerate() {
+                    // Not for `s` of `T (s :: Scheme)`.
+                    if kinds.get(i).is_some_and(|k| matches!(self.plain_kind(*k), crate::hir::Kind::Con(_))) {
+                        continue;
+                    }
                     if matches!(self.t.tys.node(*t), TyNode::Var(_)) && !heads.contains(t) {
                         preds.push(self.t.tys.dict(inst.class, &[*t]));
                     }

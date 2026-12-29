@@ -515,6 +515,13 @@ impl Types {
         if let TyNode::Var(v) = self.node(t) {
             return s.iter().find(|(w, _)| *w == v).map_or(t, |(_, u)| *u);
         }
+        if let TyNode::Forall(vs, ..) = self.node(t) {
+            // Bound here, so not what the substitution means.
+            if self.list(vs).any(|v: TvId| s.iter().any(|x| x.0 == v)) {
+                let s: Vec<(TvId, Ty)> = s.iter().copied().filter(|x| !self.list(vs).any(|v: TvId| v == x.0)).collect();
+                return self.map_children(t, &mut |ts, c| ts.subst(c, &s));
+            }
+        }
         self.map_children(t, &mut |ts, c| ts.subst(c, s))
     }
 

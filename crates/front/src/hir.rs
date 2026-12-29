@@ -28,6 +28,8 @@ pub struct Var {
     pub kind: VarKind,
     pub fixity: Option<(Assoc, u32)>,
     pub span: Span,
+    /// Has an INLINE pragma.
+    pub inline: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -48,6 +50,8 @@ pub struct DCon {
     pub tag: u32,
     pub args: Vec<TId>,
     pub strict: Vec<bool>,
+    /// Those with an UNPACK pragma.
+    pub unpack: Vec<bool>,
     /// One selector per argument for records.
     pub fields: Vec<VarId>,
     pub ex_vars: Vec<Sym>,
@@ -495,7 +499,7 @@ save_plain!(
     HPat, HTy, HStmt, Match, HRhs, Bind, Group, Mark, Known,
 );
 save_struct! {
-    DCon { name, module, tycon, tag, args, strict, fields, ex_vars, ctx, result, infix, fixity, span }
+    DCon { name, module, tycon, tag, args, strict, unpack, fields, ex_vars, ctx, result, infix, fixity, span }
     TyCon { name, module, vars, cons, newtype, synonym, fixity, lit, family, kinds, kind, span }
     TyEqn { fam, lhs, rhs, inst, default, kinds, module, span }
     Class { name, module, vars, supers, methods, sigs, defaults, default_sigs, deps, kinds, fixity, span }

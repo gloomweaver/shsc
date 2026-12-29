@@ -1375,7 +1375,7 @@ impl<'a> Checker<'a> {
     }
 
     /// A kind without synonyms.
-    fn plain_kind(&self, k: Kind) -> Kind {
+    pub fn plain_kind(&self, k: Kind) -> Kind {
         let Kind::Con(c) = k else { return k };
         let Some(t) = self.h.tycon(c).synonym.filter(|t| *t != TId::NONE) else { return k };
         match self.h.tys[t.0 as usize] {

@@ -1,85 +1,87 @@
-total :: Int
-total = case $wcollatz 27# 0# of r
-    _ -> 
-      case +# 3# r of a
-        _ -> 
-          join j (b :: Int#) =
-            case +# a b of a_1
-              _ -> 
-                case $wcollatz 5# 1# of r_1
-                  _ -> I# (+# a_1 r_1)
-          joinrec go (a_2 :: String) (n :: Int#) =
-            case a_2 of w
-              [] -> 
-                joinrec go_1 (a_3 :: String) (n_1 :: Int#) =
-                  case a_3 of w_1
-                    [] -> 
-                      case ># n_1 3# of a_4
-                        0# -> 
-                          case +# n 16# of b_1
-                            _ -> jump j b_1
-                        _ -> 
-                          case +# n 0# of b_2
-                            _ -> jump j b_2
-                    : (f :: Char) (ys :: String) -> jump go_1 ys (+# n_1 1#)
-                case const of s
-                  _ -> 
-                    case ++ @Char s ([] @Char) of s_1
-                      _ -> jump go_1 s_1 0#
-              : (f_1 :: Char) (ys_1 :: String) -> jump go ys_1 (+# n 1#)
-          case unpackCString# "False"# of s_2
-            _ -> 
-              case ++ @Char s_2 ([] @Char) of s_3
-                _ -> jump go s_3 0#
-
 $wnfib :: Int# -> Int#
-$wnfib = \ (n_2 :: Int#) ->
-  case <# n_2 2# of a_5
+$wnfib = \ (n :: Int#) ->
+  case <# n 2# of a
     0# -> 
-      case -# n_2 1# of x
+      case -# n 1# of x
         _ -> 
-          case $wnfib x of r_2
+          case $wnfib x of r
             _ -> 
-              case -# n_2 2# of x_1
+              case -# n 2# of x_1
                 _ -> 
-                  case $wnfib x_1 of r_3
+                  case $wnfib x_1 of r_1
                     _ -> 
-                      case +# r_2 r_3 of a_6
-                        _ -> +# a_6 1#
+                      case +# r r_1 of a_1
+                        _ -> +# a_1 1#
     _ -> 1#
 
 $wcollatz :: Int# -> Int# -> Int#
-$wcollatz = \ (n_3 :: Int#) (acc :: Int#) ->
-  case ==# n_3 1# of a_7
+$wcollatz = \ (n_1 :: Int#) (acc :: Int#) ->
+  case ==# n_1 1# of a_2
     0# -> 
-      case remInt# n_3 2# of a_8
+      case remInt# n_1 2# of a_3
         _ -> 
-          case ==# a_8 0# of a_9
+          case ==# a_3 0# of a_4
             0# -> 
-              case *# 3# n_3 of a_10
+              case *# 3# n_1 of a_5
                 _ -> 
-                  case +# a_10 1# of x_2
+                  case +# a_5 1# of x_2
                     _ -> 
                       case +# acc 1# of x_3
                         _ -> $wcollatz x_2 x_3
             _ -> 
               case +# acc 1# of x_4
                 _ -> 
-                  case remInt# n_3 2# of s_4
+                  case remInt# n_1 2# of s
                     0# -> 
-                      case quotInt# n_3 2# of u
+                      case quotInt# n_1 2# of u
                         _ -> $wcollatz u x_4
                     _ -> 
-                      case xorI# s_4 2# of a_11
+                      case xorI# s 2# of a_6
                         _ -> 
-                          case <# a_11 0# of s_5
+                          case <# a_6 0# of s_1
                             0# -> 
-                              case quotInt# n_3 2# of u_1
+                              case quotInt# n_1 2# of u_1
                                 _ -> $wcollatz u_1 x_4
                             _ -> 
-                              case quotInt# n_3 2# of a_12
+                              case quotInt# n_1 2# of a_7
                                 _ -> 
-                                  case -# a_12 1# of u_2
+                                  case -# a_7 1# of u_2
                                     _ -> $wcollatz u_2 x_4
     _ -> acc
+
+total :: Int
+total = case $wcollatz 27# 0# of r_2
+    _ -> 
+      case +# 3# r_2 of a_8
+        _ -> 
+          join j (b :: Int#) =
+            case +# a_8 b of a_9
+              _ -> 
+                case $wcollatz 5# 1# of r_3
+                  _ -> I# (+# a_9 r_3)
+          joinrec go (a_10 :: String) (n_2 :: Int#) =
+            case a_10 of w
+              [] -> 
+                joinrec go_1 (a_11 :: String) (n_3 :: Int#) =
+                  case a_11 of w_1
+                    [] -> 
+                      case ># n_3 3# of a_12
+                        0# -> 
+                          case +# n_2 16# of b_1
+                            _ -> jump j b_1
+                        _ -> 
+                          case +# n_2 0# of b_2
+                            _ -> jump j b_2
+                    : (f :: Char) (ys :: String) -> jump go_1 ys (+# n_3 1#)
+                joinrec go_2 (i :: Int#) (ys_1 :: String) (n_4 :: Int#) =
+                  case indexCharOffAddr# "False"# i of s_2
+                    0# -> jump go_1 ys_1 n_4
+                    _ -> jump go_2 (+# i 1#) ys_1 (+# n_4 1#)
+                jump go_2 0# ([] @Char) 0#
+              : (f_1 :: Char) (ys_2 :: String) -> jump go ys_2 (+# n_2 1#)
+          joinrec go_3 (i_1 :: Int#) (ys_3 :: String) (n_5 :: Int#) =
+            case indexCharOffAddr# "False"# i_1 of s_3
+              0# -> jump go ys_3 n_5
+              _ -> jump go_3 (+# i_1 1#) ys_3 (+# n_5 1#)
+          jump go_3 0# ([] @Char) 0#
 

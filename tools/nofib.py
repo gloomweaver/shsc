@@ -156,4 +156,5 @@ def main():
         print("%-7s relative to %s: compile %.3f, run %.3f, memory %.3f, size %.3f" % (h, "ghc -O1" if "-O1" in hows else hows[0], *(x / y for x, y in zip(m, base))))
 
 
-main()
+if __name__ == "__main__":
+    main()

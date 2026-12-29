@@ -1,0 +1,14 @@
+$wrun :: Int# -> Int# -> Int#
+$wrun = \ (lim :: Int#) (a :: Int#) ->
+  a
+
+$wrun_1 :: Int# -> Int# -> Int# -> Int#
+$wrun_1 = \ (lim_1 :: Int#) (a_1 :: Int#) (a_2 :: Int#) ->
+  case ># a_1 lim_1 of a_3
+    0# -> 
+      case +# a_1 1# of x
+        _ -> 
+          case +# a_2 a_1 of x_1
+            _ -> $wrun_1 lim_1 x x_1
+    _ -> a_2
+

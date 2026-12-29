@@ -55,9 +55,23 @@ pub fn desugar_part<'a>(h: &'a Hir, t: Typed, names: &'a mut Interner, main: Var
     if d.session.from == u32::MAX {
         d.exports();
     }
+    // For testing the passes on whole packages: nothing is left out.
+    if std::env::var_os("SHSC_KEEP").is_some() {
+        let mut l: Vec<VarId> = d.bind_of.keys().copied().filter(|v| h.var(*v).kind == VarKind::Top).collect();
+        l.sort_by_key(|v| v.0);
+        for v in l {
+            let g = d.global(v);
+            d.c.keep.push(g);
+        }
+    }
     while let Some(i) = d.queue.pop() {
         d.item(i);
     }
+    let named = |i: &usize| {
+        let v = &h.vars[*i];
+        d.vmap[*i] != V::NONE && d.c.names.str(v.name) == "assert" && d.c.names.str(h.modules[v.module.0 as usize].name) == "Control.Exception"
+    };
+    d.c.assert = (0..h.vars.len()).find(named).map(|i| d.vmap[i]);
     (d.c, d.session)
 }
 
@@ -276,10 +290,12 @@ impl Ds<'_> {
                     _ => fs.push(self.pred(p)),
                 }
             }
-            let mut strict = vec![false; fs.len()];
+            let (mut strict, mut unpack) = (vec![false; fs.len()], vec![false; fs.len()]);
             strict.extend(&c.strict);
+            unpack.extend(&c.unpack);
             fs.extend(fields.into_iter().map(|t| self.ty(t)));
             strict.resize(fs.len(), false);
+            unpack.resize(fs.len(), false);
             self.c.cons.push(Con {
                 name: c.name,
                 tag: c.tag,
@@ -288,6 +304,7 @@ impl Ds<'_> {
                 ex,
                 fields: fs,
                 strict,
+                unpack,
                 result,
                 newtype: tc.newtype,
                 dict: false,
@@ -316,6 +333,7 @@ impl Ds<'_> {
                 ex: vec![],
                 fields,
                 strict,
+                unpack: vec![],
                 result,
                 newtype: false,
                 dict: true,
@@ -1649,6 +1667,9 @@ impl Ds<'_> {
     }
     fn fun(&mut self, v: VarId, ms: List<MatchId>) -> E {
         let ps: Vec<PId> = self.h.list(self.h.matches[self.h.nth(ms, 0).0 as usize].pats).collect();
+        if self.h.var(v).inline {
+            self.c.vars[self.vmap[v.0 as usize].0 as usize].inline = 1 + ps.len().min(100) as u8;
+        }
         let vs = self.params(&ps);
         let rows = self.rows(ms);
         let res = self.result_ty(ms);

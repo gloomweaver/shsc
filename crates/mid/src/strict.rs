@@ -170,6 +170,44 @@ impl Strict<'_, '_> {
         }
     }
 
+    /// Definitions that use each other.
+    fn group(&mut self, vs: &[V], rs: &[E]) {
+        let funs: Vec<(V, E)> = vs.iter().copied().zip(rs.iter().copied()).filter(|x| self.is_fun(x.1)).collect();
+        if let [(v, r)] = funs[..] {
+            self.function(v, r);
+        } else {
+            // The best case for all of them, until none gets worse any more.
+            for (v, r) in &funs {
+                let n = self.split(*r).1.len;
+                self.sigs[v.0 as usize].get_or_insert(Sig { arity: n, strict: vec![true; n as usize], free: None });
+            }
+            for round in 0.. {
+                let before: Vec<Option<Sig>> = funs.iter().map(|x| self.sigs[x.0 .0 as usize].clone()).collect();
+                for (v, r) in &funs {
+                    self.function(*v, *r);
+                }
+                if funs.iter().zip(&before).all(|(x, s)| self.sigs[x.0 .0 as usize] == *s) {
+                    break;
+                }
+                if round == 8 {
+                    for (v, r) in &funs {
+                        let n = self.split(*r).1.len;
+                        self.sigs[v.0 as usize] = Some(Sig { arity: n, strict: vec![false; n as usize], free: Some(vec![]) });
+                    }
+                    for (_, r) in &funs {
+                        self.go(*r);
+                    }
+                    break;
+                }
+            }
+        }
+        for r in rs {
+            if !self.is_fun(*r) {
+                self.go(*r);
+            }
+        }
+    }
+
     fn lazy(&mut self, l: List<E>) -> Set {
         // Arguments of unlifted type are evaluated on the spot.
         let mut s = Some(vec![]);
@@ -243,23 +281,7 @@ impl Strict<'_, '_> {
             CE::Rec(vs, rs, b) => {
                 let vs = self.c.vec(vs);
                 let rs = self.c.vec(rs);
-                // Functions of a larger group do not know each other yet.
-                for (v, r) in vs.iter().zip(&rs) {
-                    if self.is_fun(*r) {
-                        if vs.len() > 1 {
-                            let n = self.split(*r).1.len;
-                            let sig = Sig { arity: n, strict: vec![false; n as usize], free: Some(vec![]) };
-                            self.sigs[v.0 as usize] = Some(sig);
-                        }
-                    } else {
-                        self.go(*r);
-                    }
-                }
-                for (v, r) in vs.iter().zip(&rs) {
-                    if self.is_fun(*r) {
-                        self.function(*v, *r);
-                    }
-                }
+                self.group(&vs, &rs);
                 let s = self.go(b);
                 without(s, &vs)
             }
@@ -533,8 +555,11 @@ impl Strict<'_, '_> {
     /// Type arguments and field types of constructor `k` for a value of type `t`.
     fn fields(&mut self, k: ConId, t: Ty) -> (Vec<Ty>, Vec<Ty>) {
         let t = self.c.expose(t);
-        let TyNode::Con(_, l) = self.c.tys.node(t) else { unreachable!() };
-        let tys = self.c.tys.vec(l);
+        let tys = match self.c.tys.node(t) {
+            TyNode::Con(_, l) => self.c.tys.vec(l),
+            // Code that copies for several types share.
+            _ => vec![self.c.tys.any(); self.c.con_of(k).univ.len()],
+        };
         let s = self.c.con_subst(k, &tys);
         let fs = self.c.con_of(k).fields.clone();
         let fs = fs.into_iter().map(|f| self.c.tys.subst(f, &s)).collect();
@@ -621,8 +646,9 @@ impl Strict<'_, '_> {
             let ft = s.c.con_of(k).fields[0];
             let r = s.new_var("r", ft);
             let re = s.c.var(r);
-            let (none, l) = (s.c.mk_tys(&[]), s.c.mk(&[re]));
-            let con = s.c.e(CE::Con(k, none, l));
+            let tys = s.fields(k, res).0;
+            let (tys, l) = (s.c.mk_tys(&tys), s.c.mk(&[re]));
+            let con = s.c.e(CE::Con(k, tys, l));
             s.c.eval(call, r, res, con)
         });
         let l = self.c.mk(&nps);

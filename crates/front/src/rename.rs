@@ -532,7 +532,7 @@ impl<'a> Renamer<'a> {
         GroupId(self.h.groups.len() as u32 - 1)
     }
     fn new_var(&mut self, name: Sym, kind: VarKind, span: Span) -> VarId {
-        self.h.vars.push(Var { name, module: self.mid(), kind, fixity: None, span });
+        self.h.vars.push(Var { name, module: self.mid(), kind, fixity: None, span, inline: false });
         VarId(self.h.vars.len() as u32 - 1)
     }
     pub fn fresh(&mut self, name: Sym, span: Span) -> VarId {
@@ -788,6 +788,7 @@ impl<'a> Renamer<'a> {
         }
         self.instance_bodies();
         self.typed_defaults();
+        self.inline_pragmas(&src.ast.inline, before[2]);
         let after = count(&self.h);
         let [exprs, pats, vars] = [0, 1, 2].map(|k| before[k]..after[k]);
         self.index.own.push(Own { exprs, pats, vars });
@@ -802,6 +803,32 @@ impl<'a> Renamer<'a> {
             self.classes_and_instances();
             self.instance_bodies();
             self.typed_defaults();
+        }
+    }
+
+    /// Marks what INLINE pragmas name: the variable or method nearest to each, of those
+    /// that the module defines, from `first` on.
+    fn inline_pragmas(&mut self, pragmas: &[(Sym, u32)], first: u32) {
+        if pragmas.is_empty() {
+            return;
+        }
+        let mut named: FxMap<Sym, Vec<u32>> = FxMap::default();
+        for (s, _) in pragmas {
+            named.entry(*s).or_default();
+            let c = self.names.intern(&format!("$c{}", self.names.str(*s)));
+            named.entry(c).or_default();
+        }
+        for (i, v) in self.h.vars.iter().enumerate().skip(first as usize) {
+            if let Some(l) = named.get_mut(&v.name) {
+                l.push(i as u32);
+            }
+        }
+        for (s, at) in pragmas {
+            let c = self.names.intern(&format!("$c{}", self.names.str(*s)));
+            let all = named[s].iter().chain(&named[&c]);
+            if let Some(i) = all.min_by_key(|i| self.h.vars[**i as usize].span.lo.abs_diff(*at)) {
+                self.h.vars[*i as usize].inline = true;
+            }
         }
     }
 
@@ -823,6 +850,7 @@ impl<'a> Renamer<'a> {
                     tycon: id,
                     tag: tag as u32,
                     strict: vec![false; args.len()],
+                    unpack: vec![],
                     args: args.clone(),
                     fields: vec![],
                     ex_vars: vec![],
@@ -1354,7 +1382,7 @@ impl<'a> Renamer<'a> {
     /// A variable of the module itself.
     fn top_var(&mut self, name: Sym, kind: VarKind, span: Span) -> VarId {
         if let Some(Val::Var(id)) = self.booted_val(name) {
-            self.h.vars[id.0 as usize] = Var { name, module: self.mid(), kind, fixity: None, span };
+            self.h.vars[id.0 as usize] = Var { name, module: self.mid(), kind, fixity: None, span, inline: false };
             return id;
         }
         self.new_var(name, kind, span)
@@ -1493,6 +1521,7 @@ impl<'a> Renamer<'a> {
                     .list(c.args)
                     .map(|t| matches!(self.a[t], Type::Bang(_)))
                     .collect(),
+                unpack: self.a.list(c.args).map(|t| self.a.unpack.binary_search(&self.a.type_span(t).lo).is_ok()).collect(),
                 fields,
                 ex_vars,
                 ctx: vec![],
@@ -1557,6 +1586,7 @@ impl<'a> Renamer<'a> {
                     tag: tag as u32,
                     args: vec![],
                     strict: vec![false; n],
+                    unpack: vec![],
                     fields: std::mem::take(&mut fields),
                     ex_vars: vec![],
                     ctx: vec![],
@@ -2573,6 +2603,8 @@ impl<'a> Renamer<'a> {
         let mut next = self.h.insts.len() - count;
         for d in &self.a.decls {
             match self.a[*d] {
+                // An `.hs-boot` file only says which methods there are.
+                Decl::Class(_) if self.mods[self.m].boot => {}
                 Decl::Class(i) => {
                     let c = self.a.class[i as usize];
                     let Ty::Class(cls) = self.own_type(c.name) else { continue };
