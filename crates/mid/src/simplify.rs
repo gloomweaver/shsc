@@ -1486,6 +1486,18 @@ impl Simp<'_, '_> {
     }
     /// `e` never returns, so its context does not matter.
     fn stop_here(&mut self, e: E, k: KId) -> E {
+        // A result of any type fits everywhere, and needs no more arguments.
+        if let CE::App(f, l) = self.c.at(e) {
+            let mut t = self.c.type_of(f);
+            for n in 0..=l.len as usize {
+                if matches!(self.c.tys.node(t), TyNode::Var(v) if self.c.tys.is_loose(v)) {
+                    let l = self.c.vec(l);
+                    return if n == 0 { f } else { self.c.app(f, &l[..n]) };
+                }
+                let Some(x) = self.c.as_fun(t) else { break };
+                t = x.1;
+            }
+        }
         if k == STOP {
             return e;
         }
@@ -1500,9 +1512,11 @@ impl Simp<'_, '_> {
                 if let CE::TyApp(g, ts) = self.c.at(f) {
                     let ft = self.c.type_of(g);
                     if let TyNode::Forall(vs, _, b) = self.c.tys.node(ft) {
-                        let mut b = b;
-                        for _ in 0..l.len {
-                            b = self.c.as_fun(b).map_or(b, |x| x.1);
+                        // Arguments beyond the type of `g` are part of the
+                        // context: `undefined @(s -> t) x`.
+                        let (mut b, mut n) = (b, 0);
+                        while let Some(x) = self.c.as_fun(b).filter(|_| n < l.len) {
+                            (b, n) = (x.1, n + 1);
                         }
                         let pos = self.c.tys.list(vs).position(|v| matches!(self.c.tys.node(b), TyNode::Var(w) if v == w));
                         if let Some(i) = pos {
@@ -1510,7 +1524,11 @@ impl Simp<'_, '_> {
                             ts[i] = r;
                             let ts = self.c.mk_tys(&ts);
                             let f = self.c.e(CE::TyApp(g, ts));
-                            return self.c.e(CE::App(f, l));
+                            if n == 0 {
+                                return f;
+                            }
+                            let l = self.c.vec(l);
+                            return self.c.app(f, &l[..n as usize]);
                         }
                     }
                 }

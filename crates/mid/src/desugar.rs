@@ -378,9 +378,11 @@ impl Ds<'_> {
         }
         let ret = self.c.ret_con;
         let ty = self.c.tys.con(self.h.cons[ret.0 as usize].tycon, &[t]);
-        self.c.prims.push(Prim { op: Op::Live(at), name: self.h.var(v).name, ty });
+        let poly = if tvs.is_empty() { ty } else { self.c.tys.forall(&tvs, &[], ty) };
+        self.c.prims.push(Prim { op: Op::Live(at), name: self.h.var(v).name, ty: poly });
         let p = PrimId(self.c.prims.len() as u32 - 1);
-        let (ts, none) = (self.c.mk_tys(&[]), self.c.mk::<E>(&[]));
+        let args: Vec<Ty> = tvs.iter().map(|v| self.c.tys.var(*v)).collect();
+        let (ts, none) = (self.c.mk_tys(&args), self.c.mk::<E>(&[]));
         let e = self.c.e(CE::Prim(p, ts, none));
         let (b, x) = (self.c.fresh("r", ty), self.c.fresh("x", t));
         let body = self.c.var(x);

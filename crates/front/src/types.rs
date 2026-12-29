@@ -94,6 +94,9 @@ impl Types {
         }
         self.any.unwrap()
     }
+    pub fn is_loose(&self, v: TvId) -> bool {
+        self.loose[v.0 as usize]
+    }
     pub fn new_tv(&mut self, name: Sym) -> TvId {
         self.tv_names.push(name);
         self.loose.push(false);
