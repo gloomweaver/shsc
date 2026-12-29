@@ -26,7 +26,7 @@ impl Parser<'_> {
         let name = Name { q: self.names.intern("B'"), n: self.names.intern(f) };
         self.expr(Expr::Con(name), span)
     }
-    fn apply(&mut self, f: ExprId, args: &[ExprId], span: Span) -> ExprId {
+    pub(super) fn apply(&mut self, f: ExprId, args: &[ExprId], span: Span) -> ExprId {
         let m = self.mark();
         args.iter().for_each(|a| self.save(*a));
         let l = self.list(m);
@@ -43,7 +43,7 @@ impl Parser<'_> {
         let l = self.list(m);
         self.pat(Pat::Tuple(l), span)
     }
-    fn env(&mut self, vars: &[Sym], span: Span) -> ExprId {
+    pub(super) fn env(&mut self, vars: &[Sym], span: Span) -> ExprId {
         let Some((v, rest)) = vars.split_first() else {
             let unit = self.tuple_con(0);
             return self.expr(unit, span);
@@ -56,7 +56,7 @@ impl Parser<'_> {
         self.two(v, r, span)
     }
     /// The same as a pattern, without the variables that `not` binds.
-    fn env_pat(&mut self, vars: &[Sym], not: &[Sym], span: Span) -> PatId {
+    pub(super) fn env_pat(&mut self, vars: &[Sym], not: &[Sym], span: Span) -> PatId {
         let Some((v, rest)) = vars.split_first() else { return self.pat(Pat::Wild, span) };
         let v = self.pat(if not.contains(v) { Pat::Wild } else { Pat::Var(*v) }, span);
         if rest.is_empty() {

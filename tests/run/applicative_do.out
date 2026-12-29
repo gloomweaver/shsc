@@ -1,0 +1,14 @@
+V (Left ["y","nothing","z"])
+V (Right (R {a = 3, b = "x"}))
+Just ('c',1)
+V (Right ('c',1))
+[(1,1),(2,2)]
+[1,2]
+ZipList {getZipList = [(1,'a'),(2,'b'),(3,'c')]}
+first
+second
+third
+aabc
+ababc
+V (Left ["in","out"])
+Nothing

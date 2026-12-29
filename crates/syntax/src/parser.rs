@@ -11,6 +11,8 @@ use crate::span::{Diag, Span};
 
 #[path = "arrows.rs"]
 mod arrows;
+#[path = "applicative.rs"]
+mod applicative;
 
 type P<T> = Result<T, Box<Diag>>;
 
@@ -46,6 +48,7 @@ struct Known {
     /// `proc`, `-<` and `-<<`; those two with `tail` as a qualifier are commands, as
     /// is `rec`.
     arrows: bool,
+    applicative: bool,
     proc: Sym,
     tail: Sym,
     tail2: Sym,
@@ -133,6 +136,7 @@ fn run(lexed: &mut Lexed, names: &mut Interner, recover: bool, trace: bool) -> P
         export: i("export"),
         c: i("C"),
         arrows: false,
+        applicative: false,
         proc: i("proc"),
         tail: i("-<"),
         tail2: i("-<<"),
@@ -142,6 +146,7 @@ fn run(lexed: &mut Lexed, names: &mut Interner, recover: bool, trace: bool) -> P
     for e in &lexed.exts {
         known.monads |= names.str(*e) == "MonadComprehensions";
         known.arrows |= names.str(*e) == "Arrows";
+        known.applicative |= names.str(*e) == "ApplicativeDo";
         match names.str(*e) {
             "LexicalNegation" => known.negative = Some(true),
             "NegativeLiterals" if known.negative.is_none() => known.negative = Some(false),
@@ -2246,7 +2251,14 @@ impl<'a> Parser<'a> {
                 })?;
                 let l: List<StmtId> = self.list(m);
                 let l = if rec { self.segments(l, &from) } else { l };
-                Expr::Do(self.params_in_do(l))
+                let l = self.params_in_do(l);
+                if self.known.applicative && !rec {
+                    let span = self.since(lo);
+                    if let Some(e) = self.applicative(l, span) {
+                        return Ok(e);
+                    }
+                }
+                Expr::Do(l)
             }
             _ => return self.fexp(),
         };
