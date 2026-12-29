@@ -257,7 +257,7 @@ fn asked(name: &str, dir: &Path, old: &[CLib]) -> Res<CLib> {
     }
     if name.contains('/') || name == "." || name == ".." {
         let p = std::fs::canonicalize(name).map_err(|e| store::io(Path::new(name), e))?;
-        l.name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        l.name = plain(&p.file_name().unwrap_or_default().to_string_lossy());
         l.origin = Origin::Path(relative(&p, dir));
         return Ok(l);
     }
@@ -270,6 +270,12 @@ fn asked(name: &str, dir: &Path, old: &[CLib]) -> Res<CLib> {
         }
     }
     Ok(l)
+}
+
+/// The name of a library for that of a file or folder.
+fn plain(s: &str) -> String {
+    let s: String = s.chars().map(|c| if c.is_ascii_alphanumeric() || "_-+.".contains(c) { c } else { '-' }).collect();
+    s.trim_start_matches(['-', '+', '.']).into()
 }
 
 /// The way from `dir` to `p`, both without links.
@@ -323,7 +329,7 @@ fn link(args: &[&str]) -> Res<()> {
             let p = std::fs::canonicalize(f).map_err(|e| store::io(Path::new(f), e))?;
             l.sources.push(relative(&p, &dir));
         }
-        let one = |p: Option<&std::ffi::OsStr>| p.unwrap_or_default().to_string_lossy().into_owned();
+        let one = |p: Option<&std::ffi::OsStr>| plain(&p.unwrap_or_default().to_string_lossy());
         let first = dir.join(&l.sources[0]);
         let folder = first.parent().filter(|d| *d != dir);
         l.name = if files.len() == 1 { one(Path::new(f).file_stem()) } else { one(folder.map_or(first.file_stem(), Path::file_name)) };
