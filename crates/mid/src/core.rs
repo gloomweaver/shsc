@@ -92,6 +92,8 @@ pub struct Var {
     pub global: bool,
     /// Defined in the module being compiled, not in a library.
     pub own: bool,
+    /// Has an INLINE pragma: one more than how many arguments its equations show.
+    pub inline: u8,
 }
 
 pub struct Con {
@@ -261,7 +263,7 @@ impl<'a> Core<'a> {
         E(self.exprs.len() as u32 - 1)
     }
     pub fn new_var(&mut self, name: Sym, ty: Ty) -> V {
-        self.vars.push(Var { name, ty, global: false, own: false });
+        self.vars.push(Var { name, ty, global: false, own: false, inline: 0 });
         V(self.vars.len() as u32 - 1)
     }
     pub fn fresh(&mut self, name: &str, ty: Ty) -> V {

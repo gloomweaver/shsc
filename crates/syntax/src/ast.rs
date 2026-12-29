@@ -416,6 +416,8 @@ pub struct Ast {
     pub imports: Vec<Import>,
     pub decls: Vec<DeclId>,
     pub exts: Vec<Sym>,
+    /// Names from INLINE pragmas, and where each pragma is.
+    pub inline: Vec<(Sym, u32)>,
     /// Names in the parts that `parse_recover` left out. That they are not in
     /// scope is no news.
     pub lost: Vec<Sym>,
@@ -546,7 +548,7 @@ crate::save_struct! {
     Import { module, c, package, qualified, alias, hiding, items, span }
     Quoted { data, class, inst, family, patsyn }
     Ast {
-        name, exports, imports, decls, exts, lost, unrun, loose, expr, pat, ty, decl, stmt, alt, rhs, field, con, data, class, inst, family, patsyn,
+        name, exports, imports, decls, exts, inline, lost, unrun, loose, expr, pat, ty, decl, stmt, alt, rhs, field, con, data, class, inst, family, patsyn,
         quoted, lits, extra,
     }
 }

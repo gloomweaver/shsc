@@ -1649,6 +1649,9 @@ impl Ds<'_> {
     }
     fn fun(&mut self, v: VarId, ms: List<MatchId>) -> E {
         let ps: Vec<PId> = self.h.list(self.h.matches[self.h.nth(ms, 0).0 as usize].pats).collect();
+        if self.h.var(v).inline {
+            self.c.vars[self.vmap[v.0 as usize].0 as usize].inline = 1 + ps.len().min(100) as u8;
+        }
         let vs = self.params(&ps);
         let rows = self.rows(ms);
         let res = self.result_ty(ms);

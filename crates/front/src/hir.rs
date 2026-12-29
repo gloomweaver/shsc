@@ -28,6 +28,8 @@ pub struct Var {
     pub kind: VarKind,
     pub fixity: Option<(Assoc, u32)>,
     pub span: Span,
+    /// Has an INLINE pragma.
+    pub inline: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
