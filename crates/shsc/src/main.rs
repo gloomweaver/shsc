@@ -103,7 +103,7 @@ fn run() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let r = match args[..] {
         ["dump", what @ ("tokens" | "layout" | "ast"), file] => dump_file(what, file),
-        ["repl" | "--interactive", ref rest @ ..] => return repl::run(lib_dir(), rest, packages::c_flags),
+        ["repl" | "--interactive", ref rest @ ..] => return repl::run(lib_dir(), rest, packages::c_flags, single::for_prompt),
         // Editors add `--stdio` out of habit.
         ["lsp", ref rest @ ..] if rest.iter().all(|a| *a == "--stdio" || a.starts_with("-i")) => {
             let dirs = rest.iter().filter_map(|a| a.strip_prefix("-i")).map(PathBuf::from);

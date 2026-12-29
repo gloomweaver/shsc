@@ -7,7 +7,8 @@
 use crate::eval::{Evaluator, Outcome};
 use crate::show::Show;
 use front::hir::{ModId, VarId};
-use front::load::{Context, Loader, Source};
+use front::load::{Context, Loader, Source, Unit};
+use front::named::Named;
 use front::rename::{self, Filter, Val, PROMPT_QUAL};
 use front::typecheck::{self, Typed};
 use front::types::TyNode;
@@ -50,10 +51,19 @@ pub type CFlags = (Vec<String>, Vec<String>);
 /// Finds the C libraries of the project here.
 pub type FindC = fn() -> Res<CFlags>;
 
+/// Finds the packages of the project here, or those that these imports name. The file is
+/// the one that they are for, unless the prompt itself has some.
+pub type FindPackages = fn(Option<&Path>, &[Named]) -> Res<Vec<Unit>>;
+
 pub struct Session {
     pub names: Interner,
     lib: PathBuf,
     pub dirs: Vec<PathBuf>,
+    find_packages: FindPackages,
+    /// The prompt and its packages. A package keeps its number while modules are loaded.
+    pub units: Vec<Unit>,
+    /// What the packages were found for.
+    named: Option<Vec<Named>>,
     find_c: FindC,
     /// What it found, for the compiler and the linker.
     c: CFlags,
@@ -102,11 +112,14 @@ pub enum Ran {
 }
 
 impl Session {
-    pub fn new(lib: PathBuf, dirs: Vec<PathBuf>, find_c: FindC) -> Res<Session> {
+    pub fn new(lib: PathBuf, dirs: Vec<PathBuf>, find_c: FindC, find_packages: FindPackages) -> Res<Session> {
         let mut s = Session {
             names: Interner::new(),
             lib,
             dirs,
+            find_packages,
+            units: vec![Unit::default()],
+            named: None,
             find_c,
             c: CFlags::default(),
             c_error: None,
@@ -145,13 +158,81 @@ impl Session {
         self.front = None;
         let mut dirs = vec![PathBuf::new()];
         dirs.extend(self.dirs.iter().cloned());
-        dirs.push(self.lib.clone());
+        let mut units = self.units.clone();
+        dirs.append(&mut units[0].dirs);
+        units[0].dirs = dirs;
         let mods = std::mem::take(&mut self.mods);
-        let mut l = Loader::resume(&mut self.names, dirs, mods);
+        let mut l = Loader::with_units(&mut self.names, units, self.lib.clone()).with_modules(mods);
         l.for_c(&self.c.0, self.c_error.as_ref());
         let r = f(&mut l);
         self.mods = std::mem::take(&mut l.mods);
         r
+    }
+    /// Gets the packages that the targets and the imports of the prompt need.
+    fn give_packages(&mut self, targets: &[String]) {
+        let mut named = Vec::new();
+        let none = Default::default();
+        for t in targets {
+            let t = t.trim_start_matches('*');
+            let rel = t.replace('.', "/");
+            let dirs = || [PathBuf::new()].into_iter().chain(self.dirs.iter().cloned());
+            let file = if t.ends_with(".hs") || t.ends_with(".lhs") {
+                Some(PathBuf::from(t))
+            } else {
+                dirs().flat_map(|d| ["hs", "lhs"].map(|e| d.join(format!("{rel}.{e}")))).find(|p| p.is_file())
+            };
+            named.extend(file.iter().flat_map(|f| front::named::packages(f, &dirs().collect::<Vec<_>>(), &none)));
+        }
+        let of_files = named.len();
+        for o in &self.open {
+            if let Open::Import(t) = o {
+                named.extend(front::named::imports(t, false).into_iter().filter_map(|i| i.1).map(|package| Named { package, file: INPUT.into(), line: 1 }));
+            }
+        }
+        if self.named.as_ref() == Some(&named) {
+            return;
+        }
+        let file = targets.last().filter(|_| named.len() == of_files).map(|t| Path::new(t.trim_start_matches('*')));
+        match (self.find_packages)(file, &named) {
+            Ok(us) => {
+                self.adopt(us);
+                self.named = Some(named);
+            }
+            Err(e) => {
+                self.units[0].wrong = Some(e.split_once(": error: ").map_or(e.as_str(), |x| x.1).to_string());
+                self.named = None;
+            }
+        }
+    }
+    /// Takes new units, where those that were there keep their numbers.
+    fn adopt(&mut self, new: Vec<Unit>) {
+        fn put(k: u32, new: &[Unit], to: &mut Vec<Option<u32>>, all: &mut Vec<Unit>) -> u32 {
+            if let Some(i) = to[k as usize] {
+                return i;
+            }
+            let mut u = new[k as usize].clone();
+            // Only to be sure that it ends.
+            to[k as usize] = Some(0);
+            u.deps = u.deps.iter().map(|d| put(*d, new, to, all)).collect();
+            u.reexported.iter_mut().for_each(|r| r.1 = put(r.1, new, to, all));
+            let i = all.iter().skip(1).position(|o| (&o.name, &o.dirs, &o.deps) == (&u.name, &u.dirs, &u.deps)).map_or(all.len(), |i| i + 1);
+            if i == all.len() {
+                all.push(u);
+            }
+            to[k as usize] = Some(i as u32);
+            i as u32
+        }
+        let Some(first) = new.first() else { return };
+        let mut to = vec![None; new.len()];
+        let deps = first.deps.iter().map(|d| put(*d, &new, &mut to, &mut self.units)).collect();
+        self.units[0] = Unit { deps, ..first.clone() };
+    }
+    /// Does a package here have this module?
+    fn in_package(&self, module: &str) -> bool {
+        self.units[0].deps.iter().any(|d| {
+            let u = &self.units[*d as usize];
+            u.exposed.iter().flatten().any(|m| m == module) || u.reexported.iter().any(|r| r.0 == module)
+        })
     }
     /// Looks for C libraries again, as `shsc link` may have been used.
     fn find_libraries(&mut self) {
@@ -239,6 +320,9 @@ impl Session {
     /// Makes the module with the imports anew after `open` has changed.
     pub fn rescope(&mut self) -> Res<()> {
         self.settle();
+        if self.open.iter().any(|o| matches!(o, Open::Import(_))) {
+            self.give_packages(&self.targets.clone());
+        }
         if self.open.iter().any(|o| matches!(o, Open::Import(t) if import_name(t).starts_with('"'))) {
             self.find_libraries();
         }
@@ -288,7 +372,7 @@ impl Session {
             let file = format!("{}.hs", q.replace('.', "/"));
             let sym = self.names.intern(&q);
             let here = self.mods.iter().any(|m| m.name == sym);
-            if here || self.dirs.iter().chain([&PathBuf::new(), &self.lib]).any(|d| d.join(&file).is_file()) {
+            if here || self.in_package(&q) || self.dirs.iter().chain([&PathBuf::new(), &self.lib]).any(|d| d.join(&file).is_file()) {
                 found.push(q);
             }
         }
@@ -729,6 +813,9 @@ impl Session {
         self.mods.truncate(self.base);
         self.kept = self.base;
         self.find_libraries();
+        self.units.truncate(1);
+        self.named = None;
+        self.give_packages(&targets);
         let mut bad = None;
         let mut tops = Vec::new();
         for t in &targets {
@@ -752,7 +839,7 @@ impl Session {
         let (_, errors) = self.check();
         // Modules up to the first one with an error are good.
         let good = errors.iter().map(|e| e.0 .0 as usize).min().unwrap_or(self.mods.len());
-        let user: Vec<usize> = (self.base..self.mods.len()).filter(|i| self.mods[*i].c.is_none() && !Path::new(&self.mods[*i].file).starts_with(&self.lib)).collect();
+        let user: Vec<usize> = (self.base..self.mods.len()).filter(|i| self.mods[*i].unit == 0 && self.mods[*i].c.is_none() && !Path::new(&self.mods[*i].file).starts_with(&self.lib)).collect();
         let shown: Vec<usize> = user.iter().copied().filter(|i| *i <= good).collect();
         for (k, i) in shown.iter().enumerate() {
             let m = &self.mods[*i];
@@ -820,8 +907,16 @@ fn no_location(e: String) -> String {
 }
 /// The module that the text of an import names.
 pub fn import_name(t: &str) -> &str {
+    let mut t = t.trim_start().trim_start_matches("import").trim_start();
+    while let Some(r) = ["qualified ", "safe "].iter().find_map(|w| t.strip_prefix(w)) {
+        t = r.trim_start();
+    }
+    // The package.
+    if let Some((_, r)) = t.strip_prefix('"').and_then(|r| r.split_once('"')) {
+        t = r;
+    }
     let mut w = t.split(|c: char| c.is_whitespace() || c == '(').filter(|w| !w.is_empty());
-    let name = w.find(|w| *w != "import" && *w != "qualified").unwrap_or("");
+    let name = w.next().unwrap_or("");
     // A C header, with its quotes.
     w.next().filter(|h| name == "C" && h.starts_with('"')).unwrap_or(name)
 }

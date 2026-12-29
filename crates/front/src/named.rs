@@ -43,7 +43,7 @@ pub fn packages(file: &Path, dirs: &[PathBuf], open: &HashMap<PathBuf, String>) 
 }
 
 /// Line, package and module of every import in the text.
-fn imports(text: &str, literate: bool) -> Vec<(usize, Option<String>, String)> {
+pub fn imports(text: &str, literate: bool) -> Vec<(usize, Option<String>, String)> {
     let mut out = Vec::new();
     let mut depth = 0;
     for (n, line) in text.lines().enumerate() {

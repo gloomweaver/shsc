@@ -185,6 +185,16 @@ pub fn for_editor(file: &Path, named: &[Named]) -> Vec<load::Unit> {
     }
 }
 
+/// The packages for the prompt: of the project here, or those that are named.
+pub fn for_prompt(file: Option<&Path>, named: &[Named]) -> Res<Vec<load::Unit>> {
+    let p = match Project::around(file.filter(|f| f.is_file()).unwrap_or(Path::new(".")), false)? {
+        Some(p) => Some(p),
+        // Versions chosen here before stay, for each folder.
+        None => of(Some(file.unwrap_or(Path::new("shsci"))), named, How::Fetch)?.map(|m| Project::of(m, true)).transpose()?.map(apart),
+    };
+    Ok(p.map_or_else(|| vec![load::Unit::default()], |p| p.units))
+}
+
 /// Takes out what a project would have, but not a file.
 pub fn apart(mut p: Project) -> Project {
     let u = std::mem::take(&mut p.units[0]);
