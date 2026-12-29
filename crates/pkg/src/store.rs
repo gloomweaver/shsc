@@ -105,6 +105,19 @@ impl Home {
         }
         let f = std::io::BufReader::new(fs::File::open(tgz).map_err(|e| io(tgz, e))?);
         unpack(f, dir).map_err(|e| format!("{url}: {e}"))?;
+        self.keep(label, key, dir)
+    }
+
+    /// Makes one entry of several, each in a folder of its own, or `""`.
+    pub fn assemble(&self, label: &str, key: &str, parts: &[(String, PathBuf)]) -> Result<Entry, String> {
+        let dir = temp(&self.dir.join("store"), "dir");
+        let r = parts.iter().try_for_each(|(at, from)| copy_all(from, &dir.join(at))).and_then(|()| self.keep(label, key, &dir));
+        let _ = fs::remove_dir_all(&dir);
+        r
+    }
+
+    /// Moves a finished folder to its place.
+    fn keep(&self, label: &str, key: &str, dir: &Path) -> Result<Entry, String> {
         let tree = tree_hash(dir)?;
         let name = entry_name(label, &tree);
         let to = self.dir.join("store").join(&name);
@@ -169,6 +182,21 @@ impl Home {
         };
         Ok(String::from_utf8_lossy(&b).into_owned())
     }
+}
+
+/// Copies a folder, with what may be executed.
+pub fn copy_all(from: &Path, to: &Path) -> Result<(), String> {
+    fs::create_dir_all(to).map_err(|e| io(to, e))?;
+    for e in fs::read_dir(from).map_err(|e| io(from, e))? {
+        let e = e.map_err(|e| io(from, e))?;
+        let (p, t) = (e.path(), to.join(e.file_name()));
+        if p.is_dir() {
+            copy_all(&p, &t)?;
+        } else {
+            fs::copy(&p, &t).map_err(|e| io(&t, e))?;
+        }
+    }
+    Ok(())
 }
 
 fn entry_name(label: &str, tree: &str) -> String {

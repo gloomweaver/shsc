@@ -1,7 +1,7 @@
 //! `shsc.lock`, which shsc writes: one entry for each package, by name, with what it
 //! was made from and what it needs. In the shape of Cargo's lockfile, as YAML.
 use crate::clib::{valid_name, CLib, Found, How, Origin};
-use crate::github::{is_commit, Repo};
+use crate::github::{inner_path, is_commit, repo_path, Module, Repo};
 use crate::manifest::{package_name, Manifest, Require, FILE};
 use crate::project::{builtin, fixed};
 use crate::solve::Flags;
@@ -39,7 +39,9 @@ pub struct Pin {
     pub repo: Repo,
     pub at: String,
     pub commit: String,
+    /// Of all files, with those of submodules.
     pub tree: String,
+    pub modules: Vec<Module>,
 }
 
 /// A C library as it was when it was linked. shsc cannot install one of the system, so
@@ -180,7 +182,13 @@ impl Lock {
         for l in l {
             s.push_str(&format!("  - name: {}\n", quote(&l.name)));
             match &l.pin {
-                Some(p) => s.push_str(&format!("    source: {}\n    ref: {}\n    commit: {}\n    checksum: {}\n", p.repo.url(), quote(&p.at), quote(&p.commit), quote(&p.tree))),
+                Some(p) => {
+                    s.push_str(&format!("    source: {}\n    ref: {}\n    commit: {}\n    checksum: {}\n", p.repo.url(), quote(&p.at), quote(&p.commit), quote(&p.tree)));
+                    if !p.modules.is_empty() {
+                        s.push_str("    submodules:\n");
+                    }
+                    p.modules.iter().for_each(|m| s.push_str(&format!("      {}: github.com/{}@{}\n", quote(&m.path), m.repo, m.commit)));
+                }
                 None => s.push_str(&format!("    version: {}\n    source: {}\n", quote(l.version()), l.how.word())),
             }
         }
@@ -257,7 +265,7 @@ fn flag_text(f: &Flags) -> String {
 }
 
 fn c_lib(n: &Node) -> Result<LockedC, String> {
-    n.only(&["name", "version", "source", "ref", "commit", "checksum"])?;
+    n.only(&["name", "version", "source", "ref", "commit", "checksum", "submodules"])?;
     let (name, source) = (need(n, "name")?, need(n, "source")?);
     if !valid_name(name.word()?) {
         return at(name.line, "bad name of a C library");
@@ -284,7 +292,15 @@ fn pin(n: &Node, source: &Node) -> Result<Pin, String> {
     if !is_commit(commit.word()?) {
         return at(commit.line, "`commit' is not a commit");
     }
-    Ok(Pin { repo, at: need(n, "ref")?.word()?.into(), commit: commit.word()?.into(), tree: hash(n, "checksum")? })
+    let mut modules = Vec::new();
+    for (k, v) in n.get("submodules").map_or(Ok(&[][..]), Node::map)? {
+        let from = v.word()?.strip_prefix("github.com/").and_then(|v| v.split_once('@')).filter(|(r, c)| repo_path(r) && is_commit(c));
+        match (from, k.word()?) {
+            (Some((r, c)), p) if inner_path(p) => modules.push(Module { path: p.into(), repo: r.into(), commit: c.into() }),
+            _ => return at(k.line, "bad submodule"),
+        }
+    }
+    Ok(Pin { repo, at: need(n, "ref")?.word()?.into(), commit: commit.word()?.into(), tree: hash(n, "checksum")?, modules })
 }
 
 fn package(n: &Node) -> Result<Locked, String> {
@@ -330,7 +346,7 @@ mod tests {
             c_libs: vec![
                 LockedC { name: "raylib".into(), version: None, how: How::Linker, pin: None },
                 LockedC { name: "sqlite3".into(), version: Some("3.40".into()), how: How::PkgConfig, pin: None },
-                LockedC { name: "x".into(), version: None, how: How::Built, pin: Some(Pin { repo: Repo { path: "a/x".into(), dir: String::new() }, at: "5.5".into(), commit: "2".repeat(40), tree: "3".repeat(64) }) },
+                LockedC { name: "x".into(), version: None, how: How::Built, pin: Some(Pin { repo: Repo { path: "a/x".into(), dir: String::new() }, at: "5.5".into(), commit: "2".repeat(40), tree: "3".repeat(64), modules: vec![Module { path: "deps/y".into(), repo: "b/y".into(), commit: "4".repeat(40) }] }) },
             ],
         }
     }
@@ -347,6 +363,7 @@ mod tests {
             ("version: 1\n", "version: 2\n", "2: written by another version"),
             ("    ref: v1\n", "", "`ref' is missing"),
             ("source: linker", "source: magic", "bad source"),
+            ("deps/y", "deps/../../y", "bad submodule"),
         ] {
             let e = Lock::parse(&t.replacen(from, to, 1)).unwrap_err();
             assert!(e.contains(why), "{e}");

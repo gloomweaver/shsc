@@ -40,9 +40,9 @@ pub fn find(home: &Home, dir: &Path, l: &CLib, pin: Option<&Pin>, build: bool) -
         }
         Origin::Github { repo, .. } => {
             let pin = pin.ok_or_else(|| format!("{name} is not in {LOCK} yet; run `shsc install'"))?;
-            let e = match repo.fetched(home, &pin.commit) {
+            let e = match repo.fetched_with(home, &pin.commit, &pin.modules) {
                 Some(e) => e,
-                None if build => repo.fetch(home, &pin.commit)?,
+                None if build => repo.fetch_with(home, &pin.commit, &pin.modules)?,
                 None => return Err(format!("{name} has not been fetched yet; run `shsc install'")),
             };
             if e.tree != pin.tree {

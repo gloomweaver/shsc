@@ -244,8 +244,10 @@ fn c_libs(home: &Home, m: &Manifest, old: Option<&Lock>) -> Result<Vec<LockedC>,
 pub fn lock_c(home: &Home, dir: &Path, l: &CLib) -> Result<LockedC, String> {
     let Origin::Github { repo, at } = &l.origin else { return Ok(LockedC::new(l, &l.find(dir)?)) };
     let commit = repo.commit(Some(at))?.0;
-    let tree = repo.fetch(home, &commit)?.tree;
-    let pin = Pin { repo: repo.clone(), at: at.clone(), commit, tree };
+    let (modules, notes) = repo.modules(home, &commit)?;
+    notes.iter().for_each(|n| eprintln!("note: {n}"));
+    let tree = repo.fetch_with(home, &commit, &modules)?.tree;
+    let pin = Pin { repo: repo.clone(), at: at.clone(), commit, tree, modules };
     Ok(LockedC { name: l.name.clone(), version: None, how: How::Built, pin: Some(pin) })
 }
 
