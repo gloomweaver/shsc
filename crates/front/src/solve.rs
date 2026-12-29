@@ -1433,3 +1433,5 @@ impl Checker<'_> {
         self.minimal(left)
     }
 }
+
+syntax::save_struct! { InstTy { tvs, ctx, args, dicts, supers, rep, via } }

@@ -21,7 +21,7 @@ macro_rules! ids {
 ids!(VarId, DConId, TyConId, ClassId, InstId, ModId, EId, PId, TId, MatchId, RId, BindId, GroupId, SId);
 
 /// A value name: top-level function, method, field selector or local.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Var {
     pub name: Sym,
     pub module: ModId,
@@ -388,7 +388,7 @@ macro_rules! known {
     (vars { $($v:ident $vs:literal,)* } cons { $($c:ident $cs:literal,)* }
      types { $($t:ident $ts:literal,)* } classes { $($k:ident $ks:literal,)* }) => {
         /// Entities the compiler itself refers to, all defined in `Shsc.Base`.
-        #[derive(Clone)]
+        #[derive(Clone, Copy)]
         pub struct Known {
             $(pub $v: VarId,)* $(pub $c: DConId,)* $(pub $t: TyConId,)* $(pub $k: ClassId,)*
         }
@@ -449,5 +449,37 @@ known! {
         c_fractional "Fractional", c_monad "Monad", c_enum "Enum", c_is_string "IsString", c_typeable "Typeable",
         c_coercible "Coercible", c_nat "KnownNat", c_symbol "KnownSymbol", c_char "KnownChar",
         c_with_dict "WithDict", c_equal "Equal#", c_unit "CUnit#", c_pair "CPair#",
+    }
+}
+
+use syntax::{save_plain, save_struct};
+save_plain!(
+    VarId, DConId, TyConId, ClassId, InstId, ModId, EId, PId, TId, MatchId, RId, BindId, GroupId, SId, Var, FamInfo, EqnRhs, HExpr,
+    HPat, HTy, HStmt, Match, HRhs, Bind, Group, Mark, Known,
+);
+save_struct! {
+    DCon { name, module, tycon, tag, args, strict, fields, ex_vars, ctx, result, infix, fixity, span }
+    TyCon { name, module, vars, cons, newtype, synonym, fixity, lit, family, span }
+    TyEqn { fam, lhs, rhs, inst, default, module, span }
+    Class { name, module, vars, supers, methods, sigs, defaults, default_sigs, deps, fixity, span }
+    Inst { class, module, ctx, args, methods, infer_ctx, via_newtype, via, span }
+    Foreign { var, entity, prim, ty }
+    PatSyn { builder, matcher, con, none, both }
+    Hir {
+        marks, syns, pat_tys, syn_of, modules, vars, cons, tycons, classes, insts, eqns, foreigns, sigs, top, defaults, exprs, espans,
+        pats, pspans, tys, tspans, stmts, matches, mspans, rhss, binds, groups, over_strs, lits, extra, known,
+    }
+}
+/// Without what only modules of the prompt and C headers have; those are never saved.
+impl syntax::save::Save for Module {
+    fn put(&self, o: &mut syntax::save::Out) {
+        let Module { name, file, src, repl, c } = self;
+        assert!(!repl && c.is_none());
+        name.put(o);
+        file.put(o);
+        src.put(o);
+    }
+    fn get(i: &mut syntax::save::In) -> Self {
+        Module { name: Sym::get(i), file: String::get(i), src: String::get(i), repl: false, c: None }
     }
 }

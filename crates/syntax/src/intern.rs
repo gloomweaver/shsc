@@ -85,6 +85,23 @@ impl Interner {
     }
 }
 
+impl crate::save::Save for Interner {
+    fn put(&self, o: &mut crate::save::Out) {
+        let ends: Vec<u32> = self.strs.iter().scan(0, |n, s| { *n += s.len() as u32; Some(*n) }).collect();
+        ends.put(o);
+        self.strs.concat().put(o);
+    }
+    fn get(i: &mut crate::save::In) -> Interner {
+        let ends: Vec<u32> = Vec::get(i);
+        let all: &'static str = Box::leak(String::get(i).into_boxed_str());
+        let mut from = 0;
+        let strs: Vec<&'static str> = ends.iter().map(|e| &all[std::mem::replace(&mut from, *e as usize)..*e as usize]).collect();
+        let mut map = FxMap::with_capacity_and_hasher(strs.len() * 5 / 4, Default::default());
+        map.extend(strs.iter().zip(0..).map(|(s, i)| (*s, Sym(i))));
+        Interner { map, strs }
+    }
+}
+
 #[test]
 fn interning_is_stable() {
     let mut i = Interner::new();

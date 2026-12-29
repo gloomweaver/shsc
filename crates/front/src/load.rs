@@ -1,6 +1,6 @@
 //! Finds, reads and parses the modules a program needs, in dependency order.
 use crate::{derive, quote, source};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use cimport::CModule;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,6 +19,8 @@ pub struct Source {
     pub derived: Option<Ast>,
     /// Indices of imported modules, one for each entry of `ast.imports`.
     pub deps: Vec<usize>,
+    /// Modules that are needed without an import that says so.
+    pub also: Vec<usize>,
     pub implicit_prelude: bool,
     /// The unit it belongs to.
     pub unit: u32,
@@ -34,6 +36,58 @@ pub struct Source {
     pub of_boot: Option<usize>,
     /// Stands for a module that was not found; anything may come from it.
     pub missing: bool,
+}
+
+impl Source {
+    /// Drops what nobody asks for once the module is renamed and checked. Its data
+    /// types stay, for `deriving` in other modules.
+    pub fn shed(&mut self) {
+        let a = &mut self.ast;
+        (a.expr, a.pat, a.stmt) = Default::default();
+        (a.alt, a.rhs, a.field) = Default::default();
+        self.derived = None;
+        // `Hir::modules` has it as well.
+        self.src = String::new();
+    }
+}
+
+/// Without what only text of the prompt and C headers have; those are never saved.
+impl syntax::save::Save for Source {
+    fn put(&self, o: &mut syntax::save::Out) {
+        let Source { name, file, src, ast, derived, deps, also, implicit_prelude, unit, repl, c, remote, boot, of_boot, missing } = self;
+        assert!(repl.is_none() && c.is_none() && remote.is_none() && !missing);
+        name.put(o);
+        file.put(o);
+        src.put(o);
+        ast.put(o);
+        derived.put(o);
+        deps.put(o);
+        also.put(o);
+        implicit_prelude.put(o);
+        unit.put(o);
+        boot.put(o);
+        of_boot.put(o);
+    }
+    fn get(i: &mut syntax::save::In) -> Self {
+        use syntax::save::Save;
+        Source {
+            name: Sym::get(i),
+            file: Save::get(i),
+            src: Save::get(i),
+            ast: Save::get(i),
+            derived: Save::get(i),
+            deps: Save::get(i),
+            also: Save::get(i),
+            implicit_prelude: Save::get(i),
+            unit: Save::get(i),
+            boot: Save::get(i),
+            of_boot: Save::get(i),
+            repl: None,
+            c: None,
+            remote: None,
+            missing: false,
+        }
+    }
 }
 
 /// What the interactive prompt sees besides its imports.
@@ -65,6 +119,8 @@ pub fn hides(hidden: &[String], m: &str) -> bool {
 #[derive(Clone, Default, Debug)]
 pub struct Unit {
     pub name: String,
+    /// Its files never change, as for a package in the store.
+    pub fixed: bool,
     pub dirs: Vec<PathBuf>,
     /// What other units may import. Nothing is hidden with `None`.
     pub exposed: Option<Vec<String>>,
@@ -285,6 +341,23 @@ pub fn archives(units: &[Unit], mods: &[Source]) -> Result<Vec<String>, String> 
     Ok(out)
 }
 
+/// The module of an import that begins this line, unless it is a C header, and the
+/// package that it names.
+fn imported_name(line: &str) -> Option<(Option<&str>, &str)> {
+    let line = line.strip_prefix("> ").unwrap_or(line);
+    let mut words = line.strip_prefix("import")?.strip_prefix([' ', '\t'])?.split([' ', '\t', '(', ';']).filter(|w| !w.is_empty());
+    let mut package = None;
+    let w = words.find(|w| match w.strip_prefix('"') {
+        Some(p) => {
+            package = p.strip_suffix('"');
+            false
+        }
+        None => !matches!(*w, "safe" | "qualified") && !w.starts_with(['{', '#']),
+    })?;
+    let end = w.find(|c: char| !(c.is_alphanumeric() || "._'".contains(c))).unwrap_or(w.len());
+    w.starts_with(char::is_uppercase).then_some((package, &w[..end])).filter(|w| w.1 != "C")
+}
+
 impl<'a> Loader<'a> {
     /// For a program without packages. The last directory is the bundled library.
     pub fn new(names: &'a mut Interner, mut dirs: Vec<PathBuf>) -> Loader<'a> {
@@ -473,26 +546,13 @@ impl<'a> Loader<'a> {
     }
 
     fn among(&mut self, deps: &[u32], name: Sym, from: &str) -> Result<Option<usize>, String> {
-        let u = &self.units[self.unit as usize];
         let text = self.names.str(name).to_string();
+        let u = &self.units[self.unit as usize];
         if let Some((_, t)) = u.generated.iter().find(|g| g.0 == text) {
             let t = t.clone();
             return self.text(format!("{} (generated)", text), t, Some(name), None).map(Some);
         }
-        let mut found: Vec<(u32, String)> = Vec::new();
-        for d in deps {
-            let (mut d, mut n, mut passed) = (*d, text.clone(), false);
-            // Follow reexports, with a limit in case they form a circle.
-            for _ in 0..self.units.len() {
-                let Some(r) = self.units[d as usize].reexported.iter().find(|r| r.0 == n) else { break };
-                (d, n, passed) = (r.1, r.2.clone(), true);
-            }
-            let there = passed || self.units[d as usize].exposed.as_ref().is_none_or(|e| e.contains(&n));
-            if there && !found.contains(&(d, n.clone())) {
-                found.push((d, n));
-            }
-        }
-        match &found[..] {
+        match &self.providers(deps, &text)[..] {
             [] => Ok(None),
             [(d, n)] => {
                 let (d, n) = (*d, self.names.intern(n));
@@ -503,6 +563,105 @@ impl<'a> Loader<'a> {
                 Err(format!("{from}: error: module `{text}' is in several packages: {}; `import \"PACKAGE\" {text}' says which", who.join(", ")))
             }
         }
+    }
+    /// Which of these units a module comes from, and its name there.
+    fn providers(&self, deps: &[u32], text: &str) -> Vec<(u32, String)> {
+        let mut found: Vec<(u32, String)> = Vec::new();
+        for d in deps {
+            let (mut d, mut n, mut passed) = (*d, text.to_string(), false);
+            // Follow reexports, with a limit in case they form a circle.
+            for _ in 0..self.units.len() {
+                let Some(r) = self.units[d as usize].reexported.iter().find(|r| r.0 == n) else { break };
+                (d, n, passed) = (r.1, r.2.clone(), true);
+            }
+            let there = passed || self.units[d as usize].exposed.as_ref().is_none_or(|e| e.contains(&n));
+            if there && !found.contains(&(d, n.clone())) {
+                found.push((d, n));
+            }
+        }
+        found
+    }
+
+    /// Whether the files of a module's unit never change.
+    pub fn is_fixed(&self, unit: u32) -> bool {
+        self.units.get(unit as usize).is_none_or(|u| u.fixed)
+    }
+
+    /// The library modules and modules of fixed packages that the program in `file`
+    /// seems to import. This only looks for lines that start with `import`, so the
+    /// caller has to compare it with what the program turns out to need.
+    pub fn guess(&mut self, file: &Path) -> BTreeSet<(u32, String)> {
+        let mut out: BTreeSet<(u32, String)> = BTreeSet::new();
+        let mut seen: std::collections::HashSet<PathBuf> = Default::default();
+        let mut todo: Vec<(u32, PathBuf)> = vec![(0, file.to_path_buf())];
+        while let Some((unit, path)) = todo.pop() {
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            let text = match self.overlay.get(&path) {
+                Some(t) => t.clone(),
+                None => match std::fs::read(&path).map(String::from_utf8) {
+                    Ok(Ok(t)) => t,
+                    _ => continue,
+                },
+            };
+            let mut names: Vec<(Option<&str>, &str)> = text.lines().filter_map(imported_name).collect();
+            if !text.contains("NoImplicitPrelude") {
+                names.push((None, "Prelude"));
+            }
+            if text.contains("OverloadedLists") {
+                names.push((None, "GHC.IsList"));
+            }
+            for (package, n) in names {
+                match self.whose(unit, package, n) {
+                    Some((u, _, Some(p))) if !self.is_fixed(u) => todo.push((u, p)),
+                    Some((u, n, Some(_))) => {
+                        out.insert((u, n));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out
+    }
+    /// Where `module` would find a module.
+    fn whose(&self, unit: u32, package: Option<&str>, name: &str) -> Option<(u32, String, Option<PathBuf>)> {
+        let rel = name.replace('.', "/");
+        let there = |d: &Path| {
+            [".hs", ".lhs", ".hsc"].iter().map(|e| d.join(format!("{rel}{e}"))).find(|p| self.overlay.contains_key(p) || p.is_file())
+        };
+        if unit != LIB {
+            let u = &self.units[unit as usize];
+            if let Some(p) = package {
+                let who = p.split_once('@').map_or(p, |x| x.0).trim_start_matches("https://").trim_end_matches('/');
+                let is = |d: u32| self.units[d as usize].known_as.iter().any(|k| k.0 == who);
+                let deps: Vec<u32> = u.deps.iter().copied().filter(|d| is(*d)).collect();
+                if let ([(d, n)], false) = (&self.providers(&deps, name)[..], who == "this" || who == u.name || is(unit)) {
+                    return self.whose(*d, None, n);
+                }
+            }
+            if let Some(p) = u.dirs.iter().find_map(|d| there(d)) {
+                return Some((unit, name.into(), Some(p)));
+            }
+            if u.generated.iter().any(|g| g.0 == name) {
+                return Some((unit, name.into(), None));
+            }
+            match &self.providers(&u.deps, name)[..] {
+                [] => {}
+                [(d, n)] if *d != unit => return self.whose(*d, None, n),
+                _ => return None,
+            }
+        }
+        there(&self.lib).map(|p| (LIB, name.into(), Some(p)))
+    }
+    /// Loads modules by the names that they have in their units, after `Shsc.Base`.
+    pub fn all(&mut self, which: &BTreeSet<(u32, String)>) -> Result<(), String> {
+        self.library(self.base)?;
+        for (u, n) in which {
+            let n = self.names.intern(n);
+            self.within(*u, |l| l.module(n, "<command line>"))?;
+        }
+        Ok(())
     }
 
     fn missing(&self, name: Sym, from: &str) -> String {
@@ -764,6 +923,7 @@ impl<'a> Loader<'a> {
         self.open += 1;
         let no_prelude = ast.exts.iter().any(|e| self.names.str(*e) == "NoImplicitPrelude");
         let implicit_prelude = !no_prelude && !ast.imports.iter().any(|i| i.module == self.prelude);
+        let mut also = Vec::new();
         let mut deps = Vec::with_capacity(ast.imports.len() + 1);
         // The libraries that this file names, for all of its headers. Errors come below.
         let addresses: Vec<String> = ast.imports.iter().filter(|i| i.c).map(|i| self.names.str(i.module).to_string()).filter(|h| cimport::is_address(h)).collect();
@@ -802,12 +962,14 @@ impl<'a> Loader<'a> {
             // What list syntax means then.
             let m = self.names.intern("GHC.IsList");
             if m != name {
-                self.module(m, &file)?;
+                let i = self.module(m, &file)?;
+                also.push(i);
             }
         }
         if quote::used(&ast) {
             let m = self.names.intern(quote::MODULE);
-            self.library(m)?;
+            let i = self.library(m)?;
+            also.push(i);
         }
         if implicit_prelude {
             deps.push(self.module(self.prelude, &file)?);
@@ -830,7 +992,8 @@ impl<'a> Loader<'a> {
                         // Errors point at the deriving clause.
                         if quote::used(&a) {
                             let m = self.names.intern(quote::MODULE);
-                            self.library(m)?;
+                            let i = self.library(m)?;
+                            also.push(i);
                         }
                         a.relocate(|s| from[from.partition_point(|f| f.0 <= s.lo).max(1) - 1].1);
                         Some(a)
@@ -839,7 +1002,7 @@ impl<'a> Loader<'a> {
             }
         };
         let i = self.mods.len();
-        self.mods.push(Source { name, file, src, ast, derived, deps, implicit_prelude, repl, c, remote: None, missing: false, unit: self.unit, boot, of_boot: None });
+        self.mods.push(Source { name, file, src, ast, derived, deps, also, implicit_prelude, repl, c, remote: None, missing: false, unit: self.unit, boot, of_boot: None });
         self.open -= 1;
         if boot {
             self.boots.insert((self.unit, name), i);
@@ -868,6 +1031,7 @@ impl<'a> Loader<'a> {
             ast: Ast::default(),
             derived: None,
             deps: Vec::new(),
+            also: Vec::new(),
             implicit_prelude: false,
             repl: None,
             unit: self.unit,

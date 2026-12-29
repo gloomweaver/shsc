@@ -8,9 +8,8 @@ mod single;
 
 use cimport::CModule;
 use std::sync::Arc;
-use front::hir::{Hir, ModId};
-use front::{hir_dump, load, rename, typecheck};
-use syntax::span::Diag;
+use front::hir::ModId;
+use front::{hir_dump, load, typecheck};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use syntax::intern::Interner;
@@ -78,7 +77,9 @@ impl Options {
 fn main() -> ExitCode {
     // Passes recurse over source nesting, so give them room.
     let t = std::thread::Builder::new().stack_size(1 << 30).spawn(run).unwrap();
-    t.join().unwrap_or(ExitCode::from(101))
+    let code = t.join().unwrap_or(ExitCode::from(101));
+    front::saved::finish();
+    code
 }
 
 fn run() -> ExitCode {
@@ -166,17 +167,6 @@ fn dump_file(what: &str, file: &str) -> Result<(), String> {
     }
     let errs: Vec<String> = lexed.errors.iter().map(|e| e.show(file, &src)).collect();
     if errs.is_empty() { Ok(()) } else { Err(errs.join("\n")) }
-}
-
-fn report(h: &Hir, errors: &[(ModId, Diag)]) -> Result<(), String> {
-    if errors.is_empty() {
-        return Ok(());
-    }
-    let show = |(m, d): &(ModId, Diag)| {
-        let m = &h.modules[m.0 as usize];
-        d.show(&m.file, &m.src)
-    };
-    Err(errors.iter().map(show).collect::<Vec<_>>().join("\n"))
 }
 
 fn dump_program(what: &str, file: &str) -> Result<(), String> {
@@ -305,7 +295,6 @@ type Built = (back::stg::Program, Vec<Arc<CModule>>, Vec<Arc<load::Remote>>, Vec
 
 /// Runs the passes up to the dump asked for, or all of them for `""`.
 fn program(what: &str, file: &str, project: &Option<packages::Project>, dirs: &[PathBuf], inputs: &Inputs) -> Result<Option<Built>, String> {
-    let mut names = Interner::new();
     let path = Path::new(file);
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut time = Timer::new();
@@ -322,25 +311,29 @@ fn program(what: &str, file: &str, project: &Option<packages::Project>, dirs: &[
         }
         None => vec![load::Unit { dirs: [&[dir], dirs].concat(), ..Default::default() }],
     };
-    let mut l = load::Loader::with_units(&mut names, units, lib_dir());
-    l.watch = inputs.as_ref().map(packages::watch);
-    l.program(path)?;
-    let mut c_code = if what.is_empty() { l.c_archives()? } else { vec![] };
-    let (mods, units) = (l.mods, l.units);
+    let saved = packages::saved(&units, inputs.is_some());
+    let front::phases::Done { mut names, mods, out: r, checked, reads } = front::phases::Job {
+        file: path,
+        units: units.clone(),
+        lib: lib_dir(),
+        hash: inputs.as_ref().map(|_| packages::hash as fn(&[u8]) -> String),
+        saved,
+        lap: &mut |pass| time.lap(pass),
+        only_names: what == "hir",
+    }
+    .run()?;
+    if let Some(i) = inputs {
+        i.borrow_mut().extend(reads);
+    }
+    let mut c_code = if what.is_empty() { load::archives(&units, &mods)? } else { vec![] };
     let headers = mods.iter().filter_map(|m| m.c.clone()).collect();
     let remotes = load::remotes(&mods);
-    time.lap("parse");
-    let r = rename::rename(&mods, &mut names);
-    report(&r.hir, &r.errors)?;
-    time.lap("rename");
     let last = ModId(mods.len() as u32 - 1);
     if what == "hir" {
         print!("{}", hir_dump::dump(&r.hir, &names, last));
         return Ok(None);
     }
-    let (mut t, errors) = typecheck::check(&r.hir, &mut names, r.main);
-    report(&r.hir, &errors)?;
-    time.lap("typecheck");
+    let mut t = checked.unwrap().t;
     if what == "types" {
         print!("{}", typecheck::dump(&r.hir, &mut t, &names, last));
         return Ok(None);

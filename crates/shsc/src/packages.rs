@@ -529,7 +529,7 @@ fn verify() -> Res<()> {
 
 fn clean() -> Res<()> {
     let home = Home::find()?;
-    for d in ["build", "c", "store", "archives", "cabal"] {
+    for d in ["build", "checked", "c", "store", "archives", "cabal"] {
         let d = home.dir.join(d);
         if d.exists() {
             std::fs::remove_dir_all(&d).map_err(|e| store::io(&d, e))?;
@@ -583,7 +583,7 @@ impl Project {
         let links = links(&m, &lock);
         let unlinked = unlinked(&links, &units);
         let warnings = units.iter().flat_map(|u| u.warnings.iter().map(|w| (u.name.clone(), w.clone()))).collect();
-        let units: Vec<load::Unit> = units.into_iter().map(unit).collect();
+        let units: Vec<load::Unit> = units.into_iter().map(|u| unit(u, &home.dir.join("store"))).collect();
         // What is in a folder is not known by its files, since there may be new ones.
         let folders = links.iter().filter(|l| l.1.sources.is_empty()).filter_map(|(dir, l)| if let Origin::Path(p) = &l.origin { Some(cbuild::stamp_all(&dir.join(p))) } else { None });
         let plan = format!("{units:?} {:?} {:?} {:?}", links, lock.c_libs, folders.collect::<Vec<_>>());
@@ -670,6 +670,27 @@ fn program_file(out: &Path, b: &[u8]) -> Res<()> {
     r.map_err(|e| store::io(out, e))
 }
 
+pub fn hash(b: &[u8]) -> String {
+    fetch::sha256(b)
+}
+
+/// Where checked library modules and packages are kept. They depend on the compiler and
+/// on how the packages are set up; `SHSC_SAVED=0` does without.
+pub fn saved(units: &[load::Unit], hashed: bool) -> Option<front::saved::Place> {
+    if std::env::var_os("SHSC_SAVED").is_some_and(|v| v == "0") {
+        return None;
+    }
+    use std::os::unix::fs::MetadataExt;
+    let exe = std::env::current_exe().ok()?;
+    let m = std::fs::metadata(&exe).ok()?;
+    let me = (m.len(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec(), m.ino());
+    let fixed: Vec<(usize, &load::Unit)> = units.iter().enumerate().filter(|u| u.1.fixed).collect();
+    // Packages with C or `.hsc` files are compiled for these flags.
+    let c = if fixed.is_empty() { None } else { Some((cimport::compiler(), units.first().map(|u| &u.cflags))) };
+    let key = format!("{} {exe:?} {me:?} {hashed}\n{:?}\n{c:?}\n{fixed:?}", env!("CARGO_PKG_VERSION"), crate::lib_dir());
+    Some(front::saved::Place { dir: Home::find().ok()?.dir.join("checked"), key, hash })
+}
+
 /// Files that went into a build with their hashes, and those that were missing.
 pub type Inputs = Rc<RefCell<Vec<(PathBuf, Option<String>)>>>;
 
@@ -696,7 +717,7 @@ pub fn for_editor(dir: &Path, named: &[front::named::Named]) -> Res<Vec<load::Un
     }
     let (m, home) = (Manifest::read(dir)?, Home::find()?);
     let lock = project::ready(&home, &m)?;
-    let mut us: Vec<load::Unit> = project::units(&home, &m, &lock)?.into_iter().map(unit).collect();
+    let mut us: Vec<load::Unit> = project::units(&home, &m, &lock)?.into_iter().map(|u| unit(u, &home.dir.join("store"))).collect();
     // One that is missing is a problem of the imports that need it.
     for (dir, l) in &links(&m, &lock) {
         match cbuild::find(&home, dir, l, lock.c_lib(l).and_then(|x| x.pin.as_ref()), false) {
@@ -713,8 +734,9 @@ pub fn for_editor(dir: &Path, named: &[front::named::Named]) -> Res<Vec<load::Un
     Ok(us)
 }
 
-fn unit(u: project::Unit) -> load::Unit {
+fn unit(u: project::Unit, store: &Path) -> load::Unit {
     load::Unit {
+        fixed: !u.dirs.is_empty() && u.dirs.iter().chain(&u.includes).all(|d| d.starts_with(store)),
         name: u.name,
         dirs: u.dirs,
         exposed: u.exposed,

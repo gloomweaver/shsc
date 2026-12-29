@@ -871,3 +871,5 @@ impl Lexed {
         out
     }
 }
+
+crate::save_enum! { Lit { 0 Int(a), 1 BigInt(a), 2 Frac(a), 3 Char(a), 4 Str(a), 5 Prim(a, b) } }

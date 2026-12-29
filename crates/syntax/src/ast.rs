@@ -508,3 +508,25 @@ impl Ast {
         self.expr.nodes.len() + self.pat.nodes.len() + self.ty.nodes.len() + self.decl.nodes.len()
     }
 }
+
+crate::save_plain!(
+    ExprId, PatId, TypeId, DeclId, StmtId, AltId, RhsId, FieldId, ConId, LitId, Name, Expr, Pat, Type, Decl, Stmt, Alt, Rhs, Field,
+    Con, DataDecl, ClassDecl, InstDecl, FamDecl, PatSyn, Item, Assoc,
+);
+crate::save_struct! {
+    Import { module, c, package, qualified, alias, hiding, items, span }
+    Quoted { data, class, inst, family, patsyn }
+    Ast {
+        name, exports, imports, decls, exts, lost, expr, pat, ty, decl, stmt, alt, rhs, field, con, data, class, inst, family, patsyn,
+        quoted, lits, extra,
+    }
+}
+impl<T: crate::save::Save> crate::save::Save for Arena<T> {
+    fn put(&self, o: &mut crate::save::Out) {
+        self.nodes.put(o);
+        self.spans.put(o);
+    }
+    fn get(i: &mut crate::save::In) -> Self {
+        Arena { nodes: Vec::get(i), spans: Vec::get(i) }
+    }
+}

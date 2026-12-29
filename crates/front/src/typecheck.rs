@@ -112,6 +112,7 @@ pub struct Typed {
     pub metas: Vec<Meta>,
 }
 
+#[derive(Clone, Copy)]
 pub struct Meta {
     pub sol: Option<Ty>,
     pub level: u32,
@@ -976,7 +977,7 @@ impl<'a> Checker<'a> {
         }
         // Synonyms were expanded with families that had no equations.
         self.synonyms.clear();
-        for (c, i) in self.t.tys.families_ready(&known, a.eqns > 0) {
+        for (c, i) in self.t.tys.families_ready(&known) {
             let (m, span) = spans[&(c, i)];
             self.module = m;
             let m = format!("conflicting instances of the family `{}'", self.names.str(h.tycon(c).name));
@@ -2191,4 +2192,22 @@ pub fn dump(h: &Hir, t: &mut Typed, names: &Interner, m: ModId) -> String {
         out += &format!("{pad}{} :: {shown}\n", names.str(v.name));
     }
     out
+}
+
+syntax::save_plain!(EvId, DictVar, ScopeId, Meta);
+syntax::save_enum! {
+    Ev {
+        0 Unsolved, 1 Given(a), 2 Super(a, b), 3 Inst(a, b, c), 4 Typeable(a, b), 5 TypeableApp(a, b), 6 Lit(a), 7 WithDict(a),
+        8 Abs(a, b, c), 9 App(a, b, c, d), 10 Cast(a, b), 11 Coercible(a), 12 Same(a),
+    }
+}
+syntax::save_struct! {
+    Abs { tvs, dicts }
+    Step { tys, evs }
+    ConTy { univ, ex, ctx, fields, result, sigma }
+    ClassTy { tvs, supers, eqs, defaults, methods }
+    Typed {
+        tys, var_ty, expr_ty, pat_ty, insts, gens, abs, con_pats, lit_ev, pat_ev, evs, dict_ty, cons, classes, inst_tys, metas,
+    }
+    Checked { t, errors, modules, tv_level, by_class }
 }

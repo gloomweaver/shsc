@@ -1,0 +1,249 @@
+//! What is kept between builds must never show: every build here is compared with one
+//! that does without.
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+struct World {
+    dir: PathBuf,
+    exe: PathBuf,
+}
+
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let t = to.join(e.file_name());
+        if e.path().is_dir() { copy(&e.path(), &t) } else { std::fs::copy(e.path(), t).map(|_| ()).unwrap() }
+    }
+}
+
+impl World {
+    /// With a library of its own, so that it can be changed.
+    fn new(name: &str) -> World {
+        let dir = std::env::temp_dir().join(format!("shsc-saved-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        copy(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib"), &dir.join("lib"));
+        // Files that changed a moment ago are not trusted.
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        World { dir, exe: env!("CARGO_BIN_EXE_shsc").into() }
+    }
+    fn write(&self, file: &str, text: &str) {
+        let p = self.dir.join(file);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    fn shsc(&self, saved: bool, out: &str) -> Output {
+        let mut c = Command::new(&self.exe);
+        c.args(["build", "Main.hs", "-o", out]).current_dir(&self.dir);
+        c.env("SHSC_HOME", self.dir.join("home")).env("SHSC_LIB", self.dir.join("lib")).env("SHSC_TIME", "1");
+        if saved { c.env_remove("SHSC_SAVED") } else { c.env("SHSC_SAVED", "0") };
+        c.output().unwrap()
+    }
+    /// Builds both ways, and says whether saved results were used, and what the program
+    /// prints or what is wrong with it.
+    fn build(&self) -> (bool, String) {
+        let (a, b) = (self.shsc(true, "a"), self.shsc(false, "b"));
+        let text = |o: &Output| {
+            let e = String::from_utf8_lossy(&o.stderr).into_owned();
+            e.lines().filter(|l| !l.ends_with(" ms")).collect::<Vec<_>>().join("\n")
+        };
+        assert_eq!(text(&a), text(&b));
+        assert_eq!(a.status.success(), b.status.success());
+        let used = String::from_utf8_lossy(&a.stderr).lines().any(|l| l.trim_start().starts_with("load "));
+        if !a.status.success() {
+            return (used, text(&a));
+        }
+        let (x, y) = (std::fs::read(self.dir.join("a")).unwrap(), std::fs::read(self.dir.join("b")).unwrap());
+        assert!(x == y, "the program differs from that of a clean build");
+        (used, String::from_utf8(Command::new(self.dir.join("a")).output().unwrap().stdout).unwrap())
+    }
+    fn files(&self) -> Vec<PathBuf> {
+        std::fs::read_dir(self.dir.join("home/checked")).into_iter().flatten().flatten().map(|e| e.path()).collect()
+    }
+}
+impl Drop for World {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+const MAIN: &str = "module Main where\nimport A\nimport qualified Data.Map as M\nmain :: IO ()\nmain = print (M.toList (M.fromList [(a, 'x')]))\n";
+
+#[test]
+fn own_modules() {
+    let w = World::new("own");
+    w.write("Main.hs", MAIN);
+    w.write("A.hs", "module A where\na :: Int\na = 1\n");
+    assert_eq!(w.build(), (false, "[(1,'x')]\n".into()));
+    assert_eq!(w.build(), (true, "[(1,'x')]\n".into()));
+    w.write("A.hs", "module A where\na :: Int\na = 2\n");
+    assert_eq!(w.build(), (true, "[(2,'x')]\n".into()));
+    // Another type, which only shows in the module that imports it.
+    w.write("A.hs", "module A where\na :: Bool\na = True\n");
+    assert_eq!(w.build(), (true, "[(True,'x')]\n".into()));
+    w.write("A.hs", "module A where\na :: Int -> Int\na = id\n");
+    let (used, e) = w.build();
+    assert!(used && e.contains("no instance for"), "{e}");
+    // An instance for a type and class of the library.
+    w.write("A.hs", "module A where\nimport Data.Monoid\ninstance Show (a -> b) where show _ = \"fun\"\na :: Sum Int\na = Sum 1\n");
+    w.write("Main.hs", "module Main where\nimport A\nmain :: IO ()\nmain = print (a, not)\n");
+    assert_eq!(w.build().1, "(Sum {getSum = 1},fun)\n");
+    assert_eq!(w.build(), (true, "(Sum {getSum = 1},fun)\n".into()));
+}
+
+#[test]
+fn errors_are_the_same() {
+    let w = World::new("errors");
+    for text in [
+        "module Main where\nmain = putStrLn (\n",
+        "module Main where\nimport Data.Nowhere\nmain = print 1\n",
+        "module Main where\nimport Data.Map (nothing)\nmain = print 1\n",
+        "module Main where\nmain = print (x + 1)\n",
+        "module Main where\nmain = putStrLn 'c'\n",
+        "module Main where\nx = 1\n",
+        "module Main where\ninstance Show Int where show _ = \"\"\nmain = print 1\n",
+        "{-# LANGUAGE TypeFamilies #-}\nmodule Main where\nimport GHC.Exts\ntype instance Item [a] = Int\nmain = print 1\n",
+        "module Main where\nimport Main2\nmain = print 1\n",
+    ] {
+        w.write("Main.hs", text);
+        let first = w.build().1;
+        assert!(!first.is_empty());
+        assert_eq!(w.build().1, first);
+    }
+}
+
+#[test]
+fn imports_that_are_not_what_they_seem() {
+    let w = World::new("imports");
+    let mut seen = Vec::new();
+    for text in [
+        "{-# LANGUAGE CPP #-}\nmodule Main where\n#if 0\nimport Data.Map\nimport Data.Set\n#endif\nimport Data.List\nmain = print (sort [2, 1])\n",
+        "module Main where\n{-\nimport Data.Map\n-}\nimport Data.List\nmain = print (sort [2, 1])\n",
+        "module Main where\nimport\n  Data.List\nimport qualified\n  Data.Char as C\nmain = print (sort [2, 1], C.ord 'a')\n",
+        "module Main where {\nimport Data.List; import Data.Char;\nmain = print (sort [2, 1], ord 'a') }\n",
+        "{-# LANGUAGE OverloadedLists #-}\nmodule Main where\nimport Data.Set (Set)\nmain = print ([2, 1] :: Set Int)\n",
+        "{-# LANGUAGE NoImplicitPrelude #-}\nmodule Main where\nimport System.IO (print)\nmain = print 'a'\n",
+        "{-# LANGUAGE TypeFamilies #-}\nmodule Main where\nclass C a where { type T a; type T a = Int; f :: a -> T a }\ninstance C Bool where f _ = 3\nmain = print (f True)\n",
+    ] {
+        w.write("Main.hs", text);
+        let first = w.build().1;
+        assert_eq!(w.build(), (true, first.clone()), "{text}");
+        seen.push(first);
+    }
+    assert_eq!(seen[..3], ["[1,2]\n", "[1,2]\n", "([1,2],97)\n"], "{seen:?}");
+}
+
+/// A module that only seems to be imported must not lend its instances. Both builds guess
+/// the same, so this looks at what they say.
+#[test]
+fn a_comment_brings_no_instances() {
+    let w = World::new("comment");
+    w.write("lib/Data/Orphan.hs", "module Data.Orphan where\ninstance Show (a -> b) where show _ = \"fun\"\n");
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    let with = "module Main where\nimport Data.Orphan\nmain = print not\n";
+    let without = "module Main where\n{-\nimport Data.Orphan\n-}\nmain = print not\n";
+    for _ in 0..2 {
+        w.write("Main.hs", with);
+        assert_eq!(w.build().1, "fun\n");
+        w.write("Main.hs", without);
+        let e = w.build().1;
+        assert!(e.contains("no instance for"), "{e}");
+    }
+}
+
+#[test]
+fn changes_of_the_library() {
+    let w = World::new("lib");
+    w.write("lib/Data/Mine.hs", "module Data.Mine where\nmine :: Int\nmine = 111\n");
+    w.write("Main.hs", "module Main where\nimport Data.Mine\nmain = print mine\n");
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    assert_eq!(w.build(), (false, "111\n".into()));
+    assert_eq!(w.build(), (true, "111\n".into()));
+    // As long as before, and with the old time.
+    let p = w.dir.join("lib/Data/Mine.hs");
+    let time = std::fs::metadata(&p).unwrap().modified().unwrap();
+    w.write("lib/Data/Mine.hs", "module Data.Mine where\nmine :: Int\nmine = 222\n");
+    std::fs::File::options().append(true).open(&p).unwrap().set_modified(time).unwrap();
+    assert_eq!(w.build(), (false, "222\n".into()));
+    // Also when another file takes its place.
+    w.write("lib/Data/New.hs", "module Data.Mine where\nmine :: Int\nmine = 333\n");
+    std::fs::File::options().append(true).open(w.dir.join("lib/Data/New.hs")).unwrap().set_modified(time).unwrap();
+    std::fs::rename(w.dir.join("lib/Data/New.hs"), &p).unwrap();
+    assert_eq!(w.build().1, "333\n");
+    std::fs::remove_file(&p).unwrap();
+    assert!(w.build().1.contains("could not find module"));
+    w.write("lib/Data/Mine.lhs", "> module Data.Mine where\n> mine :: Int\n> mine = 444\n");
+    assert_eq!(w.build().1, "444\n");
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    assert_eq!(w.build().1, "444\n");
+    // The other ending comes first, and it was missing before.
+    w.write("lib/Data/Mine.hs", "module Data.Mine where\nmine :: Int\nmine = 555\n");
+    assert_eq!(w.build().1, "555\n");
+}
+
+#[test]
+fn a_file_that_just_changed_is_not_trusted() {
+    let w = World::new("fresh");
+    w.write("Main.hs", "module Main where\nmain = print 1\n");
+    let p = w.dir.join("lib/Prelude.hs");
+    let text = std::fs::read_to_string(&p).unwrap();
+    std::fs::File::options().append(true).open(&p).unwrap().set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60)).unwrap();
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), text);
+    assert_eq!(w.build(), (false, "1\n".into()));
+    assert_eq!(w.build(), (false, "1\n".into()));
+}
+
+#[test]
+fn damaged_files() {
+    let w = World::new("damaged");
+    w.write("Main.hs", "module Main where\nmain = print 1\n");
+    assert_eq!(w.build(), (false, "1\n".into()));
+    let [file] = &w.files()[..] else { panic!("{:?}", w.files()) };
+    let good = std::fs::read(file).unwrap();
+    for at in [0, 9, 87, 88, 5000, good.len() / 2, good.len() - 1] {
+        let mut bad = good.clone();
+        bad[at] ^= 4;
+        std::fs::write(file, bad).unwrap();
+        assert_eq!(w.build(), (false, "1\n".into()), "byte {at}");
+        assert_eq!(w.build(), (true, "1\n".into()), "after byte {at}");
+    }
+    for len in [0, 50, 88, 5000, good.len() - 1] {
+        std::fs::write(file, &good[..len]).unwrap();
+        assert_eq!(w.build(), (false, "1\n".into()), "{len} bytes");
+    }
+}
+
+#[test]
+fn another_compiler() {
+    let mut w = World::new("compiler");
+    w.write("Main.hs", "module Main where\nmain = print 1\n");
+    std::fs::copy(env!("CARGO_BIN_EXE_shsc"), w.dir.join("shsc")).unwrap();
+    w.exe = w.dir.join("shsc");
+    assert_eq!(w.build(), (false, "1\n".into()));
+    assert_eq!(w.build(), (true, "1\n".into()));
+    // The same program under the same name, but installed again.
+    std::fs::copy(env!("CARGO_BIN_EXE_shsc"), w.dir.join("next")).unwrap();
+    std::fs::rename(w.dir.join("next"), &w.exe).unwrap();
+    assert_eq!(w.build(), (false, "1\n".into()));
+}
+
+#[test]
+fn several_at_once() {
+    let w = World::new("several");
+    w.write("Main.hs", "module Main where\nimport Data.List\nmain = print (sort [2, 1])\n");
+    std::thread::scope(|s| {
+        for i in 0..4 {
+            let w = &w;
+            s.spawn(move || assert!(w.shsc(true, &format!("out{i}")).status.success()));
+        }
+    });
+    assert_eq!(w.files().len(), 1, "{:?}", w.files());
+    assert_eq!(w.build(), (true, "[1,2]\n".into()));
+}
+
+#[test]
+fn nowhere_to_write() {
+    let w = World::new("nowhere");
+    w.write("Main.hs", "module Main where\nmain = print 1\n");
+    w.write("home", "a file");
+    assert_eq!(w.build(), (false, "1\n".into()));
+}

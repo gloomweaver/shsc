@@ -343,9 +343,8 @@ impl Types {
     }
 
     /// To be called once every equation is there. Returns the equations that
-    /// contradict an earlier one. `known` equations of each family were ready before;
-    /// with `again`, types were built with those.
-    pub fn families_ready(&mut self, known: &FxMap<TyConId, usize>, again: bool) -> Vec<(TyConId, usize)> {
+    /// contradict an earlier one. `known` equations of each family were ready before.
+    pub fn families_ready(&mut self, known: &FxMap<TyConId, usize>) -> Vec<(TyConId, usize)> {
         let mut bad = Vec::new();
         let mut ids: Vec<TyConId> = self.fams.map.keys().copied().collect();
         ids.sort_unstable();
@@ -362,11 +361,7 @@ impl Types {
             }
         }
         self.fams.ready = true;
-        if again {
-            self.doubt_fams();
-        } else {
-            self.forget_fams();
-        }
+        self.doubt_fams();
         bad
     }
 
@@ -407,4 +402,11 @@ impl Types {
     pub fn is_data_fam(&self, c: TyConId) -> bool {
         self.fams.map.get(&c).is_some_and(|f| f.data)
     }
+}
+
+syntax::save_plain!(Builtin);
+syntax::save_struct! {
+    Equation { tvs, lhs, rhs, after }
+    Family { data, arity, closed, inj, eqs }
+    Families { map, reps, doubt, ready, too_deep, builtin, depth, steps }
 }

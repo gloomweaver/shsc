@@ -69,7 +69,10 @@ pub struct Types {
     nodes: Vec<TyNode>,
     flags: Vec<u8>,
     args: Vec<u32>,
-    map: FxMap<Box<[u32]>, Ty>,
+    /// Finds a node by what it is made of: numbers of nodes plus one, by hash.
+    table: Vec<u32>,
+    /// Applications of families that could be reduced.
+    reduced: FxMap<Box<[u32]>, Ty>,
     key: Vec<u32>,
     pub tv_names: Vec<Sym>,
     /// Variables that some context equates with another type; Core leaves such
@@ -147,9 +150,10 @@ impl Types {
 
     /// Interns the type spelled by `self.key`; children start at `kids`.
     fn intern(&mut self, own: u8, build: impl FnOnce(&mut Self) -> TyNode, kids: std::ops::Range<usize>) -> Ty {
-        if let Some(t) = self.map.get(&self.key[..]) {
-            return *t;
-        }
+        let at = match self.find() {
+            Ok(t) => return t,
+            Err(at) => at,
+        };
         let mut f = own;
         for k in &self.key[kids] {
             f |= self.flags[*k as usize];
@@ -158,8 +162,86 @@ impl Types {
         self.nodes.push(n);
         self.flags.push(f);
         let t = Ty(self.nodes.len() as u32 - 1);
-        self.map.insert(self.key.clone().into_boxed_slice(), t);
+        self.table[at] = t.0 + 1;
+        if self.nodes.len() * 2 > self.table.len() {
+            self.grow();
+        }
         t
+    }
+    /// The type spelled by `self.key`, or its place in the table.
+    fn find(&mut self) -> Result<Ty, usize> {
+        if self.table.is_empty() {
+            self.table = vec![0; 1024];
+        }
+        let mask = self.table.len() - 1;
+        let mut i = hash(&self.key) & mask;
+        loop {
+            match self.table[i] {
+                0 => return Err(i),
+                t if self.spelled(Ty(t - 1)) => return Ok(Ty(t - 1)),
+                _ => i = (i + 1) & mask,
+            }
+        }
+    }
+    fn list_is<T>(&self, l: List<T>, k: &[u32]) -> bool {
+        self.args[l.start as usize..(l.start + l.len) as usize] == *k
+    }
+    /// Whether `self.key` spells this node.
+    fn spelled(&self, t: Ty) -> bool {
+        let k = &self.key[..];
+        match self.node(t) {
+            TyNode::Con(c, l) => k[0] == 0 && k[1] == c.0 && self.list_is(l, &k[2..]),
+            TyNode::Dict(c, l) => k[0] == 1 && k[1] == c.0 && self.list_is(l, &k[2..]),
+            TyNode::App(a, b) => k == [2, a.0, b.0],
+            TyNode::Var(v) => k == [3, v.0],
+            TyNode::Meta(m) => k == [4, m],
+            TyNode::Eq(a, b) => k == [5, a.0, b.0],
+            TyNode::Forall(vs, ps, b) => {
+                let (n, end) = (2 + vs.len as usize, k.len() - 1);
+                k[0] == 6 && k[1] == vs.len && k[end] == b.0 && self.list_is(vs, &k[2..n]) && self.list_is(ps, &k[n..end])
+            }
+            TyNode::Fam(c, l) => k[0] == 7 && k[1] == c.0 && self.list_is(l, &k[2..]),
+            TyNode::Lit(n) => k == [8, n],
+        }
+    }
+    /// Sets `self.key` to what spells this node.
+    fn spell(&mut self, t: Ty) {
+        let n = self.node(t);
+        let (key, args) = (&mut self.key, &self.args);
+        key.clear();
+        let mut list = |head: [u32; 2], start: u32, len: u32| {
+            key.extend(head);
+            key.extend_from_slice(&args[start as usize..(start + len) as usize]);
+        };
+        match n {
+            TyNode::Con(c, l) => list([0, c.0], l.start, l.len),
+            TyNode::Dict(c, l) => list([1, c.0], l.start, l.len),
+            TyNode::Fam(c, l) => list([7, c.0], l.start, l.len),
+            TyNode::Forall(vs, ps, b) => {
+                list([6, vs.len], vs.start, vs.len);
+                key.extend_from_slice(&args[ps.start as usize..(ps.start + ps.len) as usize]);
+                key.push(b.0);
+            }
+            TyNode::App(a, b) => key.extend([2, a.0, b.0]),
+            TyNode::Eq(a, b) => key.extend([5, a.0, b.0]),
+            TyNode::Var(v) => key.extend([3, v.0]),
+            TyNode::Meta(m) => key.extend([4, m]),
+            TyNode::Lit(n) => key.extend([8, n]),
+        }
+    }
+    #[cold]
+    fn grow(&mut self) {
+        let mask = self.table.len() * 4 - 1;
+        let mut table = vec![0; mask + 1];
+        for t in 0..self.nodes.len() as u32 {
+            self.spell(Ty(t));
+            let mut i = hash(&self.key) & mask;
+            while table[i] != 0 {
+                i = (i + 1) & mask;
+            }
+            table[i] = t + 1;
+        }
+        self.table = table;
     }
     fn store<T>(&mut self, r: std::ops::Range<usize>) -> List<T> {
         let start = self.args.len() as u32;
@@ -228,43 +310,31 @@ impl Types {
     /// What `fam` found out before.
     pub(crate) fn known_fam(&mut self, c: TyConId, args: &[Ty]) -> Option<Ty> {
         self.fam_key(c, args);
-        let t = self.map.get(&self.key[..]).copied()?;
+        if let Some(t) = self.reduced.get(&self.key[..]) {
+            return Some(*t);
+        }
+        let t = self.find().ok()?;
         // Tried again once; if it is still stuck, it keeps its number.
-        if !self.fams.doubt.is_empty() && self.is_app_of(t, c, args) && self.fams.doubt.remove(&t) {
+        if !self.fams.doubt.is_empty() && self.fams.doubt.remove(&t) {
             return None;
         }
         Some(t)
     }
-    fn is_app_of(&self, t: Ty, c: TyConId, args: &[Ty]) -> bool {
-        matches!(self.node(t), TyNode::Fam(d, l) if c == d && self.list::<Ty>(l).eq(args.iter().copied()))
+    pub(crate) fn remember_fam(&mut self, c: TyConId, args: &[Ty], t: Ty) {
+        self.fam_key(c, args);
+        self.reduced.insert(self.key.clone().into_boxed_slice(), t);
     }
     /// With new equations: what was stuck may not be any more. Types that were built
     /// before contain those applications, so they are not made anew.
     pub(crate) fn doubt_fams(&mut self) {
-        let mut map = std::mem::take(&mut self.map);
-        map.retain(|k, t| {
-            if k[0] != 7 {
-                return true;
-            }
-            let own = matches!(self.node(*t), TyNode::Fam(d, l) if k[1] == d.0 && self.args[l.start as usize..(l.start + l.len) as usize] == k[2..]);
-            if own {
-                self.fams.doubt.insert(*t);
-            }
-            own || !self.has_fam(*t)
-        });
-        self.map = map;
-    }
-    pub(crate) fn remember_fam(&mut self, c: TyConId, args: &[Ty], t: Ty) {
-        self.fam_key(c, args);
-        self.map.insert(self.key.clone().into_boxed_slice(), t);
+        self.reduced.clear();
+        let all = self.nodes.iter().zip(0..).filter(|(n, _)| matches!(n, TyNode::Fam(..)));
+        self.fams.doubt = all.map(|(_, i)| Ty(i)).collect();
     }
     pub(crate) fn stuck_fam(&mut self, c: TyConId, args: &[Ty]) -> Ty {
         self.fam_key(c, args);
         let n = self.key.len();
         self.intern(FAM, |s| TyNode::Fam(c, s.store(2..n)), 2..n)
-    }
-    pub(crate) fn forget_fams(&mut self) {
-        self.map.retain(|k, _| k[0] != 7);
     }
     /// Application, kept in the `Con` form when the head is a constructor.
     pub fn app(&mut self, f: Ty, a: Ty) -> Ty {
@@ -575,4 +645,15 @@ impl<'a> TyPrinter<'a> {
         let s = format!("{name} {}", v.join(" "));
         if prec > 1 { format!("({s})") } else { s }
     }
+}
+
+fn hash(key: &[u32]) -> usize {
+    let h = key.iter().fold(key.len() as u64, |h, k| (h.rotate_left(5) ^ *k as u64).wrapping_mul(0x517c_c1b7_2722_0a95));
+    (h ^ (h >> 32)) as usize
+}
+
+syntax::save_plain!(Ty, TvId, TyNode);
+syntax::save_enum! { TyLit { 0 Num(a), 1 Str(a), 2 Char(a) } }
+syntax::save_struct! {
+    Types { nodes, flags, args, table, reduced, key, tv_names, loose, any, fun, world, ret, pair, ev, tuples, cunit, cpair, fams, lits, lit_ids }
 }

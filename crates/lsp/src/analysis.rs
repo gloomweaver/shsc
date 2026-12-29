@@ -695,6 +695,7 @@ fn hollow() -> Source {
         ast: Default::default(),
         derived: None,
         deps: Vec::new(),
+        also: Vec::new(),
         implicit_prelude: false,
         repl: None,
         unit: 0,

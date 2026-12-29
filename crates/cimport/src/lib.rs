@@ -68,6 +68,11 @@ fn clang() -> Res<PathBuf> {
     })
 }
 
+/// Changes when another clang is used, on which the text of `.hsc` files depends.
+pub fn compiler() -> String {
+    clang().map_or(String::new(), |c| format!("{} {}", c.display(), stamp(&c)))
+}
+
 pub fn hash(parts: &[&str]) -> String {
     let mut h = [0xcbf29ce484222325u64, 0x9e3779b97f4a7c15];
     for p in parts {
