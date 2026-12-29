@@ -1,8 +1,8 @@
 # shsc, the Slop Haskell Compiler
 
-A Haskell compiler written from scratch in Rust, made to compile fast. One program
+A Haskell compiler slopped from scratch in Rust, made to compile fast. One program
 holds the compiler, a prompt like ghci, a package manager, a formatter, a linter and
-a language server.
+a language server. This is a recreational coding project.
 
 ```haskell
 import qualified Data.Map as M
