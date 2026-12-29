@@ -96,6 +96,8 @@ pub struct Simp<'a, 'b> {
     def: Vec<Def>,
     unf: Vec<Option<Unf>>,
     tvs: FxMap<TvId, Ty>,
+    /// Bound by a pattern, but used in a join point outside of it.
+    escaped: FxSet<TvId>,
     ren: Vec<(u32, V)>,
     epoch: u32,
     depth: u32,
@@ -123,6 +125,7 @@ pub fn simplify(c: &mut Core, rounds: u32) {
         def: vec![],
         unf: vec![],
         tvs: FxMap::default(),
+        escaped: FxSet::default(),
         ren: vec![],
         epoch: 0,
         depth: 0,
@@ -1325,6 +1328,9 @@ impl Simp<'_, '_> {
         match self.sub[j.0 as usize] {
             Sub::Join(vs, r, k) => {
                 self.sub[j.0 as usize] = Sub::Jumps;
+                for (v, t) in self.instance(vs, l) {
+                    self.tvs.insert(v, t);
+                }
                 let mut k = k;
                 for a in self.c.vec(l).into_iter().rev() {
                     k = self.k(K::App(a, false, k));
@@ -1342,7 +1348,8 @@ impl Simp<'_, '_> {
                     return self.simp(e, k);
                 }
                 let e = self.c.e(CE::Lam(vs, r));
-                let e = self.copy(e, vec![]);
+                let s = self.instance(vs, l);
+                let e = self.copy(e, s);
                 self.simp(e, k)
             }
             _ => {
@@ -1351,6 +1358,43 @@ impl Simp<'_, '_> {
                 let t = self.result(t, k);
                 self.c.e(CE::Jump(j, l, t))
             }
+        }
+    }
+
+    /// What the types that only a jump knows stand for, from its arguments.
+    fn instance(&mut self, vs: List<V>, l: List<E>) -> Vec<(TvId, Ty)> {
+        let mut out = Vec::new();
+        if self.escaped.is_empty() {
+            return out;
+        }
+        for (v, a) in self.c.vec(vs).into_iter().zip(self.c.vec(l)) {
+            let p = self.c.vars[v.0 as usize].ty;
+            if self.c.tys.has_var(p) {
+                let t = self.c.type_of(a);
+                let t = self.st(t);
+                self.matching(p, t, &mut out);
+            }
+        }
+        out
+    }
+    fn matching(&mut self, p: Ty, t: Ty, out: &mut Vec<(TvId, Ty)>) {
+        let lists = match (self.c.tys.node(p), self.c.tys.node(t)) {
+            (TyNode::Var(v), _) => {
+                if p != t && self.escaped.contains(&v) && !out.iter().any(|x| x.0 == v) {
+                    out.push((v, t));
+                }
+                return;
+            }
+            (TyNode::Con(c, xs), TyNode::Con(d, ys)) if c == d => (xs, ys),
+            (TyNode::Dict(c, xs), TyNode::Dict(d, ys)) if c == d => (xs, ys),
+            (TyNode::App(f, x), TyNode::App(g, y)) => {
+                self.matching(f, g, out);
+                return self.matching(x, y, out);
+            }
+            _ => return,
+        };
+        for (x, y) in self.c.tys.vec(lists.0).into_iter().zip(self.c.tys.vec(lists.1)) {
+            self.matching(x, y, out);
         }
     }
 
@@ -1403,7 +1447,13 @@ impl Simp<'_, '_> {
                         out.push(Alt { body, ..a });
                         continue;
                     }
-                    let mut params: Vec<V> = vs.iter().copied().filter(|v| self.occ(*v).n > 0).collect();
+                    // The join point is outside of where these are bound.
+                    for v in self.c.vec(a.tvs) {
+                        self.c.tys.loose[v.0 as usize] = true;
+                        self.escaped.insert(v);
+                    }
+                    // Where the scrutinee was used, the fields may be now.
+                    let mut params: Vec<V> = vs.iter().copied().filter(|v| bocc || self.occ(*v).n > 0).collect();
                     if bocc {
                         params.push(b);
                     }

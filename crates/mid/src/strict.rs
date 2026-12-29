@@ -555,8 +555,11 @@ impl Strict<'_, '_> {
     /// Type arguments and field types of constructor `k` for a value of type `t`.
     fn fields(&mut self, k: ConId, t: Ty) -> (Vec<Ty>, Vec<Ty>) {
         let t = self.c.expose(t);
-        let TyNode::Con(_, l) = self.c.tys.node(t) else { unreachable!() };
-        let tys = self.c.tys.vec(l);
+        let tys = match self.c.tys.node(t) {
+            TyNode::Con(_, l) => self.c.tys.vec(l),
+            // Code that copies for several types share.
+            _ => vec![self.c.tys.any(); self.c.con_of(k).univ.len()],
+        };
         let s = self.c.con_subst(k, &tys);
         let fs = self.c.con_of(k).fields.clone();
         let fs = fs.into_iter().map(|f| self.c.tys.subst(f, &s)).collect();
@@ -643,8 +646,9 @@ impl Strict<'_, '_> {
             let ft = s.c.con_of(k).fields[0];
             let r = s.new_var("r", ft);
             let re = s.c.var(r);
-            let (none, l) = (s.c.mk_tys(&[]), s.c.mk(&[re]));
-            let con = s.c.e(CE::Con(k, none, l));
+            let tys = s.fields(k, res).0;
+            let (tys, l) = (s.c.mk_tys(&tys), s.c.mk(&[re]));
+            let con = s.c.e(CE::Con(k, tys, l));
             s.c.eval(call, r, res, con)
         });
         let l = self.c.mk(&nps);

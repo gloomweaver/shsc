@@ -55,6 +55,15 @@ pub fn desugar_part<'a>(h: &'a Hir, t: Typed, names: &'a mut Interner, main: Var
     if d.session.from == u32::MAX {
         d.exports();
     }
+    // For testing the passes on whole packages: nothing is left out.
+    if std::env::var_os("SHSC_KEEP").is_some() {
+        let mut l: Vec<VarId> = d.bind_of.keys().copied().filter(|v| h.var(*v).kind == VarKind::Top).collect();
+        l.sort_by_key(|v| v.0);
+        for v in l {
+            let g = d.global(v);
+            d.c.keep.push(g);
+        }
+    }
     while let Some(i) = d.queue.pop() {
         d.item(i);
     }

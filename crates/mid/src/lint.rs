@@ -101,11 +101,15 @@ impl Lint<'_, '_> {
                 self.eq(a, p, depth + 1)
             }
             // Stuck families may be equal by a context.
-            (x, y) => [x, y].iter().any(|t| match t {
-                TyNode::Var(v) => self.c.tys.loose[v.0 as usize],
-                TyNode::Fam(..) => true,
-                _ => false,
-            }),
+            (x, y) => self.loose(a) || self.loose(b) || matches!(x, TyNode::Fam(..)) || matches!(y, TyNode::Fam(..)),
+        }
+    }
+    /// Can it be any type, or anything applied to something?
+    fn loose(&self, t: Ty) -> bool {
+        match self.c.tys.node(t) {
+            TyNode::Var(v) => self.c.tys.is_loose(v),
+            TyNode::App(f, _) => self.loose(f),
+            _ => false,
         }
     }
     fn bind(&mut self, v: V, kind: u8) {
@@ -246,6 +250,7 @@ impl Lint<'_, '_> {
                         let st = self.c.expose(bt);
                         let args = match self.c.tys.node(st) {
                             TyNode::Con(_, l) | TyNode::Dict(_, l) => self.c.tys.vec(l),
+                            _ if self.loose(st) => vec![self.c.tys.any(); self.c.con_of(k).univ.len()],
                             _ => vec![],
                         };
                         let mut args = args;
