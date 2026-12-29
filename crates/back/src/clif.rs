@@ -135,7 +135,9 @@ pub fn target() -> std::sync::Arc<dyn TargetIsa> {
 
 pub fn compile(p: &Program) -> Vec<u8> {
     let isa = target();
-    let builder = ObjectBuilder::new(isa.clone(), "hs", cranelift_module::default_libcall_names()).unwrap();
+    let mut builder = ObjectBuilder::new(isa.clone(), "hs", cranelift_module::default_libcall_names()).unwrap();
+    // A call reaches 128 MB on ARM; the linker makes longer ones, but only between sections.
+    builder.per_function_section(p.codes.len() > 100_000);
     let mut m = ObjectModule::new(builder);
     let ids = emit(p, &mut m, &*isa, Use::Program);
     // What the runtime starts with.

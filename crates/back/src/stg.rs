@@ -168,6 +168,8 @@ struct Lower<'a, 'b> {
     codes: Vec<Option<Code>>,
     statics: Vec<(V, Static)>,
     alias: FxMap<V, Atom>,
+    /// Inside of a recursive binding: the fields of dictionaries may not evaluate anything.
+    lazy: bool,
     /// Functions whose code is known, with their arity.
     known: FxMap<V, (u32, u32)>,
     evald: Vec<bool>,
@@ -190,6 +192,7 @@ pub fn lower(c: &mut Core) -> Program {
         codes: vec![],
         statics: vec![],
         alias: FxMap::default(),
+        lazy: false,
         known: FxMap::default(),
         evald: vec![false; n],
         used: vec![false; n],
@@ -346,7 +349,9 @@ impl Lower<'_, '_> {
                 self.evald[p.0 as usize] = true;
             }
         }
+        let lazy = std::mem::take(&mut self.lazy);
         let body = self.expr(b);
+        self.lazy = lazy;
         let mut fv = Free { bound: params.clone(), out: vec![] };
         fv.bound.push(me);
         fv.go(&body);
@@ -409,6 +414,19 @@ impl Lower<'_, '_> {
         let x = self.strip(e);
         let t = self.c.type_of(e);
         if self.c.rep(t) != Rep::Dict {
+            let waits = self.lazy
+                && match self.c.at(x) {
+                    CE::Con(j, _, m) if j != self.c.ret_con => m.len > 0 && self.computes(j, m),
+                    CE::App(f, m) if self.partial(f, m.len).is_some() => self.needs(m),
+                    _ => false,
+                };
+            if waits {
+                let v = self.new_var("t", t);
+                let id = self.new_code();
+                let caps = self.code(id, v, vec![], x, true);
+                bs.push(Bind::Let(v, Alloc::Thunk(id, caps)));
+                return self.atom(v);
+            }
             return self.arg(e, bs);
         }
         match self.c.at(x) {
@@ -614,10 +632,17 @@ impl Lower<'_, '_> {
 
     /// Whether something has to be evaluated before this can be put together.
     fn computes(&mut self, k: ConId, l: List<E>) -> bool {
-        let dict = self.c.con_of(k).dict;
-        self.needs(l, dict)
+        if self.c.con_of(k).dict {
+            // See `field`.
+            return self.c.vec(l).into_iter().any(|a| {
+                let t = self.c.type_of(a);
+                let x = self.strip(a);
+                self.c.rep(t) != Rep::Dict && self.c.strict_ty(t) && !matches!(self.c.at(x), CE::Var(_) | CE::Lit(..))
+            });
+        }
+        self.needs(l)
     }
-    fn needs(&mut self, l: List<E>, dict: bool) -> bool {
+    fn needs(&mut self, l: List<E>) -> bool {
         self.c.vec(l).into_iter().any(|a| {
             let t = self.c.type_of(a);
             let is_dict = self.c.rep(t) == Rep::Dict;
@@ -625,12 +650,12 @@ impl Lower<'_, '_> {
             match self.c.at(x) {
                 CE::Var(v) => {
                     let a = self.atom(v);
-                    !dict && is_dict && !self.is_evald(a)
+                    is_dict && !self.is_evald(a)
                 }
                 CE::Lit(..) | CE::Lam(..) => false,
                 CE::Con(j, _, m) if j != self.c.ret_con => m.len > 0 && self.computes(j, m),
-                CE::App(f, m) if self.partial(f, m.len).is_some() => self.needs(m, false),
-                _ => !(dict && is_dict) && self.c.strict_ty(t),
+                CE::App(f, m) if self.partial(f, m.len).is_some() => self.needs(m),
+                _ => self.c.strict_ty(t),
             }
         })
     }
@@ -674,7 +699,9 @@ impl Lower<'_, '_> {
                     bs.push(Bind::Let(*v, Alloc::Fun(id, caps)));
                 }
                 CE::Con(k, _, l) if l.len > 0 && self.evald[v.0 as usize] => {
+                    let lazy = std::mem::replace(&mut self.lazy, true);
                     let args = self.con_args(k, l, &mut bs);
+                    self.lazy = lazy;
                     bs.push(Bind::Let(*v, Alloc::Con(k, args)));
                 }
                 _ => {
