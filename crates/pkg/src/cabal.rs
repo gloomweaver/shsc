@@ -144,9 +144,10 @@ impl<'a> Tree<'a> {
                     }
                     self.after_brace();
                 } else {
+                    let open = |v: &str| v.matches('{').count() > v.matches('}').count();
                     while let Some(l) = self.lines.get(self.i) {
                         // A brace on its own closes the section around the field.
-                        if l.indent <= indent || (outer.is_none() && l.text.starts_with('}')) {
+                        if !open(&value) && l.indent <= indent || (!open(&value) && outer.is_none() && l.text.starts_with('}')) {
                             break;
                         }
                         value.push('\n');
@@ -163,6 +164,8 @@ impl<'a> Tree<'a> {
                 return Err(format!("line {no}: cannot understand `{text}'"));
             }
             let (kind, arg) = text.split_at(end);
+            // Only conditions are known to have comments behind them.
+            let arg = arg.split(" -- ").next().unwrap();
             let mut arg = arg.trim().to_string();
             self.i += 1;
             let braces = if let Some(at) = text.find('{') {

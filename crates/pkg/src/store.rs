@@ -83,20 +83,19 @@ impl Home {
     }
 
     /// Downloads and unpacks an archive. `key` names it in `archives/`, `want`
-    /// is the hash it has to have, and `sub` the directory inside to keep.
-    pub fn add(&self, label: &str, key: &str, url: &str, want: Option<&str>, sub: &str) -> Result<Entry, String> {
+    /// is the hash it has to have.
+    pub fn add(&self, label: &str, key: &str, url: &str, want: Option<&str>) -> Result<Entry, String> {
         let store = self.dir.join("store");
         fs::create_dir_all(&store).map_err(|e| io(&store, e))?;
         let tgz = temp(&store, "tar.gz");
         let dir = temp(&store, "dir");
-        let r = self.add_in(label, key, url, want, sub, &tgz, &dir);
+        let r = self.add_in(label, key, url, want, &tgz, &dir);
         let _ = fs::remove_file(&tgz);
         let _ = fs::remove_dir_all(&dir);
         r
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn add_in(&self, label: &str, key: &str, url: &str, want: Option<&str>, sub: &str, tgz: &Path, dir: &Path) -> Result<Entry, String> {
+    fn add_in(&self, label: &str, key: &str, url: &str, want: Option<&str>, tgz: &Path, dir: &Path) -> Result<Entry, String> {
         let mut f = fs::File::create(tgz).map_err(|e| io(tgz, e))?;
         let (got, _) = crate::fetch::download(url, "*/*", MAX_ARCHIVE, &mut f)?;
         drop(f);
@@ -105,7 +104,7 @@ impl Home {
             return Err(format!("{url} has SHA-256 {got}, but it should be {w}"));
         }
         let f = std::io::BufReader::new(fs::File::open(tgz).map_err(|e| io(tgz, e))?);
-        unpack(f, dir, sub).map_err(|e| format!("{url}: {e}"))?;
+        unpack(f, dir).map_err(|e| format!("{url}: {e}"))?;
         let tree = tree_hash(dir)?;
         let name = entry_name(label, &tree);
         let to = self.dir.join("store").join(&name);
@@ -144,18 +143,17 @@ fn entry_name(label: &str, tree: &str) -> String {
     format!("{label}-{}", &tree[..16.min(tree.len())])
 }
 
-/// Unpacks the one directory at the top of an archive, or `sub` in it, to `to`.
+/// Unpacks the one directory at the top of an archive to `to`.
 ///
 /// Archives are not trusted. Paths must stay below the top directory. Links are
 /// never created: a link to a file inside the package becomes a copy of the file,
 /// and any other link is left out.
-pub fn unpack(gz: impl Read, to: &Path, sub: &str) -> Result<(), String> {
+pub fn unpack(gz: impl Read, to: &Path) -> Result<(), String> {
     fs::create_dir(to).map_err(|e| io(to, e))?;
     let mut a = tar::Archive::new(GzDecoder::new(gz).take(MAX_UNPACKED + 1));
     let bad = |e: std::io::Error| format!("the archive is damaged: {e}");
     let (mut top, mut size, mut count) = (None, 0u64, 0);
     let mut links: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
-    let sub: PathBuf = sub.split('/').filter(|s| !s.is_empty()).collect();
     for e in a.entries().map_err(bad)? {
         let mut e = e.map_err(bad)?;
         let kind = e.header().entry_type();
@@ -175,7 +173,6 @@ pub fn unpack(gz: impl Read, to: &Path, sub: &str) -> Result<(), String> {
         if count > MAX_FILES || size > MAX_UNPACKED {
             return Err("the archive is too large".into());
         }
-        let Ok(rel) = rel.strip_prefix(&sub).map(Path::to_path_buf) else { continue };
         let out = to.join(&rel);
         if kind.is_dir() {
             fs::create_dir_all(&out).map_err(|e| io(&out, e))?;
@@ -196,7 +193,7 @@ pub fn unpack(gz: impl Read, to: &Path, sub: &str) -> Result<(), String> {
             let Some(target) = e.link_name().map_err(bad)? else { continue };
             // Hard links are named from the top, symbolic ones from where they are.
             let target = if kind.is_hard_link() {
-                inside(&target).and_then(|t| t.strip_prefix(first.as_os_str()).ok()?.strip_prefix(&sub).ok().map(Path::to_path_buf))
+                inside(&target).and_then(|t| t.strip_prefix(first.as_os_str()).ok().map(Path::to_path_buf))
             } else {
                 resolve(rel.parent().unwrap_or(Path::new("")), &target)
             };
@@ -226,7 +223,7 @@ pub fn unpack(gz: impl Read, to: &Path, sub: &str) -> Result<(), String> {
         }
     }
     if fs::read_dir(to).map_err(|e| io(to, e))?.next().is_none() {
-        return Err(format!("the archive has no files in `{}'", sub.display()));
+        return Err("the archive has no files".into());
     }
     Ok(())
 }
@@ -319,10 +316,10 @@ mod tests {
         out.finish().unwrap()
     }
 
-    fn try_unpack(files: &[(&str, EntryType, &str)], sub: &str) -> (PathBuf, Result<(), String>) {
+    fn try_unpack(files: &[(&str, EntryType, &str)]) -> (PathBuf, Result<(), String>) {
         let base = temp(&std::env::temp_dir(), "store-test");
         fs::create_dir(&base).unwrap();
-        let r = unpack(&archive(files)[..], &base.join("out"), sub);
+        let r = unpack(&archive(files)[..], &base.join("out"));
         (base, r)
     }
 
@@ -338,7 +335,6 @@ mod tests {
                 ("p-1/h", Link, "p-1/a/b.hs"),
                 ("p-1/loop", Symlink, "loop"),
             ],
-            "",
         );
         r.unwrap();
         for f in ["a/b.hs", "l1", "l2", "h"] {
@@ -355,27 +351,22 @@ mod tests {
     #[test]
     fn nothing_leaves_the_directory() {
         for bad in ["p/../../evil", "../evil", "/tmp/evil-ghs", "p/a/../../../evil"] {
-            let (d, r) = try_unpack(&[("p/ok", Regular, "x"), (bad, Regular, "evil")], "");
+            let (d, r) = try_unpack(&[("p/ok", Regular, "x"), (bad, Regular, "evil")]);
             assert!(r.is_err(), "{bad}");
             assert!(!d.join("evil").exists() && !Path::new("/tmp/evil-ghs").exists());
             fs::remove_dir_all(d).unwrap();
         }
         // Writing through a link would leave it, if the link existed.
-        let (d, r) = try_unpack(&[("p/l", Symlink, "../.."), ("p/l/evil", Regular, "evil"), ("p/pw", Symlink, "/etc/passwd")], "");
+        let (d, r) = try_unpack(&[("p/l", Symlink, "../.."), ("p/l/evil", Regular, "evil"), ("p/pw", Symlink, "/etc/passwd")]);
         r.unwrap();
         assert!(!d.join("evil").exists() && d.join("out/l/evil").is_file() && !d.join("out/pw").exists());
         fs::remove_dir_all(d).unwrap();
     }
 
     #[test]
-    fn one_top_and_subdirectories() {
-        let (d, r) = try_unpack(&[("a/x", Regular, ""), ("b/y", Regular, "")], "");
+    fn one_top() {
+        let (d, r) = try_unpack(&[("a/x", Regular, ""), ("b/y", Regular, "")]);
         assert!(r.is_err());
         fs::remove_dir_all(d).unwrap();
-        let (d, r) = try_unpack(&[("a/x", Regular, ""), ("a/s/t/y", Regular, "")], "s/t");
-        r.unwrap();
-        assert!(d.join("out/y").is_file() && !d.join("out/x").exists());
-        fs::remove_dir_all(d).unwrap();
-        assert!(try_unpack(&[("a/x", Regular, "")], "nope").1.is_err());
     }
 }

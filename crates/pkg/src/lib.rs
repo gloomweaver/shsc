@@ -5,3 +5,4 @@ pub mod version;
 pub mod fetch;
 pub mod index;
 pub mod store;
+pub mod solve;
