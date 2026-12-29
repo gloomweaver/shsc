@@ -27,7 +27,7 @@ editor work on files inside the VM; then the paths in both places are the same.
 
 1. On the Mac, install Microsoft's "Remote - SSH" extension.
 2. Choose "Remote-SSH: Connect to Host..." and enter `haskell2-dev@orb`.
-3. Open a folder of the VM, such as `/home/kirillkhramkov/ghs`.
+3. Open a folder of the VM, such as `~/ghs`.
 4. In that window open a terminal and install the extension into the VM:
 
    ```bash
