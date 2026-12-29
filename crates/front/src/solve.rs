@@ -530,6 +530,40 @@ impl Checker<'_> {
         }
     }
 
+    /// Constraints on the type constructors applied to something with `v`.
+    fn around(&mut self, c: ClassId, t: Ty, v: TvId, out: &mut Vec<Ty>) {
+        let mut free = Vec::new();
+        self.t.tys.free_vars(t, &mut free);
+        if !free.contains(&v) {
+            return;
+        }
+        let mut head = None;
+        match self.t.tys.node(t) {
+            TyNode::App(f, x) => {
+                head = Some(f);
+                self.around(c, x, v, out);
+            }
+            TyNode::Con(k, l) => {
+                let l = self.t.tys.vec(l);
+                for x in &l {
+                    self.around(c, *x, v, out);
+                }
+                if let Some((_, rest)) = l.split_last() {
+                    head = Some(self.t.tys.con(k, rest));
+                }
+            }
+            TyNode::Forall(_, _, b) => self.around(c, b, v, out),
+            _ => {}
+        }
+        if let Some(h) = head.filter(|h| self.t.tys.has_var(*h)) {
+            free.clear();
+            self.t.tys.free_vars(h, &mut free);
+            if !free.contains(&v) {
+                out.push(self.t.tys.dict(c, &[h]));
+            }
+        }
+    }
+
     fn derived_context(&mut self, i: InstId) -> Vec<Ty> {
         let inst = &self.h.insts[i.0 as usize];
         self.module = inst.module;
@@ -542,8 +576,14 @@ impl Checker<'_> {
             for c in &self.h.tycon(tc).cons {
                 let ct = &self.t.cons[c.0 as usize];
                 let s: Vec<(TvId, Ty)> = ct.univ.iter().copied().zip(targs.iter().copied()).collect();
+                let missing = ct.univ[targs.len().min(ct.univ.len())..].first().copied();
                 for f in ct.fields.clone() {
                     let f = self.t.tys.subst(f, &s);
+                    if let Some(v) = missing {
+                        // `Functor` and its like, for the types around `v`.
+                        self.around(inst.class, f, v, &mut preds);
+                        continue;
+                    }
                     if self.t.tys.has_var(f) {
                         preds.push(self.t.tys.dict(inst.class, &[f]));
                     }

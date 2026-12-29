@@ -1095,6 +1095,11 @@ W hs_handle_set(File *f, W k, W v) {
   if (k == 2) f->echo = v;
   return 0;
 }
+// Where an object is, for stable names.
+W hs_address(P p) {
+  while ((unsigned char)*p == IND) p = (P)p[1];
+  return (W)p;
+}
 W hs_gc(void) {
   GC_gcollect();
   return 0;

@@ -459,6 +459,38 @@ instance (Eq a, Eq b, Eq c, Eq d, Eq e, Eq f, Eq g) => Eq (a, b, c, d, e, f, g) 
 instance (Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g) => Ord (a, b, c, d, e, f, g) where
   compare (a, b, c, d, e, f, g) (a', b', c', d', e', f', g') =
     compare ((a, b, c), (d, e, f, g)) ((a', b', c'), (d', e', f', g'))
+instance (Eq a, Eq b, Eq c, Eq d, Eq e, Eq f, Eq g, Eq h) => Eq (a, b, c, d, e, f, g, h) where
+  (a, b, c, d, e, f, g, h) == (a', b', c', d', e', f', g', h') = (a, b, c, d) == (a', b', c', d') && (e, f, g, h) == (e', f', g', h')
+instance (Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h) => Ord (a, b, c, d, e, f, g, h) where
+  compare (a, b, c, d, e, f, g, h) (a', b', c', d', e', f', g', h') = compare ((a, b, c, d), (e, f, g, h)) ((a', b', c', d'), (e', f', g', h'))
+instance (Eq a, Eq b, Eq c, Eq d, Eq e, Eq f, Eq g, Eq h, Eq i) => Eq (a, b, c, d, e, f, g, h, i) where
+  (a, b, c, d, e, f, g, h, i) == (a', b', c', d', e', f', g', h', i') = (a, b, c, d) == (a', b', c', d') && (e, f, g, h, i) == (e', f', g', h', i')
+instance (Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i) => Ord (a, b, c, d, e, f, g, h, i) where
+  compare (a, b, c, d, e, f, g, h, i) (a', b', c', d', e', f', g', h', i') = compare ((a, b, c, d), (e, f, g, h, i)) ((a', b', c', d'), (e', f', g', h', i'))
+instance (Eq a, Eq b, Eq c, Eq d, Eq e, Eq f, Eq g, Eq h, Eq i, Eq j) => Eq (a, b, c, d, e, f, g, h, i, j) where
+  (a, b, c, d, e, f, g, h, i, j) == (a', b', c', d', e', f', g', h', i', j') = (a, b, c, d, e) == (a', b', c', d', e') && (f, g, h, i, j) == (f', g', h', i', j')
+instance (Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i, Ord j) => Ord (a, b, c, d, e, f, g, h, i, j) where
+  compare (a, b, c, d, e, f, g, h, i, j) (a', b', c', d', e', f', g', h', i', j') = compare ((a, b, c, d, e), (f, g, h, i, j)) ((a', b', c', d', e'), (f', g', h', i', j'))
+instance (Eq a, Eq b, Eq c, Eq d, Eq e, Eq f, Eq g, Eq h, Eq i, Eq j, Eq k) => Eq (a, b, c, d, e, f, g, h, i, j, k) where
+  (a, b, c, d, e, f, g, h, i, j, k) == (a', b', c', d', e', f', g', h', i', j', k') = (a, b, c, d, e) == (a', b', c', d', e') && (f, g, h, i, j, k) == (f', g', h', i', j', k')
+instance (Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i, Ord j, Ord k) => Ord (a, b, c, d, e, f, g, h, i, j, k) where
+  compare (a, b, c, d, e, f, g, h, i, j, k) (a', b', c', d', e', f', g', h', i', j', k') = compare ((a, b, c, d, e), (f, g, h, i, j, k)) ((a', b', c', d', e'), (f', g', h', i', j', k'))
+instance (Eq a, Eq b, Eq c, Eq d, Eq e, Eq f, Eq g, Eq h, Eq i, Eq j, Eq k, Eq l) => Eq (a, b, c, d, e, f, g, h, i, j, k, l) where
+  (a, b, c, d, e, f, g, h, i, j, k, l) == (a', b', c', d', e', f', g', h', i', j', k', l') = (a, b, c, d, e, f) == (a', b', c', d', e', f') && (g, h, i, j, k, l) == (g', h', i', j', k', l')
+instance (Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i, Ord j, Ord k, Ord l) => Ord (a, b, c, d, e, f, g, h, i, j, k, l) where
+  compare (a, b, c, d, e, f, g, h, i, j, k, l) (a', b', c', d', e', f', g', h', i', j', k', l') = compare ((a, b, c, d, e, f), (g, h, i, j, k, l)) ((a', b', c', d', e', f'), (g', h', i', j', k', l'))
+instance (Eq a, Eq b, Eq c, Eq d, Eq e, Eq f, Eq g, Eq h, Eq i, Eq j, Eq k, Eq l, Eq m) => Eq (a, b, c, d, e, f, g, h, i, j, k, l, m) where
+  (a, b, c, d, e, f, g, h, i, j, k, l, m) == (a', b', c', d', e', f', g', h', i', j', k', l', m') = (a, b, c, d, e, f) == (a', b', c', d', e', f') && (g, h, i, j, k, l, m) == (g', h', i', j', k', l', m')
+instance (Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i, Ord j, Ord k, Ord l, Ord m) => Ord (a, b, c, d, e, f, g, h, i, j, k, l, m) where
+  compare (a, b, c, d, e, f, g, h, i, j, k, l, m) (a', b', c', d', e', f', g', h', i', j', k', l', m') = compare ((a, b, c, d, e, f), (g, h, i, j, k, l, m)) ((a', b', c', d', e', f'), (g', h', i', j', k', l', m'))
+instance (Eq a, Eq b, Eq c, Eq d, Eq e, Eq f, Eq g, Eq h, Eq i, Eq j, Eq k, Eq l, Eq m, Eq n) => Eq (a, b, c, d, e, f, g, h, i, j, k, l, m, n) where
+  (a, b, c, d, e, f, g, h, i, j, k, l, m, n) == (a', b', c', d', e', f', g', h', i', j', k', l', m', n') = (a, b, c, d, e, f, g) == (a', b', c', d', e', f', g') && (h, i, j, k, l, m, n) == (h', i', j', k', l', m', n')
+instance (Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i, Ord j, Ord k, Ord l, Ord m, Ord n) => Ord (a, b, c, d, e, f, g, h, i, j, k, l, m, n) where
+  compare (a, b, c, d, e, f, g, h, i, j, k, l, m, n) (a', b', c', d', e', f', g', h', i', j', k', l', m', n') = compare ((a, b, c, d, e, f, g), (h, i, j, k, l, m, n)) ((a', b', c', d', e', f', g'), (h', i', j', k', l', m', n'))
+instance (Eq a, Eq b, Eq c, Eq d, Eq e, Eq f, Eq g, Eq h, Eq i, Eq j, Eq k, Eq l, Eq m, Eq n, Eq o) => Eq (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o) where
+  (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o) == (a', b', c', d', e', f', g', h', i', j', k', l', m', n', o') = (a, b, c, d, e, f, g) == (a', b', c', d', e', f', g') && (h, i, j, k, l, m, n, o) == (h', i', j', k', l', m', n', o')
+instance (Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i, Ord j, Ord k, Ord l, Ord m, Ord n, Ord o) => Ord (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o) where
+  compare (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o) (a', b', c', d', e', f', g', h', i', j', k', l', m', n', o') = compare ((a, b, c, d, e, f, g), (h, i, j, k, l, m, n, o)) ((a', b', c', d', e', f', g'), (h', i', j', k', l', m', n', o'))
 
 comparing :: Ord b => (a -> b) -> a -> a -> Ordering
 comparing p x y = compare (p x) (p y)
@@ -752,8 +784,15 @@ instance Integral Int where
     0# -> divZeroError
     -1# -> 0
     _ -> I# (modInt# a b)
-  quotRem a b = (quot a b, rem a b)
-  divMod a b = (div a b, mod a b)
+  -- Division by zero fails at once, an overflow only in the quotient.
+  quotRem a@(I# x) b@(I# y) = case y of
+    0# -> divZeroError
+    -1# -> (quot a b, 0)
+    _ -> (I# (quotInt# x y), I# (remInt# x y))
+  divMod a@(I# x) b@(I# y) = case y of
+    0# -> divZeroError
+    -1# -> (div a b, 0)
+    _ -> (I# (divInt# x y), I# (modInt# x y))
 
 divInt#, modInt# :: Int# -> Int# -> Int#
 divInt# a b = case remInt# a b of
@@ -783,8 +822,8 @@ instance Integral Word where
   rem (W# a) (W# b) = case b of { 0## -> divZeroError; _ -> W# (remWord# a b) }
   div = quot
   mod = rem
-  quotRem a b = (quot a b, rem a b)
-  divMod a b = (quot a b, rem a b)
+  quotRem (W# a) (W# b) = case b of { 0## -> divZeroError; _ -> (W# (quotWord# a b), W# (remWord# a b)) }
+  divMod = quotRem
 
 -- Integer
 
@@ -838,11 +877,13 @@ instance Integral Integer where
     0# -> divZeroError
     -1# -> negate (IS a)
     _ -> IS (quotInt# a b)
+  quot _ (IS 0#) = divZeroError
   quot a b = norm# (bigQuot# (toBig# a) (toBig# b))
   rem (IS a) (IS b) = case b of
     0# -> divZeroError
     -1# -> 0
     _ -> IS (remInt# a b)
+  rem _ (IS 0#) = divZeroError
   rem a b = norm# (bigRem# (toBig# a) (toBig# b))
   div (IS a) (IS b) = case b of
     0# -> divZeroError
@@ -1923,6 +1964,30 @@ instance (Show a, Show b, Show c, Show d, Show e, Show f) => Show (a, b, c, d, e
 instance (Show a, Show b, Show c, Show d, Show e, Show f, Show g) => Show (a, b, c, d, e, f, g) where
   showsPrec _ (a, b, c, d, e, f, g) =
     showTuple [shows a, shows b, shows c, shows d, shows e, shows f, shows g]
+instance (Show a, Show b, Show c, Show d, Show e, Show f, Show g, Show h) => Show (a, b, c, d, e, f, g, h) where
+  showsPrec _ (a, b, c, d, e, f, g, h) =
+    showTuple [shows a, shows b, shows c, shows d, shows e, shows f, shows g, shows h]
+instance (Show a, Show b, Show c, Show d, Show e, Show f, Show g, Show h, Show i) => Show (a, b, c, d, e, f, g, h, i) where
+  showsPrec _ (a, b, c, d, e, f, g, h, i) =
+    showTuple [shows a, shows b, shows c, shows d, shows e, shows f, shows g, shows h, shows i]
+instance (Show a, Show b, Show c, Show d, Show e, Show f, Show g, Show h, Show i, Show j) => Show (a, b, c, d, e, f, g, h, i, j) where
+  showsPrec _ (a, b, c, d, e, f, g, h, i, j) =
+    showTuple [shows a, shows b, shows c, shows d, shows e, shows f, shows g, shows h, shows i, shows j]
+instance (Show a, Show b, Show c, Show d, Show e, Show f, Show g, Show h, Show i, Show j, Show k) => Show (a, b, c, d, e, f, g, h, i, j, k) where
+  showsPrec _ (a, b, c, d, e, f, g, h, i, j, k) =
+    showTuple [shows a, shows b, shows c, shows d, shows e, shows f, shows g, shows h, shows i, shows j, shows k]
+instance (Show a, Show b, Show c, Show d, Show e, Show f, Show g, Show h, Show i, Show j, Show k, Show l) => Show (a, b, c, d, e, f, g, h, i, j, k, l) where
+  showsPrec _ (a, b, c, d, e, f, g, h, i, j, k, l) =
+    showTuple [shows a, shows b, shows c, shows d, shows e, shows f, shows g, shows h, shows i, shows j, shows k, shows l]
+instance (Show a, Show b, Show c, Show d, Show e, Show f, Show g, Show h, Show i, Show j, Show k, Show l, Show m) => Show (a, b, c, d, e, f, g, h, i, j, k, l, m) where
+  showsPrec _ (a, b, c, d, e, f, g, h, i, j, k, l, m) =
+    showTuple [shows a, shows b, shows c, shows d, shows e, shows f, shows g, shows h, shows i, shows j, shows k, shows l, shows m]
+instance (Show a, Show b, Show c, Show d, Show e, Show f, Show g, Show h, Show i, Show j, Show k, Show l, Show m, Show n) => Show (a, b, c, d, e, f, g, h, i, j, k, l, m, n) where
+  showsPrec _ (a, b, c, d, e, f, g, h, i, j, k, l, m, n) =
+    showTuple [shows a, shows b, shows c, shows d, shows e, shows f, shows g, shows h, shows i, shows j, shows k, shows l, shows m, shows n]
+instance (Show a, Show b, Show c, Show d, Show e, Show f, Show g, Show h, Show i, Show j, Show k, Show l, Show m, Show n, Show o) => Show (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o) where
+  showsPrec _ (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o) =
+    showTuple [shows a, shows b, shows c, shows d, shows e, shows f, shows g, shows h, shows i, shows j, shows k, shows l, shows m, shows n, shows o]
 
 -- Floating point output
 

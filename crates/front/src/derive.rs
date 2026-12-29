@@ -153,7 +153,11 @@ fn emit(
         .collect();
     let tyvars: Vec<String> = a.list(d.vars).map(|v| ty(a, names, v)).collect();
     let functor = matches!(cname, "Functor" | "Foldable" | "Traversable");
-    let shown = if functor && !tyvars.is_empty() { &tyvars[..tyvars.len() - 1] } else { &tyvars[..] };
+    // Without kinds, classes over type constructors are known by name.
+    let higher = functor
+        || matches!(cname, "Applicative" | "Alternative")
+        || cname.starts_with("Monad");
+    let shown = if higher && !tyvars.is_empty() { &tyvars[..tyvars.len() - 1] } else { &tyvars[..] };
     let t = format!("({} {})", paren_op(names.str(d.name)), shown.join(" "));
     let (ctx, t) = head.unwrap_or_else(|| (String::new(), t));
     let class_text = ty(a, names, class);
@@ -167,7 +171,29 @@ fn emit(
         "Enum" if stock && cons.iter().all(|c| c.n == 0) => enum_(out, &cons),
         "Bounded" if stock => bounded(out, &cons),
         "Ix" if stock => ix(out, &cons),
-        _ if d.newtype && strategy != Strategy::Anyclass as u32 && !functor => {
+        "Functor" | "Foldable" | "Traversable" if stock => {
+            let v = a.list(d.vars).last().map(|v| match a[v] {
+                Type::Kinded(v, _) => a[v],
+                v => v,
+            });
+            let Some(Type::Var(v)) = v else {
+                let m = format!("cannot derive `{cname}' for a type without parameters");
+                return Err(Box::new(Diag::new(a.type_span(class), m)));
+            };
+            let fields: Vec<Vec<TypeId>> = a.list(d.cons).map(|c| a.list(a[c].args).collect()).collect();
+            let mut w = Walk { a, v, next: 0 };
+            let bad = match cname {
+                "Functor" => w.functor(out, &cons, &fields),
+                "Foldable" => w.foldable(out, &cons, &fields),
+                _ => w.traversable(out, &cons, &fields),
+            }
+            .is_none();
+            if bad {
+                let m = format!("cannot derive `{cname}': the last type parameter is used in a function's argument");
+                return Err(Box::new(Diag::new(a.type_span(class), m)));
+            }
+        }
+        _ if d.newtype && strategy != Strategy::Anyclass as u32 => {
             let _ = writeln!(out, "newtype'deriving = ()");
         }
         _ if strategy == Strategy::Anyclass as u32 => {}
@@ -178,6 +204,178 @@ fn emit(
     }
     out.push_str("}\n");
     Ok(())
+}
+
+/// Code that follows the structure of field types to the last parameter.
+struct Walk<'a> {
+    a: &'a Ast,
+    v: Sym,
+    next: u32,
+}
+impl Walk<'_> {
+    fn fresh(&mut self) -> String {
+        self.next += 1;
+        format!("x'{}", self.next)
+    }
+    fn has(&self, t: TypeId) -> bool {
+        let a = self.a;
+        match a[t] {
+            Type::Var(s) => s == self.v,
+            Type::App(f, l) => self.has(f) || a.list(l).any(|t| self.has(t)),
+            Type::Fun(x, y) => self.has(x) || self.has(y),
+            Type::List(x) | Type::Kinded(x, _) | Type::Bang(x) | Type::Forall(_, x) | Type::Qual(_, x) => self.has(x),
+            Type::Tuple(l) => a.list(l).any(|t| self.has(t)),
+            _ => false,
+        }
+    }
+    /// `e :: t` with `f` applied to every part of the parameter's type;
+    /// with `contra`, the other way round.
+    fn map(&mut self, t: TypeId, e: &str, contra: bool) -> Option<String> {
+        if !self.has(t) {
+            return Some(e.to_string());
+        }
+        let a = self.a;
+        Some(match a[t] {
+            Type::Var(_) if contra => return None,
+            Type::Var(_) => format!("(f {e})"),
+            Type::Fun(x, y) => {
+                let v = self.fresh();
+                let arg = self.map(x, &v, !contra)?;
+                let r = self.map(y, &format!("({e} {arg})"), contra)?;
+                format!("(\\{v} -> {r})")
+            }
+            Type::Tuple(l) => {
+                let ts: Vec<TypeId> = a.list(l).collect();
+                let vs: Vec<String> = ts.iter().map(|_| self.fresh()).collect();
+                let mut rs = Vec::new();
+                for (t, v) in ts.iter().zip(&vs) {
+                    rs.push(self.map(*t, v, contra)?);
+                }
+                format!("(case {e} of {{ ({}) -> ({}) }})", vs.join(", "), rs.join(", "))
+            }
+            Type::Kinded(x, _) | Type::Bang(x) | Type::Forall(_, x) | Type::Qual(_, x) => self.map(x, e, contra)?,
+            _ => {
+                let x = self.inner(t)?;
+                let v = self.fresh();
+                let r = self.map(x, &v, contra)?;
+                format!("(B'.fmap (\\{v} -> {r}) {e})")
+            }
+        })
+    }
+    /// Last argument of a type application, the only one with the parameter.
+    fn inner(&self, t: TypeId) -> Option<TypeId> {
+        match self.a[t] {
+            Type::List(x) => Some(x),
+            Type::App(f, l) => {
+                let l: Vec<TypeId> = self.a.list(l).collect();
+                let (x, rest) = l.split_last()?;
+                (!self.has(f) && !rest.iter().any(|t| self.has(*t))).then_some(*x)
+            }
+            _ => None,
+        }
+    }
+    fn fold(&mut self, t: TypeId, e: &str, z: &str) -> Option<String> {
+        if !self.has(t) {
+            return Some(z.to_string());
+        }
+        Some(match self.a[t] {
+            Type::Var(_) => format!("(f {e} {z})"),
+            Type::Tuple(l) => {
+                let ts: Vec<TypeId> = self.a.list(l).collect();
+                let vs: Vec<String> = ts.iter().map(|_| self.fresh()).collect();
+                let mut r = z.to_string();
+                for (t, v) in ts.iter().zip(&vs).rev() {
+                    r = self.fold(*t, v, &r)?;
+                }
+                format!("(case {e} of {{ ({}) -> {r} }})", vs.join(", "))
+            }
+            Type::Kinded(x, _) | Type::Bang(x) => self.fold(x, e, z)?,
+            _ => {
+                let x = self.inner(t)?;
+                let (v, w) = (self.fresh(), self.fresh());
+                let r = self.fold(x, &v, &w)?;
+                format!("(B'.foldr (\\{v} {w} -> {r}) {z} {e})")
+            }
+        })
+    }
+    fn traverse(&mut self, t: TypeId, e: &str) -> Option<String> {
+        Some(match self.a[t] {
+            Type::Var(_) => format!("(f {e})"),
+            Type::Tuple(l) => {
+                let ts: Vec<TypeId> = self.a.list(l).collect();
+                let vs: Vec<String> = ts.iter().map(|_| self.fresh()).collect();
+                let r = self.build(&format!("({})", ",".repeat(ts.len() - 1)), &ts, &vs)?;
+                format!("(case {e} of {{ ({}) -> {r} }})", vs.join(", "))
+            }
+            Type::Kinded(x, _) | Type::Bang(x) => self.traverse(x, e)?,
+            _ => {
+                let x = self.inner(t)?;
+                let v = self.fresh();
+                let r = self.traverse(x, &v)?;
+                format!("(B'.traverse (\\{v} -> {r}) {e})")
+            }
+        })
+    }
+    /// `con` applied to `vs`, running the effects of those with the parameter.
+    fn build(&mut self, con: &str, ts: &[TypeId], vs: &[String]) -> Option<String> {
+        let (mut ps, mut args, mut runs) = (Vec::new(), Vec::new(), Vec::new());
+        for (t, v) in ts.iter().zip(vs) {
+            if self.has(*t) {
+                let p = self.fresh();
+                runs.push(self.traverse(*t, v)?);
+                args.push(p.clone());
+                ps.push(p);
+            } else {
+                args.push(v.clone());
+            }
+        }
+        let made = format!("({con} {})", args.join(" "));
+        let f = format!("(\\{} -> {made})", ps.join(" "));
+        Some(match runs.len() {
+            0 => format!("(B'.pure {made})"),
+            1 => format!("(B'.fmap {f} {})", runs[0]),
+            _ => {
+                let first = format!("(B'.liftA2 {f} {} {})", runs[0], runs[1]);
+                runs[2..].iter().fold(first, |r, x| format!("({r} B'.<*> {x})"))
+            }
+        })
+    }
+    fn functor(&mut self, o: &mut String, cons: &[C], fields: &[Vec<TypeId>]) -> Option<()> {
+        if cons.is_empty() {
+            let _ = writeln!(o, "fmap _ v = B'.seq v (B'.error \"Void fmap\")");
+        }
+        for (k, (c, ts)) in cons.iter().zip(fields).enumerate() {
+            let mut r = c.head.clone();
+            for (i, t) in ts.iter().enumerate() {
+                let _ = write!(r, " {}", self.map(*t, &format!("a{i}"), false)?);
+            }
+            let _ = writeln!(o, "{}fmap f {} = {r}", if k == 0 { "" } else { "; " }, c.pat("a"));
+        }
+        Some(())
+    }
+    fn foldable(&mut self, o: &mut String, cons: &[C], fields: &[Vec<TypeId>]) -> Option<()> {
+        if cons.is_empty() {
+            let _ = writeln!(o, "foldr _ z _ = z");
+        }
+        for (k, (c, ts)) in cons.iter().zip(fields).enumerate() {
+            let mut r = "z".to_string();
+            for (i, t) in ts.iter().enumerate().rev() {
+                r = self.fold(*t, &format!("a{i}"), &r)?;
+            }
+            let _ = writeln!(o, "{}foldr f z {} = {r}", if k == 0 { "" } else { "; " }, c.pat("a"));
+        }
+        Some(())
+    }
+    fn traversable(&mut self, o: &mut String, cons: &[C], fields: &[Vec<TypeId>]) -> Option<()> {
+        if cons.is_empty() {
+            let _ = writeln!(o, "traverse _ v = B'.pure (B'.seq v (B'.error \"Void traverse\"))");
+        }
+        for (k, (c, ts)) in cons.iter().zip(fields).enumerate() {
+            let r = self.build(&c.head, ts, &vars("a", ts.len()))?;
+            let _ = writeln!(o, "{}traverse f {} = {r}", if k == 0 { "" } else { "; " }, c.pat("a"));
+        }
+        Some(())
+    }
 }
 
 fn eq(o: &mut String, cons: &[C]) {

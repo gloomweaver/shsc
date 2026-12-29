@@ -1,6 +1,6 @@
 {-# LANGUAGE NoImplicitPrelude, MagicHash #-}
 -- Fixed-width integers, each held in a full Int#.
-module Ghs.Sized (Int8(..), Int16(..), Int32(..), Int64(..), Word8(..), Word16(..), Word32(..), Word64(..), byteSwap16, byteSwap32, byteSwap64) where
+module Ghs.Sized (Int8(..), Int16(..), Int32(..), Int64(..), Word8(..), Word16(..), Word32(..), Word64(..), byteSwap16, byteSwap32, byteSwap64, bitReverse8, bitReverse16, bitReverse32, bitReverse64) where
 import Ghs.Base
 import Data.Bits
 
@@ -41,10 +41,10 @@ instance Enum Int8 where
 instance Integral Int8 where
   quot x@(I8# a) (I8# b) = case b of { 0# -> divZeroError; -1# -> if x == minBound then overflowError else negate x; _ -> I8# (quotInt# a b) }
   rem (I8# a) (I8# b) = case b of { 0# -> divZeroError; -1# -> 0; _ -> I8# (remInt# a b) }
-  quotRem x y = (quot x y, rem x y)
+  quotRem x y = if y == 0 then divZeroError else (quot x y, rem x y)
   div x y = let { q = quot x y; r = rem x y } in if r /= 0 && (r < 0) /= (y < 0) then q - 1 else q
   mod x y = let r = rem x y in if r /= 0 && (r < 0) /= (y < 0) then r + y else r
-  divMod x y = (div x y, mod x y)
+  divMod x y = if y == 0 then divZeroError else (div x y, mod x y)
   toInteger (I8# a) = IS a
 instance Ix Int8 where
   range (m, n) = enumFromTo m n
@@ -112,10 +112,10 @@ instance Enum Int16 where
 instance Integral Int16 where
   quot x@(I16# a) (I16# b) = case b of { 0# -> divZeroError; -1# -> if x == minBound then overflowError else negate x; _ -> I16# (quotInt# a b) }
   rem (I16# a) (I16# b) = case b of { 0# -> divZeroError; -1# -> 0; _ -> I16# (remInt# a b) }
-  quotRem x y = (quot x y, rem x y)
+  quotRem x y = if y == 0 then divZeroError else (quot x y, rem x y)
   div x y = let { q = quot x y; r = rem x y } in if r /= 0 && (r < 0) /= (y < 0) then q - 1 else q
   mod x y = let r = rem x y in if r /= 0 && (r < 0) /= (y < 0) then r + y else r
-  divMod x y = (div x y, mod x y)
+  divMod x y = if y == 0 then divZeroError else (div x y, mod x y)
   toInteger (I16# a) = IS a
 instance Ix Int16 where
   range (m, n) = enumFromTo m n
@@ -183,10 +183,10 @@ instance Enum Int32 where
 instance Integral Int32 where
   quot x@(I32# a) (I32# b) = case b of { 0# -> divZeroError; -1# -> if x == minBound then overflowError else negate x; _ -> I32# (quotInt# a b) }
   rem (I32# a) (I32# b) = case b of { 0# -> divZeroError; -1# -> 0; _ -> I32# (remInt# a b) }
-  quotRem x y = (quot x y, rem x y)
+  quotRem x y = if y == 0 then divZeroError else (quot x y, rem x y)
   div x y = let { q = quot x y; r = rem x y } in if r /= 0 && (r < 0) /= (y < 0) then q - 1 else q
   mod x y = let r = rem x y in if r /= 0 && (r < 0) /= (y < 0) then r + y else r
-  divMod x y = (div x y, mod x y)
+  divMod x y = if y == 0 then divZeroError else (div x y, mod x y)
   toInteger (I32# a) = IS a
 instance Ix Int32 where
   range (m, n) = enumFromTo m n
@@ -254,10 +254,10 @@ instance Enum Int64 where
 instance Integral Int64 where
   quot x@(I64# a) (I64# b) = case b of { 0# -> divZeroError; -1# -> if x == minBound then overflowError else negate x; _ -> I64# (quotInt# a b) }
   rem (I64# a) (I64# b) = case b of { 0# -> divZeroError; -1# -> 0; _ -> I64# (remInt# a b) }
-  quotRem x y = (quot x y, rem x y)
+  quotRem x y = if y == 0 then divZeroError else (quot x y, rem x y)
   div x y = let { q = quot x y; r = rem x y } in if r /= 0 && (r < 0) /= (y < 0) then q - 1 else q
   mod x y = let r = rem x y in if r /= 0 && (r < 0) /= (y < 0) then r + y else r
-  divMod x y = (div x y, mod x y)
+  divMod x y = if y == 0 then divZeroError else (div x y, mod x y)
   toInteger (I64# a) = IS a
 instance Ix Int64 where
   range (m, n) = enumFromTo m n
@@ -325,10 +325,10 @@ instance Enum Word8 where
 instance Integral Word8 where
   quot x@(W8# a) (W8# b) = case b of { 0# -> divZeroError; _ -> W8# (quotInt# a b) }
   rem (W8# a) (W8# b) = case b of { 0# -> divZeroError; _ -> W8# (remInt# a b) }
-  quotRem x y = (quot x y, rem x y)
+  quotRem x y = if y == 0 then divZeroError else (quot x y, rem x y)
   div = quot
   mod = rem
-  divMod x y = (div x y, mod x y)
+  divMod x y = if y == 0 then divZeroError else (div x y, mod x y)
   toInteger (W8# a) = IS a
 instance Ix Word8 where
   range (m, n) = enumFromTo m n
@@ -396,10 +396,10 @@ instance Enum Word16 where
 instance Integral Word16 where
   quot x@(W16# a) (W16# b) = case b of { 0# -> divZeroError; _ -> W16# (quotInt# a b) }
   rem (W16# a) (W16# b) = case b of { 0# -> divZeroError; _ -> W16# (remInt# a b) }
-  quotRem x y = (quot x y, rem x y)
+  quotRem x y = if y == 0 then divZeroError else (quot x y, rem x y)
   div = quot
   mod = rem
-  divMod x y = (div x y, mod x y)
+  divMod x y = if y == 0 then divZeroError else (div x y, mod x y)
   toInteger (W16# a) = IS a
 instance Ix Word16 where
   range (m, n) = enumFromTo m n
@@ -467,10 +467,10 @@ instance Enum Word32 where
 instance Integral Word32 where
   quot x@(W32# a) (W32# b) = case b of { 0# -> divZeroError; _ -> W32# (quotInt# a b) }
   rem (W32# a) (W32# b) = case b of { 0# -> divZeroError; _ -> W32# (remInt# a b) }
-  quotRem x y = (quot x y, rem x y)
+  quotRem x y = if y == 0 then divZeroError else (quot x y, rem x y)
   div = quot
   mod = rem
-  divMod x y = (div x y, mod x y)
+  divMod x y = if y == 0 then divZeroError else (div x y, mod x y)
   toInteger (W32# a) = IS a
 instance Ix Word32 where
   range (m, n) = enumFromTo m n
@@ -538,10 +538,10 @@ instance Enum Word64 where
 instance Integral Word64 where
   quot x@(W64# a) (W64# b) = case b of { 0# -> divZeroError; _ -> W64# (quotW# a b) }
   rem (W64# a) (W64# b) = case b of { 0# -> divZeroError; _ -> W64# (remW# a b) }
-  quotRem x y = (quot x y, rem x y)
+  quotRem x y = if y == 0 then divZeroError else (quot x y, rem x y)
   div = quot
   mod = rem
-  divMod x y = (div x y, mod x y)
+  divMod x y = if y == 0 then divZeroError else (div x y, mod x y)
   toInteger (W64# a) = integerFromWord (W# (int2Word# a))
 instance Ix Word64 where
   range (m, n) = enumFromTo m n
@@ -591,3 +591,16 @@ nar8#, nar16#, nar32# :: Int# -> Int#
 nar8# a = andI# a 0xff#
 nar16# a = andI# a 0xffff#
 nar32# a = andI# a 0xffffffff#
+
+reverseBits :: (Bits a, Num a) => Int -> a -> a
+reverseBits n0 x0 = go n0 x0 0
+  where go n x r | n == 0 = r
+                 | True = go (n - 1) (x `shiftR` 1) ((r `shiftL` 1) .|. (x .&. 1))
+bitReverse8 :: Word8 -> Word8
+bitReverse8 = reverseBits 8
+bitReverse16 :: Word16 -> Word16
+bitReverse16 = reverseBits 16
+bitReverse32 :: Word32 -> Word32
+bitReverse32 = reverseBits 32
+bitReverse64 :: Word64 -> Word64
+bitReverse64 = reverseBits 64
