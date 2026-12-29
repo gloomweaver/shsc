@@ -8,5 +8,6 @@ back = { path = "../back" }
 front = { path = "../front" }
 lsp = { path = "../lsp" }
 mid = { path = "../mid" }
+pkg = { path = "../pkg" }
 repl = { path = "../repl" }
 syntax = { path = "../syntax" }

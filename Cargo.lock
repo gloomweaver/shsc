@@ -734,6 +734,7 @@ dependencies = [
  "front",
  "lsp",
  "mid",
+ "pkg",
  "repl",
  "syntax",
 ]

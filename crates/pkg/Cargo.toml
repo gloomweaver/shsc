@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 # The only crates outside the code generator: SPEC.md, "Decisions". Nothing but
-# the `ghs` binary depends on this crate, so compiler passes never wait for it.
+# the `shsc` binary depends on this crate, so compiler passes never wait for it.
 [dependencies]
 flate2 = "1.2"
 sha2 = "0.11"

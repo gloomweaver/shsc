@@ -11,7 +11,7 @@ fn agent() -> &'static ureq::Agent {
     A.get_or_init(|| {
         ureq::Agent::config_builder()
             .https_only(true)
-            .user_agent(concat!("ghs/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("shsc/", env!("CARGO_PKG_VERSION")))
             .timeout_connect(Some(Duration::from_secs(20)))
             .timeout_per_read(Some(Duration::from_secs(60)))
             .build()
@@ -20,7 +20,7 @@ fn agent() -> &'static ureq::Agent {
 }
 
 pub fn offline() -> bool {
-    std::env::var_os("GHS_OFFLINE").is_some_and(|v| !v.is_empty() && v != "0")
+    std::env::var_os("SHSC_OFFLINE").is_some_and(|v| !v.is_empty() && v != "0")
 }
 
 pub fn hex(b: &[u8]) -> String {
@@ -35,7 +35,7 @@ pub fn sha256(b: &[u8]) -> String {
 /// after `limit` bytes, so that no server can fill the disk.
 pub fn download(url: &str, accept: &str, limit: u64, out: &mut dyn Write) -> Result<(String, u64), String> {
     if offline() {
-        return Err(format!("{url} is needed, but GHS_OFFLINE is set"));
+        return Err(format!("{url} is needed, but SHSC_OFFLINE is set"));
     }
     let bad = |e: &dyn std::fmt::Display| format!("{url}: {e}");
     let mut res = agent().get(url).header("Accept", accept).call().map_err(|e| match e {

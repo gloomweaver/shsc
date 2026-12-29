@@ -69,7 +69,7 @@ pub struct Env<'a> {
     pub flags: &'a BTreeMap<String, bool>,
 }
 
-/// The GHC version that ghs answers to in `impl(ghc ...)` and in CPP.
+/// The GHC version that shsc answers to in `impl(ghc ...)` and in CPP.
 pub fn ghc_version() -> Version {
     Version(vec![9, 10, 3])
 }
@@ -291,6 +291,13 @@ impl Cabal {
             return Err("the package has no name".into());
         }
         Ok(c)
+    }
+
+    /// Makes the main library depend on another package.
+    pub fn add_dep(&mut self, name: &str) {
+        for l in self.libs.iter_mut().filter(|l| l.name.is_empty()) {
+            l.body.push(Node::Field { name: "build-depends".into(), value: name.into() });
+        }
     }
 
     pub fn lib(&self, name: &str) -> Option<&Library> {

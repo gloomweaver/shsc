@@ -1,4 +1,4 @@
-//! The store that all projects on a machine share: `~/.ghs`, or `GHS_HOME`.
+//! The store that all projects on a machine share: `~/.shsc`, or `SHSC_HOME`.
 //!
 //! ```text
 //! index/hackage.pack            what exists on Hackage
@@ -61,12 +61,12 @@ pub struct Entry {
 
 impl Home {
     pub fn find() -> Result<Home, String> {
-        if let Some(d) = std::env::var_os("GHS_HOME").filter(|d| !d.is_empty()) {
+        if let Some(d) = std::env::var_os("SHSC_HOME").filter(|d| !d.is_empty()) {
             let dir = PathBuf::from(d);
-            return if dir.is_absolute() { Ok(Home { dir }) } else { Err("GHS_HOME must be an absolute path".into()) };
+            return if dir.is_absolute() { Ok(Home { dir }) } else { Err("SHSC_HOME must be an absolute path".into()) };
         }
-        let h = std::env::var_os("HOME").filter(|h| !h.is_empty()).ok_or("neither GHS_HOME nor HOME is set")?;
-        Ok(Home { dir: Path::new(&h).join(".ghs") })
+        let h = std::env::var_os("HOME").filter(|h| !h.is_empty()).ok_or("neither SHSC_HOME nor HOME is set")?;
+        Ok(Home { dir: Path::new(&h).join(".shsc") })
     }
 
     /// The entry an archive was unpacked to earlier.
@@ -118,6 +118,38 @@ impl Home {
         }
         write_file(&self.dir.join("archives").join(key), format!("{name} {tree}\n").as_bytes())?;
         Ok(Entry { dir: to, tree })
+    }
+
+    /// Counts the entries, and names those whose files changed.
+    pub fn verify(&self) -> Result<(usize, Vec<String>), String> {
+        let (mut n, mut bad) = (0, Vec::new());
+        let archives = self.dir.join("archives");
+        let mut seen = std::collections::BTreeSet::new();
+        for e in fs::read_dir(&archives).into_iter().flatten().flatten() {
+            let Some(e) = self.by_archive(&e.file_name().to_string_lossy()) else { continue };
+            if seen.insert(e.dir.clone()) {
+                n += 1;
+                if tree_hash(&e.dir).ok().as_deref() != Some(&e.tree) {
+                    bad.push(e.dir.display().to_string());
+                }
+            }
+        }
+        Ok((n, bad))
+    }
+
+    /// Forgets compiled programs that were not used for a month.
+    pub fn trim_builds(&self) {
+        let old = |p: &Path| {
+            let used = fs::metadata(p.with_extension("in")).and_then(|m| m.modified()).ok();
+            used.and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() > 30 * 86400)
+        };
+        for e in fs::read_dir(self.dir.join("build")).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.extension().is_some_and(|x| x == "in") && old(&p) {
+                let _ = fs::remove_file(p.with_extension("exe"));
+                let _ = fs::remove_file(&p);
+            }
+        }
     }
 
     /// A revised `.cabal` file with the given hash.
@@ -350,10 +382,10 @@ mod tests {
 
     #[test]
     fn nothing_leaves_the_directory() {
-        for bad in ["p/../../evil", "../evil", "/tmp/evil-ghs", "p/a/../../../evil"] {
+        for bad in ["p/../../evil", "../evil", "/tmp/evil-shsc", "p/a/../../../evil"] {
             let (d, r) = try_unpack(&[("p/ok", Regular, "x"), (bad, Regular, "evil")]);
             assert!(r.is_err(), "{bad}");
-            assert!(!d.join("evil").exists() && !Path::new("/tmp/evil-ghs").exists());
+            assert!(!d.join("evil").exists() && !Path::new("/tmp/evil-shsc").exists());
             fs::remove_dir_all(d).unwrap();
         }
         // Writing through a link would leave it, if the link existed.

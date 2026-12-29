@@ -49,6 +49,11 @@ type Macro = (Option<Vec<String>>, String);
 
 pub struct Cpp {
     dir: PathBuf,
+    includes: Vec<PathBuf>,
+    /// Are the versions of all packages known?
+    versions: bool,
+    /// Included files, and places where one was looked for and missing.
+    pub read: Vec<(PathBuf, Option<Vec<u8>>)>,
     macros: HashMap<String, Macro>,
     depth: u32,
 }
@@ -71,7 +76,31 @@ impl Cpp {
             (if cfg!(target_arch = "aarch64") { "aarch64_HOST_ARCH" } else { "x86_64_HOST_ARCH" }, "1"),
         ];
         let macros = defs.iter().map(|(k, v)| (k.to_string(), (None, v.to_string()))).collect();
-        Cpp { dir, macros, depth: 0 }
+        Cpp { dir, includes: Vec::new(), versions: false, read: Vec::new(), macros, depth: 0 }
+    }
+
+    /// More places to look for included files.
+    pub fn include(&mut self, dirs: &[PathBuf]) {
+        self.includes.extend_from_slice(dirs);
+    }
+
+    pub fn define(&mut self, macros: &[crate::load::Macro]) {
+        for (n, ps, b) in macros {
+            self.versions |= n.starts_with("MIN_VERSION_");
+            self.macros.insert(n.clone(), (ps.clone(), b.clone()));
+        }
+    }
+
+    fn open(&mut self, name: &str) -> Result<String, String> {
+        for d in std::iter::once(&self.dir).chain(&self.includes) {
+            let p = d.join(name);
+            let b = std::fs::read(&p).ok();
+            self.read.push((p, b.clone()));
+            if let Some(b) = b {
+                return String::from_utf8(b).map_err(|_| "the file is not UTF-8".into());
+            }
+        }
+        Err("file not found".into())
     }
 
     pub fn run(&mut self, src: &str) -> Res<String> {
@@ -143,7 +172,8 @@ impl Cpp {
                         if self.depth > 50 {
                             return Err(err("#include nested too deeply".into()));
                         }
-                        let text = std::fs::read_to_string(self.dir.join(name))
+                        let text = self
+                            .open(name)
                             .map_err(|e| err(format!("#include {rest}: {e}")))?;
                         let text = self.run(&text).map_err(|(l, m)| err(format!("{name}:{l}: {m}")))?;
                         // Only macros leave the line count alone.
@@ -217,7 +247,7 @@ impl Cpp {
             let paren = r.starts_with('(');
             let r = r.trim_start_matches('(').trim_start();
             let end = r.find(|c| !ident(c)).unwrap_or(r.len());
-            t.push_str(if self.macros.contains_key(&r[..end]) || r.starts_with("MIN_VERSION") { "1" } else { "0" });
+            t.push_str(if self.macros.contains_key(&r[..end]) || (!self.versions && r.starts_with("MIN_VERSION")) { "1" } else { "0" });
             rest = &r[end..];
             if paren {
                 rest = rest.trim_start().strip_prefix(')').unwrap_or(rest);

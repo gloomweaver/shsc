@@ -1,7 +1,7 @@
 //! Hackage's package index, kept in a form that can answer questions fast.
 //!
 //! Hackage publishes one archive with every `.cabal` file and the SHA-256 of
-//! every package. It is 140 MB, and 1 GB unpacked. ghs checks it against the hash in
+//! every package. It is 140 MB, and 1 GB unpacked. shsc checks it against the hash in
 //! `snapshot.json`, then writes `hackage.pack`: for each package the latest
 //! `.cabal` file of all its versions, compressed together, and a table of
 //! where each package is. Later questions read a few kilobytes.
@@ -17,7 +17,7 @@ use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const MAGIC: &[u8; 8] = b"ghsidx01";
+const MAGIC: &[u8; 8] = b"shscidx1";
 
 #[derive(Clone, Debug)]
 pub struct Release {
@@ -25,12 +25,12 @@ pub struct Release {
     /// Of the package's archive. Some very old releases have none.
     pub archive: Option<String>,
     pub revision: u32,
-    pub cabal: String,
+    pub cabal: Vec<u8>,
 }
 
 impl Release {
     pub fn parse(&self) -> Result<Cabal, String> {
-        Cabal::parse(&self.cabal)
+        Cabal::parse(&String::from_utf8_lossy(&self.cabal))
     }
 }
 
@@ -78,7 +78,7 @@ impl Index {
         file.read_exact(&mut head).map_err(s)?;
         let at = u64::from_le_bytes(head[8..].try_into().unwrap());
         if &head[..8] != MAGIC || at > len {
-            return Err("not a package index of this version of ghs".into());
+            return Err("not a package index of this version of shsc".into());
         }
         file.seek(SeekFrom::Start(at)).map_err(s)?;
         let mut text = String::new();
@@ -131,7 +131,7 @@ impl Index {
                 version: Version::parse(&l[0]).ok_or_else(|| bad(&"damaged"))?,
                 archive: (l[1] != "-").then(|| l[1].clone()),
                 revision: l[2].parse().map_err(|e| bad(&e))?,
-                cabal: String::from_utf8_lossy(body).into_owned(),
+                cabal: body.to_vec(),
             });
         }
         Ok(Some(Package { releases: out, preferred }))

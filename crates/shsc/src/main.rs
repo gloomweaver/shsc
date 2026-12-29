@@ -1,3 +1,5 @@
+mod packages;
+
 use front::hir::{Hir, ModId};
 use front::{hir_dump, load, rename, typecheck};
 use syntax::span::Diag;
@@ -14,6 +16,9 @@ usage: shsc build [-iDIR] FILE.hs [-o OUT]
        shsc lsp [-iDIR]
        shsc dump <tokens|layout|ast|hir|types|core|opt|stg> FILE.hs
        shsc --help | --version";
+
+/// Files that the current build read, for the cache of builds.
+type Inputs = Option<packages::Inputs>;
 
 /// Extra places to look for modules, from `-i`.
 static DIRS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
@@ -45,7 +50,14 @@ fn run() -> ExitCode {
         ["dump", what @ ("tokens" | "layout" | "ast"), file] => dump_file(what, file),
         ["build", file] => build(file, &Path::new(file).with_extension("")),
         ["build", file, "-o", out] | ["build", "-o", out, file] => build(file, Path::new(out)),
-        ["run", file, ref rest @ ..] => match run_program(file, rest) {
+        ["build"] | ["build", "-o", _] => project_main().and_then(|(main, name)| {
+            build(&main, args.get(2).map_or(Path::new(&name), |o| Path::new(o)))
+        }),
+        ["run", file, ref rest @ ..] if is_source(file) => match run_program(file, rest) {
+            Ok(code) => return code,
+            Err(e) => Err(e),
+        },
+        ["run", ref rest @ ..] => match project_main().and_then(|(main, _)| run_program(&main, rest)) {
             Ok(code) => return code,
             Err(e) => Err(e),
         },
@@ -61,13 +73,16 @@ fn run() -> ExitCode {
             Ok(())
         }
         ["--help"] => {
-            println!("{USAGE}");
+            println!("{USAGE}\n{}", packages::USAGE);
             Ok(())
         }
-        _ => {
-            eprintln!("{USAGE}");
-            return ExitCode::from(2);
-        }
+        ref a => match packages::command(a) {
+            Some(r) => r,
+            None => {
+                eprintln!("{USAGE}\n{}", packages::USAGE);
+                return ExitCode::from(2);
+            }
+        },
     };
     match r {
         Ok(()) => ExitCode::SUCCESS,
@@ -116,11 +131,34 @@ fn report(h: &Hir, errors: &[(ModId, Diag)]) -> Result<(), String> {
 }
 
 fn dump_program(what: &str, file: &str) -> Result<(), String> {
-    program(what, file).map(|_| ())
+    program(what, file, &packages::Project::around(Path::new(file))?, &None).map(|_| ())
+}
+
+fn is_source(file: &str) -> bool {
+    file.ends_with(".hs") || file.ends_with(".lhs")
+}
+
+/// The main file of the project here, and the project's name.
+fn project_main() -> Result<(String, String), String> {
+    let p = packages::Project::around(Path::new("."))?.ok_or("name a file, or run this in a project; `shsc init' starts one")?;
+    Ok((p.m.main_file()?.display().to_string(), p.m.name))
 }
 
 fn build(file: &str, out: &Path) -> Result<(), String> {
-    let p = program("", file)?.unwrap();
+    let Some(project) = packages::Project::around(Path::new(file))? else { return compile(file, out, &None, &None) };
+    let (main, extra, lib) = (Path::new(file), DIRS.lock().unwrap().clone(), lib_dir());
+    if project.reuse(main, &extra, &lib, out) {
+        return Ok(());
+    }
+    let inputs = packages::Inputs::default();
+    let project = Some(project);
+    compile(file, out, &project, &Some(inputs.clone()))?;
+    project.unwrap().keep(main, &extra, &lib, out, &inputs);
+    Ok(())
+}
+
+fn compile(file: &str, out: &Path, project: &Option<packages::Project>, inputs: &Inputs) -> Result<(), String> {
+    let p = program("", file, project, inputs)?.unwrap();
     let mut time = Timer::new();
     let code = back::clif::compile(&p);
     time.lap("codegen");
@@ -142,15 +180,18 @@ fn run_program(file: &str, args: &[&str]) -> Result<ExitCode, String> {
 }
 
 /// Runs the passes up to the dump asked for, or all of them for `""`.
-fn program(what: &str, file: &str) -> Result<Option<back::stg::Program>, String> {
+fn program(what: &str, file: &str, project: &Option<packages::Project>, inputs: &Inputs) -> Result<Option<back::stg::Program>, String> {
     let mut names = Interner::new();
     let path = Path::new(file);
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut time = Timer::new();
-    let mut dirs = vec![dir];
-    dirs.extend(DIRS.lock().unwrap().iter().cloned());
-    dirs.push(lib_dir());
-    let mut l = load::Loader::new(&mut names, dirs);
+    let extra = DIRS.lock().unwrap().clone();
+    let units = match project {
+        Some(p) => p.units(path, &extra),
+        None => vec![load::Unit { dirs: [vec![dir], extra].concat(), ..Default::default() }],
+    };
+    let mut l = load::Loader::with_units(&mut names, units, lib_dir());
+    l.watch = inputs.as_ref().map(packages::watch);
     l.program(path)?;
     let mods = l.mods;
     time.lap("parse");
