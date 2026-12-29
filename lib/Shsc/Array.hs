@@ -35,6 +35,10 @@ safeIndex b n i = let k = index b i in if 0 <= k && k < n then k else errorWitho
 safeRangeSize :: (Ix i) => (i, i) -> Int
 safeRangeSize b = let r = rangeSize b in if r < 0 then errorWithoutStackTrace "Negative range size" else r
 
+-- | The same for elements that take a word each: their size in bytes must be a number too.
+safeWords :: (Ix i) => (i, i) -> Int
+safeWords b = let r = safeRangeSize b in if r > 0x0FFFFFFFFFFFFFFF then errorWithoutStackTrace "Data.Array.Base.safe_scale: Overflow" else r
+
 arrEleBottom :: a
 arrEleBottom = errorWithoutStackTrace "(Array.!): undefined array element"
 
@@ -270,14 +274,14 @@ instance (Unboxed e) => IArray UArray e where
   iaBounds (UArray l u _ _) = (l, u)
   iaSize (UArray _ _ n _) = n
   iaAt (UArray _ _ _ a) (I# k) = case uread# (unsafeThawBytes# a) k world# of Ret# e -> e
-  iaBuild (l, u) ies = case safeRangeSize (l, u) of
+  iaBuild (l, u) ies = case safeWords (l, u) of
     n@(I# n#) -> case newBytes# (n# *# 8#) world# of
       Ret# m ->
         let go [] _ = Ret# ()
             go ((I# k, e) : r) w = case uwrite# m k e w of Ret# _ -> go r w
          in case go ies world# of Ret# _ -> UArray l u n (unsafeFreezeBytes# m)
   iaAccum f from ies = case from of
-    Left ((l, u), z) -> go l u (safeRangeSize (l, u)) (\_ _ -> Ret# z)
+    Left ((l, u), z) -> go l u (safeWords (l, u)) (\_ _ -> Ret# z)
     Right (UArray l u n a) -> go l u n (\k w -> uread# (unsafeThawBytes# a) k w)
     where
       go l u n@(I# n#) first = case newBytes# (n# *# 8#) world# of
@@ -365,7 +369,7 @@ instance (Unboxed e) => MArray (STUArray s) e (ST s) where
   getNumElements (STUArray _ _ n _) = return n
   newArray (l, u) x =
     ST
-      ( \w -> case safeRangeSize (l, u) of
+      ( \w -> case safeWords (l, u) of
           n@(I# n#) -> case newBytes# (n# *# 8#) w of
             Ret# m ->
               let go k w = case k <# n# of
