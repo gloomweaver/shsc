@@ -320,6 +320,8 @@ pub struct Hir {
     pub pat_tys: syntax::intern::FxMap<PId, Vec<TId>>,
     /// Builders and fields of pattern synonyms.
     pub syn_of: syntax::intern::FxMap<VarId, u32>,
+    /// Local bindings that keep their type variables open, for MonoLocalBinds. Only for the type checker.
+    pub mono: syntax::intern::FxSet<BindId>,
     pub modules: Vec<Module>,
     pub vars: Vec<Var>,
     pub cons: Vec<DCon>,
@@ -511,7 +513,7 @@ save_struct! {
     Foreign { var, entity, prim, ty }
     PatSyn { builder, matcher, con, none, both }
     Hir {
-        marks, syns, pat_tys, syn_of, modules, vars, cons, tycons, classes, insts, eqns, foreigns, sigs, top, defaults, exprs, espans,
+        marks, syns, pat_tys, syn_of, mono, modules, vars, cons, tycons, classes, insts, eqns, foreigns, sigs, top, defaults, exprs, espans,
         pats, pspans, tys, tspans, stmts, matches, mspans, rhss, binds, groups, over_strs, tokens, loose, lits, extra, known,
     }
 }

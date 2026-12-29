@@ -72,6 +72,13 @@ impl C {
     }
 }
 
+/// Whether the class is one that the compiler writes instances for.
+fn stock(a: &Ast, names: &Interner, head: TypeId) -> bool {
+    let Type::App(c, _) = a[head] else { return false };
+    let Type::Con(c) = a[c] else { return false };
+    matches!(names.str(c.n), "Eq" | "Ord" | "Show" | "Read" | "Enum" | "Bounded" | "Ix" | "Data" | "Generic" | "Generic1" | "Lift" | "Functor" | "Foldable" | "Traversable")
+}
+
 /// Instances for every deriving clause of the module. Newtype-derived classes
 /// become `instance {- newtype -}` heads without a body, which the renamer
 /// recognises by the marker method `newtype'deriving`.
@@ -115,6 +122,18 @@ pub fn instances<'a>(a: &'a Ast, names: &Interner, other: impl Fn(Name, TypeId) 
                 });
                 match data {
                     Some(d) => standalone.push(((s, v), t, d)),
+                    // Without a strategy of its own this is an instance without a body, which
+                    // any type can have, also `()` and pairs.
+                    None if s == Strategy::Anyclass || a.exts.iter().any(|e| names.str(*e) == "DeriveAnyClass") && !stock(a, names, head) => {
+                        let ctx = match a[t] {
+                            Type::Qual(c, _) => a.list(c).map(|t| ty(a, names, t)).collect::<Vec<_>>().join(", "),
+                            _ => String::new(),
+                        };
+                        let Type::App(c, l) = a[head] else { continue };
+                        let args: Vec<String> = a.list(l).map(|t| ty(a, names, t)).collect();
+                        from.push((out.len() as u32, a.type_span(head)));
+                        let _ = writeln!(out, "instance ({ctx}) => {} {} where {{\n}}", ty(a, names, c), args.join(" "));
+                    }
                     None => {
                         let m = "standalone deriving needs a data type or newtype";
                         return Err(Box::new(Diag::new(a.type_span(t), m)));

@@ -1796,8 +1796,9 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        if has_pat {
-            // Pattern bindings stay monomorphic.
+        if has_pat || part.iter().any(|b| self.h.mono.contains(b)) {
+            // Pattern bindings stay monomorphic, and with MonoLocalBinds also
+            // functions that use variables from outside.
             for b in part {
                 let mut vs = Vec::new();
                 match self.h.bind(*b).kind {

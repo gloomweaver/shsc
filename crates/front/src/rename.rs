@@ -250,6 +250,10 @@ pub struct Renamer<'a> {
     pub undo: Vec<(Sym, Option<VarId>)>,
     /// Every variable use so far, for dependency analysis.
     uses: Vec<VarId>,
+    /// With MonoLocalBinds.
+    mono: bool,
+    /// Variables of local bindings that only use what is closed itself.
+    closed: syntax::intern::FxSet<VarId>,
     base_qual: Sym,
     quals: [(Sym, Sym); 6],
     /// `fromListN`, `fromList` and `toList` with `OverloadedLists`.
@@ -336,6 +340,8 @@ pub fn resume(
         local: FxMap::default(),
         undo: Vec::new(),
         uses: Vec::new(),
+        mono: false,
+        closed: Default::default(),
         base_qual,
         quals,
         lists: None,
@@ -742,6 +748,13 @@ impl<'a> Renamer<'a> {
         self.val_cache.clear();
         self.ty_cache.clear();
         self.uses.clear();
+        self.closed.clear();
+        // The last one that says something about it counts.
+        self.mono = src.ast.exts.iter().rev().find_map(|e| match self.names.str(*e) {
+            "MonoLocalBinds" | "TypeFamilies" | "TypeFamilyDependencies" | "GADTs" | "GHC2024" => Some(true),
+            "NoMonoLocalBinds" => Some(false),
+            _ => None,
+        }).unwrap_or(false);
         self.h.modules.push(Module {
             name: src.name,
             file: src.file.clone(),
@@ -2960,6 +2973,8 @@ impl<'a> Renamer<'a> {
         let mut ids = Vec::with_capacity(raw.len());
         let mut all: Vec<Vec<usize>> = Vec::with_capacity(raw.len());
         let mut typed: Vec<Vec<usize>> = Vec::with_capacity(raw.len());
+        // Which ones use a variable from outside that is not closed.
+        let mut open = vec![false; raw.len()];
         for (i, b) in raw.iter().enumerate() {
             let mark = self.uses.len();
             ids.push(match b {
@@ -3003,6 +3018,8 @@ impl<'a> Renamer<'a> {
                     if !self.h.sigs.contains_key(v) {
                         used_t.push(*o);
                     }
+                } else if self.mono && !top && !open[i] {
+                    open[i] = self.local.get(&self.h.var(*v).name) == Some(v) && !self.closed.contains(v);
                 }
             }
             if top {
@@ -3021,6 +3038,16 @@ impl<'a> Renamer<'a> {
             let rec = comp.len() > 1 || all[comp[0]].contains(&comp[0]);
             let mut parts = Vec::new();
             for part in scc(&typed, &comp) {
+                // A part comes after those that it uses.
+                let is_open = part.iter().any(|i| open[*i] || typed[*i].iter().any(|j| open[*j]));
+                for i in part.iter().filter(|_| self.mono && !top) {
+                    open[*i] = is_open;
+                    if is_open {
+                        self.h.mono.insert(ids[*i]);
+                    }
+                    let own = &vars[starts[*i]..starts[*i + 1]];
+                    self.closed.extend(own.iter().filter(|v| !is_open || self.h.sigs.contains_key(v)));
+                }
                 parts.push(part.len() as u32);
                 parts.extend(part.iter().map(|i| ids[*i].0));
             }
