@@ -357,7 +357,7 @@ pub(crate) fn pkg_config(names: &[&str], dirs: &[PathBuf]) -> Option<Found> {
 }
 
 /// Tries to link an empty program with the library.
-fn probe(name: &str) -> Option<Found> {
+pub(crate) fn probe(name: &str) -> Option<Found> {
     let dir = std::env::temp_dir().join(format!("shsc-link-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).ok()?;
     let (src, exe) = (dir.join("probe.c"), dir.join("probe"));

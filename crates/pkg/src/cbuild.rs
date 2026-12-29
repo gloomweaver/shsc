@@ -204,10 +204,15 @@ impl Files<'_> {
     fn find(&self, files: Vec<PathBuf>, id: &str, build: bool) -> Res<Found> {
         let name = &self.l.name;
         let mut dirs: Vec<PathBuf> = files.iter().filter_map(|f| f.parent()).map(Path::to_path_buf).collect();
-        dirs.extend([self.src.to_path_buf(), self.src.join("include"), self.src.join("src")]);
+        let all = [self.src.to_path_buf(), self.src.join("include"), self.src.join("src")];
+        if self.l.sources.is_empty() {
+            dirs.extend(all.iter().cloned());
+        }
+        dirs.sort();
+        dirs.dedup();
         let mut seen = BTreeSet::new();
-        dirs.retain(|d| d.is_dir() && seen.insert(d.clone()));
-        let cflags: Vec<String> = dirs.iter().map(|d| format!("-I{}", d.display())).collect();
+        let include = dirs.iter().chain(&all).filter(|d| d.is_dir() && seen.insert(d.to_path_buf()));
+        let cflags: Vec<String> = include.map(|d| format!("-I{}", d.display())).collect();
         let mut out = Found { cflags: cflags.clone(), dirs, ..Found::default() };
         if files.is_empty() || !build {
             return Ok(out);
@@ -324,14 +329,15 @@ impl Cmake<'_> {
     fn find(&self, id: &str, build: bool) -> Res<Found> {
         let name = &self.l.name;
         let options: Vec<String> = self.l.cmake.iter().map(|(k, v)| format!("-D{k}={v}")).collect();
-        let dir = place(self.home, name, &["cmake 1", id, &compiler()?, &options.join("\0"), &self.cflags.join("\0")])?;
+        let dir = place(self.home, name, &["cmake 2", id, &compiler()?, &options.join("\0"), &self.cflags.join("\0")])?;
         let current = dir.join("current");
         let key = || if self.own { stamp_all(self.src) } else { "1".into() };
         let read = |key: Option<&str>| -> Option<Found> {
             let t = fs::read_to_string(&current).ok()?;
             let mut lines = t.lines();
             let mut f = Found { watch: vec![current.clone()], ..Found::default() };
-            if key.is_some_and(|k| Some(k) != lines.next()) {
+            let made_for = lines.next()?;
+            if key.is_some_and(|k| k != made_for) {
                 return None;
             }
             for l in lines {
@@ -413,7 +419,7 @@ impl Cmake<'_> {
                 false => Err(format!("cannot build {name} with cmake:\n{}\nEverything it said is in {}{hint}", reason(&text), log.display())),
             }
         };
-        let dot = dir.join("deps.dot");
+        let dot = work.join("deps.dot");
         let jobs = std::thread::available_parallelism().map_or(2, |n| n.get());
         let mut c = Command::new("cmake");
         c.arg("-S").arg(src).arg("-B").arg(work).arg(format!("--graphviz={}", dot.display())).arg(format!("-DCMAKE_INSTALL_PREFIX={}", prefix.display()));
@@ -471,6 +477,8 @@ impl Cmake<'_> {
         // Archives by their path, so that nothing of the system comes before them.
         let at = |w: &str| {
             let n = w.strip_prefix("-l")?;
+            // `-l:libx.a` names a file.
+            let n = n.strip_prefix(":lib").and_then(|n| n.strip_suffix(".a")).unwrap_or(n);
             libs.iter().find(|p| ext(p) == "a" && p.file_stem().is_some_and(|s| s.to_str().and_then(|s| s.strip_prefix("lib")) == Some(n)))
         };
         let mut more = Vec::new();
@@ -482,13 +490,11 @@ impl Cmake<'_> {
                 None => more.push(w),
             }
         }
-        let mut shared = false;
         for p in &libs {
             let w = p.display().to_string();
             if ext(p) == "a" && !archives.contains(&w) {
                 archives.push(w);
             } else if ext(p) != "a" && at(&format!("-l{}", stem(p))).is_none() {
-                shared = true;
                 let w = format!("-l{}", stem(p));
                 if !more.contains(&w) {
                     more.insert(0, w);
@@ -499,10 +505,11 @@ impl Cmake<'_> {
                 }
             }
         }
-        let _ = shared;
         for w in needed(&fs::read_to_string(&dot).unwrap_or_default()) {
             let own = w.strip_prefix("-l").is_some_and(|n| libs.iter().any(|p| stem(p) == n));
-            if !own && !more.contains(&w) {
+            // Some names are only of targets that cmake lost sight of.
+            let there = || w.strip_prefix("-l").is_none_or(|n| always(n) || crate::clib::probe(n).is_some());
+            if !own && !more.contains(&w) && there() {
                 more.push(w);
             }
         }

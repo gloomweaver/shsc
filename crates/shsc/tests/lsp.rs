@@ -591,3 +591,28 @@ fn c_headers() {
     std::fs::write(e.dir.join("shsc.yaml"), "name: lamps\nversion: 0.1.0\n\nc-libs: {nosuchlamp: '*'}\n").unwrap();
     assert_eq!(e.problems("Main.hs"), ["3:Could not find C library 'nosuchlamp' via pkg-config or -lnosuchlamp"]);
 }
+
+/// C that is built from source: nothing is built for the editor, and nothing is said
+/// to be missing because of that.
+#[test]
+fn c_files() {
+    let main = "import C \"cbits/vec.h\" as V\nimport C \"own.c\" as O\n\nmain :: IO ()\nmain = do\n  V.twice 2 >>= print\n  O.triple 2 >>= print\n";
+    let yaml = "name: vecs\nc-libs:\n  vec: {sources: [cbits/vec.c]}\n";
+    let mut e = Editor::new("cfiles", &[
+        ("Main.hs", main), ("shsc.yaml", yaml), ("cbits/vec.h", "int twice(int);\n"), ("cbits/vec.c", "int twice(int n) { return 2 * n; }\n"),
+        ("own.c", "static int hidden(int n) { return n; }\n// Three times.\nint triple(int n) { return 3 * hidden(n); }\nint gone(int);\n"),
+    ]);
+    assert_eq!(e.problems("Main.hs"), [""; 0]);
+    let d = e.about("definition", "Main.hs", "triple", 1);
+    assert_eq!((d["uri"].str(), d["range"]["start"]["line"].num()), (Some(&e.uri("own.c")[..]), Some(2)));
+    e.edit("Main.hs", "O.triple 2", "O.hidden 2");
+    assert!(e.problems("Main.hs")[0].contains("not in scope"));
+    e.edit("Main.hs", "O.hidden 2", "O.gone 2");
+    assert!(e.problems("Main.hs")[0].starts_with("2:`own.c' declares `gone', but no linked library has it"));
+    e.edit("Main.hs", "O.gone 2", "O.triple 2");
+    assert_eq!(e.problems("Main.hs"), [""; 0]);
+    std::fs::write(e.dir.join("own.c"), "int triple(int n) { return m; }\n").unwrap();
+    e.edit("Main.hs", "O.triple 2", "O.triple 3");
+    let p = e.problems("Main.hs");
+    assert!(p[0].starts_with("2:clang cannot read `own.c': ") && p[0].contains("own.c:1:28: error: use of undeclared identifier 'm'"), "{p:?}");
+}

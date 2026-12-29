@@ -271,3 +271,89 @@ fn c_libraries() {
     sh(&["unlink", "demo", "own"], true);
     assert!(!file("shsc.lock").contains("c-libs"));
 }
+
+#[test]
+fn c_files() {
+    let w = World::new();
+    w.write("p/shsc.yaml", "name: demo\n");
+    w.write("p/cbits/vec.h", "typedef struct { double x, y; } Vec;\nVec vec_add(Vec a, Vec b);\n");
+    w.write("p/cbits/vec.c", "#include \"vec.h\"\n#include \"by.h\"\nVec vec_add(Vec a, Vec b) { return (Vec){ a.x + b.x BY, a.y + b.y }; }\n");
+    w.write("p/cbits/by.h", "#define BY\n");
+    w.write("p/Main.hs", "import C \"cbits/vec.h\" as V\nmain = V.vec_add (V.Vec 1 2) (V.Vec 3 4) >>= print . V.vec_x\n");
+    let e = w.run();
+    assert!(e.contains("declares `vec_add', but nothing that is linked has it; add the C file next to it with `shsc link ./cbits/vec.c'"), "{e}");
+    assert_eq!(text(&w.shsc(&["link", "./cbits/vec.c"])), "Linked vec, built from cbits/vec.c\n");
+    assert_eq!(fs::read_to_string(w.dir.join("p/shsc.yaml")).unwrap(), "name: demo\n\nc-libs:\n  vec: {sources: [cbits/vec.c]}\n");
+    // The files are in the project, so there is nothing to lock.
+    assert!(!w.dir.join("p/shsc.lock").exists());
+    assert_eq!(w.run(), "4.0\n");
+    // A header that only the C file reads.
+    w.write("p/cbits/by.h", "#define BY * 10\n");
+    assert_eq!(w.run(), "31.0\n");
+    w.write("p/cbits/by.h", "#define BY * oops\n");
+    let e = w.run();
+    assert!(e.starts_with("the C code of vec does not compile:\n") && e.contains("oops"), "{e}");
+    w.write("p/cbits/by.h", "#define BY\n");
+    // The file itself, whether it is linked as well or not.
+    w.write("p/Main.hs", "import C \"cbits/vec.c\" as V\nmain = V.vec_add (V.Vec 1 2) (V.Vec 3 4) >>= print . V.vec_y\n");
+    assert_eq!(w.run(), "6.0\n");
+    assert_eq!(text(&w.shsc(&["unlink", "vec"])), "Unlinked vec\n");
+    assert_eq!(w.run(), "6.0\n");
+    // A folder, where new files count and programs do not.
+    w.write("p/Main.hs", "import C \"vec.h\" as V\nmain = V.vec_add (V.Vec 1 2) (V.Vec 3 4) >>= print . V.vec_x\n");
+    w.write("p/cbits/test.c", "int main(void) { return 1; }\n");
+    assert_eq!(text(&w.shsc(&["link", "./cbits"])), "Linked cbits, built from cbits\n");
+    assert_eq!(w.run(), "4.0\n");
+    w.write("p/cbits/more.c", "int more(void) { return 5; }\n");
+    w.write("p/cbits/more.h", "int more(void);\n");
+    w.write("p/Main.hs", "import C \"more.h\" as M\nmain = M.more >>= print\n");
+    assert_eq!(w.run(), "5\n");
+    w.write("p/cbits/Makefile", "all:\n");
+    let e = w.run();
+    assert!(e.contains("cbits is built with make (Makefile), which shsc does not run, only cmake"), "{e}");
+}
+
+/// A repository with cmake that is in the store already, as there is no network here.
+#[test]
+fn c_projects() {
+    if Command::new("cmake").arg("--version").output().is_err() {
+        return eprintln!("there is no cmake here");
+    }
+    let mut w = World::new();
+    let cmake = "cmake_minimum_required(VERSION 3.10)\nproject(geo C)\nadd_library(geo src/geo.c)\ntarget_compile_definitions(geo PRIVATE BY=${BY})\ntarget_link_libraries(geo PRIVATE m)\ninstall(TARGETS geo DESTINATION lib)\ninstall(FILES geo.h DESTINATION include)\n";
+    let files = [("CMakeLists.txt", cmake), ("geo.h", "double geo_len(double x);\n"), ("src/geo.c", "#include <math.h>\ndouble geo_len(double x) { return BY * sqrt(x); }\n")];
+    w.package("geo", "1", "", &files);
+    let store = fs::read_dir(w.dir.join("home/store")).unwrap().next().unwrap().unwrap().path();
+    let tree = store::tree_hash(&store).unwrap();
+    let commit = "c".repeat(40);
+    w.write(&format!("home/archives/github+a+geo+{commit}"), &format!("{} {tree}\n", store.file_name().unwrap().to_str().unwrap()));
+    let yaml = "name: demo\nc-libs:\n  github.com/a/geo: {ref: v1, cmake: {BY: 2}}\n";
+    let main = "import C \"geo.h\" as G\nmain = G.geo_len 9 >>= print\n";
+    let lock = format!("version: 1\n\nc-libs:\n  - name: geo\n    source: github.com/a/geo\n    ref: v1\n    commit: {commit}\n    checksum: {tree}\n");
+    for p in ["p", "q"] {
+        w.write(&format!("{p}/shsc.yaml"), yaml);
+        w.write(&format!("{p}/shsc.lock"), &lock);
+        w.write(&format!("{p}/Main.hs"), main);
+    }
+    // Like a fresh clone.
+    let o = w.shsc(&["run", "--locked"]);
+    assert_eq!(text(&o), "6.0\nBuilding geo with cmake, once for this machine\n");
+    assert_eq!(fs::read_to_string(w.dir.join("p/shsc.lock")).unwrap(), lock);
+    let second = Command::new(env!("CARGO_BIN_EXE_shsc")).arg("run").current_dir(w.dir.join("q")).env("SHSC_HOME", w.dir.join("home")).env("SHSC_OFFLINE", "1").output().unwrap();
+    assert_eq!(text(&second), "6.0\n");
+    // Nothing was written to the source.
+    assert_eq!(store::tree_hash(&store).unwrap(), tree);
+    let l = text(&w.shsc(&["link"]));
+    assert_eq!(l, "geo, built from github.com/a/geo v1\n");
+    // Another option is another build, and other files than the lockfile says are refused.
+    w.write("p/shsc.yaml", &yaml.replace("BY: 2", "BY: oops"));
+    let e = w.run();
+    assert!(e.contains("cannot build geo with cmake:") && e.contains("oops") && e.contains("Everything it said is in"), "{e}");
+    w.write("p/shsc.yaml", yaml);
+    w.write("p/shsc.lock", &lock.replace(&tree, &"0".repeat(64)));
+    assert!(w.run().contains("but shsc.lock says 000"));
+    w.write("p/shsc.lock", &lock);
+    w.write("p/shsc.yaml", "name: demo\n");
+    let e = text(&w.shsc(&["run", "--locked"]));
+    assert!(e.contains("the C library geo is not in shsc.yaml any more"), "{e}");
+}
