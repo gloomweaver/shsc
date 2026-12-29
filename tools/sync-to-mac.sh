@@ -26,4 +26,4 @@ vm 'cd ~/sync/git && tar cf - objects' | tar xkf - -C "$D/.git"
 vm 'cd ~/sync/new && tar cf - .' | tar xf - -C "$D"
 vm 'cd ~/sync/git && tar cf - index' | tar xf - -C "$D/.git"
 vm 'cat ~/ghs/.git/refs/heads/main' > "$D/.git/refs/heads/main"
-vm 'rm -rf ~/sync/last ~/sync/cur ~/sync/git; mv ~/sync/new ~/sync/last; cat ~/ghs/.git/refs/heads/main > ~/sync/main; git -C ~/ghs log --oneline -1'
+vm 'rm -rf ~/sync/last ~/sync/cur ~/sync/git; mv ~/sync/new ~/sync/last; cat ~/ghs/.git/refs/heads/main > ~/sync/main; git -C ~/ghs log --oneline -1 main'
