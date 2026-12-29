@@ -4,9 +4,9 @@
 -- bytes, temporary files.
 module Shsc.IO where
 
-import Data.Char (toUpper)
 import Foreign.C.String
 import Shsc.Base hiding (utf8)
+import Shsc.Codec
 import Shsc.Foreign
 import Prelude ()
 
@@ -28,6 +28,14 @@ foreign import prim "c:hs_set_size" setSize# :: Addr# -> Int# -> World# -> Ret# 
 
 foreign import prim "c:hs_set_text" setText# :: Addr# -> Int# -> Int# -> Int# -> World# -> Ret# Int#
 
+foreign import prim "c:hs_default_text" defaultText# :: Int# -> World# -> Ret# Int#
+
+foreign import prim "c:hs_duplicate" duplicate# :: Addr# -> World# -> Ret# Addr#
+
+foreign import prim "c:hs_duplicate_to" duplicateTo# :: Addr# -> Addr# -> World# -> Ret# Int#
+
+foreign import prim "c:hs_lock" lock# :: Addr# -> Int# -> Int# -> World# -> Ret# Int#
+
 foreign import prim "c:hs_ready" ready# :: Addr# -> Int# -> World# -> Ret# Int#
 
 int# :: (World# -> Ret# Int#) -> IO Int
@@ -39,49 +47,6 @@ failing loc h io = open loc h >> io >>= \n -> if n < 0 then errnoError loc (Just
 -- | Fails for a closed handle.
 open :: String -> Handle -> IO ()
 open loc h = void (getProp h 0 >>= \s -> checked loc h (if s == -2 || s == -4 then s else 0))
-
--- Encodings
-
--- | How text is stored as bytes.
-data TextEncoding = TextEncoding {textEncodingName :: String, encodingNo :: Int}
-
-instance Show TextEncoding where show = textEncodingName
-
-char8, utf8_bom, utf16, utf16le, utf16be, utf32, utf32le, utf32be :: TextEncoding
--- | One byte for each character, only up to code point 255.
-latin1 :: TextEncoding
-latin1 = TextEncoding "ISO-8859-1" 1
-char8 = TextEncoding "binary" 1
-
--- | The usual encoding, and the one that files have unless you set another.
-utf8 :: TextEncoding
-utf8 = TextEncoding "UTF-8" 0
-
-utf8_bom = TextEncoding "UTF-8BOM" 0
-
-utf16 = TextEncoding "UTF-16" 3
-
-utf16le = TextEncoding "UTF-16LE" 2
-
-utf16be = TextEncoding "UTF-16BE" 3
-
-utf32 = TextEncoding "UTF-32" 5
-
-utf32le = TextEncoding "UTF-32LE" 4
-
-utf32be = TextEncoding "UTF-32BE" 5
-
--- | The encoding of the system's language settings.
-localeEncoding :: TextEncoding
-localeEncoding = utf8
-
--- | An encoding by its name, such as @"UTF-16LE"@.
-mkTextEncoding :: String -> IO TextEncoding
-mkTextEncoding s = case [e | e <- latin1 {textEncodingName = "LATIN1"} : [latin1, char8, utf8, utf8_bom, utf16, utf16le, utf16be, utf32, utf32le, utf32be], map toUpper (textEncodingName e) == name] of
-  e : _ -> return e {textEncodingName = s}
-  [] -> ioError (IOError Nothing NoSuchThing "mkTextEncoding" ("unknown encoding:" ++ s) Nothing Nothing)
-  where
-    name = map toUpper (takeWhile (/= '/') s)
 
 data Newline = LF | CRLF deriving (Eq, Ord, Show, Read)
 
@@ -107,12 +72,13 @@ hSetNewlineMode h (NewlineMode i o) = getProp h 4 >>= \e -> setText h e i o
 
 -- | Sets the encoding of a file.
 hSetEncoding :: Handle -> TextEncoding -> IO ()
-hSetEncoding h (TextEncoding _ e) =
-  getProp h 5 >>= \n -> setText h e (if n `elem` [1, 3] then CRLF else LF) (if n >= 2 then CRLF else LF)
+hSetEncoding h enc = case lookup (textEncodingName enc) encodingNumbers of
+  Just e -> getProp h 5 >>= \n -> setText h e (if n `elem` [1, 3] then CRLF else LF) (if n >= 2 then CRLF else LF)
+  Nothing -> ioFail UnsupportedOperation "hSetEncoding" ("files cannot have the encoding " ++ textEncodingName enc) h
 
 -- | The encoding of a file, or 'Nothing' for a binary one.
 hGetEncoding :: Handle -> IO (Maybe TextEncoding)
-hGetEncoding h = fmap (\e -> if e == 1 then Nothing else Just ([utf8, latin1, utf16le, utf16be, utf32le, utf32be] !! e)) (getProp h 4)
+hGetEncoding h = fmap encodingOf (getProp h 4)
 
 -- | Turns the conversion of text on or off.
 hSetBinaryMode :: Handle -> Bool -> IO ()
@@ -120,11 +86,38 @@ hSetBinaryMode h b = setText h (if b then 1 else 0) LF LF
 
 -- | Like 'openFile', with one character for each byte.
 openBinaryFile :: FilePath -> IOMode -> IO Handle
-openBinaryFile f m = openFile f m >>= \h -> hSetBinaryMode h True >> return h
+openBinaryFile f m = openAs "openBinaryFile" f m >>= \h -> hSetBinaryMode h True >> return h
 
 -- | Like 'withFile', with one character for each byte.
 withBinaryFile :: FilePath -> IOMode -> (Handle -> IO r) -> IO r
-withBinaryFile name mode = bracket (openBinaryFile name mode) hClose
+withBinaryFile name mode = bracket (openAs "withBinaryFile" name mode >>= \h -> hSetBinaryMode h True >> return h) hClose
+
+-- | For files that are opened from now on, and for the standard ones.
+setDefaultEncoding :: TextEncoding -> IO ()
+setDefaultEncoding enc = case lookup (textEncodingName enc) encodingNumbers of
+  Just (I# e) -> void (int# (defaultText# e))
+  Nothing -> ioError (IOError Nothing UnsupportedOperation "setLocaleEncoding" ("files cannot have the encoding " ++ textEncodingName enc) Nothing Nothing)
+
+-- | Another handle for the same open file.
+hDuplicate :: Handle -> IO Handle
+hDuplicate h@(Handle name a) = open "hDuplicate" h >> IO (\w -> case duplicate# a w of Ret# b -> case isNull# b of 0# -> Ret# (Handle name b); _ -> unIO (errnoError "hDuplicate" (Just name)) w)
+
+-- | Makes the second handle stand for the file of the first one.
+hDuplicateTo :: Handle -> Handle -> IO ()
+hDuplicateTo h@(Handle _ a) (Handle _ b) = open "hDuplicateTo" h >> void (failing "hDuplicateTo" h (int# (duplicateTo# a b)))
+
+data LockMode = SharedLock | ExclusiveLock
+
+-- | Locks a file for other programs too, and waits until that is possible.
+hLock :: Handle -> LockMode -> IO ()
+hLock h m = void (lockWith "hLock" 0 h m)
+
+-- | Like 'hLock', but gives up when another program has the lock.
+hTryLock :: Handle -> LockMode -> IO Bool
+hTryLock h m = (== 1) <$> lockWith "hTryLock" 1 h m
+
+lockWith :: String -> Int -> Handle -> LockMode -> IO Int
+lockWith loc (I# try) h@(Handle _ a) m = failing loc h (int# (lock# a (case m of SharedLock -> 0#; ExclusiveLock -> 1#) try))
 
 -- Positions
 

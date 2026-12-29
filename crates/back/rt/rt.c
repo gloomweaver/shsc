@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <termios.h>
@@ -1074,16 +1075,21 @@ double hs_read_double(P bytes) { return strtod((char *)(bytes + 2), 0); }
 // ----- files -----
 
 enum { CLOSED = -2, WRONG = -3, SEMI = -4 };
-typedef struct {
+typedef struct File {
   int fd, state, mode;
   int can_read, can_write;
   W back; // looked-ahead character or -2
   int back_len;  // and how many bytes it has
   int enc, crlf_in, crlf_out;  // see `encode`
-  unsigned pos, len, out;
+  int named, mark_in, mark_out;  // encoding as it was set, and whether its mark is still to come
+  dev_t dev;
+  ino_t ino;
+  struct File *others;  // open files, for `locked`
+  unsigned pos, len, out, from;
   unsigned char in[8192], buf[8192];
 } File;
-static File std[3];
+static File std[3], *open_files;
+static W default_enc;
 
 static W put_out(File *f) {
   unsigned at = 0;
@@ -1117,9 +1123,14 @@ static int unit(unsigned char *b, W v, int n, int big) {
   for (int i = 0; i < n; i++) b[i] = v >> 8 * (big ? n - 1 - i : i);
   return n;
 }
-// Bytes of a character as the handle writes it, at most 8.
+// Bytes of a character as the handle writes it, at most 12 with a mark.
 static __attribute__((noinline)) int encode(File *f, unsigned char *b, W c) {
   int n = 0;
+  if (f->mark_out) {
+    f->mark_out = 0;
+    n = encode(f, b, 0xfeff);
+    return n + encode(f, b + n, c);
+  }
   if (c == '\n' && f->crlf_out) {
     f->crlf_out = 0;
     n = encode(f, b, '\r');
@@ -1140,13 +1151,13 @@ static __attribute__((noinline)) int encode(File *f, unsigned char *b, W c) {
   }
 }
 static inline int put_char(File *f, unsigned char *b, W c) {
-  return __builtin_expect(f->enc | f->crlf_out, 0) ? encode(f, b, c) : utf8(b, c);
+  return __builtin_expect(f->enc | f->crlf_out | f->mark_out, 0) ? encode(f, b, c) : utf8(b, c);
 }
 W hs_putc(File *f, W c) {
   if (f->state) return f->state;
   if (!f->can_write) return WRONG;
   if (f->can_read) unread(f);
-  if (f->out + 8 > sizeof f->buf && put_out(f)) return WRONG;
+  if (f->out + 16 > sizeof f->buf && put_out(f)) return WRONG;
   f->out += put_char(f, f->buf + f->out, c);
   if (f->mode == 0 || (f->mode == 1 && c == '\n')) return put_out(f);
   return 0;
@@ -1241,6 +1252,32 @@ static __attribute__((noinline)) W decode_wide(File *f) {
   }
   return c;
 }
+// A mark at the start of the text tells the order of the bytes.
+static __attribute__((noinline)) void skip_mark(File *f) {
+  unsigned n = f->enc == UTF8 ? 3 : f->enc < UTF32LE ? 2 : 4;
+  f->mark_in = 0;
+  if (f->pos == f->len) {
+    if (byte(f) < 0) return;
+    f->pos--;
+  }
+  while (f->len - f->pos < n) {
+    memmove(f->in, f->in + f->pos, f->len - f->pos);
+    f->len -= f->pos, f->pos = 0;
+    ssize_t r = read(f->fd, f->in + f->len, sizeof f->in - f->len);
+    if (r <= 0) return;
+    f->len += r;
+  }
+  unsigned char *p = f->in + f->pos;
+  if (f->enc == UTF8) {
+    if (!memcmp(p, "\xef\xbb\xbf", 3)) f->pos += 3;
+  } else if (n == 2) {
+    if (!memcmp(p, "\xfe\xff", 2)) f->pos += 2;
+    else if (!memcmp(p, "\xff\xfe", 2)) f->pos += 2, f->enc = UTF16LE;
+  } else {
+    if (!memcmp(p, "\0\0\xfe\xff", 4)) f->pos += 4;
+    else if (!memcmp(p, "\xff\xfe\0\0", 4)) f->pos += 4, f->enc = UTF32LE;
+  }
+}
 static W next(File *f) {
   if (f->back != -2) {
     W c = f->back;
@@ -1248,6 +1285,7 @@ static W next(File *f) {
     return c;
   }
   if (f->out && f->can_read) put_out(f);
+  if (f->mark_in) skip_mark(f);
   W c = f->enc > CHAR8 ? decode_wide(f) : decode(f);
   if (c == '\r' && f->crlf_in) {
     int n = f->back_len;
@@ -1274,22 +1312,53 @@ W hs_flush(File *f) {
   if (f->state == CLOSED) return CLOSED;
   return f->can_write ? put_out(f) : WRONG;
 }
+static void forget(File *f) {
+  for (File **p = &open_files; *p; p = &(*p)->others)
+    if (*p == f) {
+      *p = f->others;
+      break;
+    }
+}
 W hs_close(File *f) {
   if (f->state == CLOSED) return 0;
   if (f->can_write) put_out(f);
   f->state = CLOSED;
+  forget(f);
   return close(f->fd);
 }
 W hs_std_handle(W n) { return (W)&std[n]; }
+W hs_set_text(File *f, W enc, W in, W out);
+// As in GHC a file is open for one writer or for many readers.
+static int locked(struct stat *st, int write) {
+  for (File *f = open_files; f; f = f->others)
+    if (f->dev == st->st_dev && f->ino == st->st_ino && (write || f->can_write)) return 1;
+  return 0;
+}
 static void file(File *f, int fd, int r, int w) {
+  struct stat st;
+  if (default_enc) hs_set_text(f, default_enc, 0, 0);
+  if ((f < std || f > std + 2) && !fstat(fd, &st) && S_ISREG(st.st_mode)) f->dev = st.st_dev, f->ino = st.st_ino, f->others = open_files, open_files = f;
   f->fd = fd, f->state = 0, f->back = -2;
   f->can_read = r, f->can_write = w;
   f->mode = fd == 2 ? 0 : isatty(fd) ? 1 : 2;
 }
 W hs_open(P name, W mode) {
-  static const int how[] = {O_RDONLY, O_WRONLY | O_CREAT | O_TRUNC, O_WRONLY | O_CREAT | O_APPEND, O_RDWR | O_CREAT};
+  static const int how[] = {O_RDONLY, O_WRONLY | O_CREAT, O_WRONLY | O_CREAT | O_APPEND, O_RDWR | O_CREAT};
   int fd = open((char *)(name + 2), how[mode] | O_CLOEXEC, 0666);
   if (fd < 0) return 0;
+  struct stat st;
+  if (fstat(fd, &st)) st.st_mode = 0;
+  if (S_ISDIR(st.st_mode) || (S_ISREG(st.st_mode) && locked(&st, mode != 0))) {
+    close(fd);
+    errno = S_ISDIR(st.st_mode) ? -2 : -1;
+    return 0;
+  }
+  if (mode == 1 && S_ISREG(st.st_mode) && ftruncate(fd, 0)) {
+    int e = errno;
+    close(fd);
+    errno = e;
+    return 0;
+  }
   File *f = calloc(1, sizeof *f);
   file(f, fd, mode == 0 || mode == 3, mode != 0);
   return (W)f;
@@ -1352,6 +1421,122 @@ W hs_file_write(File *f, unsigned char *from, W n) {
   }
   return 0;
 }
+W hs_duplicate(File *f) {
+  if (f->can_write) put_out(f);
+  if (f->can_read) unread(f);
+  int fd = fcntl(f->fd, F_DUPFD_CLOEXEC, 3);
+  if (fd < 0) return 0;
+  File *g = calloc(1, sizeof *g);
+  file(g, fd, f->can_read, f->can_write);
+  g->mode = f->mode, g->named = f->named, g->enc = f->enc;
+  g->mark_in = f->mark_in, g->mark_out = f->mark_out, g->crlf_in = f->crlf_in, g->crlf_out = f->crlf_out;
+  return (W)g;
+}
+W hs_duplicate_to(File *f, File *g) {
+  if (f->can_write) put_out(f);
+  if (f->can_read) unread(f);
+  int fd = g->fd;
+  if (g->state == CLOSED) {
+    fd = fcntl(f->fd, F_DUPFD_CLOEXEC, 3);
+    if (fd < 0) return -1;
+  } else {
+    if (g->can_write) put_out(g);
+    if (dup2(f->fd, fd) < 0) return -1;
+    forget(g);
+  }
+  int mode = f->mode;
+  file(g, fd, f->can_read, f->can_write);
+  g->mode = mode, g->pos = g->len = g->out = 0;
+  return 0;
+}
+W hs_lock(File *f, W alone, W give_up) {
+  int r;
+  while ((r = flock(f->fd, (alone ? LOCK_EX : LOCK_SH) | (give_up ? LOCK_NB : 0))) && errno == EINTR)
+    if (interrupted) preempt();
+  return !r ? 1 : give_up && errno == EWOULDBLOCK ? 0 : -1;
+}
+// For code that works on the buffers of a handle itself. See `Shsc.Handle`.
+W hs_view_get(File *f, W k) {
+  if (f->back != -2) f->pos -= f->back_len, f->back = -2;
+  switch (k) {
+  case 0: return (W)f->in;
+  case 1: return f->pos;
+  case 2: return f->len;
+  case 3: return (W)f->buf;
+  case 4: return f->out;
+  default: return sizeof f->in;
+  }
+}
+W hs_view_put(File *f, W pos, W len, W out) {
+  f->pos = pos, f->len = len, f->out = out;
+  return 0;
+}
+W hs_fd_read(File *f, void *to, W n) {
+  ssize_t r;
+  if (f->out && f->can_read) put_out(f);
+  while ((r = read(f->fd, to, n)) < 0 && errno == EINTR)
+    if (interrupted) preempt();
+  return r < 0 ? WRONG : r;
+}
+// The next characters, at most n, without waiting for more than one read. The
+// bytes stay in the buffer from `f->from` on, for `hs_decoded`.
+W hs_decode(File *f, uint32_t *to, W n) {
+  if (f->mark_in) skip_mark(f);
+  int wide = f->enc > CHAR8, crlf = f->crlf_in;
+  W got = 0;
+  if (f->pos == f->len) {
+    if (byte(f) < 0) return 0;
+    f->pos--;
+  }
+  // A character that the buffer ends in needs the rest of it.
+  while (f->enc != CHAR8 && f->len - f->pos < 4) {
+    int c = f->in[f->pos], have = f->len - f->pos;
+    if (!wide && have >= (c >= 0xf0 ? 4 : c >= 0xe0 ? 3 : c >= 0xc0 ? 2 : 1)) break;
+    memmove(f->in, f->in + f->pos, have);
+    f->pos = 0, f->len = have;
+    ssize_t r = read(f->fd, f->in + have, sizeof f->in - have);
+    if (r <= 0) break;
+    f->len += r;
+  }
+  f->from = f->pos, f->crlf_in = 0;
+  while (got < n && f->pos < f->len) {
+    unsigned have = f->len - f->pos;
+    if (got && have < 4 && f->enc != CHAR8 && (wide || f->in[f->pos] >= 0xc0)) break;
+    to[got++] = wide ? decode_wide(f) : decode(f);
+  }
+  f->crlf_in = crlf;
+  return got;
+}
+// Only the first n of those characters were wanted.
+W hs_decoded(File *f, W n) {
+  int crlf = f->crlf_in;
+  f->crlf_in = 0, f->pos = f->from;
+  while (n--) f->enc > CHAR8 ? decode_wide(f) : decode(f);
+  f->crlf_in = crlf;
+  return 0;
+}
+// Writes characters as they are, newlines too.
+W hs_encode(File *f, uint32_t *from, W n) {
+  int crlf = f->crlf_out;
+  W bad = 0;
+  if (f->can_read) unread(f);
+  f->crlf_out = 0;
+  for (W i = 0; i < n && !bad; i++) {
+    if (f->out + 16 > sizeof f->buf) bad = put_out(f);
+    f->out += put_char(f, f->buf + f->out, from[i]);
+  }
+  f->crlf_out = crlf;
+  return bad;
+}
+// Puts n bytes in front of what is still to be read, as many as there is room for.
+W hs_unread(File *f, unsigned char *from, W n) {
+  W have = f->len - f->pos;
+  if (n + have > sizeof f->in) return WRONG;
+  memmove(f->in + n, f->in + f->pos, have);
+  memcpy(f->in, from, n);
+  f->pos = 0, f->len = n + have;
+  return 0;
+}
 W hs_tell(File *f) {
   off_t at = lseek(f->fd, 0, SEEK_CUR);
   if (at < 0) return -1;
@@ -1380,7 +1565,14 @@ W hs_set_size(File *f, W n) {
 }
 W hs_set_text(File *f, W enc, W in, W out) {
   if (f->back != -2 && f->pos >= f->back_len) f->pos -= f->back_len, f->back = -2;
-  f->enc = enc, f->crlf_in = in, f->crlf_out = out;
+  if (f->named != enc) f->mark_in = f->mark_out = enc >> 3, f->named = enc, f->enc = enc & 7;
+  f->crlf_in = in, f->crlf_out = out;
+  return 0;
+}
+// The encoding of files that are opened from now on, and of the standard ones.
+W hs_default_text(W enc) {
+  default_enc = enc;
+  for (int i = 0; i < 3; i++) hs_set_text(&std[i], enc, std[i].crlf_in, std[i].crlf_out);
   return 0;
 }
 // Whether there is input within so many milliseconds; -1 at the end.
@@ -1410,7 +1602,7 @@ char *hs_exe_path(void) {
 W hs_environ(W i) { return (W)environ[i]; }
 W hs_is_null(W p) { return p == 0; }
 W hs_errno(void) { return errno; }
-W hs_strerror(W n) { return (W)strerror(n); }
+W hs_strerror(W n) { return (W)(n == -1 ? "file is locked" : n == -2 ? "is a directory" : strerror(n)); }
 W hs_handle_get(File *f, W k) {
   switch (k) {
   case 0: return readable(f);
@@ -1419,7 +1611,7 @@ W hs_handle_get(File *f, W k) {
     struct termios t;
     return tcgetattr(f->fd, &t) ? 0 : (t.c_lflag & ECHO) != 0;
   }
-  case 4: return f->enc;
+  case 4: return f->named;
   case 5: return f->crlf_in | f->crlf_out << 1;
   case 6: return f->can_write;
   default: {

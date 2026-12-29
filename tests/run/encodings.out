@@ -1,0 +1,82 @@
+UTF-8
+[97,195,169,226,130,172,240,157,148,184,63]
+"a\233\8364\120120?"
+UTF-8BOM
+[97,195,169,226,130,172,240,157,148,184,63]
+"a\233\8364\120120?"
+UTF-16
+[0,97,0,233,32,172,216,53,221,56,0,63]
+"a\233\8364\120120?"
+UTF16-LE
+[97,0,233,0,172,32,53,216,56,221,63,0]
+"a\233\8364\120120?"
+UTF-16BE
+[0,97,0,233,32,172,216,53,221,56,0,63]
+"a\233\8364\120120?"
+UTF-32
+[0,0,0,97,0,0,0,233,0,0,32,172,0,1,213,56,0,0,0,63]
+"a\233\8364\120120?"
+UTF-32LE
+[97,0,0,0,233,0,0,0,172,32,0,0,56,213,1,0,63,0,0,0]
+"a\233\8364\120120?"
+UTF-32BE
+[0,0,0,97,0,0,0,233,0,0,32,172,0,1,213,56,0,0,0,63]
+"a\233\8364\120120?"
+ISO-8859-1
+[97,233]
+failed: recoverEncode: invalid argument (cannot encode character '\8364')
+"A\200\255"
+ISO-8859-1
+[97,233]
+[97,233,172,56,63]
+"A\200\255"
+ErrorOnCodingFailure
+failed: recoverDecode: invalid argument (cannot decode byte sequence starting from 255)
+failed: recoverEncode: invalid argument (cannot encode character '\55296')
+failed: recoverDecode: invalid argument (cannot decode byte sequence starting from 0)
+failed: recoverEncode: invalid argument (cannot encode character '\55296')
+IgnoreCodingFailure//IGNORE
+"ABCD"
+[97,98,99]
+"A\17112\NUL\17372"
+[97,0,98,0,99,0]
+TransliterateCodingFailure//TRANSLIT
+"A\65533B\65533\65533C\65533\65533\65533\65533\65533\65533D\65533\65533"
+[97,63,98,63,99]
+"A\65533\17112\NUL\17372"
+[97,0,63,0,98,0,63,0,99,0]
+RoundtripFailure//ROUNDTRIP
+"A\56575B\56546\56450C\56557\56480\56448\56512\56448\56565D\56546\56450"
+failed: recoverEncode: invalid argument (cannot encode character '\55296')
+"A\NUL\17112\NUL\17372"
+failed: recoverEncode: invalid argument (cannot encode character '\55296')
+UTF-8
+UTF-8
+UTF-8
+UTF-8
+UTF16-LE
+failed: mkTextEncoding: does not exist (unknown encoding:nonsense)
+UTF-8
+UTF-8
+"xyz"
+False
+True
+["ab","c"]
+5000
+15000
+5000
+"\254\255\NULa\NUL\233"
+"a\233"
+"\239\187\191a\195\169"
+"a\233"
+"\NUL\NUL\254\255\NUL\NUL\NULa\NUL\NUL\NUL\233"
+"a\233"
+"a\233"
+"a\233"
+failed: /tmp/shsc-enc.txt: withFile: resource busy (file is locked)
+failed: /tmp/shsc-enc2.txt: openFile: resource busy (file is locked)
+
+()
+failed: /tmp/shsc-enc2.txt: withFile: resource busy (file is locked)
+"yes"
+"\233"

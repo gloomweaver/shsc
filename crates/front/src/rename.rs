@@ -187,6 +187,8 @@ pub struct Renamer<'a> {
     quals: [(Sym, Sym); 4],
     /// `fromListN`, `fromList` and `toList` with `OverloadedLists`.
     lists: Option<[VarId; 3]>,
+    /// Selectors of fields whose type has a hidden type variable: only for patterns.
+    hidden: FxSet<VarId>,
     pub q: crate::quote::State,
     pub empty: Sym,
     s_go: Sym,
@@ -286,6 +288,7 @@ fn run(
         base_qual,
         quals,
         lists: None,
+        hidden: FxSet::default(),
         q: Default::default(),
         empty: Sym(0),
         s_go,
@@ -1965,6 +1968,48 @@ impl<'a> Renamer<'a> {
         }
     }
 
+    /// Whether the type of a constructor's field has a variable that the type
+    /// of the whole does not show.
+    fn hides(&self, c: DConId, f: VarId) -> bool {
+        let con = self.h.con(c);
+        let Some(at) = con.fields.iter().position(|x| *x == f) else { return false };
+        let mut field = Vec::new();
+        self.free_vars(con.args[at], &mut field);
+        match con.result {
+            Some(r) => {
+                let mut shown = Vec::new();
+                self.free_vars(r, &mut shown);
+                field.iter().any(|v| !shown.contains(v))
+            }
+            None => field.iter().any(|v| con.ex_vars.contains(v)),
+        }
+    }
+    fn free_vars(&self, t: TId, out: &mut Vec<Sym>) {
+        let list = |l: List<TId>, out: &mut Vec<Sym>| self.h.list(l).for_each(|t| self.free_vars(t, out));
+        match self.h.tys[t.0 as usize] {
+            HTy::Var(v) => out.push(v),
+            HTy::App(f, l) => {
+                self.free_vars(f, out);
+                list(l, out);
+            }
+            HTy::Fun(a, b) | HTy::Equal(a, b) => {
+                self.free_vars(a, out);
+                self.free_vars(b, out);
+            }
+            HTy::Forall(vs, t) => {
+                let mut inner = Vec::new();
+                self.free_vars(t, &mut inner);
+                let bound: Vec<Sym> = self.h.list(vs).collect();
+                out.extend(inner.into_iter().filter(|v| !bound.contains(v)));
+            }
+            HTy::Qual(c, t) => {
+                list(c, out);
+                self.free_vars(t, out);
+            }
+            HTy::Con(_) | HTy::Class(_) | HTy::Star | HTy::Hole => {}
+        }
+    }
+
     /// `x (C _ v _) = v` for every constructor with the field.
     fn selectors(&mut self, tc: TyConId, span: Span) {
         let cons = self.h.tycon(tc).cons.clone();
@@ -1976,6 +2021,17 @@ impl<'a> Renamer<'a> {
                 }
                 done.push(f);
                 let mut arms = Vec::new();
+                if cons.iter().any(|c| self.hides(*c, f)) {
+                    self.hidden.insert(f);
+                    let s = self.string(self.names.str(self.h.var(f).name).to_string().as_str(), span);
+                    let e = self.call(self.h.known.sel_error, &[s], span);
+                    let arm = self.arm(&[], e, span);
+                    let arms = self.mk(vec![arm]);
+                    let b = self.new_bind(BindKind::Fun(f, arms));
+                    let g = self.single_group(b, false);
+                    self.h.top.push(g);
+                    continue;
+                }
                 for c in &cons {
                     let con = self.h.con(*c);
                     let Some(at) = con.fields.iter().position(|x| *x == f) else { continue };
@@ -2882,6 +2938,10 @@ impl<'a> Renamer<'a> {
         }
         match self.global(n, span, "variable") {
             Some(Val::Var(v)) => {
+                if self.hidden.contains(&v) {
+                    let s = self.show_name(n);
+                    self.err(span, format!("cannot use record selector `{s}' as a function: its type has a hidden type variable; use a pattern"));
+                }
                 self.uses.push(v);
                 self.note(span, Ref::Val(Val::Var(v)));
                 HExpr::Var(v)

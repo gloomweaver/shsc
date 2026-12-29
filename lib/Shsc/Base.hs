@@ -4570,11 +4570,13 @@ errnoError :: String -> Maybe String -> IO a
 errnoError loc file =
   IO
     ( \w -> case errno# w of
-        Ret# n -> unIO (ioError (IOError Nothing (errnoKind (I# n)) loc (unpackCString# (strerror# n)) (Just (I# n)) file)) w
+        Ret# n -> unIO (ioError (IOError Nothing (errnoKind (I# n)) loc (unpackCString# (strerror# n)) (if I# n < 0 then Nothing else Just (I# n)) file)) w
     )
 
 errnoKind :: Int -> IOErrorType
 errnoKind n = case n of
+  -1 -> ResourceBusy
+  -2 -> InappropriateType
   1 -> PermissionDenied
   2 -> NoSuchThing
   3 -> NoSuchThing
@@ -4799,13 +4801,17 @@ hSetEcho h b = setProp h 2 (if b then 1 else 0)
 
 -- | Opens a file. It has to be closed with 'hClose'; 'withFile' does that for you.
 openFile :: FilePath -> IOMode -> IO Handle
-openFile path mode =
+openFile = openAs "openFile"
+
+-- | Opens a file for the function that errors are to name.
+openAs :: String -> FilePath -> IOMode -> IO Handle
+openAs loc path mode =
   IO
     ( \w -> case unIO (withBytes path) w of
         Ret# (Bytes b) -> case hOpen# b (dataToTag# mode) w of
           Ret# a -> case isNull# a of
             0# -> Ret# (Handle path a)
-            _ -> unIO (errnoError "openFile" (Just path)) w
+            _ -> unIO (errnoError loc (Just path)) w
     )
 
 -- | NUL-terminated copy, in the runtime's modified UTF-8.
@@ -4827,7 +4833,7 @@ withBytes s =
 -- | Opens a file, uses it and closes it in any case. Read what you need before the end: the
 -- text from 'hGetContents' cannot be read later.
 withFile :: FilePath -> IOMode -> (Handle -> IO r) -> IO r
-withFile name mode = bracket (openFile name mode) hClose
+withFile name mode = bracket (openAs "withFile" name mode) hClose
 
 -- | Prints a character.
 putChar :: Char -> IO ()

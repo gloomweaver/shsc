@@ -1,0 +1,17 @@
+(13964,848731)
+'s'
+[116,97,114,116,32,195,169]
+"1"
+/tmp/shsc-hv.txt: line: end of file
+(3030,582469)
+True
+'s'
+/tmp/shsc-hv.txt: chunk: end of file
+848731
+Left /tmp/shsc-hv.txt: line: illegal operation (handle is closed)
+Left /tmp/shsc-hv.txt: put: illegal operation (handle is not open for writing)
+Left /tmp/shsc-hv.txt: line: illegal operation (handle is not open for reading)
+one two three
+shown
+hidden
+True

@@ -5,6 +5,7 @@ module System.IO (IO, FilePath, Handle, IOMode (..), BufferMode (..), stdin, std
 
 import Control.Monad.Fix
 import Shsc.Base hiding (utf8)
+import Shsc.Codec
 import Shsc.IO
 
 -- | The whole input, read at once.
