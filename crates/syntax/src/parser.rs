@@ -544,6 +544,15 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// The string literal that comes next.
+    fn text(&mut self) -> String {
+        let t = self.next();
+        match self.lexed.lits.get(t.val as usize) {
+            Some(Lit::Str(s)) => s.iter().filter_map(|c| char::from_u32(*c)).collect(),
+            _ => String::new(),
+        }
+    }
+
     fn import(&mut self) -> P<Import> {
         let lo = self.lo();
         self.next();
@@ -555,19 +564,14 @@ impl<'a> Parser<'a> {
             self.next();
             qualified = true;
         }
-        if self.at(Tok::Str) {
-            self.next();
-        }
+        let package = if self.at(Tok::Str) { Some(self.text()) } else { None };
+        let package = package.filter(|p| !p.is_empty()).map(|p| self.names.intern(&p));
         // `import C "x.h"`; a module called C has no string behind it.
         let first = self.module_name()?;
         let c = first == self.known.c && self.at(Tok::Str);
         let module = if c {
-            let t = self.next();
-            let at = t.span;
-            let text = match self.lexed.lits.get(t.val as usize) {
-                Some(Lit::Str(s)) => s.iter().filter_map(|c| char::from_u32(*c)).collect(),
-                _ => String::new(),
-            };
+            let at = self.cur().span;
+            let text = self.text();
             if text.is_empty() {
                 return self.fail(at, "name a header, as in `import C \"math.h\" as M'");
             }
@@ -608,7 +612,7 @@ impl<'a> Parser<'a> {
                 alias = Some(self.names.intern(&name));
             }
         }
-        Ok(Import { module, c, qualified, alias, hiding, items, span: self.since(lo) })
+        Ok(Import { module, c, package, qualified, alias, hiding, items, span: self.since(lo) })
     }
 
     // ----- declarations -----

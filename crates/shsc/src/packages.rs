@@ -1,6 +1,6 @@
 //! The commands for packages, and what they change about compiling: with a
 //! `shsc.yaml` around, a program sees the packages that it lists.
-use crate::init;
+use crate::{init, single};
 use front::load;
 use pkg::cbuild;
 use pkg::clib::{self, CLib, How, Origin};
@@ -545,7 +545,7 @@ fn clean() -> Res<()> {
 pub struct Project {
     pub m: Manifest,
     home: Home,
-    units: Vec<load::Unit>,
+    pub units: Vec<load::Unit>,
     plan: String,
     /// For when the linker misses something.
     pub unlinked: Vec<String>,
@@ -563,6 +563,18 @@ impl Project {
             return Ok(None);
         }
         Manifest::find(dir)?.map(|m| Project::of(m, locked)).transpose()
+    }
+
+    /// The same for a program, which may also name packages itself.
+    pub fn of_file(file: &Path, dirs: &[PathBuf], locked: bool) -> Res<Option<Project>> {
+        if let Some(p) = Project::around(file, locked)? {
+            return Ok(Some(p));
+        }
+        let Some(m) = single::manifest(file, dirs, single::How::Fetch)? else { return Ok(None) };
+        if locked {
+            return Err(format!("--locked is for projects; {} has no {}", file.display(), project::LOCK));
+        }
+        Ok(Some(single::apart(Project::of(m, true)?)))
     }
 
     pub fn of(m: Manifest, locked: bool) -> Res<Project> {
@@ -677,7 +689,11 @@ pub fn c_flags() -> Res<(Vec<String>, Vec<String>)> {
 
 /// The units of the project in `dir`. An editor must not wait for the network or
 /// have files changed under it, so this only uses what `shsc install` has fetched.
-pub fn for_editor(dir: &Path) -> Res<Vec<load::Unit>> {
+/// For a file without a project there are the packages that it names.
+pub fn for_editor(dir: &Path, named: &[front::named::Named]) -> Res<Vec<load::Unit>> {
+    if !named.is_empty() {
+        return Ok(single::for_editor(dir, named));
+    }
     let (m, home) = (Manifest::read(dir)?, Home::find()?);
     let lock = project::ready(&home, &m)?;
     let mut us: Vec<load::Unit> = project::units(&home, &m, &lock)?.into_iter().map(unit).collect();
@@ -709,6 +725,7 @@ fn unit(u: project::Unit) -> load::Unit {
         includes: u.includes,
         generated: u.generated,
         hidden: u.hidden,
+        known_as: u.known_as,
         apart: u.apart.into_iter().map(|a| load::Apart { main: a.main, dirs: a.dirs, exts: a.extensions }).collect(),
         ..Default::default()
     }

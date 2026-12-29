@@ -8,10 +8,9 @@ mod fuzz;
 pub mod json;
 mod text;
 
-use analysis::{Analysis, Def, Engine};
+use analysis::{Analysis, Def, Engine, FindUnits};
 use cimport::view;
 use front::hir::VarKind;
-use front::load::Unit;
 use front::rename::{Ref, Val};
 use imports::{import_edit, stands_for, Known, Offers, Want};
 use json::Json;
@@ -29,7 +28,7 @@ use text::*;
 pub struct Lint(Engine);
 
 impl Lint {
-    pub fn new(lib: PathBuf, units: fn(&Path) -> Result<Vec<Unit>, String>) -> Lint {
+    pub fn new(lib: PathBuf, units: FindUnits) -> Lint {
         let mut e = Engine::new(lib.canonicalize().unwrap_or(lib), Vec::new());
         e.units = units;
         Lint(e)
@@ -154,7 +153,7 @@ fn notify(method: &str, params: Json) {
 }
 
 /// `units` says what the project in a folder with a `shsc.yaml` is made of.
-pub fn main(lib: PathBuf, dirs: Vec<PathBuf>, units: fn(&Path) -> Result<Vec<Unit>, String>) -> ExitCode {
+pub fn main(lib: PathBuf, dirs: Vec<PathBuf>, units: FindUnits) -> ExitCode {
     let lib = lib.canonicalize().unwrap_or(lib);
     let dirs = dirs.into_iter().map(|d| d.canonicalize().unwrap_or(d)).collect();
     let mut s = Server {

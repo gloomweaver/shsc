@@ -98,7 +98,7 @@ pub fn finish(root: &Path, shown: &Path, mut p: Project) -> Res<()> {
         return Ok(());
     };
     let to = at(k);
-    let cd = if to.as_os_str().is_empty() { String::new() } else { format!("cd {} && ", init::shell(&to.to_string_lossy())) };
+    let cd = if to.as_os_str().is_empty() { String::new() } else { format!("cd {} && ", front::load::quoted(&to.to_string_lossy())) };
     eprintln!("Next: {cd}shsc run{}", if k.m.bins.len() > 1 { format!(" --bin {}", k.m.bins[0].name) } else { String::new() });
     Ok(())
 }

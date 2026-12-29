@@ -95,11 +95,18 @@ pub struct Manifest {
 
 impl Require {
     /// Do two entries ask for the same package?
-    fn same(&self, o: &Require) -> bool {
+    pub fn same(&self, o: &Require) -> bool {
         match (self, o) {
             (Require::Github { repo: a, .. }, Require::Github { repo: b, .. }) => a == b,
             (Require::Github { .. }, _) | (_, Require::Github { .. }) => false,
             (Require::Hackage { name: a, .. } | Require::Path { name: a, .. }, Require::Hackage { name: b, .. } | Require::Path { name: b, .. }) => a == b,
+        }
+    }
+    /// The name, or the address of the repository.
+    pub fn key(&self) -> String {
+        match self {
+            Require::Github { repo, .. } => repo.url(),
+            Require::Hackage { name, .. } | Require::Path { name, .. } => name.clone(),
         }
     }
     /// Key and value under `dependencies`.

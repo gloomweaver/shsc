@@ -384,6 +384,8 @@ pub struct Import {
     /// `import C "module"`. It is always qualified, or has a list or a full
     /// name as in `import C "module" as Module`.
     pub c: bool,
+    /// The package of `import "package" M`, which may have a version: `"split@0.2.5"`.
+    pub package: Option<Sym>,
     pub qualified: bool,
     pub alias: Option<Sym>,
     pub hiding: bool,

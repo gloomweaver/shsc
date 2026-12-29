@@ -79,6 +79,11 @@ pub struct Unit {
     pub c_code: Vec<cimport::bodies::Code>,
     /// Programs of the project that are compiled apart from its other modules.
     pub apart: Vec<Apart>,
+    /// Names for `import "NAME@VERSION" M`, each with its version: that of the package,
+    /// and the address of its repository.
+    pub known_as: Vec<(String, String)>,
+    /// Why the packages that imports name are not there, for editors.
+    pub wrong: Option<String>,
 }
 
 /// A program with source folders or extensions of its own.
@@ -202,6 +207,16 @@ pub struct Loader<'a> {
 
 pub const BASE: &str = "Shsc.Base";
 
+fn package_name(s: &str) -> bool {
+    !s.is_empty() && s.split('-').all(|p| p.chars().all(|c| c.is_ascii_alphanumeric()) && p.chars().any(|c| c.is_ascii_alphabetic()))
+}
+
+/// As an argument in a shell.
+pub fn quoted(s: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "@/._-+:".contains(c);
+    if s.chars().all(plain) { s.into() } else { format!("'{}'", s.replace('\'', "'\\''")) }
+}
+
 impl<'a> Loader<'a> {
     /// For a program without packages. The last directory is the bundled library.
     pub fn new(names: &'a mut Interner, mut dirs: Vec<PathBuf>) -> Loader<'a> {
@@ -322,6 +337,48 @@ impl<'a> Loader<'a> {
 
     /// Looks in the packages that the current unit depends on.
     fn imported(&mut self, name: Sym, from: &str) -> Result<Option<usize>, String> {
+        self.among(&self.units[self.unit as usize].deps.clone(), name, from)
+    }
+
+    /// The module of `import "package" M` or `import "package@version" M`. Fetching is done
+    /// before anything is loaded.
+    fn packaged(&mut self, package: Sym, name: Sym, from: &str) -> Result<usize, String> {
+        let text = self.names.str(package).to_string();
+        let (who, at) = text.split_once('@').map_or((text.as_str(), None), |(a, b)| (a, Some(b)));
+        let who = who.trim_start_matches("https://").trim_end_matches('/');
+        let is = |u: &Unit| u.known_as.iter().find(|k| k.0 == who).map(|k| k.1.clone());
+        let Some(here) = self.units.get(self.unit as usize) else { return self.module(name, from) };
+        if who == "this" || who == here.name || is(here).is_some() {
+            return self.module(name, from);
+        }
+        let deps: Vec<u32> = here.deps.iter().copied().filter(|d| is(&self.units[*d as usize]).is_some()).collect();
+        let (project, here_wrong) = (!here.name.is_empty(), here.wrong.clone());
+        let command = if who.starts_with("github.com/") || package_name(who) { Some(format!("shsc {} {}", if project { "install" } else { "fetch" }, quoted(&text))) } else { None };
+        if let Some(have) = deps.first().and_then(|d| is(&self.units[*d as usize])) {
+            // A range was looked at when the versions were chosen.
+            if let Some(at) = at.filter(|a| *a != have && !(a.contains(['<', '>', '=', '|', '&', '*', '^']))) {
+                return Err(format!("{from}: error: this import asks for {who} {at}, but {have} is what is used here{}", if project { "; shsc.yaml decides, so change one of them" } else { "" }));
+            }
+            return self.among(&deps, name, from)?.ok_or_else(|| format!("{from}: error: the package `{who}' has no module `{}'", self.names.str(name)));
+        }
+        // What comes with shsc is not split into packages.
+        if at.is_none() || command.is_some() && who == "base" {
+            let rel = self.names.str(name).replace('.', "/");
+            if self.known(LIB, name, from).is_some() || self.find(&self.lib.clone(), &rel).is_some() {
+                return self.module(name, from);
+            }
+        }
+        if let Some(e) = &here_wrong {
+            return Err(format!("{from}: error: {e}"));
+        }
+        Err(match command {
+            None => format!("{from}: error: `{who}' is not the name of a package"),
+            Some(c) if project => format!("{from}: error: the package `{who}' is not among the dependencies here; `{c}' adds it"),
+            Some(c) => format!("{from}: error: the package `{who}' has not been fetched yet; `{c}' does that"),
+        })
+    }
+
+    fn among(&mut self, deps: &[u32], name: Sym, from: &str) -> Result<Option<usize>, String> {
         let u = &self.units[self.unit as usize];
         let text = self.names.str(name).to_string();
         if let Some((_, t)) = u.generated.iter().find(|g| g.0 == text) {
@@ -329,7 +386,7 @@ impl<'a> Loader<'a> {
             return self.text(format!("{} (generated)", text), t, Some(name), None).map(Some);
         }
         let mut found: Vec<(u32, String)> = Vec::new();
-        for d in &u.deps {
+        for d in deps {
             let (mut d, mut n, mut passed) = (*d, text.clone(), false);
             // Follow reexports, with a limit in case they form a circle.
             for _ in 0..self.units.len() {
@@ -349,7 +406,7 @@ impl<'a> Loader<'a> {
             }
             many => {
                 let who: Vec<&str> = many.iter().map(|f| self.units[f.0 as usize].name.as_str()).collect();
-                Err(format!("{from}: error: module `{text}' is in several packages: {}", who.join(", ")))
+                Err(format!("{from}: error: module `{text}' is in several packages: {}; `import \"PACKAGE\" {text}' says which", who.join(", ")))
             }
         }
     }
@@ -594,7 +651,11 @@ impl<'a> Loader<'a> {
         for (k, i) in ast.imports.iter().enumerate() {
             let (l, c) = syntax::span::line_col(&src, i.span.lo);
             let from = format!("{file}:{l}:{c}");
-            let r = if i.c { self.header(i.module, &file, &from, &remotes) } else { self.module(i.module, &from) };
+            let r = match i.package {
+                _ if i.c => self.header(i.module, &file, &from, &remotes),
+                Some(p) => self.packaged(p, i.module, &from),
+                None => self.module(i.module, &from),
+            };
             deps.push(match r {
                 Err(e) if self.recover => {
                     let m = e.split_once(": error: ").map_or(e.as_str(), |x| x.1);

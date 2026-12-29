@@ -6,6 +6,7 @@ pub mod hir;
 pub mod hir_dump;
 pub mod lint;
 pub mod load;
+pub mod named;
 pub mod quote;
 pub mod rename;
 pub mod solve;

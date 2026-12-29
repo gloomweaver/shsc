@@ -518,6 +518,8 @@ pub struct Unit {
     pub hidden: Vec<String>,
     /// Of the project: programs that are compiled apart from its modules.
     pub apart: Vec<Apart>,
+    /// Names for `import "NAME@VERSION" M`: the package, and its repository.
+    pub known_as: Vec<(String, String)>,
     /// What shsc cannot do for it: C code, and tools that write modules.
     pub warnings: Vec<String>,
 }
@@ -692,6 +694,10 @@ impl Builder<'_> {
         if !matches!(c.build_type.as_str(), "Simple" | "") {
             warnings.push(format!("has a {} build; shsc never runs it", c.build_type));
         }
+        let mut known_as = vec![(l.name.clone(), l.version.to_string())];
+        if let From::Github { repo, at, .. } = &l.from {
+            known_as.push((repo.url(), at.clone()));
+        }
         let label = if lib.is_empty() || lib == l.name { format!("{}-{}", l.name, l.version) } else { format!("{}-{}:{lib}", l.name, l.version) };
         let u = Unit {
             name: label,
@@ -703,6 +709,7 @@ impl Builder<'_> {
             generated: generated(&l.name, &l.version, &c.synopsis, &dir),
             hidden: self.hidden.clone(),
             c_libs: k.c_libs.clone(),
+            known_as,
             warnings,
             ..Unit::default()
         };

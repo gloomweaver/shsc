@@ -25,7 +25,7 @@ pub fn command(folder: Option<&str>) -> Res<()> {
     std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
     let cd = match shown.to_string_lossy() {
         p if p.is_empty() => String::new(),
-        p => format!("cd {} && ", shell(&p)),
+        p => format!("cd {} && ", front::load::quoted(&p)),
     };
     if vacant(dir)? {
         if let Some(p) = import::read(dir)? {
@@ -40,12 +40,6 @@ pub fn command(folder: Option<&str>) -> Res<()> {
         [(b, _), ..] => eprintln!("Next: {cd}shsc run --bin {b}"),
     }
     Ok(())
-}
-
-/// A path as a shell reads it.
-pub fn shell(p: &str) -> String {
-    let odd = p.contains(|c: char| !c.is_alphanumeric() && !"/._-".contains(c));
-    if odd { format!("'{}'", p.replace('\'', "'\\''")) } else { p.into() }
 }
 
 #[derive(Default)]

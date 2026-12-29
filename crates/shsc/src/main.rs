@@ -4,6 +4,7 @@ mod init;
 mod lint;
 mod packages;
 mod remote;
+mod single;
 
 use cimport::CModule;
 use std::sync::Arc;
@@ -179,7 +180,7 @@ fn report(h: &Hir, errors: &[(ModId, Diag)]) -> Result<(), String> {
 }
 
 fn dump_program(what: &str, file: &str) -> Result<(), String> {
-    program(what, file, &packages::Project::around(Path::new(file), false)?, &[], &None).map(|_| ())
+    program(what, file, &packages::Project::of_file(Path::new(file), &[], false)?, &[], &None).map(|_| ())
 }
 
 fn is_source(file: &str) -> bool {
@@ -200,7 +201,7 @@ fn build_command(o: &Options, args: &[&str]) -> Result<(), String> {
         [a, ..] if a.starts_with('-') => Err(format!("unknown option `{a}'")),
         [file] => {
             no_bin(o)?;
-            let project = packages::Project::around(Path::new(file), o.locked)?;
+            let project = packages::Project::of_file(Path::new(file), &o.dirs, o.locked)?;
             build(file, o.out.as_deref().unwrap_or(&Path::new(file).with_extension("")), &project, o)
         }
         [] => {
@@ -219,7 +220,7 @@ fn build_command(o: &Options, args: &[&str]) -> Result<(), String> {
 fn run_command(o: &Options, args: &[&str]) -> Result<ExitCode, String> {
     if let Some((file, rest)) = args.split_first().filter(|a| is_source(a.0)) {
         no_bin(o)?;
-        return run_program(file, rest, &packages::Project::around(Path::new(file), o.locked)?, o);
+        return run_program(file, rest, &packages::Project::of_file(Path::new(file), &o.dirs, o.locked)?, o);
     }
     let project = here(o)?;
     let main = project.m.bin(o.bin.as_deref())?.main;

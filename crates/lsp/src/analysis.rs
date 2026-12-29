@@ -18,7 +18,10 @@ use std::sync::Arc;
 use syntax::docs::Docs;
 use syntax::intern::{FxMap, Interner, Sym};
 use syntax::lexer::{self, Reserved};
+use front::named::Named;
 use syntax::span::{Diag, Span};
+
+pub type FindUnits = fn(&Path, &[Named]) -> Result<Vec<Unit>, String>;
 
 pub struct Engine {
     pub names: Interner,
@@ -27,7 +30,8 @@ pub struct Engine {
     /// Extra source folders, from `-i`.
     pub dirs: Vec<PathBuf>,
     /// Reads a project with a `shsc.yaml`.
-    pub units: fn(&Path) -> Result<Vec<Unit>, String>,
+    /// For a file outside of one, the packages that it names.
+    pub units: FindUnits,
     projects: HashMap<PathBuf, Project>,
     /// Things to tell the user.
     pub notes: Vec<String>,
@@ -50,6 +54,8 @@ pub struct Engine {
 struct Project {
     stamp: Stamps,
     units: Vec<Unit>,
+    /// Without a `shsc.yaml`: what the imports of a file name.
+    named: Vec<Named>,
 }
 type Stamps = Vec<Option<std::time::SystemTime>>;
 impl Project {
@@ -90,7 +96,7 @@ impl Engine {
             reserved,
             lib,
             dirs,
-            units: |_| Ok(Vec::new()),
+            units: |_, _| Ok(Vec::new()),
             projects: HashMap::new(),
             notes: Vec::new(),
             open: HashMap::new(),
@@ -149,15 +155,15 @@ impl Engine {
                     return (p.units.clone(), k as u32 + 1);
                 }
             }
-            return (vec![Unit::default()], 0);
+            return (self.single(file), 0);
         };
         let p = self.projects.get(&dir).filter(|p| p.stamp == stamps(&dir, p.watch()));
         let units = p.map(|p| p.units.clone()).unwrap_or_else(|| {
-            let units = (self.units)(&dir).unwrap_or_else(|e| {
+            let units = (self.units)(&dir, &[]).unwrap_or_else(|e| {
                 self.notes.push(e);
                 Vec::new()
             });
-            let mut p = Project { stamp: Vec::new(), units: units.clone() };
+            let mut p = Project { stamp: Vec::new(), units: units.clone(), named: Vec::new() };
             p.stamp = stamps(&dir, p.watch());
             self.projects.insert(dir, p);
             units
@@ -181,6 +187,24 @@ impl Engine {
         let n = self.waiting.len();
         self.waiting.retain(|(f, a)| self.open.contains_key(f) && !there(a, f));
         self.waiting.len() < n
+    }
+
+    /// What a file sees that belongs to no project.
+    fn single(&mut self, file: &Path) -> Vec<Unit> {
+        let named = front::named::packages(file, &self.roots(file), &self.open);
+        if named.is_empty() {
+            self.projects.remove(file);
+            return vec![Unit::default()];
+        }
+        let same = |a: &[Named]| a.iter().map(|n| &n.package).eq(named.iter().map(|n| &n.package));
+        if let Some(p) = self.projects.get(file).filter(|p| same(&p.named) && p.stamp == stamps(file, p.watch())) {
+            return p.units.clone();
+        }
+        let units = (self.units)(file, &named).ok().filter(|u| !u.is_empty()).unwrap_or_else(|| vec![Unit::default()]);
+        let mut p = Project { stamp: Vec::new(), units: units.clone(), named };
+        p.stamp = stamps(file, p.watch());
+        self.projects.insert(file.to_path_buf(), p);
+        units
     }
 
     /// Has the project of an open file changed on disk?
