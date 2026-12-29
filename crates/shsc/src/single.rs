@@ -26,14 +26,14 @@ pub enum How {
 
 /// The project that a file would be, if it or the modules next to it name packages that
 /// do not come with shsc.
-pub fn manifest(file: &Path, dirs: &[PathBuf], how: How) -> Res<Option<Manifest>> {
+pub fn manifest(file: &Path, dirs: &[PathBuf], how: How) -> Res<Option<(Manifest, Vec<String>)>> {
     of(Some(file), &named::packages(file, dirs, &HashMap::new()), how)
 }
 
 /// Packages by themselves, as in `shsc fetch split@0.2.5`.
-pub fn alone(names: &[&str], how: How) -> Res<Option<Manifest>> {
+pub fn alone(names: &[&str], how: How) -> Res<Option<Vec<String>>> {
     let l: Vec<Named> = names.iter().map(|n| Named { package: n.to_string(), file: "the command line".into(), line: 0 }).collect();
-    of(None, &l, how)
+    Ok(of(None, &l, how)?.map(|m| m.1))
 }
 
 /// A package with the version that was asked for, and the place of that.
@@ -43,8 +43,8 @@ struct Want<'a> {
     place: &'a Named,
 }
 
-/// Without a file nothing is remembered.
-pub fn of(file: Option<&Path>, named: &[Named], how: How) -> Res<Option<Manifest>> {
+/// Returns also what there is, with versions. Without a file nothing is remembered.
+pub fn of(file: Option<&Path>, named: &[Named], how: How) -> Res<Option<(Manifest, Vec<String>)>> {
     let show = |n: &Named| if n.line == 0 { n.file.display().to_string() } else { format!("{}:{}", n.file.display(), n.line) };
     let mut wants: Vec<Want> = Vec::new();
     for n in named {
@@ -110,14 +110,17 @@ pub fn of(file: Option<&Path>, named: &[Named], how: How) -> Res<Option<Manifest
     let choose = |up| project::resolve(&home, &m, old.as_ref(), up).map_err(|e| e.replace("the project needs", "the program needs"));
     let lock = match (how, &old) {
         (How::Ready, _) => match project::ready(&home, &m) {
-            Ok(_) => return Ok(Some(m)),
+            Ok(l) => return Ok(Some((m, told(&l)))),
             // Another file may have brought all of them.
             Err(_) => match choose(Update::Keep) {
                 Err(e) if !e.contains("fit together") => return Err(missing(&wants)),
                 l => l?,
             },
         },
-        (How::Fetch, Some(l)) if l.fits(&m).is_ok() => return Ok(Some(m)),
+        (How::Fetch, Some(l)) if l.fits(&m).is_ok() => {
+            let l = told(l);
+            return Ok(Some((m, l)));
+        }
         (How::Fetch, _) => choose(Update::Keep)?,
         (How::Update, _) => choose(Update::All)?,
     };
@@ -150,7 +153,13 @@ pub fn of(file: Option<&Path>, named: &[Named], how: How) -> Res<Option<Manifest
             }
         }
     }
-    Ok(Some(m))
+    let l = told(&lock);
+    Ok(Some((m, l)))
+}
+
+fn told(l: &Lock) -> Vec<String> {
+    let at = |l: &project::Locked| if let From::Github { repo, at, .. } = &l.from { format!("{} {at}", repo.url()) } else { format!("{} {}", l.name, l.version) };
+    l.packages.iter().filter(|p| l.roots.contains(&p.name)).map(at).collect()
 }
 
 /// All of them in one command, because versions are chosen for all together.
@@ -165,10 +174,10 @@ const FETCH: &str = "shsc fetch ";
 /// The units of a file for an editor, or a reason that every import of a package gets.
 pub fn for_editor(file: &Path, named: &[Named]) -> Vec<load::Unit> {
     let mut first = load::Unit::default();
-    let got = of(Some(file), named, How::Ready).and_then(|m| m.map(|m| Project::of(m, true)).transpose());
+    let got = of(Some(file), named, How::Ready).and_then(|m| m.map(|m| Project::of(m.0, true)).transpose());
     if let Ok(home) = Home::find() {
-        // This folder changes when something was fetched.
-        first.c_watch.push(home.dir.join("store"));
+        // These change when something was fetched.
+        first.c_watch = vec![home.dir.join("store"), home.dir.join("index/hackage.pack"), memory(&home, file).join(project::LOCK)];
     }
     match got {
         Ok(None) => vec![first],
@@ -190,7 +199,7 @@ pub fn for_prompt(file: Option<&Path>, named: &[Named]) -> Res<Vec<load::Unit>> 
     let p = match Project::around(file.filter(|f| f.is_file()).unwrap_or(Path::new(".")), false)? {
         Some(p) => Some(p),
         // Versions chosen here before stay, for each folder.
-        None => of(Some(file.unwrap_or(Path::new("shsci"))), named, How::Fetch)?.map(|m| Project::of(m, true)).transpose()?.map(apart),
+        None => of(Some(file.unwrap_or(Path::new("shsci"))), named, How::Fetch)?.map(|m| Project::of(m.0, true)).transpose()?.map(apart),
     };
     Ok(p.map_or_else(|| vec![load::Unit::default()], |p| p.units))
 }

@@ -211,9 +211,9 @@ impl Engine {
     pub fn moved(&self) -> bool {
         self.projects.iter().any(|(d, p)| p.stamp != stamps(d, p.watch()) && self.open.keys().any(|f| f.starts_with(d)))
     }
-    /// Looks again for C libraries that were missing.
+    /// Looks again for C libraries and packages that were missing.
     pub fn retry(&mut self) {
-        self.projects.retain(|_, p| p.units.iter().all(|u| u.c_errors.is_empty()));
+        self.projects.retain(|_, p| p.units.iter().all(|u| u.c_errors.is_empty() && u.wrong.is_none()));
     }
 
     /// Folders to look for the imports of `file` in.
@@ -437,7 +437,7 @@ impl Engine {
             // What is missing may have settled the type.
             let gaps: Vec<String> = errors
                 .iter()
-                .filter(|(_, d)| ["parse error", "could not find", "not in scope", "has not been fetched yet", "does not link"].iter().any(|m| d.msg.contains(m)))
+                .filter(|(_, d)| ["parse error", "could not find", "not in scope", "not been fetched yet", "does not link", "among the dependencies here"].iter().any(|m| d.msg.contains(m)))
                 .map(|e| e.0.clone())
                 .collect();
             errors.retain(|(f, d)| !d.msg.starts_with("ambiguous type variable") || !gaps.contains(f));

@@ -2,6 +2,7 @@
 //! `import C "github.com/raysan5/raylib@6.2/raylib.h" as R`, for programs of a
 //! single file. In a project, `shsc.yaml` says what is linked.
 use crate::packages::Project;
+use crate::single::{self, How};
 use front::load::{self, Remote};
 use pkg::clib::Origin;
 use pkg::project::Manifest;
@@ -14,8 +15,9 @@ use std::sync::Mutex;
 use syntax::intern::Interner;
 
 pub const USAGE: &str = "
-       shsc fetch FILE.hs | ADDRESS     get the libraries that the imports of a file name, as in
+       shsc fetch FILE.hs | ADDRESS     get what the imports of a file name, as in
                                         `import C \"github.com/USER/REPO@VERSION/x.h\" as X'
+       shsc fetch PACKAGE[@VERSION]...  the same for `import \"PACKAGE@VERSION\" Some.Module'
            [--update]                   and look again what their tags and branches mean";
 
 type Res<T> = Result<T, String>;
@@ -121,29 +123,50 @@ fn run(args: &[&str]) -> Res<()> {
         return Err(format!("unknown option `{a}'"));
     }
     if names.is_empty() {
-        return Err("name a file, or an address such as github.com/USER/REPO@VERSION/x.h".into());
+        return Err("name a file, a package, or an address such as github.com/USER/REPO@VERSION/x.h".into());
     }
     UPDATE.store(!options.is_empty(), Relaxed);
+    // Versions of packages are chosen for all of them together.
+    let (packages, names): (Vec<&str>, Vec<&str>) = names.iter().partition(|n| !is_file(n) && !is_header(n));
+    let how = if options.is_empty() { How::Fetch } else { How::Update };
+    if !packages.is_empty() {
+        match single::alone(&packages, how)? {
+            Some(l) => l.iter().for_each(|l| println!("{l} is ready")),
+            None => println!("{} comes with shsc; there is nothing to fetch", packages.join(" ")),
+        }
+    }
     for n in names {
-        // Packages of Haskell belong here too, once imports can name them.
-        let got = if n.ends_with(".hs") || n.ends_with(".lhs") {
-            of_file(Path::new(n))?
-        } else if cimport::is_address(n) {
-            fetch(n, Path::new(""))?.1.into_iter().collect()
+        let file = Path::new(n);
+        let mut got = Vec::new();
+        if is_file(n) {
+            if !file.is_file() {
+                return Err(format!("there is no file {n}"));
+            }
+            if Manifest::find(file.parent().filter(|p| p.is_dir()).unwrap_or(Path::new(".")))?.is_none() {
+                got = single::manifest(file, &[], how)?.map_or(Vec::new(), |(_, l)| l);
+            }
+            got.extend(of_file(file)?.iter().map(|r| format!("{} {}", r.name, r.at)));
         } else {
-            return Err(format!("`{n}' is neither a Haskell file nor an address such as github.com/USER/REPO@VERSION/x.h"));
-        };
-        got.iter().for_each(|r| println!("{} {} is ready", r.name, r.at));
+            got.extend(fetch(n, Path::new(""))?.1.map(|r| format!("{} {}", r.name, r.at)));
+        }
+        got.iter().for_each(|l| println!("{l} is ready"));
         if got.is_empty() {
-            println!("{n} names no libraries to fetch");
+            println!("{n} names nothing to fetch");
         }
     }
     Ok(())
 }
+fn is_file(n: &str) -> bool {
+    n.ends_with(".hs") || n.ends_with(".lhs")
+}
+/// `github.com/USER/REPO@VERSION/x.h` and not a repository with a Haskell package.
+fn is_header(n: &str) -> bool {
+    cimport::is_address(n) && Path::new(n).extension().is_some_and(|e| ["h", "hpp", "hh", "c"].iter().any(|x| e == *x))
+}
 /// Reads a program, which gets what it needs.
 fn of_file(file: &Path) -> Res<Vec<Remote>> {
     let mut names = Interner::new();
-    let units = match Project::around(file, false)? {
+    let units = match Project::of_file(file, &[], false)? {
         Some(p) => {
             let mut us = p.units(file, &[]);
             us[0].cflags = p.c_libs()?.cflags.clone();

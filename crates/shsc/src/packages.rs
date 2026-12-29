@@ -570,7 +570,7 @@ impl Project {
         if let Some(p) = Project::around(file, locked)? {
             return Ok(Some(p));
         }
-        let Some(m) = single::manifest(file, dirs, single::How::Fetch)? else { return Ok(None) };
+        let Some((m, _)) = single::manifest(file, dirs, single::How::Fetch)? else { return Ok(None) };
         if locked {
             return Err(format!("--locked is for projects; {} has no {}", file.display(), project::LOCK));
         }

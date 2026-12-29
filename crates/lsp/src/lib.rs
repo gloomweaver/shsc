@@ -76,15 +76,13 @@ enum Event {
     Ran(String, Result<(), String>),
 }
 
-/// Gets a C library, because somebody chose that in the editor. The words are arguments
+/// Gets a C library or packages, because somebody chose that in the editor. The words are arguments
 /// of a process and no shell sees them.
 fn get_library(verb: &str, address: &str, file: &Path, done: Sender<Event>) -> Result<(), String> {
-    if !["fetch", "link"].contains(&verb) || !cimport::is_address(address) {
-        return Err(format!("`{address}' is not the address of a C library"));
-    }
+    let words = command_words(verb, address).ok_or_else(|| format!("`{address}' is neither the address of a C library nor a package"))?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut c = std::process::Command::new(exe);
-    c.args([verb, address]).env_remove("SHSC_OFFLINE").stdin(std::process::Stdio::null());
+    c.arg(verb).args(words).env_remove("SHSC_OFFLINE").stdin(std::process::Stdio::null());
     if let Some(d) = file.parent().filter(|d| d.is_dir()) {
         c.current_dir(d);
     }
@@ -102,11 +100,38 @@ fn get_library(verb: &str, address: &str, file: &Path, done: Sender<Event>) -> R
 /// The command in a message that can be run for the user, such as
 /// `shsc fetch ADDRESS'.
 fn library_command(message: &str) -> Option<(&'static str, &str)> {
-    ["fetch", "link"].into_iter().find_map(|v| {
+    ["fetch", "link", "install"].into_iter().find_map(|v| {
         let rest = message.split_once(&format!("`shsc {v} "))?.1;
-        let address = &rest[..rest.find('\'')?];
-        cimport::is_address(address).then_some((v, address))
+        // A range is quoted itself.
+        let address = &rest[..["' gets ", "' does ", "' adds "].iter().filter_map(|e| rest.find(e)).min().or(rest.find('\''))?];
+        command_words(v, address).map(|_| (v, address))
     })
+}
+/// What stands behind the verb: one address, or packages such as `split@0.2.5`, each as
+/// for a shell. Nothing that could be an option, or a folder.
+fn command_words(verb: &str, s: &str) -> Option<Vec<String>> {
+    if cimport::is_address(s) && ["fetch", "link"].contains(&verb) && !s.contains(' ') {
+        return Some(vec![s.into()]);
+    }
+    if !["fetch", "install"].contains(&verb) {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut rest = s.trim();
+    while !rest.is_empty() {
+        let (w, r) = match rest.strip_prefix('\'') {
+            Some(r) => r.split_once('\'')?,
+            None => rest.split_once(' ').unwrap_or((rest, "")),
+        };
+        let name = w.split('@').next()?;
+        let good = |c: char| c.is_ascii_alphanumeric() || "-._/+@<>=|&*^{}, ".contains(c);
+        if !w.chars().all(good) || !w.starts_with(|c: char| c.is_ascii_alphanumeric()) || name.contains('/') && !name.starts_with("github.com/") || name.contains("..") {
+            return None;
+        }
+        out.push(w.to_string());
+        rest = r.trim_start();
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// A command that quick fixes carry.
@@ -466,7 +491,8 @@ impl Server {
                 let [verb, address, uri] = [0, 1, 2].map(|i| a[i].str().unwrap_or(""));
                 let file = from_uri(uri).unwrap_or_default();
                 get_library(verb, address, &file, self.events.0.clone()).map_err(|e| (-32602, e))?;
-                let m = format!("Getting {address}. The first time it is built too, which can take a few minutes.");
+                let c = if cimport::is_address(address) { ". The first time it is built too, which can take a few minutes." } else { "" };
+                let m = format!("Getting {address}{c}");
                 notify("window/showMessage", obj! { "type": 3, "message": m });
                 return Ok(Json::Null);
             }
