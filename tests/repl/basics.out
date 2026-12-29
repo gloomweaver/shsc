@@ -5,8 +5,14 @@ shsci> it :: String
 shsci> shsci> x :: Num a => a
 shsci> shsci> 7
 shsci> <interactive>:9:1: error: variable not in scope: `foo'
+  |
+9 | foo
+  | ^^^
 
 shsci> <interactive>:10:1: error: no instance for `Num String'
+   |
+10 | 1 + "a"
+   | ^
 
 shsci> <interactive>:11:1: error: no instance for `Show (a -> a)' to print the result with
 

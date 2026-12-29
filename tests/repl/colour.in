@@ -1,0 +1,17 @@
+:set color on
+data T = T' {name :: String, size :: Maybe Double} deriving Show
+[T' "a\"b" (Just (-1.5)), T' "" Nothing]
+('\'', '"', 'x', "it's")
+take 3 "a\nb"
+newtype Own = Own Int
+instance Show Own where show (Own n) = "\ESC[31m" ++ show n ++ "\ESC[0m 5"
+Own 7
+putStrLn "plain 5 \"x\""
+[1, error "boom"]
+:type maybe
+:info T
+length "a" + 'b'
+:nope
+:set color off
+Just "off"
+:unset color

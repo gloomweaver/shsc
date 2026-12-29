@@ -3,5 +3,8 @@ shsci> shsci> shsci> shsci> the evaluation crashed with signal 6; results of ear
 
 shsci> 7
 shsci> <interactive>:8:1: error: variable not in scope: `k'
+  |
+8 | k
+  | ^
 
 shsci> 

@@ -117,9 +117,9 @@ impl<'a> Loader<'a> {
     pub fn text(&mut self, file: String, src: String, want: Option<Sym>, repl: Option<Context>) -> Result<usize, String> {
         let mut lexed = lexer::lex(&src, self.names, &self.reserved);
         if let Some(e) = lexed.errors.first() {
-            return Err(e.render(&file, &src));
+            return Err(e.show(&file, &src));
         }
-        let mut ast = parser::parse(&mut lexed, self.names).map_err(|e| e.render(&file, &src))?;
+        let mut ast = parser::parse(&mut lexed, self.names).map_err(|e| e.show(&file, &src))?;
         if ast.name == Sym(0) {
             ast.name = self.main;
         }
@@ -139,7 +139,7 @@ impl<'a> Loader<'a> {
             deps.push(self.module(self.prelude, &file)?);
         }
         let derived = match derive::instances(&ast, self.names) {
-            Err(e) => return Err(e.render(&file, &src)),
+            Err(e) => return Err(e.show(&file, &src)),
             Ok(text) if text.is_empty() => None,
             Ok(text) => {
                 let mut lexed = lexer::lex(&text, self.names, &self.reserved);

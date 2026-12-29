@@ -3,6 +3,9 @@ shsci> shsci> <interactive>:2:1: error: no instance for `Show (Int -> (Int, [Int
 shsci> <interactive>:3:1: error: no instance for `Show (a -> a)' to print the result with
 
 shsci> <interactive>:4:4: error: parse error: the input ends too early (or brackets or indentation are wrong)
+  |
+4 | 1 +
+  |    ^
 
 shsci> shsci> got user error (x)
 shsci> divide by zero
@@ -30,6 +33,9 @@ data Tree a = Leaf | Node (Tree a) a (Tree a)
   	-- Defined at <interactive>:43:1
 instance Show a => Show (Tree a) -- Defined at <interactive>:43:1
 shsci> <interactive>:55:1: error: fixity declaration for `+++', which is not defined here
+   |
+55 | infixr 5 +++
+   | ^^^^^^^^^^^^
 
 shsci> shsci> "ab"
 shsci> (+++) :: [a] -> [a] -> [a]

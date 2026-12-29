@@ -65,6 +65,10 @@ starts the prompt under that name; `shsc repl` does the same. `crates/repl` hold
   result, just run it, print it. The first one that type checks is used.
 - The first line of a generated module starts with a form feed and does not
   count, so messages show the user's own lines.
+- **Colour** (`syntax::colour`) is painted over finished text, so the text is the
+  same without it. Only the terminal's basic colours are used. It is off when the
+  output is not a terminal, with `NO_COLOR`, and after `:set color off`. What a
+  program prints itself is never coloured. `shsc` colours its errors the same way.
 - `tests/repl` has transcripts that were compared with ghci's.
 - Not there yet: the debugger (`:break`, `:step`, `:trace`), `:def`, `:cmd`.
 

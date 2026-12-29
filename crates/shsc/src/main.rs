@@ -66,7 +66,8 @@ fn run() -> ExitCode {
     match r {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("{e}");
+            let colour = syntax::colour::wanted(&std::io::stderr());
+            eprintln!("{}", if colour { syntax::colour::paint_errors(&e) } else { e });
             ExitCode::FAILURE
         }
     }
@@ -89,11 +90,11 @@ fn dump_file(what: &str, file: &str) -> Result<(), String> {
         "tokens" => print!("{}", lexed.dump(&src, &names)),
         "layout" => print!("{}", layout::dump(&layout::standalone(&lexed), &lexed, &src, &names)),
         _ => {
-            let a = parser::parse(&mut lexed, &mut names).map_err(|e| e.render(file, &src))?;
+            let a = parser::parse(&mut lexed, &mut names).map_err(|e| e.show(file, &src))?;
             print!("{}", syntax::dump::dump(&a, &names));
         }
     }
-    let errs: Vec<String> = lexed.errors.iter().map(|e| e.render(file, &src)).collect();
+    let errs: Vec<String> = lexed.errors.iter().map(|e| e.show(file, &src)).collect();
     if errs.is_empty() { Ok(()) } else { Err(errs.join("\n")) }
 }
 
@@ -103,7 +104,7 @@ fn report(h: &Hir, errors: &[(ModId, Diag)]) -> Result<(), String> {
     }
     let show = |(m, d): &(ModId, Diag)| {
         let m = &h.modules[m.0 as usize];
-        d.render(&m.file, &m.src)
+        d.show(&m.file, &m.src)
     };
     Err(errors.iter().map(show).collect::<Vec<_>>().join("\n"))
 }

@@ -4,6 +4,7 @@
 use std::io::{IsTerminal, Read, Write};
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
+use syntax::colour::{self, paint_with, Style};
 
 /// `struct termios`, of which only a few fields matter; big enough for both
 /// Linux and macOS.
@@ -38,6 +39,7 @@ pub struct Input {
     cooked: Option<Termios>,
     history: Vec<String>,
     file: Option<PathBuf>,
+    pub colour: bool,
 }
 
 const HISTORY: usize = 2000;
@@ -92,7 +94,7 @@ impl Input {
         let cooked = (tty && unsafe { tcgetattr(0, &mut t) } == 0).then_some(t);
         let text = file.as_ref().filter(|_| cooked.is_some()).and_then(|f| std::fs::read_to_string(f).ok());
         let history = text.map_or(Vec::new(), |t| t.lines().map(String::from).collect());
-        Input { cooked, history, file }
+        Input { cooked, history, file, colour: false }
     }
     /// Undoes what a program did to the terminal.
     pub fn reset(&self) {
@@ -147,6 +149,7 @@ impl Input {
             pos: self.history.len(),
             saved: Vec::new(),
             killed: Vec::new(),
+            colour: self.colour,
         };
         let r = e.run(complete);
         self.reset();
@@ -239,6 +242,25 @@ struct Editor<'a> {
     /// What was typed before going up into the history.
     saved: Vec<char>,
     killed: Vec<char>,
+    colour: bool,
+}
+
+/// Colours for a line of input, which may be a command.
+fn input_styles(t: &[char]) -> Vec<Style> {
+    let start = t.iter().position(|c| !c.is_whitespace()).unwrap_or(0);
+    if t.get(start) != Some(&':') || matches!(t.get(start + 1), Some('{' | '}')) {
+        return colour::code(t);
+    }
+    let end = t[start..].iter().position(|c| c.is_whitespace()).map_or(t.len(), |n| start + n);
+    let name: String = t[start..end].iter().collect();
+    let mut v = vec![Style::Keyword; end];
+    // Only some commands take Haskell.
+    if [":t", ":i", ":k", ":m", ":b", ":r"].iter().any(|c| name.starts_with(c)) {
+        v.extend(colour::code(&t[end..]));
+    } else {
+        v.resize(t.len(), Style::Plain);
+    }
+    v
 }
 
 fn word(c: char) -> bool {
@@ -275,7 +297,11 @@ impl Editor<'_> {
         }
         s += "\x1b[J";
         s += &self.prompt;
-        s.extend(&self.text);
+        if self.colour && !self.prompt.starts_with('(') {
+            s += &paint_with(&self.text, &input_styles(&self.text));
+        } else {
+            s.extend(&self.text);
+        }
         if place(self.text.len()).1 == 0 && !self.text.is_empty() {
             // The terminal wraps only when more follows.
             s += "\r\n";
@@ -354,7 +380,7 @@ impl Editor<'_> {
                 Key::Char(c) => {
                     self.text.insert(self.at, c);
                     self.at += 1;
-                    if self.at == self.text.len() && self.row == 0 && plain_width(&self.prompt) + self.at < 60 && c.is_ascii() {
+                    if !self.colour && self.at == self.text.len() && self.row == 0 && plain_width(&self.prompt) + self.at < 60 && c.is_ascii() {
                         out(c.encode_utf8(&mut [0; 4]));
                         continue;
                     }

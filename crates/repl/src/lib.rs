@@ -9,11 +9,13 @@ use front::hir::HTy;
 use front::rename::{self, Ty, Val};
 use session::{import_name, Open, Ran, Session};
 use show::{prefix, Kinds, Show};
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Instant;
 use syntax::ast::Name;
+use syntax::colour::{paint_code, paint_errors, wanted, Style};
 
 const HELP: &str = " Commands available from the prompt:
 
@@ -36,7 +38,7 @@ const HELP: &str = " Commands available from the prompt:
    :module [+/-] [*]<mod> ...  set the context for expression evaluation
    :quit                       exit
    :reload                     reload the current module set
-   :run function [<arguments> ...] run the function with the given arguments
+   :run function [<arguments> ...]  run the function with the given arguments
    :script <file>              run the script <file>
    :type <expr>                show the type of <expr>
    :unadd <module> ...         remove module(s) from the current target set
@@ -50,6 +52,7 @@ const HELP: &str = " Commands available from the prompt:
    :set prompt <prompt>        set the prompt
    :set prompt-cont <prompt>   set the continuation prompt
    :set editor <cmd>           set the command used for :edit
+   :set color on|off|auto      colour the output (auto: only on a terminal)
    :unset <option> ...         unset options
 
   Options for ':set' and ':unset':
@@ -71,6 +74,30 @@ const HELP: &str = " Commands available from the prompt:
    :show <setting>             show value of <setting>, which is one of
                                   [args, prog, editor]
 ";
+
+fn set_colour(on: bool) {
+    COLOUR[0].store(on, Relaxed);
+    // Errors may go elsewhere.
+    let same = std::io::stdout().is_terminal() == std::io::stderr().is_terminal();
+    COLOUR[1].store(on && same, Relaxed);
+}
+
+/// The text of `:help`, with the commands standing out.
+fn help() -> String {
+    let line = |l: &str| {
+        if l.ends_with(':') {
+            return styled(Style::Bold, l);
+        }
+        // What to type ends where a gap starts.
+        let start = l.len() - l.trim_start().len();
+        if start == 0 || start > 4 {
+            return l.to_string();
+        }
+        let end = l[start..].find("  ").map_or(l.len(), |n| start + n);
+        l[..start].to_string() + &styled(Style::Name, &l[start..end]) + &l[end..]
+    };
+    HELP.lines().map(line).collect::<Vec<_>>().join("\n") + "\n"
+}
 
 /// Full names; any prefix will do, and earlier entries win.
 const COMMANDS: &[&str] = &[
@@ -113,8 +140,11 @@ pub fn run(lib: PathBuf, args: &[&str]) -> ExitCode {
             _ => files.push(a.to_string()),
         }
     }
+    set_colour(wanted(&std::io::stdout()));
     if !quiet {
-        println!("SHSCi, version {}: the Slop Haskell Compiler  :? for help", env!("CARGO_PKG_VERSION"));
+        let name = styled(Style::Prompt, "SHSCi");
+        let help = styled(Style::Keyword, ":?");
+        println!("{name}, version {}: the Slop Haskell Compiler  {help} for help", env!("CARGO_PKG_VERSION"));
     }
     eval::catch_interrupts();
     let mut s = match Session::new(lib.clone(), dirs) {
@@ -154,13 +184,32 @@ pub fn run(lib: PathBuf, args: &[&str]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Whether output and errors are coloured.
+static COLOUR: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+fn colour() -> bool {
+    COLOUR[0].load(Relaxed)
+}
+fn styled(s: Style, t: &str) -> String {
+    if colour() { s.paint(t) } else { t.into() }
+}
 fn say(s: &str) {
     println!("{s}");
+}
+/// Shows Haskell.
+fn code(s: &str) {
+    println!("{}", if colour() { paint_code(s) } else { s.into() });
 }
 /// Errors are followed by an empty line, as in ghci.
 fn complain(s: &str) {
     let _ = std::io::stdout().flush();
-    eprintln!("{s}\n");
+    // Only messages about source text have this form.
+    if !COLOUR[1].load(Relaxed) {
+        eprintln!("{s}\n");
+    } else if s.contains(": error: ") {
+        eprintln!("{}\n", paint_errors(s));
+    } else {
+        eprintln!("{}\n", Style::Error.paint(s));
+    }
 }
 
 impl Repl {
@@ -174,6 +223,9 @@ impl Repl {
             Open::Import(t) => import_name(t).to_string(),
         });
         let prompt = if more { self.more.clone() } else { self.prompt.replace("%s", &at.collect::<Vec<_>>().join(" ")) };
+        // One with colours of its own stays as it is.
+        let prompt = if prompt.contains('\x1b') { prompt } else { styled(if more { Style::Comment } else { Style::Prompt }, &prompt) };
+        self.input.colour = colour();
         let (s, lib) = (&mut self.s, &self.lib);
         self.input.line(&prompt, &mut |t| complete(s, lib, t))
     }
@@ -251,6 +303,7 @@ impl Repl {
         }
         let from = Instant::now();
         let _ = std::io::stdout().flush();
+        self.s.colour = colour();
         let r = self.s.input(text, line);
         self.input.reset();
         match r {
@@ -263,7 +316,7 @@ impl Repl {
             }
         }
         if self.timing {
-            say(&format!("({:.2} secs)", from.elapsed().as_secs_f64()));
+            say(&styled(Style::Comment, &format!("({:.2} secs)", from.elapsed().as_secs_f64())));
         }
     }
     fn fail(&mut self, e: &str) {
@@ -277,7 +330,7 @@ impl Repl {
             let Val::Var(x) = v else { continue };
             let name = show.name(v);
             if names.iter().any(|n| *n == name) {
-                say(&format!("{} :: {}", prefix(&name), show.var_type(x)));
+                code(&format!("{} :: {}", prefix(&name), show.var_type(x)));
             }
         }
     }
@@ -357,9 +410,9 @@ impl Repl {
         let done = self.s.load(files, &mut |wrong, t| {
             if wrong {
                 let _ = std::io::stdout().flush();
-                eprintln!("{t}");
+                eprintln!("{}", if COLOUR[1].load(Relaxed) { paint_errors(&t) } else { t });
             } else {
-                println!("{t}");
+                println!("{}", styled(Style::Comment, &t));
             }
         });
         let count = |n: usize| {
@@ -367,10 +420,11 @@ impl Repl {
             format!("{w} module{}", if n == 1 { "" } else { "s" })
         };
         let verb = if again { "reloaded" } else { "loaded" };
+        let (ok, failed) = (styled(Style::Good, "Ok,"), styled(Style::Error, "Failed,"));
         say(&match done {
-            Some(_) if empty => "Ok, unloaded all modules.".into(),
-            Some(n) => format!("Ok, {} {verb}.", count(n)),
-            None => format!("Failed, {} {verb}.", count(self.s.loaded.len())),
+            Some(_) if empty => format!("{ok} unloaded all modules."),
+            Some(n) => format!("{ok} {} {verb}.", count(n)),
+            None => format!("{failed} {} {verb}.", count(self.s.loaded.len())),
         });
     }
 
@@ -405,7 +459,7 @@ impl Repl {
         let r = match *name {
             "quit" => return false,
             "?" | "help" => {
-                say(HELP);
+                say(&help());
                 Ok(())
             }
             "load" => {
@@ -492,7 +546,7 @@ impl Repl {
             let (mut f, vals, _) = self.lookup(text)?;
             if let [v] = vals[..] {
                 let t = self.s.show_of(&mut f).val_type(v);
-                say(&format!("{text} :: {t}"));
+                code(&format!("{text} :: {t}"));
                 return Ok(());
             }
         }
@@ -500,7 +554,7 @@ impl Repl {
         let v = self.s.probed(&f, "ghci't").ok_or("syntax: ':type <expression>'")?;
         let t = self.s.show_of(&mut f).var_type(v);
         let gap = if t.contains('\n') || text.contains('\n') { "\n  " } else { " " };
-        say(&format!("{text}{gap}:: {t}"));
+        code(&format!("{text}{gap}:: {t}"));
         Ok(())
     }
 
@@ -541,7 +595,7 @@ impl Repl {
                     out.push(show.info_val(v));
                 }
             }
-            say(&out.join("\n\n"));
+            code(&out.join("\n\n"));
         }
         Ok(())
     }
@@ -552,7 +606,7 @@ impl Repl {
         let Some(t) = types.first() else {
             return Err(format!("<interactive>:1:1: error: not in scope: type constructor or class `{head}'"));
         };
-        self.s.show_of(&mut f).instances(*t).iter().for_each(|i| say(i));
+        self.s.show_of(&mut f).instances(*t).iter().for_each(|i| code(i));
         Ok(())
     }
 
@@ -569,12 +623,12 @@ impl Repl {
         if k.wrong {
             return Err(format!("<interactive>:1:1: error: the kinds in `{rest}' do not match"));
         }
-        say(&format!("{rest} :: {}", k.full(&kind).show()));
+        code(&format!("{rest} :: {}", k.full(&kind).show()));
         if expand {
             let mut show = self.s.show_of(&mut f);
             let t = expand_synonyms(&show, body);
             let _ = &mut show;
-            say(&format!("= {t}"));
+            code(&format!("= {t}"));
         }
         Ok(())
     }
@@ -597,7 +651,7 @@ impl Repl {
         let sc = &f.out.scopes[i];
         let of = if name.starts_with('*') && self.s.find_loaded(m).is_some() { &sc.tops } else { &sc.exports };
         let (v, t) = (of.vals.values().copied().collect(), of.types.values().copied().collect());
-        self.s.show_of(&mut f).browse(v, t).iter().for_each(|l| say(l));
+        self.s.show_of(&mut f).browse(v, t).iter().for_each(|l| code(l));
         Ok(())
     }
 
@@ -633,6 +687,12 @@ impl Repl {
             "prompt" => self.prompt = text()?,
             "prompt-cont" => self.more = text()?,
             "editor" => self.editor = text()?,
+            "color" | "colour" => match arg {
+                "on" | "" => set_colour(true),
+                "off" => set_colour(false),
+                "auto" => set_colour(wanted(&std::io::stdout())),
+                _ => return Err(format!("syntax: :set {what} on|off|auto")),
+            },
             _ => {
                 for w in rest.split_whitespace() {
                     self.flag(w, true)?;
@@ -645,6 +705,7 @@ impl Repl {
         for w in rest.split_whitespace() {
             match w {
                 "prompt" => self.prompt = "shsci> ".into(),
+                "color" | "colour" => set_colour(false),
                 "prompt-cont" => self.more = "shsci| ".into(),
                 "editor" => self.editor = std::env::var("EDITOR").unwrap_or_default(),
                 "args" => {
@@ -693,18 +754,18 @@ impl Repl {
                 let mut show = self.s.show()?;
                 for v in vals {
                     let n = show.name(v);
-                    say(&format!("{} :: {}", prefix(&n), show.val_type(v)));
+                    code(&format!("{} :: {}", prefix(&n), show.val_type(v)));
                 }
             }
             "imports" => {
                 for o in &self.s.open {
-                    say(&match o {
+                    code(&match o {
                         Open::Import(t) => t.clone(),
                         Open::Inside(m, auto) => format!(":module +*{m}{}", if *auto { " -- added automatically" } else { "" }),
                     });
                 }
                 if self.s.plain_prelude() {
-                    say("import (implicit) Prelude -- implicit");
+                    code("import (implicit) Prelude -- implicit");
                 }
             }
             "modules" => {
@@ -884,7 +945,7 @@ fn complete(s: &mut Session, lib: &PathBuf, text: &str) -> (usize, Vec<String>) 
     }
     if full == "set" || full == "unset" {
         let at = begin(&|c| !c.is_whitespace());
-        let v = ["args", "prog", "prompt", "prompt-cont", "editor", "+m", "+s", "+t", "-X", "-i"];
+        let v = ["args", "prog", "prompt", "prompt-cont", "editor", "color", "+m", "+s", "+t", "-X", "-i"];
         return (at, v.iter().filter(|o| o.starts_with(&text[at..])).map(|o| o.to_string()).collect());
     }
     if full == "show" {

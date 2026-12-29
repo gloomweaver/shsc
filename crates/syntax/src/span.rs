@@ -43,4 +43,28 @@ impl Diag {
         let (l, c) = line_col(src, self.span.lo);
         format!("{file}:{l}:{c}: error: {}", self.msg)
     }
+    /// The same with the source line and marks under the place.
+    pub fn show(&self, file: &str, src: &str) -> String {
+        let (l, c) = line_col(src, self.span.lo);
+        self.render(file, src) + &excerpt(src, l, c, self.width(src))
+    }
+    /// How many characters the span covers.
+    pub fn width(&self, src: &str) -> usize {
+        src.get(self.span.lo as usize..self.span.hi as usize).map_or(1, |s| s.chars().count())
+    }
+}
+
+/// Line `line` of `src` with marks from column `col` on, on lines of their own.
+pub fn excerpt(src: &str, line: usize, col: usize, width: usize) -> String {
+    let hidden = src.as_bytes().first() == Some(&HIDDEN_LINE);
+    let Some(i) = (if hidden { Some(line) } else { line.checked_sub(1) }) else { return String::new() };
+    let Some(text) = src.lines().nth(i).filter(|t| !t.trim().is_empty() && !(hidden && i == 0)) else {
+        return String::new();
+    };
+    // Tabs would put the marks in the wrong place.
+    let text = text.replace('\t', " ");
+    let left = text.chars().count().saturating_sub(col - 1);
+    let gap = " ".repeat(line.to_string().len());
+    let marks = " ".repeat(col - 1) + &"^".repeat(width.clamp(1, left.max(1)));
+    format!("\n{gap} |\n{line} | {}\n{gap} | {marks}", text.trim_end())
 }

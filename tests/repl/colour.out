@@ -1,0 +1,20 @@
+shsci> [1;35mshsci> [0m[1;35mshsci> [0m[[36mT'[0m {name = [32m"a\"b"[0m, size = [36mJust[0m (-[35m1.5[0m)},[36mT'[0m {name = [32m""[0m, size = [36mNothing[0m}]
+[1;35mshsci> [0m([32m'\''[0m,[32m'"'[0m,[32m'x'[0m,[32m"it's"[0m)
+[1;35mshsci> [0m[32m"a\nb"[0m
+[1;35mshsci> [0m[1;35mshsci> [0m[1;35mshsci> [0m[31m7[0m 5
+[1;35mshsci> [0mplain 5 "x"
+[1;35mshsci> [0m[[35m1[0m,[0m[1;31m*** Exception:[0m boom
+[1;35mshsci> [0mmaybe [34m::[0m b [34m->[0m (a [34m->[0m b) [34m->[0m [36mMaybe[0m a [34m->[0m b
+[1;35mshsci> [0m[1;34mtype[0m [36mT[0m [34m::[0m *
+[1;34mdata[0m [36mT[0m [34m=[0m [36mT'[0m {name [34m::[0m [36mString[0m, size [34m::[0m [36mMaybe[0m [36mDouble[0m}
+  	[2m-- Defined at <interactive>:2:1[0m
+[1;34minstance[0m [36mShow[0m [36mT[0m [2m-- Defined at <interactive>:2:1[0m
+[1;35mshsci> [0m[1m<interactive>:13:14:[0m [1;31merror:[0m couldn't match expected type `Int' with actual type `Char'
+[34m   |[0m
+[34m13 |[0m length [32m"a"[0m + [32m'b'[0m
+[34m   |[0m[1;31m              ^^^[0m
+
+[1;35mshsci> [0munknown command ':nope'
+use :? for help.
+[1;35mshsci> [0mshsci> Just "off"
+shsci> shsci> 

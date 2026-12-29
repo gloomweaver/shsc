@@ -16,7 +16,7 @@ use syntax::ast::{Ast, Decl, Expr, Pat, PatId, Stmt};
 use syntax::intern::{FxMap, Interner, Sym};
 use syntax::lexer::{self, Reserved, Tok};
 use syntax::parser;
-use syntax::span::{line_col, Diag, HIDDEN_LINE};
+use syntax::span::{excerpt, line_col, Diag, HIDDEN_LINE};
 
 pub const INPUT: &str = "<interactive>";
 
@@ -67,6 +67,8 @@ pub struct Session {
     ev: Option<Evaluator>,
     pub args: Vec<String>,
     pub prog: String,
+    /// Results are printed in colour.
+    pub colour: bool,
     front: Option<Front>,
 }
 
@@ -110,6 +112,7 @@ impl Session {
             ev: None,
             args: Vec::new(),
             prog: "<interactive>".into(),
+            colour: false,
             front: None,
         };
         s.loading(|l| {
@@ -264,20 +267,22 @@ impl Session {
     /// The input stands in lines `first` to `last`; what is outside of them
     /// was made for it.
     fn render(&self, errors: &[(ModId, Diag)], first: usize, last: usize) -> String {
-        let mut v: Vec<((usize, usize), &str, &str)> = Vec::new();
+        let mut v: Vec<((usize, usize), &str, &str, String)> = Vec::new();
         for (m, d) in errors {
             let m = &self.mods[m.0 as usize];
             let mut at = line_col(&m.src, d.span.lo);
             if m.file == INPUT && !(first..=last).contains(&at.0) {
                 at = (first.max(1), 1);
+                v.push((at, &d.msg, &m.file, String::new()));
+                continue;
             }
-            v.push((at, &d.msg, &m.file));
+            v.push((at, &d.msg, &m.file, excerpt(&m.src, at.0, at.1, d.width(&m.src))));
         }
         v.sort();
         // One mistake often shows in several places.
         let mut seen: Vec<&str> = Vec::new();
         v.retain(|e| !seen.contains(&e.1) && { seen.push(e.1); true });
-        v.iter().map(|((l, c), m, f)| format!("{f}:{l}:{c}: error: {m}")).collect::<Vec<_>>().join("\n")
+        v.iter().map(|((l, c), m, f, x)| format!("{f}:{l}:{c}: error: {m}{x}")).collect::<Vec<_>>().join("\n")
     }
 
     /// The program so far, for commands that only look at it.
@@ -316,18 +321,28 @@ impl Session {
 
     // ----- running input -----
 
-    fn classify(&mut self, text: &str) -> Res<Kind> {
+    fn classify(&mut self, text: &str, line: usize) -> Res<Kind> {
         let reserved = Reserved::new(&mut self.names);
         let pragma = self.pragma(true);
+        let lines = text.lines().count().max(1);
+        let explain = |e: &Diag, src: &str| {
+            if line_col(src, e.span.lo).0 < line + lines {
+                return e.show(INPUT, src);
+            }
+            let (l, c) = (line + lines - 1, text.lines().last().map_or(0, |l| l.chars().count()) + 1);
+            let why = "parse error: the input ends too early (or brackets or indentation are wrong)";
+            format!("{INPUT}:{l}:{c}: error: {why}") + &excerpt(src, l, c, 1)
+        };
         let mut parse = |src: &str| -> Result<Ast, String> {
             let mut l = lexer::lex(src, &mut self.names, &reserved);
             if let Some(e) = l.errors.first() {
-                return Err(e.render(INPUT, src));
+                return Err(explain(e, src));
             }
-            parser::parse(&mut l, &mut self.names).map_err(|e| e.render(INPUT, src))
+            parser::parse(&mut l, &mut self.names).map_err(|e| explain(&e, src))
         };
+        let pad = "\n".repeat(line);
         let hidden = HIDDEN_LINE as char;
-        let src = format!("{hidden}{pragma} module M where {{ x = do {{\n{text}\n;x }} }}");
+        let src = format!("{hidden}{pragma} module M where {{ x = do {{{pad}{text}\n;x }} }}");
         let stmt = match parse(&src) {
             Ok(a) => {
                 let mut stmts = Vec::new();
@@ -351,12 +366,12 @@ impl Session {
                         Stmt::Let(_) => {
                             let at = a.stmt_span(s).lo as usize;
                             let mut t = src[..at].rsplit('\n').next().unwrap().to_string();
-                            let lines = src[..at].matches('\n').count() - 1;
+                            let lines = src[..at].matches('\n').count() - line;
                             t = "\n".repeat(lines) + &t + "   " + &src[at + 3..src.len() - "\n;x } }".len()];
                             return Ok(Kind::Decls(t));
                         }
                     },
-                    _ => Err(format!("{INPUT}:1:1: error: more than one statement; use `:{{' and `:}}' around a `do' block")),
+                    _ => Err(format!("{INPUT}:{line}:1: error: more than one statement; use `:{{' and `:}}' around a `do' block")),
                 }
             }
             Err(e) => Err(e),
@@ -366,8 +381,8 @@ impl Session {
             matches!(t.kind, Tok::Class | Tok::Data | Tok::Default | Tok::Deriving | Tok::Foreign | Tok::Infix)
                 || matches!(t.kind, Tok::Infixl | Tok::Infixr | Tok::Instance | Tok::Newtype | Tok::Type)
         });
-        let mut parse = |src: &str| parser::parse(&mut lexer::lex(src, &mut self.names, &reserved), &mut self.names).map_err(|e| e.render(INPUT, src));
-        match (parse(&format!("{hidden}{pragma} module M where\n{text}\n")), stmt) {
+        let mut parse = |src: &str| parser::parse(&mut lexer::lex(src, &mut self.names, &reserved), &mut self.names).map_err(|e| explain(&e, src));
+        match (parse(&format!("{hidden}{pragma} module M where{pad}{text}\n")), stmt) {
             (Ok(_), _) => Ok(Kind::Decls(text.to_string())),
             (Err(e), Err(_)) if looks || toks.iter().any(|t| t.kind == Tok::Equals) && toks[0].kind != Tok::Let => Err(e),
             (_, Err(e)) => Err(e),
@@ -408,7 +423,7 @@ impl Session {
     /// starts, for messages.
     pub fn input(&mut self, text: &str, line: usize) -> Res<Ran> {
         self.settle();
-        let kind = self.classify(text).map_err(|e| move_line(&e, text, line))?;
+        let kind = self.classify(text, line)?;
         let extra = self.implicit(text)?;
         let mut ctx = self.context(extra);
         ctx.recursive = matches!(kind, Kind::Decls(_));
@@ -417,6 +432,7 @@ impl Session {
         let end = line + text.lines().count().max(1) - 1;
         let pad = "\n".repeat(line);
         let g = PROMPT_QUAL;
+        let display = if self.colour { "displayColour" } else { "display" };
         let import = format!("{{ import qualified Shsc.Interactive as {g}; ");
         let bodies = match &kind {
             Kind::Decls(t) => vec![format!("{pad}{t}\n")],
@@ -430,9 +446,9 @@ impl Session {
             Kind::Expr => {
                 let run = format!("{import}ghci'r@({g}.Results it@ghci'v) = {g}.run ({pad}{text}\n); ghci'main = {g}.after ghci'r");
                 vec![
-                    format!("{run} ({g}.display ghci'v) }}"),
+                    format!("{run} ({g}.{display} ghci'v) }}"),
                     format!("{run} ({g}.give ()) }}"),
-                    format!("{import}it = ghci'v; ghci'v = ({pad}{text}\n); ghci'main = {g}.display ghci'v }}"),
+                    format!("{import}it = ghci'v; ghci'v = ({pad}{text}\n); ghci'main = {g}.{display} ghci'v }}"),
                 ]
             }
         };
@@ -505,7 +521,7 @@ impl Session {
     /// constants only stay if this ends well.
     fn execute(&mut self, mut f: Front, main: VarId, trial: Option<usize>) -> Res<Outcome> {
         let lib = f.out.hir.modules.iter().position(|m| self.names.str(m.name) == "Shsc.Interactive").unwrap();
-        f.out.hir.known.main_wrapper = self.top(&f, lib, "start").unwrap();
+        f.out.hir.known.main_wrapper = self.top(&f, lib, if self.colour { "startColour" } else { "start" }).unwrap();
         let at: FxMap<Sym, usize> = self.mods.iter().enumerate().map(|(i, m)| (m.name, i)).collect();
         let mut keep = mid::desugar::Session { from: self.base as u32, ..Default::default() };
         for ((m, n), a) in &self.live {
@@ -745,20 +761,6 @@ fn no_location(e: String) -> String {
         _ => e,
     }
 }
-/// Moves a message about line 1 to where the input really was.
-fn move_line(e: &str, text: &str, line: usize) -> String {
-    let Some(rest) = e.strip_prefix(INPUT).and_then(|r| r.strip_prefix(':')) else { return e.into() };
-    let n: usize = rest.split(':').next().and_then(|n| n.parse().ok()).unwrap_or(1);
-    let tail = rest.split_once(':').map_or("", |r| r.1);
-    let lines: Vec<&str> = text.lines().collect();
-    if n > lines.len() {
-        let col = lines.last().map_or(0, |l| l.chars().count()) + 1;
-        let why = "parse error: the input ends too early (or brackets or indentation are wrong)";
-        return format!("{INPUT}:{}:{col}: error: {why}", line + lines.len().max(1) - 1);
-    }
-    format!("{INPUT}:{}:{tail}", n + line - 1)
-}
-
 /// The module that the text of an import names.
 pub fn import_name(t: &str) -> &str {
     let mut w = t.split(|c: char| c.is_whitespace() || c == '(').filter(|w| !w.is_empty());
