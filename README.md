@@ -26,8 +26,8 @@ Early, and not a replacement for GHC. For recreational coding.
   `Generic` and [Template Haskell](docs/splices.md).
 - **Packages:** 29 of 30 well-known Hackage packages compile completely, such as `text`,
   `vector`, `containers`, `aeson`, `lens`, `megaparsec`, `conduit`, `hspec` and `warp`. Not yet:
-  `pandoc`, and `servant-server` and `servant-client`, which are not among the 30. Of 150 random
-  packages with few dependencies, 116 compile. Measured on 2026-12-30 by importing all modules, not by running the packages' own
+  `pandoc`, and `servant-client`, which is not among the 30. Of 150 random packages with few
+  dependencies, 117 compile. Measured on 2026-12-30 by importing all modules, not by running the packages' own
   tests.
 - **Platforms:** macOS 15 and later on Apple silicon, and Linux on ARM64 and x86-64 with
   glibc 2.35 or later (Ubuntu 22.04 and newer). Developed on Linux on ARM64. Tested
@@ -55,10 +55,10 @@ compared with `ghc -O1` (GHC 9.10.3):
 
 | geometric mean of 73 programs | compile time | run time | program size |
 | --- | --- | --- | --- |
-| `ghc -O0` | 271 ms, 1.3x faster | 127 ms, 3.2x slower | 7.9 MB, about the same |
-| `ghc -O1` (baseline) | 350 ms | 40 ms | 7.6 MB |
-| `shsc build` | 44 ms, 8.0x faster | 71 ms, 1.8x slower | 0.33 MB, 23x smaller |
-| `shsc build -O` | 338 ms, about the same | 63 ms, 1.6x slower | 0.44 MB, 17x smaller |
+| `ghc -O0` | 296 ms, 1.3x faster | 132 ms, 3.2x slower | 7.9 MB, about the same |
+| `ghc -O1` (baseline) | 394 ms | 41 ms | 7.6 MB |
+| `shsc build` | 44 ms, 9.0x faster | 60 ms, 1.5x slower | 0.36 MB, 21x smaller |
+| `shsc build -O` | 395 ms, about the same | 49 ms, 1.2x slower | 0.44 MB, 17x smaller |
 
 Each number is the geometric mean over all programs, so the multipliers are the ratios
 of the numbers shown. Single programs differ a lot. They include the best and the worst
@@ -66,28 +66,30 @@ run time of `shsc build`, relative to `ghc -O1`:
 
 | run time | `ghc -O0` | `ghc -O1` | `shsc build` | `shsc build -O` |
 | --- | --- | --- | --- | --- |
-| knights | 107 ms, 1.4x slower | 75 ms | 39 ms, 1.9x faster | 31 ms, 2.4x faster |
-| queens | 1319 ms, 9.0x slower | 147 ms | 149 ms, about the same | 139 ms, 1.1x faster |
-| nucleic2 | 143 ms, 3.7x slower | 39 ms | 67 ms, 1.7x slower | 49 ms, 1.3x slower |
-| rfib | 481 ms, 17x slower | 29 ms | 114 ms, 3.9x slower | 28 ms, about the same |
-| simple | 326 ms, 7.6x slower | 43 ms | 105 ms, 2.4x slower | 99 ms, 2.3x slower |
-| dom-lt | 617 ms, 6.8x slower | 91 ms | 450 ms, 4.9x slower | 374 ms, 4.1x slower |
-| gen_regexps | 399 ms, 6.0x slower | 67 ms | 318 ms, 4.7x slower | 288 ms, 4.3x slower |
-| lambda | 267 ms, 7.2x slower | 37 ms | 185 ms, 5.0x slower | 150 ms, 4.1x slower |
+| knights | 104 ms, 1.4x slower | 73 ms | 36 ms, 2.0x faster | 30 ms, 2.4x faster |
+| queens | 1444 ms, 9.1x slower | 159 ms | 115 ms, 1.4x faster | 82 ms, 1.9x faster |
+| nucleic2 | 148 ms, 3.5x slower | 42 ms | 60 ms, 1.4x slower | 38 ms, 1.1x faster |
+| rfib | 489 ms, 16x slower | 30 ms | 118 ms, 3.9x slower | 26 ms, 1.2x faster |
+| simple | 345 ms, 6.1x slower | 57 ms | 106 ms, 1.9x slower | 98 ms, 1.7x slower |
+| dom-lt | 636 ms, 7.3x slower | 87 ms | 331 ms, 3.8x slower | 284 ms, 3.3x slower |
+| gen_regexps | 449 ms, 5.5x slower | 81 ms | 338 ms, 4.2x slower | 265 ms, 3.3x slower |
+| lambda | 291 ms, 8.1x slower | 36 ms | 59 ms, 1.6x slower | 53 ms, 1.5x slower |
+| integrate | 259 ms, 7.8x slower | 33 ms | 180 ms, 5.5x slower | 161 ms, 4.9x slower |
 
 | compile time | `ghc -O0` | `ghc -O1` | `shsc build` | `shsc build -O` |
 | --- | --- | --- | --- | --- |
-| knights | 286 ms, 1.4x faster | 395 ms | 37 ms, 11x faster | 325 ms, 1.2x faster |
-| queens | 169 ms, 1.2x faster | 206 ms | 35 ms, 5.9x faster | 227 ms, 1.1x slower |
-| nucleic2 | 696 ms, 1.1x faster | 733 ms | 70 ms, 10x faster | 475 ms, 1.5x faster |
-| rfib | 207 ms, 1.1x slower | 190 ms | 42 ms, 4.5x faster | 397 ms, 2.1x slower |
-| simple | 614 ms, 2.3x faster | 1408 ms | 82 ms, 17x faster | 887 ms, 1.6x faster |
-| dom-lt | 439 ms, 1.9x faster | 815 ms | 65 ms, 13x faster | 542 ms, 1.5x faster |
-| gen_regexps | 210 ms, 1.2x faster | 247 ms | 42 ms, 5.9x faster | 188 ms, 1.3x faster |
-| lambda | 339 ms, 1.2x faster | 394 ms | 42 ms, 9.4x faster | 325 ms, 1.2x faster |
+| knights | 313 ms, 1.4x faster | 425 ms | 37 ms, 11x faster | 337 ms, 1.3x faster |
+| queens | 215 ms, 1.1x faster | 239 ms | 35 ms, 6.8x faster | 277 ms, 1.2x slower |
+| nucleic2 | 824 ms, 1.1x faster | 890 ms | 72 ms, 12x faster | 390 ms, 2.3x faster |
+| rfib | 194 ms, 1.1x faster | 223 ms | 47 ms, 4.7x faster | 460 ms, 2.1x slower |
+| simple | 565 ms, 2.9x faster | 1654 ms | 85 ms, 19x faster | 941 ms, 1.8x faster |
+| dom-lt | 583 ms, 1.3x faster | 782 ms | 57 ms, 14x faster | 599 ms, 1.3x faster |
+| gen_regexps | 317 ms, 1.1x slower | 285 ms | 35 ms, 8.1x faster | 281 ms, about the same |
+| lambda | 375 ms, 1.1x faster | 400 ms | 38 ms, 11x faster | 332 ms, 1.2x faster |
+| integrate | 288 ms, 1.1x slower | 263 ms | 50 ms, 5.3x faster | 565 ms, 2.1x slower |
 
-Measured on 2026-12-29 in a Linux VM on an ARM64 machine with some other work in it: the
-best of 2 full builds and of 3 runs, on nofib's small inputs. All programs, and how it
+Measured on 2026-12-30 with version 0.3.1 in a Linux VM on an ARM64 machine, with some
+other work in it: the best of 2 full builds and of 3 runs, on nofib's small inputs. All programs, and how it
 was measured: [docs/results.md](docs/results.md).
 
 ## Build from source

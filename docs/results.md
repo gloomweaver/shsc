@@ -1,5 +1,117 @@
 # Results
 
+## Version 0.3.1 against GHC, 2026-12-30
+
+`tools/nofib.py bench`, measured as described in the next section, with more other work
+in the VM.
+
+| geometric mean of 73 programs | compile time | run time | program size |
+| --- | --- | --- | --- |
+| `ghc -O0` | 296 ms, 1.3x faster | 132 ms, 3.2x slower | 7.9 MB, about the same |
+| `ghc -O1` (baseline) | 394 ms | 41 ms | 7.6 MB |
+| `shsc build` | 44 ms, 9.0x faster | 60 ms, 1.5x slower | 0.36 MB, 21x smaller |
+| `shsc build -O` | 395 ms, about the same | 49 ms, 1.2x slower | 0.44 MB, 17x smaller |
+
+The mean ratio of run times is 1.45 for `shsc build` and 1.18 for `shsc build -O`; it was
+1.78 and 1.56 in 0.1.0. Peak memory: 12.0, 10.7, 10.0 and 9.3 MB.
+
+- Of 69 programs that take 20 ms or more with `ghc -O1`, 26 are at least as fast with
+  `shsc build -O`, and 11 with `shsc build`. Furthest behind with `-O`: integrate 4.9 times,
+  cryptarithm2 3.5 times, gen_regexps and dom-lt 3.3 times.
+- What made the difference: overloaded recursive functions are specialised, loops over a
+  list that another loop makes need no list, `INLINE` and `UNPACK` pragmas count, strict
+  fields hold machine values without a box, and, only with `-O`, loops get versions for
+  what they have just built.
+
+<details><summary>All programs</summary>
+
+```
+                                            -O0                              -O1                             shsc                           shsc-O
+program         compile      run  memory   size  compile      run  memory   size  compile      run  memory   size  compile      run  memory   size
+bernouilli       0.252s   0.068s    11.7   7.66   0.344s   0.041s    11.4   7.37   0.070s   0.033s    18.5   0.34   0.689s   0.029s    18.7   0.40
+digits-of-e1     0.247s   0.094s    10.8   7.66   0.349s   0.033s    10.2   7.37   0.079s   0.033s     6.3   0.34   0.687s   0.027s     6.6   0.40
+digits-of-e2     0.265s   0.059s    11.0   7.66   0.310s   0.036s    10.4   7.37   0.034s   0.037s     6.4   0.34   0.341s   0.037s     6.5   0.40
+exp3_8           0.238s   0.054s    15.0   7.38   0.268s   0.059s    14.9   7.37   0.035s   0.117s     6.4   0.27   0.304s   0.067s     6.6   0.33
+gen_regexps      0.317s   0.449s    11.0   7.66   0.285s   0.081s    10.0   7.37   0.035s   0.338s     6.4   0.27   0.281s   0.265s     6.6   0.33
+integrate        0.288s   0.259s    11.0   7.66   0.263s   0.033s    10.7   7.37   0.050s   0.180s    52.2   0.41   0.565s   0.161s    52.2   0.53
+kahan            0.224s   3.951s    11.0   7.79   0.251s   0.070s    10.2   7.37   0.036s   0.095s     6.3   0.27   0.260s   0.083s     6.3   0.33
+paraffins        0.257s   0.066s    11.1   7.66   0.331s   0.032s    10.6   7.37   0.044s   0.036s     6.3   0.34   0.356s   0.032s     6.6   0.40
+primes           0.222s   0.111s    12.6   7.66   0.252s   0.050s    10.8   7.37   0.034s   0.150s    22.1   0.27   0.311s   0.145s     8.6   0.33
+queens           0.215s   1.444s    12.2   7.59   0.239s   0.159s    10.2   7.37   0.035s   0.115s     6.2   0.27   0.277s   0.082s     6.3   0.33
+rfib             0.194s   0.489s    10.8   7.37   0.223s   0.030s     6.5   7.37   0.047s   0.118s     4.0   0.41   0.460s   0.026s     4.1   0.53
+tak              0.199s   0.491s    10.5   7.37   0.272s   0.033s     6.3   7.37   0.033s   0.069s     3.8   0.27   0.285s   0.020s     3.9   0.33
+wheel-sieve1     0.232s   0.277s    12.6   7.66   0.268s   0.042s    10.4   7.37   0.034s   0.045s     6.3   0.27   0.348s   0.034s     6.6   0.40
+wheel-sieve2     0.236s   0.109s    12.7   7.66   0.280s   0.044s    10.9   7.37   0.039s   0.048s    18.6   0.34   0.355s   0.041s    19.0   0.40
+x2n1             0.259s   1.952s    11.4   8.59   0.252s   0.054s     6.2   7.37   0.039s   0.181s     6.4   0.34   0.426s   0.137s     6.5   0.40
+ansi             0.230s   0.046s    12.6   7.66   0.276s   0.056s    10.6   7.38   0.035s   0.076s     6.5   0.34   0.330s   0.055s     6.6   0.40
+atom             0.226s   0.068s    12.8   7.66   0.260s   0.052s    12.2   7.37   0.050s   0.091s    20.1   0.41   0.457s   0.074s    19.7   0.53
+awards           0.245s   0.098s    10.6   7.66   0.337s   0.049s    10.4   7.37   0.038s   0.045s     6.3   0.34   0.435s   0.044s     6.3   0.40
+banner           0.229s   0.001s     6.0   7.61   0.291s   0.001s     6.0   7.60   0.026s   0.001s     3.9   0.29   0.232s   0.001s     4.1   0.40
+boyer            0.279s   0.108s    12.7   7.66   0.479s   0.062s    10.7   7.39   0.036s   0.074s    19.1   0.41   0.387s   0.071s    19.1   0.47
+boyer2           0.287s   0.129s    12.8   7.67   0.483s   0.052s    11.4   7.45   0.036s   0.066s    19.7   0.35   0.423s   0.054s    19.7   0.47
+calendar         0.276s   0.091s    10.8   7.66   0.337s   0.047s    10.1   7.59   0.037s   0.067s     6.3   0.34   0.320s   0.065s     6.4   0.40
+cichelli         0.271s   0.144s    17.8   7.66   0.365s   0.067s    16.2   7.38   0.035s   0.080s    31.4   0.34   0.318s   0.077s    32.4   0.40
+circsim          0.341s   0.107s    12.8   7.66   0.560s   0.104s    11.0   7.44   0.062s   0.102s    19.1   0.41   0.801s   0.095s    19.1   0.47
+clausify         0.249s   0.221s    12.7   7.66   0.823s   0.096s    10.6   7.37   0.065s   0.144s    24.0   0.34   0.691s   0.121s    23.7   0.40
+constraints      0.578s   0.478s    11.1   7.66   0.506s   0.150s    12.4   7.37   0.036s   0.144s     6.4   0.34   0.345s   0.155s     6.6   0.40
+cryptarithm1     0.406s   0.782s    10.7   7.59   0.244s   0.138s    10.2   7.37   0.031s   0.175s     6.4   0.34   0.306s   0.184s     6.6   0.40
+cryptarithm2     0.274s   0.270s    13.1   8.95   0.362s   0.054s    10.8   7.37   0.037s   0.197s     9.4   0.34   0.332s   0.189s     9.5   0.40
+cse              0.247s   0.103s    10.3   7.59   0.410s   0.039s    10.5   7.59   0.032s   0.048s     6.1   0.28   0.262s   0.045s     6.3   0.40
+dom-lt           0.583s   0.636s    14.5  14.03   0.782s   0.087s    12.5  14.02   0.057s   0.331s    20.8   0.48   0.599s   0.284s    20.8   0.60
+eliza            0.273s   0.107s    11.2   7.67   0.368s   0.040s    10.7   7.39   0.036s   0.043s     6.6   0.35   0.373s   0.041s     6.6   0.54
+exact-reals      0.328s   0.245s    11.6   7.73   0.671s   0.033s    11.1   7.45   0.095s   0.097s     7.2   0.41   0.490s   0.088s     6.9   0.47
+expert           0.336s   0.068s    10.9   7.67   0.470s   0.041s    11.0   7.66   0.046s   0.047s     6.6   0.41   0.550s   0.044s     6.9   0.53
+fft2             0.288s   0.175s    12.6   8.60   0.410s   0.056s    11.5   8.60   0.091s   0.095s    11.0   0.48   0.654s   0.072s    11.2   0.60
+fibheaps         0.282s   0.901s    13.2   8.08   0.353s   0.073s    10.6   7.37   0.037s   0.110s    10.5   0.34   0.420s   0.099s     6.9   0.40
+fish             0.261s   0.108s    12.1   7.60   0.427s   0.041s    10.3   7.38   0.034s   0.078s    19.3   0.36   0.325s   0.079s    19.5   0.40
+gcd              0.206s   0.075s    10.6   7.37   0.226s   0.035s    10.2   7.37   0.038s   0.024s     6.2   0.27   0.470s   0.021s     6.4   0.40
+integer          0.214s   0.097s    10.5   7.37   0.237s   0.036s    10.6   7.37   0.036s   0.073s    40.0   0.34   0.351s   0.048s     6.4   0.40
+knights          0.313s   0.104s    10.7   7.66   0.425s   0.073s    10.8   7.44   0.037s   0.036s     6.3   0.34   0.337s   0.030s     6.5   0.40
+lambda           0.375s   0.291s    13.0   8.95   0.400s   0.036s    10.7   8.95   0.038s   0.059s     8.8   0.34   0.332s   0.053s     9.1   0.47
+last-piece       0.322s   0.336s    12.8  11.57   0.372s   0.166s    12.2  11.56   0.035s   0.266s   103.3   0.29   0.280s   0.230s   102.5   0.33
+lcss             0.222s   0.082s    11.0   7.66   0.296s   0.051s    10.9   7.37   0.032s   0.068s     6.4   0.27   0.255s   0.064s     6.6   0.40
+life             0.213s   0.043s    10.9   7.66   0.279s   0.020s    10.4   7.37   0.031s   0.025s     6.3   0.34   0.285s   0.024s     6.4   0.40
+mandel           0.243s   0.118s    11.4   8.66   0.277s   0.041s    10.9   8.60   0.058s   0.069s     9.0   0.34   0.349s   0.059s     6.4   0.47
+mandel2          0.237s   0.043s    11.1   7.66   0.304s   0.004s    10.2   7.37   0.038s   0.008s     6.5   0.34   0.325s   0.003s     6.3   0.40
+mate             0.387s   0.076s    11.1   7.88   1.104s   0.023s    10.5   7.51   0.081s   0.025s     6.7   0.48   0.929s   0.013s     6.9   0.60
+minimax        not measured
+multiplier       0.378s   0.107s    11.0   7.67   0.898s   0.045s    10.4   7.45   0.038s   0.052s     6.6   0.34   0.354s   0.050s     6.7   0.47
+para             0.491s   0.340s    12.8   7.73   0.684s   0.065s    10.7   7.45   0.063s   0.195s    55.6   0.34   0.926s   0.196s    10.7   0.47
+power            0.575s   0.307s    11.1   7.66   0.803s   0.045s    10.6   7.44   0.094s   0.057s     6.9   0.41   0.658s   0.041s     6.9   0.60
+pretty           0.266s   0.001s     6.6   7.66   0.319s   0.001s     6.3   7.37   0.023s   0.001s     4.0   0.20   0.188s   0.001s     4.0   0.27
+primetest        0.267s   0.043s    11.5   7.66   0.314s   0.032s    10.3   7.37   0.037s   0.052s     6.7   0.34   0.314s   0.052s     6.7   0.40
+puzzle           0.270s   0.216s    12.6   7.66   0.383s   0.064s    12.1   7.37   0.037s   0.076s    20.8   0.34   0.324s   0.064s    20.9   0.40
+rewrite          0.411s   0.173s    10.9   7.73   0.527s   0.029s    10.6   7.44   0.043s   0.054s     6.3   0.41   0.406s   0.052s     6.6   0.53
+scc              0.201s   0.001s     6.1   7.59   0.260s   0.001s     6.1   7.37   0.020s   0.001s     3.9   0.20   0.128s   0.001s     3.9   0.20
+secretary      not measured
+simple           0.565s   0.345s    44.0   7.94   1.654s   0.057s    36.1   7.64   0.085s   0.106s    55.8   0.75   0.941s   0.098s    56.0   0.99
+sorting          0.267s   0.066s    18.7   7.66   0.336s   0.046s    21.6   7.37   0.046s   0.075s    16.1   0.34   0.385s   0.069s    16.1   0.40
+sphere           0.302s   0.402s    12.8   7.74   0.542s   0.045s    10.4   7.44   0.045s   0.168s    13.1   0.41   0.446s   0.079s     6.6   0.47
+treejoin         0.235s   0.248s    14.3   7.66   0.270s   0.088s    13.9   7.37   0.039s   0.219s    29.1   0.27   0.199s   0.196s    29.1   0.27
+comp_lab_zift    0.367s   0.109s    12.7   7.67   0.500s   0.050s    10.4   7.45   0.076s   0.054s     6.8   0.41   0.451s   0.049s     6.9   0.53
+event            0.283s   0.084s    11.3   7.66   0.328s   0.043s    10.6   7.38   0.038s   0.040s    10.6   0.27   0.321s   0.032s    10.7   0.40
+fft              0.323s   0.119s    11.6   8.60   0.410s   0.041s    11.0   8.60   0.055s   0.039s    10.9   0.48   0.520s   0.034s    11.0   0.60
+genfft           0.311s   0.096s    12.1   7.66   0.349s   0.036s    10.3   7.37   0.040s   0.042s     6.3   0.34   0.388s   0.042s     6.4   0.47
+ida              0.317s   0.152s    11.0   7.66   0.692s   0.056s    10.4   7.38   0.063s   0.079s     6.4   0.34   0.780s   0.042s     6.6   0.47
+listcompr        0.301s   0.051s    10.8   7.67   0.339s   0.040s    10.1   7.38   0.039s   0.049s     6.3   0.35   0.351s   0.046s     6.4   0.47
+listcopy         0.290s   0.055s    10.7   7.67   0.334s   0.045s    10.1   7.38   0.037s   0.048s     6.3   0.35   0.355s   0.046s     6.4   0.47
+nucleic2         0.824s   0.148s    12.6   8.13   0.890s   0.042s    10.9   7.76   0.072s   0.060s     8.0   0.69   0.390s   0.038s     8.2   0.73
+parstof          0.536s   0.236s    12.9   7.89   0.905s   0.048s    11.5   7.54   0.064s   0.055s    21.8   0.70   0.565s   0.044s    21.9   0.80
+sched            0.269s   0.109s    11.0   7.66   0.342s   0.038s    10.2   7.38   0.043s   0.064s     6.4   0.35   0.308s   0.069s     6.6   0.40
+solid            0.402s   1.386s    14.1   7.80   0.424s   0.087s    11.9   7.44   0.061s   0.208s    19.9   0.54   0.557s   0.147s    19.9   0.66
+transform        0.499s   0.084s    11.9   7.87   0.837s   0.043s    10.7   7.52   0.056s   0.044s    10.8   0.68   0.782s   0.040s    11.4   0.93
+typecheck        0.284s   0.080s    27.8   7.46   0.382s   0.046s    10.4   7.45   0.040s   0.045s     6.6   0.42   0.357s   0.038s     6.7   0.53
+wang             0.274s   0.102s    11.4   7.66   0.323s   0.046s    10.5   7.38   0.049s   0.055s     6.9   0.41   0.401s   0.043s     7.0   0.53
+wave4main        0.305s   0.333s    11.2   7.66   0.626s   0.092s    10.4   7.37   0.052s   0.102s     6.4   0.34   0.365s   0.051s     6.6   0.47
+geometric mean   0.296s   0.132s    12.0   7.86   0.394s   0.041s    10.7   7.59   0.044s   0.060s    10.0   0.36   0.395s   0.049s     9.3   0.44  (73 programs)
+-O0     relative to ghc -O1: compile 0.751, run 3.182, memory 1.120, size 1.035
+-O1     relative to ghc -O1: compile 1.000, run 1.000, memory 1.000, size 1.000
+shsc    relative to ghc -O1: compile 0.111, run 1.447, memory 0.933, size 0.047
+shsc-O  relative to ghc -O1: compile 1.002, run 1.182, memory 0.874, size 0.058
+```
+
+</details>
+
 ## All four compilers in one run, 2026-12-29 (version 0.1.0, commit b7acaa7)
 
 `tools/nofib.py bench`: nofib's small and medium programs with their FAST input, GHC
@@ -549,20 +661,20 @@ shsc relative to ghc -O1 over 73 programs (geometric mean): compile 0.121, run 3
 | Well-known packages (aeson, lens, pandoc, text, vector, ...) that resolve and fetch | 30 of 30 |
 | ... whose modules all compile | 29 of 30 (not pandoc) |
 | Random packages that need only base, containers, array, split, void or pretty: resolve and fetch | 145 of 150 |
-| ... whose modules all compile | 116 of 150 |
+| ... whose modules all compile | 117 of 150 |
 
 The 10 that differ: cabal also wants system libraries (3) and the dependencies of
 executables (6), and one needs a bytestring that was pinned for the comparison only.
 
 "Compiles" means that a program which imports every exposed module builds and runs
-(`tools/packages.py small 150`); measured for 0.3.0. pandoc stops in
-text-builder. servant-server and servant-client, which are not among the 30, do not compile
-either. Of the 30 others in the sample that do not compile, nearly each has a gap of
+(`tools/packages.py small 150`); measured for 0.3.1. pandoc stops in
+toml-parser. servant-client, which is not among the 30, does not compile
+either. Of the 29 others in the sample that do not compile, nearly each has a gap of
 its own, such as names that clash with newer ones in base, missing instances and syntax for
 types that is not read yet.
 
-Five programs that use 28 packages, among them one with a web server, a client and tests
-in hspec, one with lenses, and one with splices and JSON, print the same as with GHC 9.10.3, also with `-O`: `tools/packages-check/run.sh`.
+Six programs that use 29 packages, among them one with a web server, a client and tests
+in hspec, one with lenses, one with splices and JSON, and a server made with servant, print the same as with GHC 9.10.3, also with `-O`: `tools/packages-check/run.sh`.
 
 ## Builds after a change
 

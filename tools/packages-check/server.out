@@ -1,0 +1,16 @@
+(32,2.25,'b')
+/items 200 Nothing [{"count":3,"name":"tea"}]
+/items 201 Nothing 2
+/items 400 Nothing Error in $: parsing Main.Item(Item) failed, key "count" not found
+/items 415 Nothing 
+/items/1 200 Nothing {"count":2,"name":"milk"}
+/items/7 404 Nothing no item 7
+/items/x 400 Nothing could not parse: `x' (input does not start with a digit)
+/hello?name=ann&loud 200 Nothing HELLO ANN from bob
+/hello 200 Nothing hello you
+/secret 401 Nothing 
+/secret 200 Nothing hi "me"
+/items/0 204 Nothing 
+/items 405 Nothing 
+/h 200 Just "5" "body"
+/none 404 Nothing 
