@@ -61,6 +61,9 @@ foreign import prim "addr_write_f32" writeF32# :: Addr# -> Int# -> Float# -> Wor
 
 foreign import prim "touch" touch# :: MutByteArray# -> World# -> Ret# ()
 
+-- What it leads to stays alive as well.
+foreign import prim "touch" touchAll# :: ForeignPtrContents -> World# -> Ret# ()
+
 foreign import prim "c:hs_set_errno" setErrno# :: Int# -> World# -> Ret# Int#
 
 foreign import prim "c:hs_new_stable_ptr" newStablePtr# :: a -> World# -> Ret# Addr#
@@ -471,11 +474,7 @@ touchForeignPtr :: ForeignPtr a -> IO ()
 touchForeignPtr (ForeignPtr _ c) = touchContents c
 
 touchContents :: ForeignPtrContents -> IO ()
-touchContents c = case c of
-  PlainPtr m -> IO (\w -> touch# m w)
-  FinalPtr -> return ()
-  PlainForeignPtr k -> IO (\w -> touch# k w)
-  MallocPtr m k -> IO (\w -> case touch# m w of Ret# _ -> touch# k w)
+touchContents !c = IO (\w -> touchAll# c w)
 
 unsafeWithForeignPtr :: ForeignPtr a -> (Ptr a -> IO b) -> IO b
 -- | Uses the address, and keeps it alive until the function ends. The address must not be

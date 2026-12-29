@@ -58,6 +58,11 @@ pub fn desugar_part<'a>(h: &'a Hir, t: Typed, names: &'a mut Interner, main: Var
     while let Some(i) = d.queue.pop() {
         d.item(i);
     }
+    let named = |i: &usize| {
+        let v = &h.vars[*i];
+        d.vmap[*i] != V::NONE && d.c.names.str(v.name) == "assert" && d.c.names.str(h.modules[v.module.0 as usize].name) == "Control.Exception"
+    };
+    d.c.assert = (0..h.vars.len()).find(named).map(|i| d.vmap[i]);
     (d.c, d.session)
 }
 

@@ -152,6 +152,8 @@ pub struct Core<'a> {
     pub main: V,
     /// Definitions that stay even when `main` does not need them.
     pub keep: Vec<V>,
+    /// `assert`, if the program uses it.
+    pub assert: Option<V>,
     /// `foreign export`: place in `keep`, name for C, how arguments and result
     /// travel (see `adapter`).
     pub exports: Vec<(usize, String, String)>,
@@ -197,6 +199,7 @@ impl<'a> Core<'a> {
             tops: Vec::new(),
             main: V::NONE,
             keep: Vec::new(),
+            assert: None,
             exports: Vec::new(),
             capi: Vec::new(),
             tc_rep,

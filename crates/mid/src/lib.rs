@@ -28,6 +28,7 @@ pub fn optimise(c: &mut Core, release: bool, check: bool) -> Vec<String> {
         ("simplify again", |c| simplify::simplify(c, 3)),
     ];
     if release {
+        no_assertions(c);
         passes.push(("call patterns", |c| {
             if patterns::patterns(c) {
                 simplify::simplify(c, 2)
@@ -45,4 +46,14 @@ pub fn optimise(c: &mut Core, release: bool, check: bool) -> Vec<String> {
         }
     }
     vec![]
+}
+
+/// `assert` only gives its second argument back, as in ghc's optimized builds.
+fn no_assertions(c: &mut Core) {
+    let Some(i) = c.assert.and_then(|v| c.tops.iter().position(|t| t.0 == v)) else { return };
+    let core::CE::TyLam(a, b) = c.at(c.tops[i].1) else { return };
+    let core::CE::Lam(vs, _) = c.at(b) else { return };
+    let x = c.var(c.nth(vs, 1));
+    let f = c.e(core::CE::Lam(vs, x));
+    c.tops[i].1 = c.e(core::CE::TyLam(a, f));
 }
