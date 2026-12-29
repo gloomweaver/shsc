@@ -588,6 +588,6 @@ fn c_headers() {
     e.edit("Main.hs", "\"lamb.h\" as", "\"lamp.h\" as");
     assert_eq!(e.problems("Main.hs"), [""; 0]);
     // What `shsc link` writes counts without an edit.
-    std::fs::write(e.dir.join("shsc.yaml"), "name: lamps\nversion: 0.1.0\n\nc-libs: [nosuchlamp]\n").unwrap();
+    std::fs::write(e.dir.join("shsc.yaml"), "name: lamps\nversion: 0.1.0\n\nc-libs: {nosuchlamp: '*'}\n").unwrap();
     assert_eq!(e.problems("Main.hs"), ["3:Could not find C library 'nosuchlamp' via pkg-config or -lnosuchlamp"]);
 }

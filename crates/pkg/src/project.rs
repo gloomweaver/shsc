@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-pub use crate::lock::{From, Lock, Locked, LOCK};
+pub use crate::lock::{From, Lock, Locked, LockedC, LOCK};
 pub use crate::manifest::{package_name, Bin, Manifest, Require, FILE};
 
 /// Packages that come with the compiler, with the versions GHC 9.10.3 has.
@@ -166,14 +166,23 @@ pub enum Update<'a> {
 
 /// Chooses versions for everything and fetches it.
 pub fn resolve(home: &Home, m: &Manifest, old: Option<&Lock>, up: Update) -> Result<Lock, String> {
-    match resolve_once(home, m, old, up) {
+    let c_libs = c_libs(m, old.filter(|_| up != Update::All))?;
+    let lock = match resolve_once(home, m, old, up) {
         // The answer may be in packages published since the index was fetched.
         Err(e) if e.contains("fit together") && !fetch::offline() && age(home) > 3600 => {
             Index::update(home)?;
             resolve_once(home, m, old, up)
         }
         r => r,
-    }
+    }?;
+    Ok(Lock { c_libs, ..lock })
+}
+
+/// The C libraries for the lockfile. Those in the old one stay as they are, even if
+/// this machine has another version.
+fn c_libs(m: &Manifest, old: Option<&Lock>) -> Result<Vec<LockedC>, String> {
+    let known = |n: &str| old.and_then(|o| o.c_libs.iter().find(|l| l.name == n)).cloned();
+    m.links.iter().map(|l| known(&l.name).map_or_else(|| Ok(LockedC::new(l, &l.find(&m.dir)?)), Ok)).collect()
 }
 
 fn age(home: &Home) -> u64 {
@@ -343,14 +352,22 @@ pub struct Settled {
 /// where it has to, keeps the others, and writes the lockfile, or fails if `locked`.
 pub fn settle(home: &Home, m: &Manifest, locked: bool) -> Result<Settled, String> {
     let old = Lock::read(&m.dir)?;
-    if old.is_none() && m.requires.is_empty() {
+    if old.is_none() && m.requires.is_empty() && m.links.is_empty() {
         let lock = Lock::default();
         return Ok(Settled { units: units(home, m, &lock)?, lock, was: None });
     }
     let fits = old.as_ref().map_or(Err(format!("there is no {LOCK}")), |l| l.fits(m));
     let why = match (&old, &fits) {
         (Some(l), Ok(())) => match units(home, m, l) {
-            Ok(units) => return Ok(Settled { lock: l.clone(), units, was: None }),
+            Ok(units) => {
+                let Err(why) = l.fits_c(m) else { return Ok(Settled { lock: l.clone(), units, was: None }) };
+                if locked {
+                    return Err(would_change(&why));
+                }
+                let lock = Lock { c_libs: c_libs(m, Some(l))?, ..l.clone() };
+                lock.save(&m.dir)?;
+                return Ok(Settled { lock, units, was: Some((old, why)) });
+            }
             // Another system or compiler can need more packages.
             Err(e) if e.contains(MISSING) => e,
             Err(e) => return Err(e),
@@ -358,7 +375,7 @@ pub fn settle(home: &Home, m: &Manifest, locked: bool) -> Result<Settled, String
         (_, r) => r.clone().unwrap_err(),
     };
     if locked {
-        return Err(format!("{LOCK} would have to change, which --locked forbids: {why}"));
+        return Err(would_change(&why));
     }
     let mut lock = resolve(home, m, old.as_ref(), Update::Keep)?;
     if let (Some(l), Ok(())) = (&old, &fits) {
@@ -370,6 +387,9 @@ pub fn settle(home: &Home, m: &Manifest, locked: bool) -> Result<Settled, String
     let units = units(home, m, &lock)?;
     lock.save(&m.dir)?;
     Ok(Settled { lock, units, was: Some((old, why)) })
+}
+fn would_change(why: &str) -> String {
+    format!("{LOCK} would have to change, which --locked forbids: {why}")
 }
 const MISSING: &str = "has no package";
 

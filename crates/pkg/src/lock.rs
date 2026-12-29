@@ -1,5 +1,6 @@
 //! `shsc.lock`, which shsc writes: one entry for each package, by name, with what it
 //! was made from and what it needs. In the shape of Cargo's lockfile, as YAML.
+use crate::clib::{valid_name, CLib, Found, How};
 use crate::github::{is_commit, Repo};
 use crate::manifest::{package_name, Manifest, Require, FILE};
 use crate::project::{builtin, fixed};
@@ -30,12 +31,42 @@ pub struct Locked {
     pub deps: Vec<String>,
 }
 
+/// A C library as it was when it was linked. shsc cannot install it, so this only
+/// says what the project was made with; the ranges in the project's file decide.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LockedC {
+    pub name: String,
+    pub version: Option<String>,
+    pub how: How,
+}
+
+impl LockedC {
+    pub fn new(l: &CLib, f: &Found) -> LockedC {
+        LockedC { name: l.name.clone(), version: f.version.clone(), how: f.how }
+    }
+    pub fn version(&self) -> &str {
+        self.version.as_deref().unwrap_or(UNKNOWN)
+    }
+    /// What to say when this machine has another version.
+    pub fn differs(&self, f: &Found) -> Option<String> {
+        let old = self.version.as_ref()?;
+        let now = match &f.version {
+            Some(v) if v == old => return None,
+            Some(v) => format!("this machine has {v}"),
+            None => "its version cannot be found out here".into(),
+        };
+        Some(format!("{LOCK} has the C library {} {old}, but {now}; `shsc link {}' writes down what is here", self.name, self.name))
+    }
+}
+const UNKNOWN: &str = "unknown";
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Lock {
     /// The packages that the project itself asks for, and the flags it sets.
     pub roots: Vec<String>,
     pub flags: BTreeMap<String, Flags>,
     pub packages: Vec<Locked>,
+    pub c_libs: Vec<LockedC>,
 }
 
 impl Lock {
@@ -58,7 +89,7 @@ impl Lock {
             return at(version.line, format!("written by another version of shsc (format {})", version.word()?));
         }
         let mut l = Lock::default();
-        for (k, v) in root.only(&["version", "dependencies", "flags", "packages"])? {
+        for (k, v) in root.only(&["version", "dependencies", "flags", "packages", "c-libs"])? {
             match k.word()? {
                 "dependencies" => l.roots = names(v)?,
                 "flags" => {
@@ -67,6 +98,7 @@ impl Lock {
                     }
                 }
                 "packages" => l.packages = v.list()?.iter().map(package).collect::<Result<_, _>>()?,
+                "c-libs" => l.c_libs = v.list()?.iter().map(c_lib).collect::<Result<_, _>>()?,
                 _ => {}
             }
         }
@@ -113,7 +145,26 @@ impl Lock {
             }
             list(&mut s, "    ", &p.deps);
         }
+        if !self.c_libs.is_empty() {
+            s.push_str("\n# From the system; another version there is only a warning.\nc-libs:\n");
+        }
+        let mut l: Vec<&LockedC> = self.c_libs.iter().collect();
+        l.sort_by_key(|l| &l.name);
+        for l in l {
+            s.push_str(&format!("  - name: {}\n    version: {}\n    source: {}\n", quote(&l.name), quote(l.version()), l.how.word()));
+        }
         s
+    }
+
+    /// Whether these are the project's C libraries, whatever their versions.
+    pub fn fits_c(&self, m: &Manifest) -> Result<(), String> {
+        if let Some(l) = m.links.iter().find(|l| !self.c_libs.iter().any(|x| x.name == l.name)) {
+            return Err(format!("the C library {} is new in {FILE}", l.name));
+        }
+        match self.c_libs.iter().find(|l| !m.links.iter().any(|x| x.name == l.name)) {
+            Some(l) => Err(format!("the C library {} is not in {FILE} any more", l.name)),
+            None => Ok(()),
+        }
     }
 
     /// Whether these are versions that the project accepts, or why not. Packages of
@@ -165,6 +216,17 @@ fn flag_text(f: &Flags) -> String {
     format!("{{{}}}", l.join(", "))
 }
 
+fn c_lib(n: &Node) -> Result<LockedC, String> {
+    n.only(&["name", "version", "source"])?;
+    let (name, version, source) = (need(n, "name")?, need(n, "version")?, need(n, "source")?);
+    if !valid_name(name.word()?) {
+        return at(name.line, "bad name of a C library");
+    }
+    let how = How::ALL.into_iter().find(|h| source.word() == Ok(h.word())).map_or_else(|| at(source.line, "bad source of a C library"), Ok)?;
+    let version = Some(version.word()?.to_string()).filter(|v| v != UNKNOWN);
+    Ok(LockedC { name: name.word()?.into(), version, how })
+}
+
 fn package(n: &Node) -> Result<Locked, String> {
     n.only(&["name", "version", "source", "checksum", "revision", "cabal-checksum", "ref", "commit", "flags", "dependencies"])?;
     // These become parts of file names and addresses.
@@ -211,6 +273,10 @@ mod tests {
                 Locked { name: "b".into(), version: Version(vec![1, 10]), from: From::Github { repo: Repo { path: "a/b".into(), dir: "d".into() }, at: "v1".into(), commit: c, tree: "1".repeat(64) }, flags: Flags::new(), deps: vec!["split".into()] },
                 Locked { name: "split".into(), version: Version(vec![0, 2]), from: From::Hackage { archive: h.clone(), cabal: h, revision: 3 }, flags: [("x".into(), true), ("y".into(), false)].into(), deps: vec![] },
             ],
+            c_libs: vec![
+                LockedC { name: "raylib".into(), version: None, how: How::Linker },
+                LockedC { name: "sqlite3".into(), version: Some("3.40".into()), how: How::PkgConfig },
+            ],
         }
     }
 
@@ -225,6 +291,7 @@ mod tests {
             ("name: split", "name: ../x", "bad package name"),
             ("version: 1\n", "version: 2\n", "2: written by another version"),
             ("    ref: v1\n", "", "`ref' is missing"),
+            ("source: linker", "source: magic", "bad source"),
         ] {
             let e = Lock::parse(&t.replacen(from, to, 1)).unwrap_err();
             assert!(e.contains(why), "{e}");

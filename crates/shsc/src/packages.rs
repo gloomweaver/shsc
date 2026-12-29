@@ -1,8 +1,8 @@
 //! The commands for packages, and what they change about compiling: with a
 //! `shsc.yaml` around, a program sees the packages that it lists.
 use front::load;
-use pkg::clib::{self, CLib};
-use pkg::project::{self, Lock, Manifest, Require, Settled, Update};
+use pkg::clib::{self, CLib, How};
+use pkg::project::{self, Lock, LockedC, Manifest, Require, Settled, Update};
 use pkg::store::{self, Home};
 use pkg::version::{Range, Version};
 use pkg::{fetch, index::Index};
@@ -19,7 +19,7 @@ projects (shsc.yaml says what a project is and needs, shsc.lock the exact versio
        shsc install --update            ignore shsc.lock and take the newest that shsc.yaml allows
        shsc install PACKAGE[@VERSION]...   add or change packages from Hackage or GitHub
        shsc install PACKAGE@none        remove one
-       shsc link LIB...                 use a C library, for `import C \"x.h\" as X'
+       shsc link LIB[@RANGE]...         use a C library, for `import C \"x.h\" as X'
        shsc link [LIB] --cflags FLAGS --libs FLAGS   say where it is
        shsc link | shsc unlink LIB...   show what is linked; remove some
        shsc build [--bin NAME] [--release] [--locked] [-o OUT]
@@ -109,6 +109,16 @@ fn changes(old: Option<&Lock>, new: &Lock) -> Vec<String> {
     }
     let gone = was.iter().filter(|w| !new.packages.iter().any(|l| l.name == w.name));
     out.extend(gone.map(|w| format!("- {} {}", w.name, w.version)));
+    let was = old.map_or(&[][..], |l| &l.c_libs);
+    for l in &new.c_libs {
+        match was.iter().find(|w| w.name == l.name).map(|w| w.version()) {
+            None => out.push(format!("+ C library {} {}", l.name, l.version())),
+            Some(w) if w != l.version() => out.push(format!("~ C library {} {w} -> {}", l.name, l.version())),
+            _ => {}
+        }
+    }
+    let gone = was.iter().filter(|w| !new.c_libs.iter().any(|l| l.name == w.name));
+    out.extend(gone.map(|w| format!("- C library {} {}", w.name, w.version())));
     out
 }
 
@@ -193,6 +203,23 @@ fn install(args: &[&str]) -> Res<()> {
     done(&m, &lock, &project::units(&home, &m, &lock)?)
 }
 
+/// Finds all C libraries of the project, and says where they are not as locked.
+fn c_libs(m: &Manifest, lock: &Lock) -> Res<clib::Found> {
+    let (mut all, mut lost) = (clib::Found::default(), Vec::new());
+    for l in &m.links {
+        match l.find(&m.dir) {
+            Ok(f) => {
+                let note = lock.c_libs.iter().find(|x| x.name == l.name).and_then(|x| x.differs(&f));
+                note.iter().for_each(|n| eprintln!("note: {n}"));
+                all.cflags.extend(f.cflags);
+                all.libs.extend(f.libs);
+            }
+            Err(e) => lost.push(e),
+        }
+    }
+    if lost.is_empty() { Ok(all) } else { Err(lost.join("\n")) }
+}
+
 /// Installing cannot bring C libraries, but says which ones are missing.
 fn done(m: &Manifest, lock: &Lock, units: &[project::Unit]) -> Res<()> {
     unlinked(m, units).iter().for_each(|w| eprintln!("note: {w}"));
@@ -204,8 +231,7 @@ fn done(m: &Manifest, lock: &Lock, units: &[project::Unit]) -> Res<()> {
         1 => println!("1 package installed"),
         n => println!("{n} packages installed"),
     }
-    let lost: Vec<String> = m.links.iter().filter_map(|l| l.find(&m.dir).err()).collect();
-    if lost.is_empty() { Ok(()) } else { Err(lost.join("\n")) }
+    c_libs(m, lock).map(|_| ())
 }
 
 /// Adds C libraries to the project, once they are found.
@@ -237,17 +263,28 @@ fn link(args: &[&str]) -> Res<()> {
     } else {
         names.iter().map(|n| CLib { name: n.to_string(), ..CLib::default() }).collect()
     };
+    let old = Manifest::find(&here()?)?;
+    let mut libs = libs;
+    for l in &mut libs {
+        // A range stays until another one is given.
+        l.range = match l.name.split_once('@').map(|(n, r)| (n.to_string(), r.to_string())) {
+            Some((n, r)) => {
+                l.name = n;
+                clib::range(&r)?
+            }
+            None => old.iter().flat_map(|m| &m.links).find(|x| x.name == l.name).map(|x| x.range.clone()).unwrap_or_default(),
+        };
+    }
     if libs.is_empty() {
         let m = manifest()?;
         for l in &m.links {
             match l.find(&m.dir) {
-                Ok(f) => println!("{}  {} ({})", l.name, [f.cflags, f.libs].concat().join(" "), f.how),
+                Ok(f) => println!("{}", linked(l, &f)),
                 Err(e) => println!("{}  {e}", l.name),
             }
         }
         return Ok(());
     }
-    let old = Manifest::find(&here()?)?;
     let dir = old.as_ref().map_or(here()?, |m| m.dir.clone());
     // Look for all of them before the file changes.
     let mut found = Vec::new();
@@ -262,11 +299,37 @@ fn link(args: &[&str]) -> Res<()> {
             manifest()?
         }
     };
+    let now: Vec<LockedC> = libs.iter().zip(&found).map(|(l, f)| LockedC::new(l, f)).collect();
     for (l, f) in libs.into_iter().zip(found) {
-        println!("Linked {} with {} ({})", l.name, [f.cflags, f.libs].concat().join(" "), f.how);
+        println!("Linked {}", linked(&l, &f));
         m.set_link(&l.name.clone(), Some(l))?;
     }
-    m.save()
+    m.save()?;
+    lock_c(&m, now)
+}
+
+fn linked(l: &CLib, f: &clib::Found) -> String {
+    let how = match f.how {
+        How::Flags => "flags given by hand",
+        How::PkgConfig => "pkg-config",
+        How::Linker => "found by the linker",
+    };
+    let v = f.version.as_ref().map(|v| format!(" {v}")).unwrap_or_default();
+    format!("{}{v} with {} ({how})", l.name, [&f.cflags[..], &f.libs].concat().join(" "))
+}
+
+/// Brings the C libraries in the lockfile up to date with the project. Without a
+/// lockfile, a project that has packages gets one when they are installed.
+fn lock_c(m: &Manifest, now: Vec<LockedC>) -> Res<()> {
+    let old = Lock::read(&m.dir)?;
+    if old.is_none() && !m.requires.is_empty() {
+        return Ok(());
+    }
+    let mut lock = old.clone().unwrap_or_default();
+    lock.c_libs.retain(|l| m.links.iter().any(|x| x.name == l.name) && !now.iter().any(|x| x.name == l.name));
+    lock.c_libs.extend(now);
+    lock.c_libs.sort_by(|a, b| a.name.cmp(&b.name));
+    if old.as_ref() == Some(&lock) { Ok(()) } else { lock.save(&m.dir) }
 }
 
 fn unlink(names: &[&str]) -> Res<()> {
@@ -280,6 +343,7 @@ fn unlink(names: &[&str]) -> Res<()> {
         }
     }
     m.save()?;
+    lock_c(&m, Vec::new())?;
     names.iter().for_each(|n| println!("Unlinked {n}"));
     Ok(())
 }
@@ -364,6 +428,8 @@ pub struct Project {
     plan: String,
     /// For when the linker misses something.
     pub unlinked: Vec<String>,
+    lock: Lock,
+    c_libs: std::cell::OnceCell<Res<clib::Found>>,
 }
 
 impl Project {
@@ -375,16 +441,16 @@ impl Project {
         }
         let Some(m) = Manifest::find(dir)? else { return Ok(None) };
         let home = Home::find()?;
-        let units = settle(&home, &m, locked)?.units;
+        let Settled { lock, units, .. } = settle(&home, &m, locked)?;
         let unlinked = unlinked(&m, &units);
         let units: Vec<load::Unit> = units.into_iter().map(unit).collect();
         let plan = format!("{units:?} {:?}", m.links);
-        Ok(Some(Project { m, home, units, plan, unlinked }))
+        Ok(Some(Project { m, home, units, plan, unlinked, lock, c_libs: Default::default() }))
     }
 
     /// Finds the C libraries of the project.
-    pub fn c_libs(&self) -> Res<clib::Found> {
-        clib::find_all(&self.m.links, &self.m.dir)
+    pub fn c_libs(&self) -> Res<&clib::Found> {
+        self.c_libs.get_or_init(|| c_libs(&self.m, &self.lock)).as_ref().map_err(String::clone)
     }
 
     pub fn units(&self, main: &Path, extra: &[PathBuf]) -> Vec<load::Unit> {

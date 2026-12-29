@@ -243,7 +243,7 @@ fn compile(file: &str, out: &Path, project: &Option<packages::Project>, o: &Opti
     for h in &headers {
         more.extend(h.object(false)?);
     }
-    let libs = project.as_ref().map_or(Ok(Vec::new()), |p| p.c_libs().map(|f| f.libs))?;
+    let libs = project.as_ref().map_or(Ok(Vec::new()), |p| p.c_libs().map(|f| f.libs.clone()))?;
     back::link::link(&code, out, &more, &libs).map_err(|e| missing_library(e, &headers, project))?;
     time.lap("link");
     Ok(())
@@ -297,7 +297,7 @@ fn program(what: &str, file: &str, project: &Option<packages::Project>, dirs: &[
     let units = match project {
         Some(p) => {
             let mut us = p.units(path, dirs);
-            us[0].cflags = p.c_libs()?.cflags;
+            us[0].cflags = p.c_libs()?.cflags.clone();
             us
         }
         None => vec![load::Unit { dirs: [&[dir], dirs].concat(), ..Default::default() }],

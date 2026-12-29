@@ -97,7 +97,7 @@ impl<'a> Reader<'a> {
             Event::Scalar(s, style, anchor, tag) => {
                 plain(anchor, tag.is_some())?;
                 n.flow = false;
-                n.hi = self.end;
+                n.hi = if style == ScalarStyle::Plain { self.end } else { quoted_end(self.src, lo) };
                 if matches!(style, ScalarStyle::Literal | ScalarStyle::Folded) {
                     return at(line, "`|' and `>' begin text over several lines; write quotes around the value");
                 }
@@ -267,6 +267,21 @@ pub fn add(src: &str, key: &str, entry: &str, list: bool) -> Res<String> {
     })
 }
 
+/// Behind the closing quote. The parser's own end can include a comment after it.
+fn quoted_end(s: &str, lo: usize) -> usize {
+    let b = s.as_bytes();
+    let (q, mut i) = (b[lo], lo + 1);
+    while i < b.len() {
+        match b[i] {
+            b'\\' if q == b'"' => i += 1,
+            c if c == q && q == b'\'' && b.get(i + 1) == Some(&q) => i += 1,
+            c if c == q => return i + 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    s.len()
+}
 fn line_start(s: &str, at: usize) -> usize {
     s[..at].rfind('\n').map_or(0, |n| n + 1)
 }
@@ -280,6 +295,14 @@ mod tests {
     use super::*;
 
     const DOC: &str = "# top\nname: é\nversion: 1.10 # not a number\nd:\n  # about a\n  a: ^>=1   # why\n\n  b: \">=2\"\nl: [x, y]\nf: {p: 1, q: 2}\nlast:\n- one\n- name: two\n  libs: -l2\n";
+
+    #[test]
+    fn keeps_comments_behind_quotes() {
+        for (old, new) in [("\"a \\\" #\"", "b"), ("'it''s'", "\"c\"")] {
+            let src = format!("d:\n  a: {old} # it's \"why\"\n  b: 1\n");
+            assert_eq!(change(&src, "d", 0, Some(new)).unwrap(), src.replace(old, new));
+        }
+    }
 
     #[test]
     fn reads() {

@@ -215,3 +215,59 @@ fn old_files_are_converted() {
     assert!(o.status.success() && text(&o).contains("you can delete that"), "{}", text(&o));
     assert_eq!(fs::read_to_string(w.dir.join("p/shsc.yaml")).unwrap(), "# mine\nname: demo\n\ndependencies:\n  two: ==2.0\n");
 }
+
+/// What pkg-config says decides; the lockfile only remembers it.
+#[test]
+fn c_libraries() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new();
+    let pc = |version: &str| {
+        w.write("bin/pkg-config", &format!("#!/bin/sh\n[ \"$2\" = demo ] || exit 1\ncase $1 in --modversion) echo {version};; --libs) echo -lm;; esac\n"));
+        fs::set_permissions(w.dir.join("bin/pkg-config"), fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let sh = |args: &[&str], ok: bool| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_shsc"));
+        let path = format!("{}:{}", w.dir.join("bin").display(), std::env::var("PATH").unwrap());
+        c.args(args).current_dir(w.dir.join("p")).env("SHSC_HOME", w.dir.join("home")).env("SHSC_OFFLINE", "1").env("PATH", path);
+        let o = c.output().unwrap();
+        assert_eq!(o.status.success(), ok, "{args:?}: {}", text(&o));
+        text(&o)
+    };
+    let file = |f: &str| fs::read_to_string(w.dir.join("p").join(f)).unwrap();
+    pc("3.45.1");
+    w.write("p/shsc.yaml", "name: demo\n");
+    w.write("p/Main.hs", "import C \"math.h\" as M\nmain = M.floor 2.5 >>= print\n");
+    assert!(sh(&["link", "demo@>=3.40"], true).contains("Linked demo 3.45.1 with -lm (pkg-config)"));
+    assert_eq!(file("shsc.yaml"), "name: demo\n\nc-libs:\n  demo: \">=3.40\"\n");
+    let lock = file("shsc.lock");
+    assert!(lock.ends_with("c-libs:\n  - name: demo\n    version: 3.45.1\n    source: pkg-config\n"), "{lock}");
+    assert_eq!(sh(&["run", "--locked"], true), "2.0\n");
+    // Another machine: a note, and the lockfile stays.
+    pc("3.50");
+    let e = sh(&["install", "--locked"], true);
+    assert!(e.contains("has the C library demo 3.45.1, but this machine has 3.50"), "{e}");
+    w.write("p/Main.hs", "import C \"math.h\" as M\nmain = M.floor 3.5 >>= print\n");
+    let e = sh(&["run", "--locked"], true);
+    assert_eq!((e.matches("3.0\n").count(), e.matches("this machine has 3.50").count()), (1, 1), "{e}");
+    assert_eq!(file("shsc.lock"), lock);
+    sh(&["install", "--update"], true);
+    assert!(file("shsc.lock").contains("version: \"3.50\"\n"));
+    // The range is not only a note.
+    pc("3.39");
+    for c in ["install", "link"] {
+        let e = sh(if c == "link" { &["link", "demo"] } else { &["install"] }, false);
+        assert!(e.contains("asks for the C library demo >=3.40, but this machine has 3.39"), "{e}");
+    }
+    w.write("p/Main.hs", "import C \"math.h\" as M\nmain = M.floor 4.5 >>= print\n");
+    assert!(sh(&["run"], false).contains("this machine has 3.39"));
+    let e = sh(&["link", "nosuchlamp"], false);
+    assert!(e.contains("Could not find C library 'nosuchlamp' via pkg-config or -lnosuchlamp"), "{e}");
+    // Written by hand, it is new to the lockfile.
+    pc("3.41");
+    w.write("p/shsc.yaml", "name: demo\nc-libs:\n  demo: '*'\n  own: {libs: -lm}\n");
+    assert!(sh(&["install", "--locked"], false).contains("the C library own is new in shsc.yaml"));
+    assert!(sh(&["install"], true).contains("+ C library own unknown"));
+    assert!(file("shsc.lock").contains("version: \"3.50\"\n") && file("shsc.lock").contains("    version: unknown\n    source: flags\n"));
+    sh(&["unlink", "demo", "own"], true);
+    assert!(!file("shsc.lock").contains("c-libs"));
+}

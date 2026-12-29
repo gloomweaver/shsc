@@ -5,12 +5,16 @@
 //! but its flags never reach a compiler or linker. Names and flags are arguments
 //! of processes, no shell sees them, and flags that could load code into the
 //! compiler or write files are refused, because an editor uses them as well.
+use crate::manifest::FILE;
+use std::cmp::Ordering;
 use std::path::Path;
 use std::process::Command;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CLib {
     pub name: String,
+    /// The versions that will do, such as `>=3.40 && <4`; empty for any.
+    pub range: String,
     /// Given by hand. Without either, the library is looked for.
     pub cflags: Vec<String>,
     pub libs: Vec<String>,
@@ -21,7 +25,104 @@ pub struct CLib {
 pub struct Found {
     pub cflags: Vec<String>,
     pub libs: Vec<String>,
-    pub how: String,
+    /// Only pkg-config knows it.
+    pub version: Option<String>,
+    pub how: How,
+}
+
+/// How a library was found.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum How {
+    PkgConfig,
+    /// With `-lNAME`.
+    #[default]
+    Linker,
+    /// It was not looked for: the project gives its flags.
+    Flags,
+}
+
+impl How {
+    pub const ALL: [How; 3] = [How::PkgConfig, How::Linker, How::Flags];
+    /// As in the lockfile.
+    pub fn word(self) -> &'static str {
+        match self {
+            How::PkgConfig => "pkg-config",
+            How::Linker => "linker",
+            How::Flags => "flags",
+        }
+    }
+}
+
+/// Compares versions like pkg-config, which does it like RPM: by runs of digits and
+/// of letters. So 1.1.1w is newer than 1.1.1k, and 1.10 than 1.9.
+pub fn compare(a: &str, b: &str) -> Ordering {
+    if a.eq_ignore_ascii_case(b) {
+        return Ordering::Equal;
+    }
+    let skip = |s: &mut &str| *s = s.trim_start_matches(|c: char| !c.is_ascii_alphanumeric() && c != '~');
+    let (mut a, mut b) = (a, b);
+    loop {
+        skip(&mut a);
+        skip(&mut b);
+        // What follows a tilde comes before the release.
+        match (a.strip_prefix('~'), b.strip_prefix('~')) {
+            (Some(x), Some(y)) => {
+                (a, b) = (x, y);
+                continue;
+            }
+            (Some(_), None) => return Ordering::Less,
+            (None, Some(_)) => return Ordering::Greater,
+            _ => {}
+        }
+        if a.is_empty() || b.is_empty() {
+            return a.len().cmp(&b.len());
+        }
+        let number = a.starts_with(|c: char| c.is_ascii_digit());
+        let run = |s: &str| s.find(|c: char| if number { !c.is_ascii_digit() } else { !c.is_ascii_alphabetic() }).unwrap_or(s.len());
+        let ((x, ra), (y, rb)) = (a.split_at(run(a)), b.split_at(run(b)));
+        if y.is_empty() {
+            return if number { Ordering::Greater } else { Ordering::Less };
+        }
+        let o = if number {
+            let (x, y) = (x.trim_start_matches('0'), y.trim_start_matches('0'));
+            x.len().cmp(&y.len()).then(x.cmp(y))
+        } else {
+            x.cmp(y)
+        };
+        if o != Ordering::Equal {
+            return o;
+        }
+        (a, b) = (ra, rb);
+    }
+}
+
+fn version_word(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || ".-_+~:".contains(c))
+}
+
+type Test = fn(Ordering) -> bool;
+/// The parts of a range, all of which must hold.
+fn tests(range: &str) -> Result<Vec<(Test, &str)>, String> {
+    if range.is_empty() {
+        return Ok(vec![]);
+    }
+    let ops: [(&str, Test); 5] = [(">=", Ordering::is_ge), ("<=", Ordering::is_le), ("==", Ordering::is_eq), (">", Ordering::is_gt), ("<", Ordering::is_lt)];
+    let one = |p: &'_ str| -> Option<(Test, usize)> { ops.iter().find(|o| p.starts_with(o.0)).map(|o| (o.1, o.0.len())) };
+    let mut out = Vec::new();
+    for p in range.split("&&").map(str::trim) {
+        match one(p).map(|(t, n)| (t, p[n..].trim())) {
+            Some((t, v)) if version_word(v) => out.push((t, v)),
+            None if version_word(p) && p.starts_with(|c: char| c.is_ascii_digit()) => return Err(format!("write `>={p}' for {p} or newer, or `=={p}' for exactly this one")),
+            _ => return Err(format!("`{range}' is not a range of versions for a C library; write such as `>=3.40 && <4', or `*' for any")),
+        }
+    }
+    Ok(out)
+}
+
+/// `*` is stored as nothing.
+pub fn range(s: &str) -> Result<String, String> {
+    let s = if s.trim() == "*" { "" } else { s.trim() };
+    tests(s).map(|_| s.to_string())
 }
 
 /// Where libraries are that pkg-config does not know.
@@ -120,18 +221,28 @@ impl CLib {
         if !valid_name(&self.name) {
             return Err(format!("`{}' cannot be the name of a C library", self.name));
         }
+        tests(&self.range)?;
         check(&self.cflags, false)?;
         check(&self.libs, true)
     }
     /// Finds the library: as given, with pkg-config, or as `-lNAME`. Paths that
     /// were given are relative to the project in `dir`.
     pub fn find(&self, dir: &Path) -> Result<Found, String> {
-        if !self.cflags.is_empty() || !self.libs.is_empty() {
-            let f = |l: &[String]| absolute(l, dir);
-            return Ok(Found { cflags: f(&self.cflags), libs: f(&self.libs), how: "flags given by hand".into() });
-        }
         let name = &self.name;
-        pkg_config(name).or_else(|| probe(name)).ok_or_else(|| format!("Could not find C library '{name}' via pkg-config or -l{name}"))
+        let found = if !self.cflags.is_empty() || !self.libs.is_empty() {
+            let f = |l: &[String]| absolute(l, dir);
+            Found { cflags: f(&self.cflags), libs: f(&self.libs), version: None, how: How::Flags }
+        } else {
+            pkg_config(name).or_else(|| probe(name)).ok_or_else(|| format!("Could not find C library '{name}' via pkg-config or -l{name}"))?
+        };
+        let want = tests(&self.range)?;
+        match &found.version {
+            _ if want.is_empty() => {}
+            Some(v) if want.iter().all(|(ok, w)| ok(compare(v, w))) => {}
+            Some(v) => return Err(format!("{FILE} asks for the C library {name} {}, but this machine has {v}", self.range)),
+            None => return Err(format!("{FILE} asks for the C library {name} {}, but its version is not known, because pkg-config does not have it; write `*' to take it as it is", self.range)),
+        }
+        Ok(found)
     }
 }
 
@@ -188,7 +299,10 @@ fn pkg_config(name: &str) -> Option<Found> {
         }
         Some(out)
     };
-    Some(Found { cflags: ask("--cflags", false)?, libs: ask("--libs", true)?, how: "pkg-config".into() })
+    let (cflags, libs) = (ask("--cflags", false)?, ask("--libs", true)?);
+    let v = Command::new("pkg-config").args(["--modversion", name]).output().ok().and_then(|o| String::from_utf8(o.stdout).ok());
+    let version = v.map(|v| v.trim().to_string()).filter(|v| version_word(v));
+    Some(Found { cflags, libs, version, how: How::PkgConfig })
 }
 
 /// Tries to link an empty program with the library.
@@ -209,7 +323,7 @@ fn probe(name: &str) -> Option<Found> {
             let libs = if p == "/usr" { vec![l.clone()] } else { vec![format!("-L{lib}"), l.clone()] };
             if (p == "/usr" || Path::new(&lib).is_dir()) && try_it(&libs) {
                 let cflags = if p != "/usr" && Path::new(&inc).is_dir() { vec![format!("-I{inc}")] } else { vec![] };
-                found = Some(Found { cflags, libs, how: l.clone() });
+                found = Some(Found { cflags, libs, version: None, how: How::Linker });
                 break;
             }
         }
@@ -221,6 +335,24 @@ fn probe(name: &str) -> Option<Found> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn versions() {
+        // Compared with what pkg-config itself says.
+        let l = ["0.9", "1.0~rc1", "1.0", "1.0a", "1.0.1", "1.1.1k", "1.1.1w", "1.1.2", "1.9", "1.10", "3.45.1"];
+        for (i, a) in l.iter().enumerate() {
+            for (j, b) in l.iter().enumerate() {
+                assert_eq!(compare(a, b), i.cmp(&j), "{a} {b}");
+            }
+        }
+        assert_eq!(compare("1.01", "1.1"), Ordering::Equal);
+        let has = |r: &str, v: &str| tests(r).unwrap().iter().all(|(ok, w)| ok(compare(v, w)));
+        assert!(has(">=3.40 && < 4", "3.45.1") && !has(">=3.40 && <4", "4.0") && has("==1.1.1w", "1.1.1w") && !has(">3", "3"));
+        assert_eq!(range("*").unwrap(), "");
+        assert!(range("3.40").unwrap_err().starts_with("write `>=3.40'"));
+        for bad in ["^>=3", ">=", ">=1 || <0", "new", ">=1 &&"] {
+            assert!(range(bad).is_err(), "{bad}");
+        }
+    }
     #[test]
     fn flags() {
         let l = words("-I/a\\ b '-DY=\"1\"' -L /l").unwrap();

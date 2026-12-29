@@ -18,8 +18,8 @@
 //!   split: {fast: true}
 //!
 //! c-libs:
-//!   - sqlite3
-//!   - {name: mine, cflags: -I/opt/mine/include, libs: -L/opt/mine/lib -lmine}
+//!   sqlite3: ">=3.40"
+//!   mine: {cflags: -I/opt/mine/include, libs: -L/opt/mine/lib -lmine}
 //!
 //! profiles:
 //!   release:
@@ -183,10 +183,10 @@ impl Manifest {
                     }
                 }
                 "c-libs" => {
-                    for n in v.list()? {
-                        let l = library(n)?;
+                    for (k, v) in v.map()? {
+                        let l = library(k, v)?;
                         if m.links.iter().any(|x| x.name == l.name) {
-                            return at(n.line, format!("`{}' is there twice", l.name));
+                            return at(k.line, format!("`{}' is there twice", l.name));
                         }
                         m.links.push(l);
                     }
@@ -256,7 +256,7 @@ impl Manifest {
             }
             (None, Some(l)) => {
                 want.push(l);
-                yaml::add(&self.text, "c-libs", &entry.unwrap(), true)?
+                yaml::add(&self.text, "c-libs", &format!("{}: {}", yaml::quote(name), entry.unwrap()), false)?
             }
         };
         let m = Manifest::parse(&self.dir, text).ok().filter(|m| m.links == want);
@@ -326,37 +326,42 @@ impl Manifest {
     }
 }
 
-/// `NAME`, or `{name: NAME, cflags: FLAGS, libs: FLAGS}` for one with flags.
-fn library(n: &Node) -> Result<CLib, String> {
-    let mut l = CLib::default();
-    if let Ok(w) = n.word() {
-        l.name = w.into();
-    } else {
-        for (k, v) in n.only(&["name", "cflags", "libs"])? {
-            let words = || clib::words(v.word()?).or_else(|e| at(v.line, e));
-            match k.word()? {
-                "name" => l.name = v.word()?.into(),
-                "cflags" => l.cflags = words()?,
-                _ => l.libs = words()?,
-            }
+/// `NAME: RANGE`, or `NAME: {version: RANGE, cflags: FLAGS, libs: FLAGS}`.
+fn library(k: &Node, v: &Node) -> Result<CLib, String> {
+    let mut l = CLib { name: k.word()?.into(), ..CLib::default() };
+    let range = |v: &Node| clib::range(v.word()?).or_else(|e| at(v.line, e));
+    if v.map().is_err() {
+        l.range = range(v)?;
+    }
+    for (k, v) in v.map().unwrap_or_default() {
+        let words = || clib::words(v.word()?).or_else(|e| at(v.line, e));
+        match k.word()? {
+            "version" => l.range = range(v)?,
+            "cflags" => l.cflags = words()?,
+            "libs" => l.libs = words()?,
+            w => return at(k.line, format!("unknown key `{w}'; there are version, cflags, libs")),
         }
     }
-    l.check().or_else(|e| at(n.line, e))?;
+    l.check().or_else(|e| at(k.line, e))?;
     Ok(l)
 }
 fn library_entry(l: &CLib) -> String {
+    let range = if l.range.is_empty() { "*" } else { &l.range };
     if l.cflags.is_empty() && l.libs.is_empty() {
-        return yaml::quote(&l.name);
+        return yaml::quote(range);
     }
-    let mut s = format!("{{name: {}", yaml::quote(&l.name));
+    let mut s = Vec::new();
+    if !l.range.is_empty() {
+        s.push(format!("version: {}", yaml::quote(range)));
+    }
     for (k, f) in [("cflags", &l.cflags), ("libs", &l.libs)] {
         if !f.is_empty() {
             // Quoted always, as a comma would end it.
             let f = clib::join(f).replace('\\', "\\\\").replace('"', "\\\"");
-            s.push_str(&format!(", {k}: \"{f}\""));
+            s.push(format!("{k}: \"{f}\""));
         }
     }
-    s + "}"
+    format!("{{{}}}", s.join(", "))
 }
 
 fn named(n: &Node, ok: fn(&str) -> bool, what: &str) -> Result<String, String> {
@@ -440,20 +445,29 @@ mod tests {
 
     #[test]
     fn libraries() {
-        let src = "name: a\nc-libs:\n  - sqlite3 # the database\n  - name: mine\n    libs: -L/l -lmine\n";
+        let src = "name: a\nc-libs:\n  sqlite3: \">=3.40\" # the database\n  mine:\n    libs: -L/l -lmine\n";
         let mut m = Manifest::parse(Path::new("/p"), src.into()).unwrap();
-        assert_eq!((m.links[0].name.as_str(), &m.links[1].libs[..]), ("sqlite3", &["-L/l".to_string(), "-lmine".into()][..]));
-        let l = CLib { name: "odd".into(), cflags: vec!["-I/a b, \"c\"".into(), "-DX={1}".into()], libs: vec!["-lodd".into()] };
-        assert_eq!(m.set_link("odd", Some(l.clone())), Ok(false));
-        assert_eq!(m.links[2], l);
-        assert_eq!((m.set_link("mine", None), m.set_link("odd", None), m.set_link("odd", None)), (Ok(true), Ok(true), Ok(false)));
-        assert_eq!(m.text, "name: a\nc-libs:\n  - sqlite3 # the database\n");
+        assert_eq!((m.links[0].range.as_str(), &m.links[1].libs[..]), (">=3.40", &["-L/l".to_string(), "-lmine".into()][..]));
+        let odd = CLib { name: "odd".into(), range: String::new(), cflags: vec!["-I/a b, \"c\"".into(), "-DX={1}".into()], libs: vec!["-lodd".into()] };
+        let any = CLib { name: "any".into(), ..CLib::default() };
+        assert_eq!((m.set_link("odd", Some(odd.clone())), m.set_link("any", Some(any.clone()))), (Ok(false), Ok(false)));
+        assert_eq!(m.links[2..], [odd, any]);
+        assert!(m.text.ends_with("  any: \"*\"\n"), "{}", m.text);
+        let new = CLib { name: "sqlite3".into(), range: "<4".into(), ..CLib::default() };
+        assert_eq!(m.set_link("sqlite3", Some(new)), Ok(true));
+        for n in ["mine", "odd", "any"] {
+            assert_eq!((m.set_link(n, None), m.set_link(n, None)), (Ok(true), Ok(false)));
+        }
+        assert_eq!(Manifest::parse(Path::new("/p"), m.text.clone()).unwrap().links[0].range, "<4");
+        assert!(m.text.ends_with(" # the database\n"), "{}", m.text);
         for (bad, why) in [
-            ("[a, a]", "2: `a' is there twice"),
-            ("[-x]", "2: `-x' cannot be the name"),
-            ("[{name: x, cflags: -fplugin=e.so}]", "2: the flag `-fplugin=e.so' is not accepted"),
-            ("[{name: x, libs: '-Wl,-plugin,e.so'}]", "2: the flag"),
-            ("[{name: x, flags: y}]", "2: unknown key `flags'"),
+            ("{a: '*', a: '*'}", "2: "),
+            ("{-x: '*'}", "2: `-x' cannot be the name"),
+            ("{x: 3.4}", "2: write `>=3.4'"),
+            ("{x: {cflags: -fplugin=e.so}}", "2: the flag `-fplugin=e.so' is not accepted"),
+            ("{x: {libs: '-Wl,-plugin,e.so'}}", "2: the flag"),
+            ("{x: {flags: y}}", "2: unknown key `flags'"),
+            ("[x]", "2: `name: value' is expected"),
         ] {
             let e = Manifest::parse(Path::new("/p"), format!("name: a\nc-libs: {bad}")).unwrap_err();
             assert!(e.starts_with(why), "{bad}: {e}");
