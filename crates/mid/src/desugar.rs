@@ -931,7 +931,9 @@ impl Ds<'_> {
             }
             Ev::Typeable(tc, evs) => {
                 let args: Vec<E> = evs.into_iter().map(|e| self.type_rep(e)).collect();
-                let name = self.c.names.str(self.h.tycon(tc).name).to_string();
+                // Types of the same name in two modules are not the same.
+                let t = self.h.tycon(tc);
+                let name = format!("{}|{}", self.c.names.str(self.h.modules[t.module.0 as usize].name), self.c.names.str(t.name));
                 let r = self.con_rep(&name, &args);
                 self.typeable_dict(e, r)
             }

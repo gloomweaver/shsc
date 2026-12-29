@@ -4213,7 +4213,8 @@ fn c_entity(s: &str, name: &str) -> String {
     if words.first() == Some(&"static") {
         words.remove(0);
     }
-    words.retain(|w| !w.ends_with(".h"));
+    // A file may stand before the name, and need not be a header.
+    words.retain(|w| !w.contains('.'));
     match words[..] {
         [] => name.to_string(),
         ["dynamic"] => "*".into(),

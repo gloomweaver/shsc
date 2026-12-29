@@ -1,0 +1,7 @@
+Nothing
+Just (MkT 1)
+(False,Maybe T)
+("Same.A","T")
+A MkT 2
+Pair (MkT 3) [Nothing,Just True]
+"a|b"

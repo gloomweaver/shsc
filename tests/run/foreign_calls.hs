@@ -2,7 +2,7 @@
 import Foreign
 import Foreign.C
 import Control.Monad
-foreign import ccall "math.h sin" c_sin :: Double -> Double
+foreign import ccall "some_file.c sin" c_sin :: Double -> Double
 foreign import ccall "strlen" c_strlen :: CString -> IO CSize
 foreign import ccall "stdlib.h qsort" c_qsort :: Ptr CInt -> CSize -> CSize -> FunPtr (Ptr CInt -> Ptr CInt -> IO CInt) -> IO ()
 foreign import ccall "wrapper" mk :: (Ptr CInt -> Ptr CInt -> IO CInt) -> IO (FunPtr (Ptr CInt -> Ptr CInt -> IO CInt))
