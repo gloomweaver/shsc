@@ -45,6 +45,17 @@ pub struct Context {
     pub generated: Vec<Sym>,
 }
 
+/// Whether a module is among the hidden ones: by its name after a `=`, or by
+/// the name of a module that it is under.
+pub fn hides(hidden: &[String], m: &str) -> bool {
+    hidden.iter().any(|h| match h.strip_prefix('=') {
+        Some(h) => m == h,
+        None => m
+            .strip_prefix(h.as_str())
+            .is_some_and(|r| r.is_empty() || r.starts_with('.')),
+    })
+}
+
 /// Modules that are looked up together: the program, or a library of a package.
 /// Units may have modules of the same name.
 #[derive(Clone, Default, Debug)]
@@ -62,7 +73,7 @@ pub struct Unit {
     pub includes: Vec<PathBuf>,
     /// Modules that exist only as text.
     pub generated: Vec<(String, String)>,
-    /// Modules of the bundled library that packages replace, as prefixes.
+    /// Modules of the bundled library that packages replace, see `hides`.
     pub hidden: Vec<String>,
     /// For clang, when it reads headers. Those of the first unit count for all.
     pub cflags: Vec<String>,
@@ -295,7 +306,7 @@ impl<'a> Loader<'a> {
             }
             let text = self.names.str(name);
             let u = &self.units[self.unit as usize];
-            if u.hidden.iter().any(|h| text == h || text.strip_prefix(h.as_str()).is_some_and(|r| r.starts_with('.'))) {
+            if hides(&u.hidden, text) {
                 return Err(self.missing(name, from));
             }
         }

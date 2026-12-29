@@ -1098,7 +1098,15 @@ impl Ds<'_> {
         let lit = &self.h.lits[l as usize];
         let hex = match lit {
             L::Char(c) => return self.boxed(kn.c_hash, Lit::Int(*c as i64)),
-            L::Str(s) => return self.string(s.iter().copied()),
+            L::Str(s) => {
+                let list = matches!(self.c.tys.node(t), TyNode::Con(c, _) if c == kn.list);
+                let from = kn.from_string;
+                let s = self.string(s.iter().copied());
+                return match ev {
+                    Some(ev) if !list => self.method_call(from, ev, t, s),
+                    _ => s,
+                };
+            }
             L::Prim(..) => {
                 let p = self.prim_lit(lit);
                 return self.c.e(CE::Lit(p, t));

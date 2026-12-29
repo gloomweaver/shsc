@@ -134,3 +134,7 @@ rnfModule (Module p m) = foldr seq (foldr seq () m) p
 moduleName, modulePackage :: Module -> String
 moduleName (Module _ m) = m
 modulePackage (Module p _) = p
+
+-- | GHC gives the kind here. There are no kinds at run time, so this fails when it is used.
+typeRepKind :: TypeRep (a :: k) -> TypeRep k
+typeRepKind _ = errorWithoutStackTrace "Type.Reflection.typeRepKind: shsc does not keep kinds"

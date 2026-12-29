@@ -66,6 +66,11 @@ pub fn instances<'a>(a: &'a Ast, names: &Interner, other: impl Fn(Name) -> Optio
                     Type::Qual(_, h) => h,
                     _ => t,
                 };
+                if let Type::App(c, _) = a[head] {
+                    if matches!(a[c], Type::Con(c) if names.str(c.n) == "Typeable") {
+                        continue;
+                    }
+                }
                 let data = subject(a, head).and_then(|Name { q, n }| {
                     let own = all.iter().find_map(|d| match a[*d] {
                         Decl::Data(i) if a.data[i as usize].name == n => Some(a.data[i as usize]),

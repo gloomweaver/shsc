@@ -357,7 +357,7 @@ item("catchSTM#", f"{IO} -> (b -> {R} -> (# {R}, a #)) -> {R} -> (# {R}, a #)",
 prim("newTVar#", "new_mutvar", f"a -> {S} -> (# {S}, TVar# s a #)")
 prim("readTVar#", "read_mutvar", f"TVar# s a -> {S} -> (# {S}, a #)")
 prim("readTVarIO#", "read_mutvar", f"TVar# s a -> {S} -> (# {S}, a #)")
-item("writeTVar#", f"TVar# s a -> a -> {S} -> {S}", "@ v x s = case C.writeTVar (C.TVar (IORef (STRef v))) x of C.STM m -> case m s of (# t, _ #) -> t")
+item("writeTVar#", f"TVar# s a -> a -> {S} -> {S}", "@ v x s = case C.writeTVar (C.TVar v) x of C.STM m -> case m s of (# t, _ #) -> t")
 prim("touchO#", "touch", f"a -> {S} -> (# {S}, () #)", False)
 item("touch#", f"a -> {S} -> {S}", "@ x s = case touchO# x s of (# t, _ #) -> t")
 item("keepAlive#", f"a -> {S} -> ({S} -> b) -> b", "@ x s f = case f s of r -> case touch# x world# of _ -> r")

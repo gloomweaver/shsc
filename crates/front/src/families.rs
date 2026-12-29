@@ -209,23 +209,46 @@ impl Types {
                     xs.into_iter().zip(ys).all(|(x, y)| self.match_pat(x, y, s))
                 }
             }
-            (TyNode::App(f, x), TyNode::App(g, y)) => self.match_pat(f, g, s) && self.match_pat(x, y, s),
-            (TyNode::App(f, x), TyNode::Con(_, l) | TyNode::Dict(_, l)) => {
-                let l = self.vec(l);
-                let Some((y, init)) = l.split_last() else { return false };
-                let g = self.same_head(t, init);
-                self.match_pat(f, g, s) && self.match_pat(x, *y, s)
+            (TyNode::App(f, x), TyNode::App(g, y)) => {
+                self.match_pat(f, g, s) && self.match_pat(x, y, s)
             }
+            // A data family stands for a type like any other.
+            (TyNode::Fam(c, xs), _) if self.is_data_fam(c) => {
+                let Some((d, ys)) = self.data_fam(t) else {
+                    return false;
+                };
+                let xs = self.vec(xs);
+                c == d
+                    && xs.len() == ys.len()
+                    && xs.into_iter().zip(ys).all(|(x, y)| self.match_pat(x, y, s))
+            }
+            (TyNode::App(f, x), _) => self
+                .split_app(t)
+                .is_some_and(|(g, y)| self.match_pat(f, g, s) && self.match_pat(x, y, s)),
             _ => pat == t,
         }
     }
 
-    /// The constructor or class of `t` applied to other arguments.
-    pub fn same_head(&mut self, t: Ty, args: &[Ty]) -> Ty {
+    /// A type constructor's or a class's last argument, and what it is given to.
+    /// A data type from a data family counts as the family's application.
+    pub fn split_app(&mut self, t: Ty) -> Option<(Ty, Ty)> {
+        if let Some((d, l)) = self.data_fam(t) {
+            let (y, init) = l.split_last()?;
+            return Some((self.fam(d, init), *y));
+        }
         match self.node(t) {
-            TyNode::Con(c, _) => self.con(c, args),
-            TyNode::Dict(c, _) => self.dict(c, args),
-            _ => unreachable!(),
+            TyNode::App(f, x) => Some((f, x)),
+            TyNode::Con(c, l) => {
+                let l = self.vec(l);
+                let (y, init) = l.split_last()?;
+                Some((self.con(c, init), *y))
+            }
+            TyNode::Dict(c, l) => {
+                let l = self.vec(l);
+                let (y, init) = l.split_last()?;
+                Some((self.dict(c, init), *y))
+            }
+            _ => None,
         }
     }
 
@@ -266,15 +289,24 @@ impl Types {
                 self.unrep(r, &l).is_some_and(|(d, ys)| c == d && all(self, xs, ys, s))
             }
             (TyNode::Fam(..), _) | (_, TyNode::Fam(..)) => true,
-            (TyNode::Con(c, xs), TyNode::Con(d, ys)) => c == d && all(self, self.vec(xs), self.vec(ys), s),
-            (TyNode::Dict(c, xs), TyNode::Dict(d, ys)) => c == d && all(self, self.vec(xs), self.vec(ys), s),
-            (TyNode::App(f, x), TyNode::App(g, y)) => self.unifiable(f, g, s) && self.unifiable(x, y, s),
-            (TyNode::App(f, x), TyNode::Con(_, l) | TyNode::Dict(_, l)) | (TyNode::Con(_, l) | TyNode::Dict(_, l), TyNode::App(f, x)) => {
-                let l = self.vec(l);
-                let Some((y, init)) = l.split_last() else { return false };
-                let t = if matches!(self.node(a), TyNode::App(..)) { b } else { a };
-                let g = self.same_head(t, init);
-                self.unifiable(f, g, s) && self.unifiable(x, *y, s)
+            (TyNode::Con(c, xs), TyNode::Con(d, ys)) => {
+                c == d && all(self, self.vec(xs), self.vec(ys), s)
+            }
+            (TyNode::Dict(c, xs), TyNode::Dict(d, ys)) => {
+                c == d && all(self, self.vec(xs), self.vec(ys), s)
+            }
+            (TyNode::App(f, x), TyNode::App(g, y)) => {
+                self.unifiable(f, g, s) && self.unifiable(x, y, s)
+            }
+            (TyNode::App(f, x), TyNode::Con(..) | TyNode::Dict(..))
+            | (TyNode::Con(..) | TyNode::Dict(..), TyNode::App(f, x)) => {
+                let t = if matches!(self.node(a), TyNode::App(..)) {
+                    b
+                } else {
+                    a
+                };
+                self.split_app(t)
+                    .is_some_and(|(g, y)| self.unifiable(f, g, s) && self.unifiable(x, y, s))
             }
             (TyNode::Forall(..), TyNode::Forall(..)) => true,
             _ => false,
@@ -346,6 +378,17 @@ impl Types {
         let mut l: Vec<Ty> = lhs.into_iter().map(|t| self.subst(t, &s)).collect();
         l.extend(&args[n..]);
         Some((f, l))
+    }
+    /// A type as the application of a data family.
+    pub fn data_fam(&mut self, t: Ty) -> Option<(TyConId, Vec<Ty>)> {
+        match self.node(t) {
+            TyNode::Fam(d, ys) if self.is_data_fam(d) => Some((d, self.vec(ys))),
+            TyNode::Con(d, ys) => {
+                let ys = self.vec(ys);
+                self.unrep(d, &ys)
+            }
+            _ => None,
+        }
     }
     pub fn is_data_fam(&self, c: TyConId) -> bool {
         self.fams.map.get(&c).is_some_and(|f| f.data)

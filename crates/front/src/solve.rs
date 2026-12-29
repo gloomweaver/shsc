@@ -548,6 +548,20 @@ impl Checker<'_> {
                 return Some(p && q);
             }
             (TyNode::Forall(..), TyNode::Forall(..)) => return self.unify(a, b).then_some(true),
+            // Data families: an instance may be a newtype.
+            _ if [na, nb]
+                .iter()
+                .any(|n| matches!(n, TyNode::Fam(c, _) if self.t.tys.is_data_fam(*c))) =>
+            {
+                if !last && (self.t.tys.has_meta(a) || self.t.tys.has_meta(b)) {
+                    return Some(false);
+                }
+                let (u, v) = (self.unwrapped(a), self.unwrapped(b));
+                if u.is_none() && v.is_none() {
+                    return self.unify(a, b).then_some(true);
+                }
+                return self.coercible(u.unwrap_or(a), v.unwrap_or(b), last, fuel - 1);
+            }
             (TyNode::Fam(..), _) | (_, TyNode::Fam(..)) => {
                 return if self.t.tys.has_meta(a) || self.t.tys.has_meta(b) { Some(false) } else { self.unify(a, b).then_some(true) };
             }
@@ -560,11 +574,15 @@ impl Checker<'_> {
             return self.coercible(a, b, last, fuel - 1);
         }
         match (na, nb) {
-            (TyNode::App(f, x), TyNode::Con(c, ys)) | (TyNode::Con(c, ys), TyNode::App(f, x)) => {
-                let ys = self.t.tys.vec(ys);
-                let (y, init) = ys.split_last()?;
-                let g = self.t.tys.con(c, init);
-                let (p, q) = (self.coercible(f, g, last, fuel - 1)?, self.coercible(x, *y, last, fuel - 1)?);
+            (TyNode::App(f, x), TyNode::Con(..)) | (TyNode::Con(..), TyNode::App(f, x)) => {
+                let (g, y) =
+                    self.t
+                        .tys
+                        .split_app(if matches!(na, TyNode::App(..)) { b } else { a })?;
+                let (p, q) = (
+                    self.coercible(f, g, last, fuel - 1)?,
+                    self.coercible(x, y, last, fuel - 1)?,
+                );
                 Some(p && q)
             }
             _ => {
@@ -858,13 +876,20 @@ impl Checker<'_> {
     }
 
     fn typeable(&mut self, w: &Wanted, c: ClassId, t: Ty) -> Outcome {
+        let of = match self.t.tys.node(t) {
+            TyNode::Con(tc, l) => Some((tc, self.t.tys.vec(l))),
+            _ => None,
+        };
+        // An instance of a data family goes by the family's name.
+        if let Some((tc, args)) = self.t.tys.data_fam(t).or(of) {
+            let evs = args
+                .into_iter()
+                .map(|a| self.want_class(c, a, w.span))
+                .collect();
+            self.t.evs[w.ev.0 as usize] = Ev::Typeable(tc, evs);
+            return Outcome::Done;
+        }
         match self.t.tys.node(t) {
-            TyNode::Con(tc, l) => {
-                let args = self.t.tys.vec(l);
-                let evs = args.into_iter().map(|a| self.want_class(c, a, w.span)).collect();
-                self.t.evs[w.ev.0 as usize] = Ev::Typeable(tc, evs);
-                Outcome::Done
-            }
             TyNode::Lit(_) => {
                 self.t.evs[w.ev.0 as usize] = Ev::Lit(self.t.tys.dict(c, &[t]));
                 Outcome::Done
@@ -1005,12 +1030,12 @@ impl Checker<'_> {
                 let (xs, ys) = (self.t.tys.vec(xs), self.t.tys.vec(ys));
                 self.match_all(&xs, &ys, s)
             }
-            (TyNode::App(f, x), TyNode::App(g, y)) => Some(self.match_ty(f, g, s)? & self.match_ty(x, y, s)?),
-            (TyNode::App(f, x), TyNode::Con(_, l) | TyNode::Dict(_, l)) => {
-                let l = self.t.tys.vec(l);
-                let (y, init) = l.split_last()?;
-                let g = self.t.tys.same_head(t, init);
-                Some(self.match_ty(f, g, s)? & self.match_ty(x, *y, s)?)
+            (TyNode::App(f, x), TyNode::App(g, y)) => {
+                Some(self.match_ty(f, g, s)? & self.match_ty(x, y, s)?)
+            }
+            (TyNode::App(f, x), TyNode::Con(..) | TyNode::Dict(..)) => {
+                let (g, y) = self.t.tys.split_app(t)?;
+                Some(self.match_ty(f, g, s)? & self.match_ty(x, y, s)?)
             }
             (TyNode::Con(..), TyNode::App(f, _)) if self.open_head(f) => Some(false),
             _ if pat == t => Some(true),

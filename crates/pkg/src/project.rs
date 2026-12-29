@@ -19,7 +19,7 @@ pub use crate::manifest::{library_entry, repo_name, package_name, Bin, Manifest,
 /// Packages that come with the compiler, with the versions GHC 9.10.3 has.
 /// Hackage's copies of those marked `true` cannot replace them. The others are used
 /// when a package needs another version than the one here.
-const BUILTIN: [(&str, &str, bool); 12] = [
+const BUILTIN: [(&str, &str, bool); 11] = [
     ("base", "4.20.2.0", true),
     ("ghc-prim", "0.12.0", true),
     ("ghc-bignum", "1.3", true),
@@ -30,14 +30,13 @@ const BUILTIN: [(&str, &str, bool); 12] = [
     ("ghc", "9.10.3", true),
     ("rts", "1.0.2", true),
     ("system-cxx-std-lib", "1.0", true),
-    ("array", "0.5.8.0", false),
     ("pretty", "1.1.3.6", false),
 ];
 
 /// Modules of the bundled library that belong to a package of their own. When a
 /// project uses that package, its modules count and these are hidden.
 const OWNED: [(&str, &[&str]); 5] = [
-    ("array", &["Data.Array"]),
+    ("array", &["Data.Array.Base", "Data.Array.IArray", "Data.Array.IO", "Data.Array.MArray", "Data.Array.ST", "Data.Array.Storable", "Data.Array.Unboxed", "Data.Array.Unsafe", "=Data.Array"]),
     ("containers", &["Data.Map", "Data.IntMap", "Data.Set", "Data.IntSet", "Data.Tree", "Data.Sequence", "Data.Graph", "Data.Containers"]),
     ("pretty", &["Text.PrettyPrint"]),
     ("transformers", &["Control.Monad.Trans", "Control.Applicative.Lift", "Control.Applicative.Backwards", "Data.Functor.Constant", "Data.Functor.Reverse"]),

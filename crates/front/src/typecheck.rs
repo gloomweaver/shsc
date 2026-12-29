@@ -437,11 +437,13 @@ impl<'a> Checker<'a> {
                 }
             }
             (TyNode::App(f, x), TyNode::App(g, y)) => self.unify(f, g) && self.unify(x, y),
-            (TyNode::App(f, x), TyNode::Con(_, ys) | TyNode::Dict(_, ys)) | (TyNode::Con(_, ys) | TyNode::Dict(_, ys), TyNode::App(f, x)) => {
-                let ys = self.t.tys.vec(ys);
-                let Some((last, init)) = ys.split_last() else { return false };
-                let g = self.t.tys.same_head(if matches!(na, TyNode::App(..)) { b } else { a }, init);
-                self.unify(f, g) && self.unify(x, *last)
+            (TyNode::App(f, x), TyNode::Con(..) | TyNode::Dict(..))
+            | (TyNode::Con(..) | TyNode::Dict(..), TyNode::App(f, x)) => {
+                let t = if matches!(na, TyNode::App(..)) { b } else { a };
+                self.t
+                    .tys
+                    .split_app(t)
+                    .is_some_and(|(g, y)| self.unify(f, g) && self.unify(x, y))
             }
             (TyNode::Dict(c, xs), TyNode::Dict(d, ys)) => {
                 c == d && {
@@ -805,8 +807,11 @@ impl<'a> Checker<'a> {
                 self.err(span, m);
                 return self.fresh();
             }
-            if self.wild {
-                self.err(span, "a type family cannot be used in the head of an equation");
+            if self.wild && !f.data {
+                self.err(
+                    span,
+                    "a type family cannot be used in the head of an equation",
+                );
             }
             let t = self.t.tys.fam(c, &args);
             self.too_deep(span);
@@ -1732,6 +1737,7 @@ impl<'a> Checker<'a> {
                 let kind = self.lit_kind(l);
                 match kind {
                     LitKind::Mono(k) => self.expect(k, t, span),
+                    LitKind::Over(c) if c == self.h.known.c_is_string && self.is_list(t) => self.expect(self.k.string, t, span),
                     LitKind::Over(cls) => {
                         let num = self.want_class(cls, t, span);
                         let eq = self.want_class(self.h.known.c_eq, t, span);
@@ -1806,12 +1812,17 @@ impl<'a> Checker<'a> {
 
     // ----- expressions -----
 
+    fn is_list(&mut self, t: Ty) -> bool {
+        let t = self.head(t);
+        matches!(self.t.tys.node(t), TyNode::Con(c, _) if c == self.h.known.list)
+    }
     fn lit_kind(&self, l: u32) -> LitKind {
         let k = &self.k;
         match &self.h.lits[l as usize] {
             Lit::Int(_) | Lit::BigInt(_) => LitKind::Over(self.h.known.c_num),
             Lit::Frac(_) => LitKind::Over(self.h.known.c_fractional),
             Lit::Char(_) => LitKind::Mono(k.char),
+            Lit::Str(_) if self.h.over_strs.contains(&l) => LitKind::Over(self.h.known.c_is_string),
             Lit::Str(_) => LitKind::Mono(k.string),
             Lit::Prim(t, _) => LitKind::Mono(match t {
                 Tok::IntHash => k.int_h,
@@ -1908,6 +1919,10 @@ impl<'a> Checker<'a> {
                     let t = want.unwrap_or_else(|| self.fresh());
                     let t = self.head(t);
                     let k = self.k;
+                    if cls == self.h.known.c_is_string && self.is_list(t) {
+                        self.t.expr_ty[e.0 as usize] = k.string;
+                        return k.string;
+                    }
                     let whole = cls == self.h.known.c_num;
                     let known = t == k.double || t == k.float || whole && (t == k.int || t == k.integer || t == k.word);
                     if !known {

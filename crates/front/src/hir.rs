@@ -284,6 +284,8 @@ pub struct Hir {
     pub rhss: Vec<HRhs>,
     pub binds: Vec<Bind>,
     pub groups: Vec<Group>,
+    /// String literals that go through `fromString`.
+    pub over_strs: syntax::intern::FxSet<u32>,
     pub lits: Vec<Lit>,
     pub extra: Vec<u32>,
     pub known: Known,

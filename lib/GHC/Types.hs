@@ -79,9 +79,9 @@ data RuntimeRep
 
 data Levity = Lifted | Unlifted
 
-data VecCount = Vec2 | Vec4 | Vec8 | Vec16 | Vec32 | Vec64
+data VecCount = Vec2 | Vec4 | Vec8 | Vec16 | Vec32 | Vec64 deriving (Enum, Bounded)
 
-data VecElem = Int8ElemRep | Int16ElemRep | Int32ElemRep | Int64ElemRep | Word8ElemRep | Word16ElemRep | Word32ElemRep | Word64ElemRep | FloatElemRep | DoubleElemRep
+data VecElem = Int8ElemRep | Int16ElemRep | Int32ElemRep | Int64ElemRep | Word8ElemRep | Word16ElemRep | Word32ElemRep | Word64ElemRep | FloatElemRep | DoubleElemRep deriving (Enum, Bounded)
 
 type LiftedRep = 'BoxedRep 'Lifted
 

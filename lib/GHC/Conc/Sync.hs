@@ -7,11 +7,21 @@ module GHC.Conc.Sync
     setNumCapabilities,
     forkOn,
     threadCapability,
+    fromThreadId,
+    showThreadId,
   )
 where
 
 import Control.Concurrent
+import Data.Word (Word64)
 import Shsc.Conc (BlockReason (..), STM, TVar, ThreadId, ThreadStatus (..), atomically, catchSTM, forkIO, forkIOWithUnmask, killThread, myThreadId, newTVar, newTVarIO, orElse, readTVar, readTVarIO, retry, threadDelay, threadStatus, throwSTM, throwTo, unsafeIOToSTM, writeTVar, yield)
+
+-- | The thread's number.
+fromThreadId :: ThreadId -> Word64
+fromThreadId t = read (drop 9 (show t))
+
+showThreadId :: ThreadId -> String
+showThreadId = show
 
 numCapabilities :: Int
 numCapabilities = 1

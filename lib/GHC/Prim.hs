@@ -2767,7 +2767,7 @@ foreign import prim "read_mutvar" readTVar# :: TVar# s a -> State# s -> (# State
 foreign import prim "read_mutvar" readTVarIO# :: TVar# s a -> State# s -> (# State# s, a #)
 
 writeTVar# :: TVar# s a -> a -> State# s -> State# s
-writeTVar# v x s = case C.writeTVar (C.TVar (IORef (STRef v))) x of C.STM m -> case m s of (# t, _ #) -> t
+writeTVar# v x s = case C.writeTVar (C.TVar v) x of C.STM m -> case m s of (# t, _ #) -> t
 
 foreign import prim "touch" touchO# :: a -> State# s -> (# State# s, () #)
 

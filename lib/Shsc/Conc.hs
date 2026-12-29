@@ -225,9 +225,9 @@ unsafeIOToSTM :: IO a -> STM a
 unsafeIOToSTM (IO m) = STM m
 
 -- | A variable for transactions.
-data TVar a = TVar (IORef a)
+data TVar a = TVar (MutVar# a)
 
-instance Eq (TVar a) where TVar a == TVar b = a == b
+instance Eq (TVar a) where TVar a == TVar b = isTrue# (sameMutVar# a b)
 
 instance Functor STM where fmap f m = unsafeIOToSTM (fmap f (unSTM m))
 
@@ -325,11 +325,11 @@ newTVar x = unsafeIOToSTM (newTVarIO x)
 
 -- | Makes a variable outside of a transaction.
 newTVarIO :: a -> IO (TVar a)
-newTVarIO x = fmap TVar (newIORef x)
+newTVarIO x = IO (\w -> case newMutVar# x w of Ret# r -> Ret# (TVar r))
 
 -- | The value of a variable.
 readTVar :: TVar a -> STM a
-readTVar (TVar r) = unsafeIOToSTM (readIORef r)
+readTVar (TVar r) = STM (readMutVar# r)
 
 -- | The value of a variable, outside of a transaction.
 readTVarIO :: TVar a -> IO a
@@ -337,7 +337,9 @@ readTVarIO v = atomically (readTVar v)
 
 -- | Gives a variable a new value.
 writeTVar :: TVar a -> a -> STM ()
-writeTVar (TVar r) x = unsafeIOToSTM (readIORef r >>= \old -> modifyIORef stmLog (writeIORef r old :) >> writeIORef r x)
+writeTVar (TVar v) x = unsafeIOToSTM (readIORef r >>= \old -> modifyIORef stmLog (writeIORef r old :) >> writeIORef r x)
+  where
+    r = IORef (STRef v)
 
 instance (Semigroup a) => Semigroup (STM a) where (<>) = liftA2 (<>)
 

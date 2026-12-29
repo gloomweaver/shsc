@@ -264,6 +264,7 @@ fn run(
         binds: Vec::new(),
         groups: Vec::new(),
         lits: Vec::new(),
+        over_strs: Default::default(),
         extra: Vec::new(),
         known: Known::default(),
     };
@@ -629,6 +630,10 @@ impl<'a> Renamer<'a> {
 
         self.lit_base = self.h.lits.len() as u32;
         self.h.lits.extend(src.ast.lits.iter().cloned());
+        if src.ast.exts.iter().any(|e| self.names.str(*e) == "OverloadedStrings") {
+            let l = src.ast.lits.iter().zip(self.lit_base..);
+            self.h.over_strs.extend(l.filter(|l| matches!(l.0, Lit::Str(_))).map(|l| l.1));
+        }
         self.type_bodies();
         self.synonym_types();
         self.classes_and_instances();
@@ -1899,7 +1904,13 @@ impl<'a> Renamer<'a> {
             }
             _ => return,
         };
-        let Some(t) = self.tyname(head, span) else { return };
+        // In an instance the name belongs to the class, in scope or not.
+        let own = inst
+            .map(|i| self.h.insts[i.0 as usize].class)
+            .and_then(|c| self.assoc.iter().find(|a| a.0 == c && a.1 == head.n));
+        let Some(t) = own.map(|a| a.2).or_else(|| self.tyname(head, span)) else {
+            return;
+        };
         let fam = match t {
             Ty::Con(c) if self.h.tycon(c).family.is_some_and(|f| f.data == matches!(rhs, EqnRhs::Data(_))) => c,
             _ => {

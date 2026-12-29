@@ -126,13 +126,12 @@ static W past_ind(W x) {
 W hs_same(W a, W b) { return a == b || past_ind(a) == past_ind(b); }
 W hs_wide_quot(U hi, U lo, U d) { return ((unsigned __int128)hi << 64 | lo) / d; }
 W hs_wide_rem(U hi, U lo, U d) { return ((unsigned __int128)hi << 64 | lo) % d; }
-W hs_float_bits(double x) {
-  float f = x;
+W hs_float_bits(float f) {
   unsigned n;
   memcpy(&n, &f, 4);
   return n;
 }
-double hs_float_from_bits(W x) {
+float hs_float_from_bits(W x) {
   unsigned n = x;
   float f;
   memcpy(&f, &n, 4);

@@ -80,7 +80,7 @@ impl Offers {
             let ok = move |m: &str| {
                 // An import back to this file would go in a circle.
                 l.needs.get(m).is_none_or(|n| !n.contains(&self.file))
-                    && !(k == 0 && self.hidden.iter().any(|h| m == h || m.strip_prefix(h.as_str()).is_some_and(|r| r.starts_with('.'))))
+                    && !(k == 0 && front::load::hides(&self.hidden, m))
             };
             l.offers.iter().filter_map(move |o| {
                 let from: Vec<_> = o.from.iter().filter(|(_, m)| ok(m)).copied().collect();
