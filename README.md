@@ -30,7 +30,7 @@ Early, and not a replacement for GHC. For recreational coding.
   random packages with few dependencies, 95 compile. Measured on 2026-12-29.
 - **Platforms:** macOS 15 and later on Apple silicon, and Linux on ARM64 and x86-64 with
   glibc 2.35 or later (Ubuntu 22.04 and newer). Developed on Linux on ARM64. Tested
-  on both kinds of Linux and on macOS 26 and 27. Not for Macs with Intel processors.
+  on both kinds of Linux and on macOS 15, 26 and 27. Not for Macs with Intel processors.
 
 ## Install
 
