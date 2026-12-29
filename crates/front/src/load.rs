@@ -274,9 +274,13 @@ pub fn archives(units: &[Unit], mods: &[Source]) -> Result<Vec<String>, String> 
     (0..units.len()).for_each(|i| visit(units, i, &mut seen, &mut order));
     let (mut out, mut cxx) = (Vec::new(), false);
     for i in order.into_iter().rev().filter(|i| used[*i]) {
-        if let Some((lib, c)) = parts(units, i as u32).archive()? {
+        let parts = parts(units, i as u32);
+        if let Some((lib, c)) = parts.archive()? {
             out.push(lib.display().to_string());
             cxx |= c;
+        }
+        if cfg!(target_os = "macos") {
+            out.extend(parts.frameworks.iter().flat_map(|f| ["-framework".to_string(), f.clone()]));
         }
     }
     if cxx {

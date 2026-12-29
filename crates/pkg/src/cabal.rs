@@ -74,6 +74,8 @@ pub struct Component {
     pub include_dirs: Vec<String>,
     pub c_sources: Vec<String>,
     pub c_libs: Vec<String>,
+    /// Of macOS.
+    pub frameworks: Vec<String>,
     pub signatures: Vec<String>,
     pub buildable: bool,
     // What only matters to a project that is taken over from Cabal.
@@ -444,6 +446,9 @@ fn fill(ns: &[Node], env: &Env, c: &mut Component) -> Result<(), String> {
                 "ghc-options" => c.ghc_options.extend(words(value)),
                 "cc-options" | "cxx-options" => c.cc_options.extend(words(value)),
                 "frameworks" | "ld-options" | "extra-lib-dirs" | "extra-bundled-libraries" if !value.trim().is_empty() => {
+                    if name == "frameworks" {
+                        c.frameworks.extend(words(value));
+                    }
                     c.unused.push(format!("{name}: {}", words(value).collect::<Vec<_>>().join(" ")))
                 }
                 // `NAME >= 1, NAME`
