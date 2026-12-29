@@ -317,6 +317,7 @@ fn hollow() -> Source {
         deps: Vec::new(),
         implicit_prelude: false,
         repl: None,
+        unit: 0,
         missing: true,
     }
 }
