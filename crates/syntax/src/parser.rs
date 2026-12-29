@@ -283,7 +283,7 @@ impl<'a> Parser<'a> {
                 self.next();
                 return Ok(());
             }
-            if !explicit && ends_block(k) && self.may_close(k, depth) && self.l.close_implicit() {
+            if !explicit && (ends_block(k) || self.goes_on(k)) && self.may_close(k, depth) && self.l.close_implicit() {
                 return Ok(());
             }
             let (mark, errs, first) = (self.mark(), self.errors.len(), self.l.position());
@@ -325,6 +325,16 @@ impl<'a> Parser<'a> {
                     self.a.lost.push(Sym(t.val));
                 }
             }
+        }
+    }
+    /// `k` cannot start an item of a block: an operator that has the whole block on
+    /// its left, or the `deriving` after constructors.
+    fn goes_on(&self, k: Tok) -> bool {
+        match k {
+            Tok::Backquote | Tok::ConSym | Tok::QVarSym | Tok::QConSym => true,
+            Tok::VarSym => self.cur().val != self.known.minus.0 && !self.prefix_occurrence(),
+            Tok::Deriving => self.l.depth() > 1,
+            _ => false,
         }
     }
     /// Whether `k` may end an implicit block. When recovering, a stray token
@@ -1412,7 +1422,10 @@ impl<'a> Parser<'a> {
                 if self.at(Tok::Bar) {
                     let lo = self.lo();
                     let m = self.mark();
-                    while self.eat(Tok::Bar) {
+                    // A line further left goes on with an `if` around this one.
+                    let col = self.cur().col;
+                    while self.at(Tok::Bar) && !(self.cur().bol && self.cur().col < col) {
+                        self.next();
                         self.guard_alt(Tok::RArrow, "`->'")?;
                     }
                     let guards = self.list(m);
