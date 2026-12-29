@@ -2223,7 +2223,7 @@ syntax::save_plain!(EvId, DictVar, ScopeId, Meta);
 syntax::save_enum! {
     Ev {
         0 Unsolved, 1 Given(a), 2 Super(a, b), 3 Inst(a, b, c), 4 Typeable(a, b), 5 TypeableApp(a, b), 6 Lit(a), 7 WithDict(a),
-        8 Abs(a, b, c), 9 App(a, b, c, d), 10 Cast(a, b), 11 Coercible(a), 12 Same(a),
+        8 Abs(a, b, c), 9 App(a, b, c, d), 10 Cast(a, b), 11 Coercible(a), 12 Same(a), 13 Field(a, b, c),
     }
 }
 syntax::save_struct! {

@@ -162,7 +162,7 @@ impl Lint<'_> {
         let ex = &self.o.scopes[i.dep].exports;
         let from = if let Filter::Only(o) = &i.filter { o } else { ex };
         match r {
-            Ref::Val(v) => from.vals.get(&n) == Some(&v) && !matches!(&i.filter, Filter::Hiding(h, _) if h.contains(&n)),
+            Ref::Val(v) => from.has(n, v) && !matches!(&i.filter, Filter::Hiding(h, _) if h.contains(&n)),
             Ref::Ty(t) => from.types.get(&n) == Some(&t) && !matches!(&i.filter, Filter::Hiding(_, h) if h.contains(&n)),
             Ref::Mod(_) => false,
         }

@@ -3867,7 +3867,7 @@ fn c_entity(s: &str, name: &str) -> String {
 syntax::save_plain!(Val, Ty);
 syntax::save_enum! { Filter { 0 All, 1 Only(a), 2 Hiding(a, b) } }
 syntax::save_struct! {
-    Names { vals, types }
+    Names { vals, types, more }
     Imp { dep, qual, qualified, filter }
     Scope { tops, exports, imports }
     More { hidden, promoted, ty_lits, bundles, assoc, fam_reps }
