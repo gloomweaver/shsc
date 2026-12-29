@@ -148,7 +148,7 @@ fn builds_with_packages_and_notices_changes() {
 #[test]
 fn saved_for_the_right_version() {
     let mut w = world();
-    let old = "my own\n1.2.3\nutil of two\none util of one\ncpp\nright version\n";
+    let old = "a file of one\nmy own\n1.2.3\nutil of two\none util of one\ncpp\nright version\n";
     let new = "my own\n1.2.4\nutil of two\nother util of one\ncpp\n";
     let first = w.lock.clone();
     let two = first[first.find("  - name: two").unwrap()..].to_string();
@@ -158,7 +158,7 @@ fn saved_for_the_right_version() {
         "1.2.4",
         &format!("{LIB}  exposed-modules: One\n  other-modules: Util, Paths_one\n  build-depends: base >=4\n"),
         &[
-            ("src/One.hs", "module One (one, version) where\nimport Util\nimport Paths_one (version)\none :: String\none = \"other \" ++ util\n"),
+            ("src/One.hs", "module One (one, version, file) where\nimport Util\nimport Paths_one (version)\none :: String\none = \"other \" ++ util\nfile :: IO String\nfile = pure \"\"\n"),
             ("src/Util.hs", "module Util where\nutil :: String\nutil = \"util of one\"\n"),
         ],
     );
