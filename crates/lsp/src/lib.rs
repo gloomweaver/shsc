@@ -759,6 +759,9 @@ impl Server {
 }
 
 fn problem(src: &str, d: &Diag, u: Units) -> Json {
+    diagnostic(src, d, 1, u)
+}
+fn diagnostic(src: &str, d: &Diag, severity: usize, u: Units) -> Json {
     let mut s = d.span;
     if s.lo >= s.hi {
         // Something to underline.
@@ -768,17 +771,15 @@ fn problem(src: &str, d: &Diag, u: Units) -> Json {
             s.lo -= 1;
         }
     }
-    obj! { "range": range(src, s, u), "severity": 1, "source": "shsc", "message": d.msg.clone() }
+    obj! { "range": range(src, s, u), "severity": severity, "source": "shsc", "message": d.msg.clone() }
 }
 /// A finding of `shsc lint`: a warning, or only a remark when it is about style.
 fn advice(src: &str, l: &front::lint::Finding, u: Units) -> Json {
-    let d = problem(src, &l.diag, u).with("code", l.rule);
-    match l.rule {
-        // Editors show these faded.
-        "unused-import" | "unused-definition" | "unreachable" => d.with("severity", 2).with("tags", vec![1]),
-        "missing-pattern" => d.with("severity", 2),
-        _ => d.with("severity", 3),
-    }
+    // Editors show the first ones faded.
+    let faded = matches!(l.rule, "unused-import" | "unused-definition" | "unreachable");
+    let severity = if faded || l.rule == "missing-pattern" { 2 } else { 3 };
+    let d = diagnostic(src, &l.diag, severity, u).with("code", l.rule);
+    if faded { d.with("tags", vec![1]) } else { d }
 }
 fn text_edit(src: &str, at: u32, text: &str, u: Units) -> Json {
     obj! { "range": range(src, Span::new(at, at), u), "newText": text }
