@@ -160,7 +160,9 @@ pub fn hover(a: &mut Analysis, e: &mut Engine, at: u32) -> Option<(String, Span)
             s.lo <= at && at < s.hi && a.f.typed.expr_ty[*i as usize].0 != NO_TY
         };
         let i = a.own_exprs().filter(fits).min_by_key(|i| h.espans[*i as usize].hi - h.espans[*i as usize].lo)?;
-        let (s, t) = (h.espans[i as usize], a.f.typed.expr_ty[i as usize]);
+        let (mut s, t) = (h.espans[i as usize], a.f.typed.expr_ty[i as usize]);
+        // A string that is not closed may seem to go past the end.
+        s.hi = s.hi.min(a.src().len() as u32);
         let text = a.src()[s.lo as usize..s.hi as usize].lines().next()?.to_string();
         let text = if text.chars().count() > 60 { text.chars().take(57).collect::<String>() + "..." } else { text };
         let t = type_text(a, e, t)?;
@@ -387,6 +389,13 @@ pub fn signature(a: &mut Analysis, e: &mut Engine, at: u32) -> Option<Json> {
     let h = &a.f.out.hir;
     let gap = |hi: u32| hi <= at && a.src()[hi as usize..at as usize].chars().all(|c| c == ' ');
     let mut best: Option<(Span, Val, u32)> = None;
+    // In `f g |` the next argument is for `f`.
+    let mut done: FxSet<EId> = FxSet::default();
+    for i in a.own_exprs() {
+        if let HExpr::App(_, args) = h.exprs[i as usize] {
+            done.extend(h.list(args).filter(|x| h.espans[x.0 as usize].hi < at));
+        }
+    }
     for i in a.own_exprs() {
         let s = h.espans[i as usize];
         if s.lo > at || at > s.hi && !gap(s.hi) {
@@ -397,7 +406,7 @@ pub fn signature(a: &mut Analysis, e: &mut Engine, at: u32) -> Option<Json> {
                 let done = h.list(args).filter(|x| h.espans[x.0 as usize].hi < at).count() as u32;
                 (f, done)
             }
-            HExpr::Var(_) | HExpr::Con(_) if s.hi < at => (EId(i), 0),
+            HExpr::Var(_) | HExpr::Con(_) if s.hi < at && !done.contains(&EId(i)) => (EId(i), 0),
             _ => continue,
         };
         let v = match h.exprs[f.0 as usize] {
@@ -785,7 +794,7 @@ fn modules(a: &Analysis, e: &Engine) -> Vec<String> {
             }
         }
     }
-    out.retain(|m| !m.starts_with("Ghs."));
+    out.retain(|m| !m.starts_with("Shsc."));
     out.sort();
     out.dedup();
     out
@@ -825,11 +834,11 @@ pub fn offers(e: &mut Engine) -> Vec<Offer> {
         .iter()
         .filter_map(|f| f.strip_prefix(&lib).ok())
         .map(|f| f.with_extension("").iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("."))
-        .filter(|m| !m.starts_with("Ghs.") && !m.starts_with("GHC.") && m != "Prelude")
+        .filter(|m| !m.starts_with("Shsc.") && !m.starts_with("GHC.") && m != "Prelude")
         .collect();
     let text: String = names.iter().map(|m| format!("import qualified {m}\n")).collect();
     // A file that is not there, next to nothing.
-    let file = Path::new("/ghs-offers/Offers.hs").to_path_buf();
+    let file = Path::new("/shsc-offers/Offers.hs").to_path_buf();
     e.open.insert(file.clone(), text);
     let a = e.analyse(&file, None);
     e.open.remove(&file);

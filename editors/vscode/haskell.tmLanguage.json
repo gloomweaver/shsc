@@ -1,0 +1,143 @@
+{
+  "name": "Haskell",
+  "scopeName": "source.haskell",
+  "patterns": [
+    {
+      "include": "#all"
+    }
+  ],
+  "repository": {
+    "all": {
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#import"
+        },
+        {
+          "include": "#signature"
+        },
+        {
+          "include": "#code"
+        }
+      ]
+    },
+    "comments": {
+      "patterns": [
+        {
+          "name": "keyword.other.preprocessor.haskell",
+          "begin": "\\{-#",
+          "end": "#-\\}"
+        },
+        {
+          "name": "comment.block.haskell",
+          "begin": "\\{-",
+          "end": "-\\}",
+          "patterns": [
+            {
+              "include": "#nested"
+            }
+          ]
+        },
+        {
+          "name": "comment.line.double-dash.haskell",
+          "match": "(?<![!#$%&*+./<=>?@\\\\^|~:-])--+(?![!#$%&*+./<=>?@\\\\^|~:]).*$"
+        }
+      ]
+    },
+    "nested": {
+      "begin": "\\{-",
+      "end": "-\\}",
+      "patterns": [
+        {
+          "include": "#nested"
+        }
+      ]
+    },
+    "import": {
+      "match": "^(import)\\s+(?:(safe)\\s+)?(?:(qualified)\\s+)?([\\p{Lu}][\\w.']*)(?:\\s+(qualified))?(?:\\s+(as)\\s+([\\p{Lu}][\\w.']*))?(?:\\s+(hiding))?",
+      "captures": {
+        "1": {
+          "name": "keyword.control.import.haskell"
+        },
+        "2": {
+          "name": "keyword.control.import.haskell"
+        },
+        "3": {
+          "name": "keyword.control.import.haskell"
+        },
+        "4": {
+          "name": "entity.name.namespace.haskell"
+        },
+        "5": {
+          "name": "keyword.control.import.haskell"
+        },
+        "6": {
+          "name": "keyword.control.import.haskell"
+        },
+        "7": {
+          "name": "entity.name.namespace.haskell"
+        },
+        "8": {
+          "name": "keyword.control.import.haskell"
+        }
+      }
+    },
+    "signature": {
+      "match": "^\\s*([\\p{Ll}_][\\w']*(?:\\s*,\\s*[\\p{Ll}_][\\w']*)*)\\s*(?=::(?![!#$%&*+./<=>?@\\\\^|~:-]))",
+      "captures": {
+        "1": {
+          "name": "entity.name.function.haskell"
+        }
+      }
+    },
+    "code": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.haskell",
+          "begin": "\"",
+          "end": "\"|$(?<!\\\\)",
+          "patterns": [
+            {
+              "name": "constant.character.escape.haskell",
+              "match": "\\\\(?:[abfnrtv\\\\\\\"'&]|\\^[@-_]|[0-9]+|o[0-7]+|x[0-9a-fA-F]+|[A-Z][A-Z0-9]{1,2}|\\s*$)"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.haskell",
+          "match": "(?<![\\w'])'(?:[^\\\\'\\n]|\\\\(?:[abfnrtv\\\\\\\"']|\\^[@-_]|[0-9]+|o[0-7]+|x[0-9a-fA-F]+|[A-Z][A-Z0-9]{1,2}))'"
+        },
+        {
+          "name": "constant.numeric.haskell",
+          "match": "(?<![\\w'])(?:0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|[0-9][0-9_]*(?:\\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9]+)?)"
+        },
+        {
+          "name": "keyword.control.haskell",
+          "match": "(?<![\\w'.])(?:case|class|data|default|deriving|do|else|family|forall|foreign|if|import|in|infix|infixl|infixr|instance|let|mdo|module|newtype|of|pattern|proc|rec|then|type|where)(?![\\w'])"
+        },
+        {
+          "match": "((?:[\\p{Lu}][\\w']*\\.)+)(?=[\\p{L}_])",
+          "captures": {
+            "1": {
+              "name": "entity.name.namespace.haskell"
+            }
+          }
+        },
+        {
+          "name": "entity.name.type.haskell",
+          "match": "(?<![\\w'])[\\p{Lu}][\\w']*"
+        },
+        {
+          "name": "keyword.operator.haskell",
+          "match": "`[\\w.']+`|[!#$%&*+./<=>?@\\\\^|~:-]+"
+        },
+        {
+          "name": "variable.other.haskell",
+          "match": "[\\p{Ll}_][\\w']*"
+        }
+      ]
+    }
+  }
+}

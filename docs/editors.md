@@ -1,0 +1,58 @@
+# Editors
+
+`shsc lsp` is a language server. It gives VS Code, Neovim and other editors:
+
+- the type of anything on hover, with its comment and where it comes from
+- type hints in the text for definitions without a signature, `<-` and lambdas
+- errors while you type; the rest of the file keeps working while a part is broken
+- go to definition and to the type's definition, also into the library
+- uses, rename across files, outline, search for names in the project
+- completion, which also adds missing imports
+- the types of a function's arguments while you write a call
+- quick fixes: add a type signature, import a name, correct a spelling
+
+Modules are looked for next to the file, in the folder its module name implies, in
+the `hs-source-dirs` of the nearest `.cabal` file, and in folders given with `-iDIR`.
+
+## Where to edit
+
+The compiler runs in the `haskell2-dev` VM and nothing runs on the Mac. So let the
+editor work on files inside the VM; then the paths in both places are the same.
+
+### VS Code
+
+1. On the Mac, install Microsoft's "Remote - SSH" extension.
+2. Choose "Remote-SSH: Connect to Host..." and enter `haskell2-dev@orb`.
+3. Open a folder of the VM, such as `/home/kirillkhramkov/ghs`.
+4. In that window choose "Extensions: Install from VSIX..." and pick
+   `editors/vscode/shsc.vsix`. It is installed in the VM.
+
+The setting `shsc.path` names another `shsc`. "shsc: Restart Language Server" starts
+it again after an update.
+
+`editors/vscode/pack.sh` builds the `.vsix`; it needs Node. The compiler itself needs
+neither Node nor anything from npm.
+
+### Neovim
+
+Neovim runs in the VM, in any terminal on the Mac:
+
+```bash
+orb -m haskell2-dev nvim
+```
+
+It needs version 0.11 or later and no plugins. Copy `editors/nvim/shsc.lua` to
+`~/.config/nvim/plugin/` in the VM.
+
+| Keys | |
+| --- | --- |
+| `K` | type and comment |
+| `gd`, `grr` | definition, uses |
+| `grn`, `gra` | rename, quick fix |
+| `gO` | outline |
+| `<C-y>` | accept a completion |
+| `<leader>h` | type hints on or off |
+
+### Others
+
+Start `shsc lsp` for Haskell files; it speaks over stdin and stdout.

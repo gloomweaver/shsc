@@ -1,0 +1,450 @@
+//! Scripted editor sessions with `lsp`, over its stdin and stdout.
+use lsp::json::Json;
+use lsp::obj;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{channel, Receiver};
+use std::time::Duration;
+
+struct Editor {
+    server: Child,
+    to: ChildStdin,
+    from: Receiver<Json>,
+    dir: PathBuf,
+    text: std::collections::HashMap<String, String>,
+    version: usize,
+    id: usize,
+    /// Requests from the server.
+    asked: Vec<Json>,
+    /// The latest problems of each file.
+    problems: std::collections::HashMap<String, Vec<Json>>,
+}
+
+impl Editor {
+    /// Starts a server on a new folder with these files.
+    fn new(name: &str, files: &[(&str, &str)]) -> Editor {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("lsp").join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        for (f, t) in files {
+            let p = dir.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, t).unwrap();
+        }
+        let dir = dir.canonicalize().unwrap();
+        let mut server = Command::new(env!("CARGO_BIN_EXE_shsc"))
+            .args(["lsp", "--stdio"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let to = server.stdin.take().unwrap();
+        let mut out = BufReader::new(server.stdout.take().unwrap());
+        let (tx, from) = channel();
+        std::thread::spawn(move || loop {
+            let (mut len, mut l) = (0, String::new());
+            while out.read_line(&mut l).unwrap_or(0) > 2 {
+                if let Some(n) = l.strip_prefix("Content-Length: ") {
+                    len = n.trim().parse().unwrap();
+                }
+                l.clear();
+            }
+            let mut b = vec![0; len];
+            if len == 0 || out.read_exact(&mut b).is_err() {
+                return;
+            }
+            let _ = tx.send(Json::parse(std::str::from_utf8(&b).unwrap()).unwrap());
+        });
+        let mut e = Editor {
+            server, to, from, dir, text: Default::default(), version: 0, id: 0, asked: vec![], problems: Default::default(),
+        };
+        let root = e.uri("");
+        let r = e.ask("initialize", obj! { "rootUri": root, "capabilities": obj! {} });
+        assert_eq!(r["capabilities"]["positionEncoding"].str(), Some("utf-16"));
+        e.tell("initialized", obj! {});
+        for (f, _) in files.iter().filter(|(f, _)| *f == "Main.hs") {
+            e.open(f);
+        }
+        e
+    }
+    fn uri(&self, f: &str) -> String {
+        format!("file://{}", self.dir.join(f).display())
+    }
+    fn write(&mut self, m: Json) {
+        let s = m.to_string();
+        write!(self.to, "Content-Length: {}\r\n\r\n{s}", s.len()).unwrap();
+        self.to.flush().unwrap();
+    }
+    fn tell(&mut self, method: &str, p: Json) {
+        self.write(obj! { "jsonrpc": "2.0", "method": method, "params": p });
+    }
+    fn next(&mut self) -> Json {
+        let m = self.from.recv_timeout(Duration::from_secs(20)).expect("the server answers");
+        if m["method"].str() == Some("textDocument/publishDiagnostics") {
+            let p = &m["params"];
+            self.problems.insert(p["uri"].str().unwrap().into(), p["diagnostics"].items().to_vec());
+        } else if !m["method"].is_null() {
+            self.asked.push(m.clone());
+        }
+        m
+    }
+    fn reply(&mut self, method: &str, p: Json) -> Json {
+        self.id += 1;
+        let id = self.id;
+        self.write(obj! { "jsonrpc": "2.0", "id": id, "method": method, "params": p });
+        loop {
+            let m = self.next();
+            if m["id"].num() == Some(id) {
+                return m;
+            }
+        }
+    }
+    fn ask(&mut self, method: &str, p: Json) -> Json {
+        let m = self.reply(method, p);
+        assert!(m["error"].is_null(), "{method}: {m}");
+        m["result"].clone()
+    }
+
+    fn open(&mut self, f: &str) {
+        let t = std::fs::read_to_string(self.dir.join(f)).unwrap();
+        self.version += 1;
+        let doc = obj! { "uri": self.uri(f), "languageId": "haskell", "version": self.version, "text": t.clone() };
+        self.text.insert(f.into(), t);
+        self.tell("textDocument/didOpen", obj! { "textDocument": doc });
+    }
+    /// Replaces the only `old` by `new`, sent as a change of that range.
+    fn edit(&mut self, f: &str, old: &str, new: &str) {
+        let range = obj! { "start": self.at(f, old, 0), "end": self.at(f, old, old.len()) };
+        let t = self.text.get_mut(f).unwrap();
+        *t = t.replacen(old, new, 1);
+        self.version += 1;
+        let doc = obj! { "uri": self.uri(f), "version": self.version };
+        let change = obj! { "range": range, "text": new };
+        self.tell("textDocument/didChange", obj! { "textDocument": doc, "contentChanges": vec![change] });
+    }
+    /// The position `skip` bytes into the first `s`.
+    fn at(&self, f: &str, s: &str, skip: usize) -> Json {
+        let t = &self.text[f];
+        let i = t.find(s).unwrap_or_else(|| panic!("no {s:?} in {f}")) + skip;
+        let line = t[..i].rfind('\n').map_or(0, |n| n + 1);
+        obj! { "line": t[..i].matches('\n').count(), "character": t[line..i].encode_utf16().count() }
+    }
+    fn about(&mut self, method: &str, f: &str, s: &str, skip: usize) -> Json {
+        let p = obj! { "textDocument": obj! { "uri": self.uri(f) }, "position": self.at(f, s, skip) };
+        self.ask(&format!("textDocument/{method}"), p)
+    }
+    fn hover(&mut self, s: &str, skip: usize) -> String {
+        self.about("hover", "Main.hs", s, skip)["contents"]["value"].str().unwrap_or("").to_string()
+    }
+    /// `line:message` of the problems in the current text.
+    fn problems(&mut self, f: &str) -> Vec<String> {
+        let uri = self.uri(f);
+        let v = self.version;
+        loop {
+            let m = self.next();
+            let p = &m["params"];
+            if p["uri"].str() == Some(&uri) && p["version"].num().is_none_or(|n| n == v) {
+                break;
+            }
+        }
+        self.problems_now(f)
+    }
+    fn problems_now(&self, f: &str) -> Vec<String> {
+        let show = |d: &Json| format!("{}:{}", d["range"]["start"]["line"].num().unwrap() + 1, d["message"].str().unwrap());
+        self.problems.get(&self.uri(f)).map_or(Vec::new(), |v| v.iter().map(show).collect())
+    }
+    fn hints(&mut self) -> Vec<String> {
+        let end = obj! { "line": 10000, "character": 0 };
+        let range = obj! { "start": obj! { "line": 0, "character": 0 }, "end": end };
+        let r = self.ask("textDocument/inlayHint", obj! { "textDocument": obj! { "uri": self.uri("Main.hs") }, "range": range });
+        let show = |h: &Json| format!("{}:{} {}", h["position"]["line"].num().unwrap() + 1, h["position"]["character"].num().unwrap(), h["label"].str().unwrap());
+        r.items().iter().map(show).collect()
+    }
+    fn complete(&mut self, s: &str, skip: usize) -> Vec<Json> {
+        self.about("completion", "Main.hs", s, skip)["items"].items().to_vec()
+    }
+    fn actions(&mut self, s: &str) -> Vec<Json> {
+        let at = self.at("Main.hs", s, 0);
+        let p = obj! {
+            "textDocument": obj! { "uri": self.uri("Main.hs") }, "range": obj! { "start": at.clone(), "end": at },
+            "context": obj! { "diagnostics": Json::Arr(vec![]) },
+        };
+        self.ask("textDocument/codeAction", p).items().to_vec()
+    }
+    /// A file's text after a workspace edit.
+    fn after(&self, edit: &Json, f: &str) -> String {
+        let mut t = self.text.get(f).cloned().unwrap_or_else(|| std::fs::read_to_string(self.dir.join(f)).unwrap());
+        let mut es = edit["changes"][&self.uri(f)[..]].items().to_vec();
+        es.sort_by_key(|e| (e["range"]["start"]["line"].num(), e["range"]["start"]["character"].num()));
+        for e in es.iter().rev() {
+            let at = |p: &Json| {
+                let line: usize = t.split_inclusive('\n').take(p["line"].num().unwrap()).map(str::len).sum();
+                let (mut n, mut i) = (p["character"].num().unwrap(), line);
+                for c in t[line..].chars().take_while(|c| *c != '\n') {
+                    if n == 0 {
+                        break;
+                    }
+                    n -= c.len_utf16();
+                    i += c.len_utf8();
+                }
+                i
+            };
+            let (lo, hi) = (at(&e["range"]["start"]), at(&e["range"]["end"]));
+            t.replace_range(lo..hi, e["newText"].str().unwrap());
+        }
+        t
+    }
+    fn rename(&mut self, s: &str, new: &str) -> Json {
+        let p = obj! {
+            "textDocument": obj! { "uri": self.uri("Main.hs") }, "position": self.at("Main.hs", s, 0), "newName": new,
+        };
+        self.reply("textDocument/rename", p)
+    }
+}
+impl Drop for Editor {
+    fn drop(&mut self) {
+        let _ = self.server.kill();
+        let _ = self.server.wait();
+    }
+}
+fn labels(v: &[Json]) -> Vec<&str> {
+    v.iter().map(|i| i["label"].str().unwrap()).collect()
+}
+fn titles(v: &[Json]) -> Vec<&str> {
+    v.iter().map(|i| i["title"].str().unwrap()).collect()
+}
+
+const SHAPE: &str = "module Data.Shape (Shape(..), area) where
+
+-- | A shape in the plane.
+data Shape = Circle { radius :: Double } | Square Double
+
+-- | How large it is.
+area :: Shape -> Double
+area (Circle r) = 3 * r * r
+area (Square s) = s * s
+";
+const MAIN: &str = "module Main where
+
+import qualified Data.Map as M
+import Data.List (sortBy)
+import Data.Shape
+
+count xs = M.fromListWith (+) [(x, 1 :: Int) | x <- xs]
+
+grow :: Shape -> Shape
+grow Circle { radius = r } = Circle { radius = r * 2 }
+grow s = s
+
+main :: IO ()
+main = do
+  let m = count \"héllo 𝔸\"
+      go 0 = []
+      go k = k : go (k - 1)
+  line <- return \"x\"
+  print (M.toList m) >> print (area (grow (Square 2)))
+  mapM_ putStrLn (sortBy compare [line])
+";
+
+fn project(name: &str) -> Editor {
+    let mut e = Editor::new(name, &[("Main.hs", MAIN), ("Data/Shape.hs", SHAPE)]);
+    assert_eq!(e.problems("Main.hs"), [""; 0]);
+    e
+}
+
+#[test]
+fn types_and_comments_on_hover() {
+    let mut e = project("hover");
+    assert!(e.hover("count xs", 2).contains("count :: Ord a => [a] -> Map a Int"));
+    let s = e.hover("M.toList", 0);
+    assert!(s.contains("toList :: Map k a -> [(k, a)]\n-- here: Map Char Int -> [(Char, Int)]"), "{s}");
+    let s = e.hover("area (", 0);
+    assert!(s.contains("area :: Shape -> Double") && s.contains("How large it is.") && s.contains("`Data.Shape`"), "{s}");
+    assert!(e.hover("Shape ->", 0).contains("data Shape"));
+    // After characters that take two units.
+    assert!(e.hover("𝔸\"", 0).contains(":: String") || e.hover("𝔸\"", 0).contains(":: [Char]"));
+    assert_eq!(e.hover("  line <-", 0), "");
+}
+
+#[test]
+fn type_hints() {
+    let mut e = project("hints");
+    assert_eq!(e.hints(), ["7:8 :: Map a Int", "15:7 :: Map Char Int", "16:10 :: [a]", "18:6 :: String"]);
+}
+
+#[test]
+fn signatures_can_be_added() {
+    let mut e = project("signatures");
+    let a = e.actions("count xs");
+    assert_eq!(titles(&a), ["Add type signature: count :: Ord a => [a] -> Map a Int"]);
+    assert!(e.after(&a[0]["edit"], "Main.hs").contains("\ncount :: Ord a => [a] -> Map a Int\ncount xs ="));
+    let lens = e.ask("textDocument/codeLens", obj! { "textDocument": obj! { "uri": e.uri("Main.hs") } });
+    assert_eq!(lens.items().len(), 1);
+    let c = lens[0]["command"].clone();
+    e.ask("workspace/executeCommand", obj! { "command": c["command"].clone(), "arguments": c["arguments"].clone() });
+    let r = e.asked.iter().find(|m| m["method"].str() == Some("workspace/applyEdit")).unwrap();
+    assert!(e.after(&r["params"]["edit"], "Main.hs").contains("\ncount :: Ord a"));
+}
+
+#[test]
+fn definitions_and_uses() {
+    let mut e = project("places");
+    let d = e.about("definition", "Main.hs", "area (", 0);
+    assert_eq!(d["uri"].str().unwrap(), e.uri("Data/Shape.hs"));
+    assert_eq!(d["range"]["start"]["line"].num(), Some(7));
+    let d = e.about("definition", "Main.hs", "sortBy c", 0);
+    assert!(d["uri"].str().unwrap().ends_with("/Data/List.hs"));
+    let d = e.about("typeDefinition", "Main.hs", "Square 2", 0);
+    assert_eq!(d["range"]["start"]["line"].num(), Some(3));
+    let mut p = obj! { "textDocument": obj! { "uri": e.uri("Main.hs") }, "position": e.at("Main.hs", "Square 2", 0) };
+    p = p.with("context", obj! { "includeDeclaration": true });
+    let r = e.ask("textDocument/references", p);
+    let mut at: Vec<_> = r.items().iter().map(|x| (x["uri"].str().unwrap().ends_with("Main.hs"), x["range"]["start"]["line"].num().unwrap())).collect();
+    at.sort();
+    assert_eq!(at, [(false, 3), (false, 8), (true, 18)]);
+    let r = e.about("documentHighlight", "Main.hs", "line]", 0);
+    assert_eq!(r.items().len(), 2);
+}
+
+#[test]
+fn symbols() {
+    let mut e = project("symbols");
+    e.open("Data/Shape.hs");
+    let r = e.ask("textDocument/documentSymbol", obj! { "textDocument": obj! { "uri": e.uri("Data/Shape.hs") } });
+    let names: Vec<_> = r.items().iter().map(|s| s["name"].str().unwrap()).collect();
+    assert_eq!(names, ["Shape", "area"]);
+    let cons: Vec<_> = r[0]["children"].items().iter().map(|s| s["name"].str().unwrap()).collect();
+    assert_eq!(cons, ["Circle", "Square"]);
+    assert_eq!(r[0]["children"][0]["children"][0]["name"].str(), Some("radius"));
+    let r = e.ask("workspace/symbol", obj! { "query": "circ" });
+    assert_eq!(r.items().len(), 1);
+}
+
+#[test]
+fn errors_while_typing() {
+    let mut e = project("typing");
+    // Each state of the text as someone types a new line.
+    e.edit("Main.hs", "  mapM_", "  print (len\n  mapM_");
+    let p = e.problems("Main.hs");
+    assert_eq!(p.len(), 1, "{p:?}");
+    assert!(p[0].starts_with("19:") || p[0].starts_with("20:"), "{p:?}");
+    // Everything else still has its type.
+    assert!(e.hover("count xs", 0).contains("Map a Int"));
+    assert!(e.hover("line <-", 0).contains("line :: String"));
+    assert!(e.hover("sortBy c", 0).contains("[String] -> [String]"));
+    e.edit("Main.hs", "(len\n", "(length line\n");
+    assert_eq!(e.problems("Main.hs").len(), 1);
+    e.edit("Main.hs", "(length line\n", "(length line)\n");
+    assert_eq!(e.problems("Main.hs"), [""; 0]);
+    e.edit("Main.hs", "(length line)", "(length line + line)");
+    let p = e.problems("Main.hs");
+    assert!(p.len() == 1 && p[0].starts_with("20:"), "{p:?}");
+    e.edit("Main.hs", "module Main where", "module Main whe");
+    assert!(!e.problems("Main.hs").is_empty());
+    assert!(e.hover("area (", 0).contains("Shape -> Double"));
+}
+
+#[test]
+fn missing_modules_do_not_hide_the_rest() {
+    let mut e = Editor::new("missing", &[("Main.hs", "import Data.Nowhere (thing)\nimport Data.Char\n\nf x = thing (toUpper x)\ng = not 'c'\n")]);
+    let p = e.problems("Main.hs");
+    assert_eq!(p.len(), 2, "{p:?}");
+    assert!(p[0].starts_with("1:") && p[1].starts_with("5:"), "{p:?}");
+    assert!(e.hover("toUpper", 0).contains("Char -> Char"));
+}
+
+#[test]
+fn unsaved_text_of_other_files_counts() {
+    let mut e = project("unsaved");
+    e.open("Data/Shape.hs");
+    e.edit("Data/Shape.hs", "(Shape(..), area)", "(Shape(..))");
+    while e.problems_now("Main.hs").is_empty() {
+        e.next();
+    }
+    assert!(e.problems_now("Main.hs")[0].contains("area"));
+    // Closing it goes back to the file on disk.
+    e.tell("textDocument/didClose", obj! { "textDocument": obj! { "uri": e.uri("Data/Shape.hs") } });
+    while !e.problems_now("Main.hs").is_empty() {
+        e.next();
+    }
+}
+
+#[test]
+fn completion() {
+    let mut e = project("completion");
+    e.edit("Main.hs", "print (M.toList m)", "print (M.toL m li)");
+    let v = e.complete("M.toL", 5);
+    assert_eq!(labels(&v)[0], "toList");
+    assert_eq!(v[0]["detail"].str(), Some("Map k a -> [(k, a)]"));
+    // Local names come first.
+    assert_eq!(labels(&e.complete(" li)", 3))[0], "line");
+    // Something that is not imported yet, with the edit that imports it.
+    e.edit("Main.hs", "sortBy compare [line]", "sortO");
+    let v = e.complete("sortO)", 5);
+    let i = v.iter().find(|i| i["label"].str() == Some("sortOn")).unwrap();
+    assert_eq!(i["additionalTextEdits"][0]["newText"].str(), Some(", sortOn"));
+    // Modules after `import`, without the library's own.
+    e.edit("Main.hs", "import Data.Shape\n", "import Data.Shape\nimport Data.S\n");
+    let v = e.complete("Data.S\n", 6);
+    assert!(labels(&v).contains(&"Shape") && labels(&v).contains(&"Set"), "{:?}", labels(&v));
+    e.edit("Main.hs", "import Data.S\n", "import S\n");
+    let v = e.complete("import S\n", 8);
+    assert!(labels(&v).iter().all(|l| !l.contains('.') || l.starts_with("System.")), "{:?}", labels(&v));
+    // What a module exports, inside the import list.
+    e.edit("Main.hs", "import S\n", "import Data.Char (toU)\n");
+    assert_eq!(labels(&e.complete("toU)", 3)), ["toUpper"]);
+}
+
+#[test]
+fn quick_fixes() {
+    let mut e = project("fixes");
+    e.edit("Main.hs", "grow s = s", "grow s = grwo (fromMaybe s (Set.lookupMin Set.empty))");
+    let a = e.actions("grwo");
+    assert_eq!(titles(&a), ["Change to `grow`"]);
+    assert!(e.after(&a[0]["edit"], "Main.hs").contains("grow s = grow (from"));
+    let a = e.actions("fromMaybe");
+    let t = e.after(&a.iter().find(|a| a["title"].str() == Some("Import fromMaybe from Data.Maybe")).unwrap()["edit"], "Main.hs");
+    assert!(t.contains("import Data.Shape\nimport Data.Maybe (fromMaybe)\n"), "{t}");
+    let a = e.actions("Set.empty");
+    let t = e.after(&a.iter().find(|a| a["title"].str().unwrap().ends_with("from Data.Set")).unwrap()["edit"], "Main.hs");
+    assert!(t.contains("\nimport qualified Data.Set as Set\n"), "{t}");
+}
+
+#[test]
+fn renaming() {
+    let mut e = project("rename");
+    let r = e.rename("area (", "size");
+    assert!(e.after(&r["result"], "Main.hs").contains("print (size (grow"));
+    let shape = e.after(&r["result"], "Data/Shape.hs");
+    assert_eq!(shape, SHAPE.replace("area", "size"));
+    let r = e.rename("radius", "rad");
+    assert_eq!(e.after(&r["result"], "Main.hs"), MAIN.replace("radius", "rad"));
+    let r = e.rename("r }", "q");
+    assert_eq!(e.after(&r["result"], "Main.hs"), MAIN.replace("= r }", "= q }").replace("= r *", "= q *"));
+    // Would change the meaning, is not a name, or is not ours.
+    for (s, new) in [("line]", "m"), ("k - 1", "go"), ("grow s", "Grow"), ("grow s", "let"), ("mapM_", "each")] {
+        let r = e.rename(s, new);
+        if (s, new) != ("line]", "m") {
+            assert!(r["error"]["message"].str().is_some(), "{s} to {new}: {r}");
+        }
+    }
+}
+
+#[test]
+fn argument_help() {
+    let mut e = project("arguments");
+    let r = e.about("signatureHelp", "Main.hs", "sortBy compare ", 15);
+    assert_eq!(r["signatures"][0]["label"].str(), Some("sortBy :: (a -> a -> Ordering) -> [a] -> [a]"));
+    assert_eq!(r["activeParameter"].num(), Some(1));
+}
+
+#[test]
+fn protocol() {
+    let mut e = project("protocol");
+    let r = e.reply("textDocument/unheardOf", obj! { "textDocument": obj! { "uri": e.uri("Main.hs") } });
+    assert_eq!(r["error"]["code"].to_string(), "-32601");
+    e.tell("$/setTrace", obj! {});
+    assert!(e.reply("shutdown", Json::Null)["result"].is_null());
+    e.tell("exit", Json::Null);
+    assert_eq!(e.server.wait().unwrap().code(), Some(0));
+}

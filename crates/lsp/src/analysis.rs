@@ -155,8 +155,10 @@ impl Engine {
             let known = from.get(k).copied();
             if tail.is_empty() && (known.is_some() || !s.missing && Path::new(&s.file).starts_with(&self.lib)) {
                 s.deps.iter_mut().for_each(|d| *d = at[*d]);
-                let i = known.unwrap_or(self.pool.len());
                 let name = s.name;
+                // It may have been read again for a file seen the first time.
+                let known = known.or_else(|| self.pooled.get(&name).copied());
+                let i = known.unwrap_or(self.pool.len());
                 if known.is_some() {
                     self.pool[i] = s;
                 } else {

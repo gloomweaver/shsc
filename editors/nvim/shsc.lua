@@ -1,0 +1,28 @@
+-- Haskell through `shsc lsp`. Needs Neovim 0.11 or later and no plugins.
+-- Copy to ~/.config/nvim/plugin/shsc.lua
+vim.lsp.config("shsc", {
+  cmd = { vim.fn.exepath("shsc") ~= "" and "shsc" or vim.fn.expand("~/.local/bin/shsc"), "lsp" },
+  filetypes = { "haskell", "lhaskell" },
+  root_dir = function(buf, done)
+    local cabal = vim.fs.root(buf, function(name) return name:match("%.cabal$") ~= nil end)
+    done(cabal or vim.fs.root(buf, { "cabal.project", ".git" }) or vim.fs.dirname(vim.api.nvim_buf_get_name(buf)))
+  end,
+})
+vim.lsp.enable("shsc")
+
+vim.api.nvim_create_autocmd("LspAttach", {
+  callback = function(ev)
+    local client = vim.lsp.get_client_by_id(ev.data.client_id)
+    if not client or client.name ~= "shsc" then return end
+    vim.lsp.inlay_hint.enable(true, { bufnr = ev.buf })
+    -- Completion while typing; <C-y> accepts, and adds the import if needed.
+    vim.lsp.completion.enable(true, client.id, ev.buf, { autotrigger = true })
+    local map = function(key, f, desc) vim.keymap.set("n", key, f, { buffer = ev.buf, desc = desc }) end
+    -- Neovim itself has K (type), grn (rename), gra (quick fix), grr (uses), gO (outline).
+    map("gd", vim.lsp.buf.definition, "Go to definition")
+    map("<leader>h", function()
+      vim.lsp.inlay_hint.enable(not vim.lsp.inlay_hint.is_enabled({ bufnr = ev.buf }), { bufnr = ev.buf })
+    end, "Type hints on or off")
+  end,
+})
+vim.diagnostic.config({ virtual_text = true })

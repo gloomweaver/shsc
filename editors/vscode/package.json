@@ -1,0 +1,47 @@
+{
+  "name": "shsc",
+  "displayName": "shsc Haskell",
+  "description": "Types, errors, completion and navigation for Haskell from the shsc compiler",
+  "version": "0.1.0",
+  "publisher": "shsc",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": { "vscode": "^1.91.0" },
+  "categories": ["Programming Languages"],
+  "extensionKind": ["workspace"],
+  "main": "./dist/extension.js",
+  "activationEvents": ["onLanguage:haskell"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "haskell",
+        "aliases": ["Haskell"],
+        "extensions": [".hs"],
+        "configuration": "./language.json"
+      }
+    ],
+    "grammars": [
+      { "language": "haskell", "scopeName": "source.haskell", "path": "./haskell.tmLanguage.json" }
+    ],
+    "commands": [{ "command": "shsc.restart", "title": "shsc: Restart Language Server" }],
+    "configuration": {
+      "title": "shsc",
+      "properties": {
+        "shsc.path": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "description": "The shsc program. When empty: shsc from the PATH, then ~/.local/bin/shsc."
+        },
+        "shsc.sourceDirs": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "More folders to look for modules in, relative to the workspace."
+        }
+      }
+    }
+  },
+  "scripts": { "build": "esbuild src/extension.js --bundle --platform=node --external:vscode --minify --outfile=dist/extension.js" },
+  "devDependencies": { "esbuild": "^0.25.0", "vscode-languageclient": "^9.0.1" }
+}

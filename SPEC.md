@@ -72,6 +72,27 @@ starts the prompt under that name; `shsc repl` does the same. `crates/repl` hold
 - `tests/repl` has transcripts that were compared with ghci's.
 - Not there yet: the debugger (`:break`, `:step`, `:trace`), `:def`, `:cmd`.
 
+## Language server
+
+`shsc lsp` speaks the Language Server Protocol; `crates/lsp` holds it, the small
+JSON reader and writer included. Setup is in `docs/editors.md`.
+
+- **No incremental engine.** Every change checks the file and all it imports again.
+  That takes 10 to 20 ms, library included, because only the parsed library is kept
+  between runs. Measure before adding anything smarter.
+- **Broken files.** `parser::parse_recover` leaves `Expr::Bad` in gaps, treats missing
+  brackets as there, and drops only the item it cannot read. Names from dropped parts
+  (`Ast::lost`) and missing modules are not reported a second time. `parser::parse`
+  is the same parser and stops at the first error.
+- **Names.** `rename::rename_indexed` also returns every use of a name with its place
+  (`Index`). Definition, uses, rename and highlighting all come from it.
+- **Rename** checks the program as it would be afterwards, and refuses when a name
+  would change its meaning or an error would appear.
+- A crash of the compiler costs one answer, not the server. `crates/lsp/src/fuzz.rs`
+  damages programs at random; run it longer with
+  `FUZZ_ROUNDS=250 tools/capped.sh cargo test -p lsp`.
+- `crates/shsc/tests/lsp.rs` plays editor sessions.
+
 ## Stages
 
 1. **Haskell 2010 core.** Exit: 100% of the filtered `compile_and_run` Haskell

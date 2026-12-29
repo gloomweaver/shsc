@@ -105,12 +105,12 @@ fn damaged_programs_get_answers() {
                             r.below(1);
                             let s = damage(&src, &mut r);
                             if std::env::var_os("FUZZ_TRACE").is_some() {
-                                let out = std::env::temp_dir().join(format!("ghs-fuzz-now-{t}.hs"));
+                                let out = std::env::temp_dir().join(format!("shsc-fuzz-now-{t}.hs"));
                                 std::fs::write(out, &s).unwrap();
                             }
                             let run = std::panic::AssertUnwindSafe(|| ask(&mut e, f, &s, &mut r));
                             if std::panic::catch_unwind(run).is_err() {
-                                let out = std::env::temp_dir().join(format!("ghs-fuzz-{n}-{i}.hs"));
+                                let out = std::env::temp_dir().join(format!("shsc-fuzz-{n}-{i}.hs"));
                                 std::fs::write(&out, &s).unwrap();
                                 bad.push(format!("{} round {i}, kept as {}", f.display(), out.display()));
                                 e = Engine::new(root.join("lib"), Vec::new());

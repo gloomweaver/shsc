@@ -1,4 +1,4 @@
-//! The language server: `ghs lsp`, speaking the Language Server Protocol on
+//! The language server: `shsc lsp`, speaking the Language Server Protocol on
 //! stdin and stdout.
 mod analysis;
 mod features;
@@ -213,7 +213,7 @@ impl Server {
         let f = self.dirty.remove(0);
         let done = self.guard(|s| s.check(&f)).is_some();
         if !done {
-            notify("window/logMessage", obj! { "type": 1, "message": format!("ghs crashed while checking {}", f.display()) });
+            notify("window/logMessage", obj! { "type": 1, "message": format!("shsc crashed while checking {}", f.display()) });
         }
     }
 
@@ -310,7 +310,7 @@ impl Server {
                 self.requests += 1;
                 let edit = p["arguments"][0].clone();
                 send(obj! {
-                    "jsonrpc": "2.0", "id": format!("ghs-{}", self.requests), "method": "workspace/applyEdit",
+                    "jsonrpc": "2.0", "id": format!("shsc-{}", self.requests), "method": "workspace/applyEdit",
                     "params": obj! { "edit": edit },
                 });
                 return Ok(Json::Null);
@@ -319,7 +319,7 @@ impl Server {
         }
         let known = method.starts_with("textDocument/");
         let Some(f) = p["textDocument"]["uri"].str().and_then(from_uri).filter(|_| known) else {
-            return Err((-32601, format!("ghs does not know the method {method}")));
+            return Err((-32601, format!("shsc does not know the method {method}")));
         };
         let at_json = &p["position"];
         if method == "textDocument/completion" {
@@ -370,7 +370,7 @@ impl Server {
                 let v = features::missing_signatures(a, &mut self.e);
                 let lens = |(name, at, text): (Span, u32, String)| {
                     let edit = one_edit(&f, &src, at, &format!("{text}\n"), units);
-                    let c = obj! { "title": text, "command": "ghs.applyEdit", "arguments": vec![edit] };
+                    let c = obj! { "title": text, "command": "shsc.applyEdit", "arguments": vec![edit] };
                     obj! { "range": range(&src, name, units), "command": c }
                 };
                 v.into_iter().map(lens).collect::<Vec<_>>().into()
@@ -394,7 +394,7 @@ impl Server {
                 let Some((_, r)) = a.name_at(at) else { return Err((-32803, "there is no name here".into())) };
                 self.rename(i, r, p["newName"].str().unwrap_or("")).map_err(|m| (-32803, m))?
             }
-            _ => return Err((-32601, format!("ghs does not know the method {method}"))),
+            _ => return Err((-32601, format!("shsc does not know the method {method}"))),
         })
     }
 
@@ -411,7 +411,7 @@ impl Server {
             let base = self.roots.first().cloned().unwrap_or_default();
             self.e.dirs.extend(d.str().map(|d| base.join(d)));
         }
-        let command = obj! { "commands": vec!["ghs.applyEdit"] };
+        let command = obj! { "commands": vec!["shsc.applyEdit"] };
         obj! {
             "capabilities": obj! {
                 "positionEncoding": if utf8 { "utf-8" } else { "utf-16" },
@@ -431,7 +431,7 @@ impl Server {
                 "completionProvider": obj! { "triggerCharacters": vec!["."] },
                 "executeCommandProvider": command,
             },
-            "serverInfo": obj! { "name": "ghs", "version": env!("CARGO_PKG_VERSION") },
+            "serverInfo": obj! { "name": "shsc", "version": env!("CARGO_PKG_VERSION") },
         }
     }
 
@@ -704,7 +704,7 @@ fn problem(src: &str, d: &Diag, u: Units) -> Json {
             s.lo -= 1;
         }
     }
-    obj! { "range": range(src, s, u), "severity": 1, "source": "ghs", "message": d.msg.clone() }
+    obj! { "range": range(src, s, u), "severity": 1, "source": "shsc", "message": d.msg.clone() }
 }
 fn text_edit(src: &str, at: u32, text: &str, u: Units) -> Json {
     obj! { "range": range(src, Span::new(at, at), u), "newText": text }
