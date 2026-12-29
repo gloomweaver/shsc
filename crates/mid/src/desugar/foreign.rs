@@ -351,6 +351,13 @@ impl Ds<'_> {
         let t = self.raw_type(c);
         let e = self.c.var(v);
         match c {
+            CTy::Raw(_) if matches!(self.c.tys.node(t), TyNode::Con(c, _) if c == self.h.known.bytes_h || c == self.h.known.mut_bytes_h) => {
+                // C gets the bytes, which come after the header. They never move.
+                let (addr, int) = (self.c.tys.con(self.h.known.addr_h, &[]), self.c.tys.con(self.h.known.int_h, &[]));
+                let object = self.prim(Op::UnsafeCoerce, &[t], addr, &[e]);
+                let header = self.c.int(16, int);
+                (self.prim(Op::IntAdd, &[addr, int], addr, &[object, header]), addr)
+            }
             CTy::Unit | CTy::Raw(_) => (e, t),
             CTy::Bool => {
                 let x = self.c.fresh("x", self.c.vars[v.0 as usize].ty);
