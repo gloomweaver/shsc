@@ -82,7 +82,11 @@ impl Repo {
         }
         if at.len() >= 7 && at.bytes().all(|c| c.is_ascii_hexdigit()) {
             let url = format!("https://api.github.com/repos/{}/commits/{at}", self.path);
-            let c = fetch::get(&url, "application/vnd.github.sha", 1 << 10)?;
+            // It answers 422 when there is no such commit.
+            let c = match fetch::get(&url, "application/vnd.github.sha", 1 << 10) {
+                Err(e) if e.contains("422") || e.contains("not found") => Vec::new(),
+                c => c?,
+            };
             let c = String::from_utf8_lossy(&c).trim().to_string();
             if is_commit(&c) && c.starts_with(&at.to_ascii_lowercase()) {
                 return Ok((c.clone(), c));
