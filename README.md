@@ -109,8 +109,8 @@ This puts `shsc` and `shsci` into `~/.local/bin`. Without installing,
 | --- | --- |
 | `shsc run FILE.hs [ARGS]` | compile and run |
 | `shsc build FILE.hs -o OUT` | compile; `-O` optimizes with clang |
-| `shsci [FILE.hs]` | the prompt |
-| `shsc init`, `shsc build`, `shsc run` | start, build and run a project |
+| `shsci [FILE.hs]` | the prompt; `:doc NAME` shows documentation |
+| `shsc init NAME`, `shsc build`, `shsc run` | start, build and run a project |
 | `shsc install [PACKAGE]` | fetch packages from Hackage or GitHub |
 | `shsc link LIB` | use a C library |
 | `shsc fmt`, `shsc lint` | format in the style of Ormolu; find mistakes |
@@ -152,8 +152,9 @@ More in [docs/c.md](docs/c.md).
 ## Editors
 
 `shsc lsp` gives types, errors while you type, completion, navigation, renaming and quick
-fixes. The extension for VS Code is `shsc.vsix` in each release, and there is a setup for Neovim in
-`editors/nvim`; see [docs/editors.md](docs/editors.md).
+fixes. It also shows the documentation of the library, adds missing imports, and goes from
+`import C` names to the C code. The extension for VS Code is `shsc.vsix` in each release,
+and there is a setup for Neovim in `editors/nvim`; see [docs/editors.md](docs/editors.md).
 
 ## Development
 

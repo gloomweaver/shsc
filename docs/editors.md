@@ -35,21 +35,22 @@ Control.Monad`, one for each module that has it, the most likely one first.
 - An import of the same module gets the name added to its list. Everything goes where
   `shsc fmt` would put it.
 
-## Where to edit
+## Setup
 
-The compiler runs in the `haskell2-dev` VM and nothing runs on the Mac. So let the
-editor work on files inside the VM; then the paths in both places are the same.
+The editor starts `shsc lsp`, so install shsc first: see the [README](../README.md#install).
+Install the extension or plugin again when shsc gets a new version.
 
 ### VS Code
 
-1. On the Mac, install Microsoft's "Remote - SSH" extension.
-2. Choose "Remote-SSH: Connect to Host..." and enter `haskell2-dev@orb`.
-3. Open a folder of the VM, such as `~/ghs`.
-4. In that window open a terminal and install the extension into the VM:
+Download `shsc.vsix` from the
+[latest release](https://github.com/gloomweaver/shsc/releases/latest), then:
 
-   ```bash
-   code --install-extension ~/shsc.vsix
-   ```
+```bash
+code --install-extension shsc.vsix
+```
+
+When shsc is on another machine, such as a VM, open the folder there with Microsoft's
+"Remote - SSH" extension, and install `shsc.vsix` from a terminal in that window.
 
 The setting `shsc.path` names another `shsc`. "shsc: Restart Language Server" starts
 it again after an update.
@@ -64,20 +65,13 @@ error stays as it is; the log of the language server says why.
 `editors/vscode/test/links.js` tries the mouse on names in a real VS Code; the usage is at
 its top.
 
-Each release on GitHub has the extension as `shsc.vsix`. `editors/vscode/pack.sh`
-builds it from a checkout; it needs Node, pnpm and Python 3.11. The compiler itself
-needs none of them. Where there is no `shsc`, the extension says how to install it.
+`editors/vscode/pack.sh` builds the extension from a checkout; it needs Node, pnpm and
+Python 3.11. The compiler itself needs none of them. Where there is no `shsc`, the extension says how to install it.
 
 ### Neovim
 
-Neovim runs in the VM, in any terminal on the Mac:
-
-```bash
-orb -m haskell2-dev nvim
-```
-
 It needs version 0.11 or later and no plugins. Copy `editors/nvim/shsc.lua` to
-`~/.config/nvim/plugin/` in the VM.
+`~/.config/nvim/plugin/`. It is in the archive of each release and in the repository.
 
 | Keys | |
 | --- | --- |
