@@ -365,6 +365,14 @@ impl Types {
                 self.fams.map.get_mut(&c).unwrap().eqs[i].after = after;
             }
         }
+        // One that contradicts another must not say anything about the library's types.
+        for (c, i) in &bad {
+            let nothing = self.lit(TyLit::Str(vec![0]));
+            let f = self.fams.map.get_mut(c).unwrap();
+            if !f.data {
+                f.eqs[*i].lhs.fill(nothing);
+            }
+        }
         self.fams.ready = true;
         self.doubt_fams();
         bad

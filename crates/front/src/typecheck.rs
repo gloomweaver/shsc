@@ -990,6 +990,11 @@ impl<'a> Checker<'a> {
             self.wild = true;
             let mut lhs: Vec<Ty> = e.lhs.iter().map(|t| self.ty(*t)).collect();
             self.wild = false;
+            // Something in it is not in scope, which was reported.
+            if matches!(e.rhs, EqnRhs::Ty(_)) && lhs.iter().any(|t| self.t.tys.has_meta(*t)) {
+                self.tvs.clear();
+                continue;
+            }
             self.annotate(&e.kinds, &[], &tvs);
             if let Some(i) = e.inst {
                 let i = &h.insts[i.0 as usize];
@@ -1789,6 +1794,7 @@ impl<'a> Checker<'a> {
 
     fn fun(&mut self, ms: List<MatchId>, want: Option<Ty>, span: Span) {
         let Some(first) = self.h.list(ms).next() else { return };
+        self.span = span;
         let n = self.h.matches[first.0 as usize].pats.len;
         let mut t = want.unwrap_or_else(|| self.fresh());
         let mut args = Vec::new();
