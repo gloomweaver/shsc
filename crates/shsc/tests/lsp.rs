@@ -133,6 +133,14 @@ impl Editor {
         let p = obj! { "textDocument": obj! { "uri": self.uri(f) }, "position": self.at(f, s, skip) };
         self.ask(&format!("textDocument/{method}"), p)
     }
+    /// Where a jump goes, `file:line:from-to`, and the whole path.
+    fn jump(&mut self, kind: &str, f: &str, s: &str, skip: usize) -> (String, String) {
+        let d = self.about(kind, f, s, skip);
+        let path = d["uri"].str().unwrap_or("").trim_start_matches("file://").to_string();
+        let (r, f) = (&d["range"], path.rsplit('/').next().unwrap());
+        let n = |j: &Json| j.num().unwrap_or(0);
+        (format!("{f}:{}:{}-{}", n(&r["start"]["line"]) + 1, n(&r["start"]["character"]), n(&r["end"]["character"])), path)
+    }
     fn hover(&mut self, s: &str, skip: usize) -> String {
         self.about("hover", "Main.hs", s, skip)["contents"]["value"].str().unwrap_or("").to_string()
     }
@@ -558,11 +566,11 @@ fn c_headers() {
     assert!(e.hover("DIM", 1).contains("#define DIM 3"));
     assert!(e.hover("lamp.h", 1).contains("#include \"lamp.h\""));
 
-    let d = e.about("definition", "Main.hs", "lampTurn", 1);
+    let d = e.about("declaration", "Main.hs", "lampTurn", 1);
     assert_eq!(d["uri"].str(), Some(&e.uri("lamp.h")[..]));
     let from = |d: &Json| (d["range"]["start"]["line"].num(), d["range"]["start"]["character"].num(), d["range"]["end"]["character"].num());
     assert_eq!(from(&d), (Some(3), Some(19), Some(27)));
-    assert_eq!(from(&e.about("definition", "Main.hs", "lamp_watts", 1)), (Some(1), Some(26), Some(31)));
+    assert_eq!(from(&e.about("declaration", "Main.hs", "lamp_watts", 1)), (Some(1), Some(26), Some(31)));
     // Names of the header are not ours to change.
     assert!(!e.rename("lampTurn", "x")["error"].is_null());
 
@@ -603,7 +611,7 @@ fn c_files() {
         ("own.c", "static int hidden(int n) { return n; }\n// Three times.\nint triple(int n) { return 3 * hidden(n); }\nint gone(int);\n"),
     ]);
     assert_eq!(e.problems("Main.hs"), [""; 0]);
-    let d = e.about("definition", "Main.hs", "triple", 1);
+    let d = e.about("implementation", "Main.hs", "triple", 1);
     assert_eq!((d["uri"].str(), d["range"]["start"]["line"].num()), (Some(&e.uri("own.c")[..]), Some(2)));
     e.edit("Main.hs", "O.triple 2", "O.hidden 2");
     assert!(e.problems("Main.hs")[0].contains("not in scope"));
@@ -617,7 +625,7 @@ fn c_files() {
     assert!(p[0].starts_with("2:clang cannot read `own.c': ") && p[0].contains("own.c:1:28: error: use of undeclared identifier 'm'"), "{p:?}");
 }
 
-/// The definition of a C function is its body, and the declaration is in the header.
+/// The implementation of a C function is its body, and the declaration is in the header.
 #[test]
 fn c_bodies() {
     let main = "import C \"vec.h\" as V\n\nmain :: IO ()\nmain = do\n  V.twice 2 >>= print\n  V.vec_len 2 >>= print\n  V.where_am_i\n  V.inside 2 >>= print\n  print V.LIMIT\n  V.gone\n";
@@ -630,26 +638,90 @@ fn c_bodies() {
         ("c/good.c", "\nvoid where_am_i(void) {}\n"), ("c/bad.c", "void where_am_i(void) {}\n"),
     ]);
     e.problems("Main.hs");
-    let mut to = |kind: &str, name: &str| {
-        let d = e.about(kind, "Main.hs", name, 1);
-        let (r, f) = (&d["range"], d["uri"].str().unwrap_or("").rsplit('/').next().unwrap().to_string());
-        let n = |j: &Json| j.num().unwrap();
-        format!("{f}:{}:{}-{}", n(&r["start"]["line"]) + 1, n(&r["start"]["character"]), n(&r["end"]["character"]))
-    };
-    for kind in ["definition", "implementation"] {
-        assert_eq!(to(kind, "twice"), "vec.c:10:0-5");
-        assert_eq!(to(kind, "vec_len"), "vec.c:14:2-23");
-        assert_eq!(to(kind, "where_am_i"), "good.c:2:5-15");
+    let view = e.jump("definition", "Main.hs", "twice", 1).1;
+    e.open(&view);
+    let mut to = |kind: &str, name: &str| e.jump(kind, "Main.hs", name, 1).0;
+    let all = [
+        ("twice", "vec.c:10:0-5"), ("vec_len", "vec.c:14:2-23"), ("where_am_i", "good.c:2:5-15"),
         // Only in the header.
-        assert_eq!(to(kind, "inside"), "vec.h:5:18-24");
-        assert_eq!(to(kind, "LIMIT"), "vec.h:1:8-13");
-        assert_eq!(to(kind, "gone"), "vec.h:6:5-9");
+        ("inside", "vec.h:5:18-24"), ("LIMIT", "vec.h:1:8-13"), ("gone", "vec.h:6:5-9"),
+    ];
+    for (name, c) in all {
+        assert_eq!(to("implementation", name), c);
+        assert!(to("definition", name).starts_with("Vec.hs:"), "{name}");
     }
     assert_eq!(to("declaration", "twice"), "vec.h:2:4-9");
     assert_eq!(to("declaration", "main ="), "Main.hs:4:0-4");
     std::fs::write(e.dir.join("c/vec.c"), vec.replace("int\ntwice", "int twice")).unwrap();
-    let d = e.about("definition", "Main.hs", "twice", 1);
+    let d = e.about("implementation", "Main.hs", "twice", 1);
     assert_eq!(d["range"]["start"]["line"].num(), Some(8));
+    // The same from the binding.
+    std::fs::write(e.dir.join("c/vec.c"), vec).unwrap();
+    for (name, c) in all {
+        for kind in ["definition", "implementation"] {
+            assert_eq!(e.jump(kind, &view, &format!("{name} ::"), 1).0, c);
+        }
+    }
+    assert_eq!(e.jump("declaration", &view, "twice ::", 1).0, "vec.h:2:4-9");
+}
+
+/// Definition goes to the Haskell side of `import C` first.
+#[test]
+fn c_bindings() {
+    let mut e = Editor::new("cview", &[("Main.hs", LAMPS), ("lamp.h", LAMP), ("shsc.yaml", "name: lamps\nversion: 0.1.0\n")]);
+    assert_eq!(e.problems("Main.hs"), [""; 0]);
+    let (at, view) = e.jump("definition", "Main.hs", "lampTurn", 1);
+    let text = std::fs::read_to_string(&view).unwrap();
+    let place = |s: &str, skip: usize, name: &str| {
+        let i = text.find(s).unwrap_or_else(|| panic!("no {s} in {text}")) + skip;
+        let col = i - text[..i].rfind('\n').map_or(0, |n| n + 1);
+        format!("Lamp.hs:{}:{col}-{}", text[..i].matches('\n').count() + 1, col + name.len())
+    };
+    assert_eq!(at, place("lampTurn :: Lamp -> CInt -> IO Lamp\n", 0, "lampTurn"));
+    assert_eq!(e.jump("definition", "Main.hs", "lamp_watts", 1).0, place("lamp_watts :: CInt", 0, "lamp_watts"));
+    assert_eq!(e.jump("definition", "Main.hs", "DIM", 1).0, place("pattern DIM :: Num a => a", 8, "DIM"));
+    assert_eq!(e.jump("definition", "Main.hs", "Lamp 40", 1).0, place("data Lamp = Lamp", 12, "Lamp"));
+    assert_eq!(e.jump("definition", "Main.hs", "lamp.h", 1).0, place("module Lamp", 7, "Lamp"));
+    assert!(std::fs::metadata(&view).unwrap().permissions().readonly());
+
+    // It is only there to be read.
+    e.open(&view);
+    assert_eq!(e.problems(&view), [""; 0]);
+    assert_eq!(e.advice(&view), [""; 0]);
+    let doc = obj! { "textDocument": obj! { "uri": e.uri(&view) } };
+    for m in ["codeLens", "documentSymbol", "formatting"] {
+        assert!(e.ask(&format!("textDocument/{m}"), doc.clone()).is_null(), "{m}");
+    }
+    assert!(e.about("completion", &view, "lampTurn ::", 3).is_null());
+    assert_eq!(e.jump("definition", &view, "lampTurn ::", 1).0, "lamp.h:4:19-27");
+    assert_eq!(e.jump("definition", &view, "Lamp -> CInt", 1).0, place("data Lamp", 5, "Lamp"));
+    assert_eq!(e.jump("definition", &view, "data Lamp", 6).0.split(':').next(), Some("lamp.h"));
+    assert_eq!(e.jump("definition", &view, "module Lamp", 8).0, "lamp.h:1:0-0");
+    assert!(e.about("definition", &view, "CInt -> IO", 1).is_null());
+    assert!(e.about("hover", &view, "lampTurn ::", 1)["contents"]["value"].str().unwrap().contains("Lamp LampTurn(Lamp l, int by)"));
+
+    // Editing goes on in the other file.
+    e.edit("Main.hs", "lampTurn", "lampTurm");
+    assert_eq!(e.problems("Main.hs").len(), 1);
+}
+
+/// A `foreign import` is a binding itself.
+#[test]
+fn c_foreign() {
+    let main = "import Foreign.C\n\nforeign import ccall \"twice\" two :: CInt -> IO CInt\nforeign import ccall \"vec.h three\" three :: CInt -> IO CInt\nforeign import ccall \"sin\" sine :: Double -> Double\n\nmain :: IO ()\nmain = two 2 >>= three >> print (sine 1)\n";
+    let mut e = Editor::new("cforeign", &[
+        ("Main.hs", main), ("shsc.yaml", "name: vecs\nc-libs:\n  vec: {sources: [vec.c]}\n"),
+        ("vec.h", "int twice(int);\nint three(int);\n"), ("vec.c", "int twice(int n) { return 2 * n; }\n"),
+    ]);
+    e.problems("Main.hs");
+    assert_eq!(e.jump("definition", "Main.hs", "two 2", 1).0, "Main.hs:3:29-32");
+    assert_eq!(e.jump("definition", "Main.hs", "two ::", 1).0, "vec.c:1:4-9");
+    assert_eq!(e.jump("implementation", "Main.hs", "two 2", 1).0, "vec.c:1:4-9");
+    // Not in the source, so the header has to do.
+    assert_eq!(e.jump("definition", "Main.hs", "three ::", 1).0, "vec.h:2:4-9");
+    assert_eq!(e.jump("declaration", "Main.hs", "three >>", 1).0, "vec.h:2:4-9");
+    // Nothing is known of this one.
+    assert_eq!(e.jump("definition", "Main.hs", "sine ::", 1).0, "Main.hs:5:27-31");
 }
 
 /// From every character of a name, the editor is told the whole of it.

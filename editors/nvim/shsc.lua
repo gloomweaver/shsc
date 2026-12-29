@@ -4,6 +4,9 @@ vim.lsp.config("shsc", {
   cmd = { vim.fn.exepath("shsc") ~= "" and "shsc" or vim.fn.expand("~/.local/bin/shsc"), "lsp" },
   filetypes = { "haskell", "lhaskell" },
   root_dir = function(buf, done)
+    -- What `import C` makes of a header is for the server that opened it.
+    local running = vim.lsp.get_clients({ name = "shsc" })[1]
+    if running and vim.api.nvim_buf_get_name(buf):find("/shsc/c/", 1, true) then return done(running.root_dir) end
     local cabal = vim.fs.root(buf, function(name) return name:match("%.cabal$") ~= nil end)
     done(cabal or vim.fs.root(buf, { "cabal.project", ".git" }) or vim.fs.dirname(vim.api.nvim_buf_get_name(buf)))
   end,
@@ -21,6 +24,15 @@ vim.api.nvim_create_autocmd("LspAttach", {
     -- Neovim itself has K (type), grn (rename), gra (quick fix), grr (uses), gO (outline).
     map("gd", vim.lsp.buf.definition, "Go to definition")
     map("gD", vim.lsp.buf.declaration, "Go to declaration, for C the header")
+    -- Neovim opens a list even for the one place there is.
+    map("gri", function()
+      vim.lsp.buf.implementation({
+        on_list = function(found)
+          vim.fn.setqflist({}, " ", found)
+          vim.cmd(#found.items == 1 and "cfirst" or "copen")
+        end,
+      })
+    end, "Go to implementation, for C the code of the function")
     map("<leader>f", function() vim.lsp.buf.format({ name = "shsc" }) end, "Format as shsc fmt does")
     -- `vim.g.shsc_format_on_save = true` in init.lua formats whenever a file is saved.
     vim.api.nvim_create_autocmd("BufWritePre", {

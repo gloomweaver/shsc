@@ -6,7 +6,7 @@
 - type hints in the text for definitions without a signature, `<-` and lambdas
 - errors while you type; the rest of the file keeps working while a part is broken
 - go to definition and to the type's definition, also into the library
-- from a name of `import C` to the C code of the function, or to its header; see [c.md](c.md)
+- from a name of `import C` to its Haskell type and comment, and from there to the C code; see [c.md](c.md)
 - uses, rename across files, outline, search for names in the project
 - completion, which also adds missing imports
 - the types of a function's arguments while you write a call
@@ -67,7 +67,7 @@ It needs version 0.11 or later and no plugins. Copy `editors/nvim/shsc.lua` to
 | --- | --- |
 | `K` | type and comment |
 | `gd`, `grr` | definition, uses |
-| `gD` | the declaration, which for C is in the header |
+| `gD`, `gri` | for C: the header, the code of the function |
 | `grn`, `gra` | rename, quick fix |
 | `gO` | outline |
 | `<C-y>` | accept a completion |

@@ -70,7 +70,8 @@
       },
       "files.readonlyInclude": {
         "**/.shsc/store/**": true,
-        "**/.shsc/c/**": true
+        "**/.shsc/c/**": true,
+        "**/.cache/shsc/c/**": true
       }
     }
   },

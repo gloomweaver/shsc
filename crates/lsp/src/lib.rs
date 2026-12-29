@@ -8,6 +8,7 @@ pub mod json;
 mod text;
 
 use analysis::{Analysis, Def, Engine};
+use cimport::view;
 use features::Offer;
 use front::hir::VarKind;
 use front::load::Unit;
@@ -258,6 +259,10 @@ impl Server {
         let units = self.units;
         let mut by_file: HashMap<PathBuf, Vec<Json>> = HashMap::new();
         by_file.insert(f.into(), Vec::new());
+        if view::opened(f).is_some() {
+            self.found.insert(f.into(), by_file);
+            return self.publish();
+        }
         match self.analysis(f) {
             Err(m) => by_file.get_mut(f).unwrap().push(problem(&src, &Diag::new(Span::default(), m), units)),
             Ok(i) => {
@@ -362,11 +367,17 @@ impl Server {
             return Err((-32601, format!("shsc does not know the method {method}")));
         };
         let at_json = &p["position"];
+        if ["completion", "formatting"].iter().any(|m| method.ends_with(m)) && view::opened(&f).is_some() {
+            return Ok(Json::Null);
+        }
         if method == "textDocument/completion" {
             return Ok(self.completion(&f, at_json));
         }
         if method == "textDocument/formatting" {
             return Ok(self.format(&f));
+        }
+        if let Some(v) = view::opened(&f) {
+            return Ok(self.in_view(&f, &v, method, at_json));
         }
         let i = self.analysis(&f).map_err(|m| (-32803, m))?;
         let a = &mut self.fresh[i];
@@ -382,11 +393,17 @@ impl Server {
                     if method.ends_with("typeDefinition") { features::type_def(a, r, s) } else { Some(r) }
                 });
                 let from = a.name_near(at).map(|(s, _)| range(&src, a.written(s), units));
-                // Of C, the header is the declaration.
-                let body = ["definition", "implementation"].iter().any(|m| method.ends_with(&format!("/{m}")));
                 let d = r.and_then(|r| {
-                    let body = if body { self.e.body(&f, &a.f.out, r) } else { None };
-                    body.or_else(|| self.e.def(&a.f.out, r))
+                    let out = &a.f.out;
+                    let here = self.e.def(out, r);
+                    // From C to Haskell there are two steps: the use, its binding, the C code.
+                    let c = match method.rsplit('/').next() {
+                        Some("implementation") => self.e.c_side(&f, out, r, true),
+                        Some("declaration") => self.e.c_side(&f, out, r, false),
+                        _ if here.as_ref().is_some_and(|d| Path::new(&d.file) == f && d.span.lo <= at && at <= d.span.hi) => self.e.c_side(&f, out, r, true),
+                        _ => self.e.binding(&f, out, r),
+                    };
+                    c.or(here)
                 });
                 let Some(to) = d.and_then(|d| self.place(&d)) else { return Ok(Json::Null) };
                 if !self.links.iter().any(|m| method.ends_with(&format!("/{m}"))) {
@@ -455,6 +472,40 @@ impl Server {
             }
             _ => return Err((-32601, format!("shsc does not know the method {method}"))),
         })
+    }
+
+    /// A file with what `import C` brings into scope is only there to be read.
+    fn in_view(&mut self, f: &Path, v: &view::Opened, method: &str, pos: &Json) -> Json {
+        let units = self.units;
+        let text = self.e.text(f).unwrap_or_default();
+        let Some((n, lo, hi)) = view::named(&text, offset(&text, pos, units)) else { return Json::Null };
+        let from = range(&text, Span::new(lo as u32, hi as u32), units);
+        let item = match &n {
+            view::Named::Module => None,
+            view::Named::Item(n, is_type) => v.module.item(n, *is_type),
+            view::Named::Use(n) => v.module.item(n, true),
+        };
+        if item.is_none() && n != view::Named::Module {
+            return Json::Null;
+        }
+        let kind = method.rsplit('/').next().unwrap_or("");
+        if kind == "hover" {
+            let Some(i) = item else { return Json::Null };
+            let s = format!("```c\n{}\n```\n\n*Declared in `{}`, line {}*", i.decl, i.file, i.line);
+            return obj! { "contents": obj! { "kind": "markdown", "value": s }, "range": from };
+        }
+        // The project knows where the library's code is.
+        let near = v.project.as_deref().unwrap_or(f.parent().unwrap_or(f)).join("Main.hs");
+        let d = match (kind, &n) {
+            ("definition" | "typeDefinition", view::Named::Use(n)) => {
+                let at = v.module.view().find(n, true);
+                at.map(|(lo, hi)| Def { file: f.display().to_string(), span: Span::new(lo as u32, hi as u32) })
+            }
+            ("definition" | "implementation", _) => self.e.c_item(&near, &v.module, item, true),
+            ("declaration" | "typeDefinition", _) => self.e.c_item(&near, &v.module, item, false),
+            _ => None,
+        };
+        d.and_then(|d| self.place(&d)).into()
     }
 
     fn initialize(&mut self, p: &Json) -> Json {
@@ -636,7 +687,7 @@ impl Server {
         files.push(also.into());
         files.sort();
         files.dedup();
-        files.retain(|f| self.e.text(f).is_some_and(|t| t.contains(word)));
+        files.retain(|f| view::opened(f).is_none() && self.e.text(f).is_some_and(|t| t.contains(word)));
         files
     }
 

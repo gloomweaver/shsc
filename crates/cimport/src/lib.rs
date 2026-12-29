@@ -8,6 +8,7 @@ pub mod bodies;
 mod gen;
 mod json;
 mod types;
+pub mod view;
 
 use json::{Node, Reader};
 use std::collections::{HashMap, HashSet};
@@ -116,7 +117,7 @@ pub fn module(header: &str, cflags: &[String], dirs: &[PathBuf]) -> Result<Arc<C
         flags.extend(["-idirafter".into(), d.to_string()]);
     }
     let env: Vec<String> = ["CPATH", "C_INCLUDE_PATH", "SDKROOT"].iter().map(|v| std::env::var(v).unwrap_or_default()).collect();
-    let me = [include_str!("lib.rs"), include_str!("gen.rs"), include_str!("types.rs"), include_str!("json.rs")].concat();
+    let me = [include_str!("lib.rs"), include_str!("gen.rs"), include_str!("types.rs"), include_str!("json.rs"), include_str!("view.rs")].concat();
     let key = hash(&[&me, header, &flags.join("\0"), &clang.display().to_string(), &stamp(&clang), &env.join("\0")]);
     let fresh = |m: &CModule, s: &[String]| m.files.iter().zip(s).all(|(f, s)| stamp(f) == *s);
     let known = KNOWN.get_or_init(Default::default);
@@ -124,7 +125,7 @@ pub fn module(header: &str, cflags: &[String], dirs: &[PathBuf]) -> Result<Arc<C
         return Ok(m.clone());
     }
     let dir = cache().join(&key);
-    let (m, stamps) = match load(&dir, header, &flags).filter(|(m, s)| fresh(m, s)) {
+    let (m, stamps) = match load(&dir, Some(&flags)).filter(|(m, s)| fresh(m, s)) {
         Some(x) => x,
         None => {
             let m = read(&clang, header, &flags, &dir)?;
@@ -142,7 +143,10 @@ pub fn module(header: &str, cflags: &[String], dirs: &[PathBuf]) -> Result<Arc<C
 fn save(m: &CModule, stamps: &[String]) -> std::io::Result<()> {
     std::fs::create_dir_all(&m.dir)?;
     let line = |s: &str| s.replace('\\', "\\\\").replace('\n', "\\n").replace('\t', "\\t");
-    let mut s = String::new();
+    let mut s = format!("header\t{}\n", line(&m.header));
+    for f in &m.flags {
+        s.push_str(&format!("flag\t{}\n", line(f)));
+    }
     for (f, t) in m.files.iter().zip(stamps) {
         s.push_str(&format!("file\t{t}\t{}\n", line(&f.display().to_string())));
     }
@@ -162,15 +166,14 @@ fn save(m: &CModule, stamps: &[String]) -> std::io::Result<()> {
     Ok(())
 }
 
-fn load(dir: &Path, header: &str, flags: &[String]) -> Option<(CModule, Vec<String>)> {
+/// `flags` are those that it has to have been read with.
+fn load(dir: &Path, flags: Option<&[String]>) -> Option<(CModule, Vec<String>)> {
     let list = std::fs::read_to_string(dir.join("list")).ok()?;
     let text = |n: &str| std::fs::read_to_string(dir.join(n)).ok();
     let mut m = CModule {
-        header: header.into(),
         text: text("module.hs")?,
         shim: text("shim.c")?,
         dir: dir.into(),
-        flags: flags.to_vec(),
         ..Default::default()
     };
     let word = |s: &str| {
@@ -190,6 +193,8 @@ fn load(dir: &Path, header: &str, flags: &[String]) -> Option<(CModule, Vec<Stri
     let mut stamps = Vec::new();
     for l in list.lines() {
         match l.split('\t').collect::<Vec<_>>()[..] {
+            ["header", h] => m.header = word(h),
+            ["flag", f] => m.flags.push(word(f)),
             ["file", t, f] => {
                 stamps.push(t.to_string());
                 m.files.push(word(f).into());
@@ -207,7 +212,7 @@ fn load(dir: &Path, header: &str, flags: &[String]) -> Option<(CModule, Vec<Stri
             _ => return None,
         }
     }
-    Some((m, stamps))
+    flags.is_none_or(|f| f == m.flags).then_some((m, stamps))
 }
 
 /// Runs clang on a text and gives its output, its messages and its success.

@@ -3,8 +3,9 @@
 //! The whole program is renamed and checked again each time, which takes a few
 //! milliseconds. Only the parsed library is kept between runs.
 use crate::text::{narrow, words, Word};
-use cimport::CModule;
-use front::hir::{ModId, VarId};
+use cimport::bodies::Code;
+use cimport::{CModule, Item};
+use front::hir::{ModId, VarId, VarKind};
 use front::lint::{self, Finding};
 use front::load::{Loader, Source, Unit};
 use front::rename::{self, Ref, Ty, Val};
@@ -388,42 +389,95 @@ impl Engine {
             .collect()
     }
 
-    /// Where a C function that `file` uses is written, if its library was built from
-    /// source. `def` only finds the header.
-    pub fn body(&mut self, file: &Path, out: &rename::Output, r: Ref) -> Option<Def> {
-        let (c, item) = header(out, r, &self.names)?;
-        let name = item.map(|i| i.symbol.clone()).filter(|s| !s.is_empty())?;
-        let own = c.code();
+    /// Where a C function that the project of `file` uses is written, if its library
+    /// was built from source. `own` is the code of `import C "x.c"`.
+    fn body_of(&mut self, file: &Path, name: &str, own: Option<Code>) -> Option<Def> {
         let units = self.project(file).0;
-        let b = own.iter().chain(units.first().into_iter().flat_map(|u| &u.c_code)).find_map(|c| c.find(&name))?;
+        let b = own.iter().chain(units.first().into_iter().flat_map(|u| &u.c_code)).find_map(|c| c.find(name))?;
         let text = self.text(&b.file)?;
         let at: usize = text.split_inclusive('\n').take(b.line.max(1) as usize - 1).map(str::len).sum();
         let line = text.get(at..)?.lines().next().unwrap_or("");
         let word = |c: char| c.is_alphanumeric() || c == '_';
         let whole = |i: &usize| !line[..*i].ends_with(word) && !line[i + name.len()..].starts_with(word);
         // A macro may put the name together. Then it is all of the line.
-        let (lo, len) = match line.match_indices(&name).map(|m| m.0).find(whole) {
+        let (lo, len) = match line.match_indices(name).map(|m| m.0).find(whole) {
             Some(i) => (i, name.len()),
             None => (line.len() - line.trim_start().len(), line.trim().len()),
         };
         let lo = (at + lo) as u32;
         Some(Def { file: b.file.display().to_string(), span: Span::new(lo, lo + len as u32) })
     }
+    /// The declaration in a header, or the header.
+    fn declared(&self, c: &CModule, i: Option<&Item>) -> Option<Def> {
+        let (file, line, col) = match i {
+            Some(i) => (PathBuf::from(&i.file), i.line, i.col),
+            None => (c.files.first()?.clone(), 1, 1),
+        };
+        let text = self.text(&file)?;
+        let at: usize = text.split_inclusive('\n').take(line.max(1) as usize - 1).map(str::len).sum();
+        let at = (at + col.max(1) as usize - 1).min(text.len());
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let len = text.get(at..)?.find(|c| !word(c)).unwrap_or(0) * i.is_some() as usize;
+        Some(Def { file: file.display().to_string(), span: Span::new(at as u32, (at + len) as u32) })
+    }
+
+    /// The C side of a name of `import C` or of a `foreign import`: with `body` where
+    /// the function is written, if that is known, else where the header declares it.
+    pub fn c_side(&mut self, file: &Path, out: &rename::Output, r: Ref, body: bool) -> Option<Def> {
+        if let Some((c, i)) = header(out, r, &self.names) {
+            return self.c_item(file, c, i, body);
+        }
+        let Ref::Val(Val::Var(v)) = r else { return None };
+        let VarKind::Foreign(k) = out.hir.var(v).kind else { return None };
+        let f = &out.hir.foreigns[k as usize];
+        if f.prim {
+            return None;
+        }
+        let name = f.entity.trim_start_matches('&');
+        if ["wrapper", "*"].contains(&name) {
+            return None;
+        }
+        let found = if body { self.body_of(file, name, None) } else { None };
+        found.or_else(|| {
+            let fits = |c: &CModule| c.items.iter().find(|i| i.symbol == name).cloned();
+            let known = out.hir.modules.iter().filter_map(|m| m.c.as_deref()).find_map(|c| self.declared(c, Some(&fits(c)?)));
+            known.or_else(|| {
+                // As in `foreign import ccall "math.h sin"`.
+                let var = out.hir.var(v);
+                let src = &out.hir.modules[var.module.0 as usize].src;
+                let decl = src.get(..var.span.hi as usize)?;
+                let mut words = decl[decl.rfind("foreign")?..].split(|c: char| c == '"' || c.is_whitespace());
+                let h = words.find(|w| w.ends_with(".h"))?;
+                let flags = self.project(file).0.first().map(|u| u.cflags.clone()).unwrap_or_default();
+                let dirs: Vec<PathBuf> = file.parent().map(Path::to_path_buf).into_iter().collect();
+                let c = cimport::module(h, &flags, &dirs).ok()?;
+                self.declared(&c, Some(&fits(&c)?))
+            })
+        })
+    }
+    pub fn c_item(&mut self, file: &Path, c: &CModule, i: Option<&Item>, body: bool) -> Option<Def> {
+        let name = i.map(|i| i.symbol.as_str()).filter(|s| body && !s.is_empty());
+        let found = name.and_then(|n| self.body_of(file, n, c.code()));
+        found.or_else(|| self.declared(c, i))
+    }
+
+    /// Where the Haskell side of a name of `import C` can be read.
+    pub fn binding(&mut self, file: &Path, out: &rename::Output, r: Ref) -> Option<Def> {
+        let (c, i) = header(out, r, &self.names)?;
+        let project = file.ancestors().skip(1).find(|d| d.join("shsc.yaml").is_file());
+        let (p, v) = c.write_view(project)?;
+        let (lo, hi) = match i {
+            Some(i) => v.find(&i.name, i.is_type)?,
+            None => v.module(),
+        };
+        Some(Def { file: p.display().to_string(), span: Span::new(lo as u32, hi as u32) })
+    }
 
     /// The definition of what a name refers to.
     pub fn def(&mut self, out: &rename::Output, r: Ref) -> Option<Def> {
         let h = &out.hir;
         if let Some((c, i)) = header(out, r, &self.names) {
-            let (file, line, col) = match i {
-                Some(i) => (PathBuf::from(&i.file), i.line, i.col),
-                None => (c.files.first()?.clone(), 1, 1),
-            };
-            let text = self.text(&file)?;
-            let at: usize = text.split_inclusive('\n').take(line.max(1) as usize - 1).map(str::len).sum();
-            let at = (at + col.max(1) as usize - 1).min(text.len());
-            let word = |c: char| c.is_alphanumeric() || c == '_';
-            let len = text.get(at..)?.find(|c| !word(c)).unwrap_or(0) * i.is_some() as usize;
-            return Some(Def { file: file.display().to_string(), span: Span::new(at as u32, (at + len) as u32) });
+            return self.declared(c, i);
         }
         let (module, span) = match r {
             Ref::Mod(m) => {

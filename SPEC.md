@@ -177,7 +177,11 @@ pragmas for linking: a source file never says where a library is.
   its `.pc` files say how to use it, and cmake's graph of targets which libraries of the
   system it needs, since an archive does not. Results are in `~/.shsc/c`, keyed by source,
   options and compiler. Other build systems are refused with a way out.
-- **Bodies of C functions** (`cimport::bodies`), for Go to Definition: the preprocessor runs
+- **From Haskell to C in two steps.** Go to Definition opens a Haskell file with the types
+  of an `import C` (`cimport::view`), made from the module that the compiler uses, and from
+  there the C code. Every jump has one target, so that no editor shows a list. The server
+  only looks names up in that file; it does not check it.
+- **Bodies of C functions** (`cimport::bodies`), for these jumps: the preprocessor runs
   with the flags of the build and its output is searched for functions, which settles
   `#if`, included files and macros. After a cmake build of a repository this list is kept
   next to the library. For files that can change it is made when it is needed.

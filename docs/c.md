@@ -160,11 +160,30 @@ works as well, with the type you give it.
 ## In the editor and at the prompt
 
 The language server completes after `X.`, shows the Haskell type with the C declaration
-and its comment. Go to Definition and Go to Implementation open the C code of the
-function, if shsc builds the library: files of your own, folders and GitHub. It is the
-code that was built, so of several files for different systems it opens the right one. Go
-to Declaration opens the header, and so do all three for libraries of the system, macros
-and types. Sources and headers in `~/.shsc` are read-only, as other projects use them too.
+and its comment. Three commands lead from there to C, each to one place:
+
+| | |
+| --- | --- |
+| Go to Definition | the Haskell side: the header as Haskell sees it. There, once more goes to the C code |
+| Go to Implementation | the C code of the function |
+| Go to Declaration | the header |
+
+The Haskell side is a file that shsc makes from the header, with the type of everything
+that `import C` brings into scope and the header's comments:
+
+```haskell
+-- | Draw a color-filled circle (Vector version)
+-- C: void DrawCircleV(Vector2 center, float radius, Color color)
+drawCircleV :: Vector2 -> Float -> Color -> IO ()
+```
+
+It is there to read and cannot be changed. A `foreign import` that you write yourself is
+the Haskell side already: Go to Definition leads from a use to it, and from it to C.
+
+shsc knows the C code of libraries that it builds: files of your own, folders and GitHub.
+It is the code that was built, so of several files for different systems it opens the right
+one. For libraries of the system, macros and types it opens the header instead. Sources and
+headers in `~/.shsc` are read-only, as other projects use them too.
 
 If the header or the library is missing, the import says so. A library from source shows
 up there once `shsc install`, `build` or `run` has built it. After `shsc link` the open
