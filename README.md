@@ -24,11 +24,10 @@ Early, and not a replacement for GHC. For recreational coding.
 
 - It handles Haskell 2010 and a growing part of `GHC2024`, with type families,
   `Generic` and [Template Haskell](docs/splices.md).
-- **Packages:** 29 of 30 well-known Hackage packages compile completely, such as `text`,
-  `vector`, `containers`, `aeson`, `lens`, `megaparsec`, `conduit`, `hspec` and `warp`. Not yet:
-  `pandoc`, and `servant-client`, which is not among the 30. Of 150 random packages with few
-  dependencies, 117 compile. Measured on 2026-12-30 by importing all modules, not by running the packages' own
-  tests.
+- **Packages:** all of 30 well-known Hackage packages compile completely, such as `text`,
+  `vector`, `aeson`, `lens`, `conduit`, `hspec`, `warp` and `pandoc`. Not yet: `servant-client`,
+  which is not among the 30. Of 150 random packages with few dependencies, 117 compile.
+  Measured on 2026-12-30 by importing all modules, not by running the packages' own tests.
 - **Platforms:** macOS 15 and later on Apple silicon, and Linux on ARM64 and x86-64 with
   glibc 2.35 or later (Ubuntu 22.04 and newer). Developed on Linux on ARM64. Tested
   on both kinds of Linux and on macOS 15, 26 and 27. Not for Macs with Intel processors.

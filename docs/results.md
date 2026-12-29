@@ -659,7 +659,7 @@ shsc relative to ghc -O1 over 73 programs (geometric mean): compile 0.121, run 3
 | `.cabal` files on Hackage that can be read | 157,742 of 157,742, in 4 s |
 | Resolver against cabal 3.16, 160 random packages, GHC 9.10.3's own packages taken as given | 94 solved by both, 56 by neither, 10 differ |
 | Well-known packages (aeson, lens, pandoc, text, vector, ...) that resolve and fetch | 30 of 30 |
-| ... whose modules all compile | 29 of 30 (not pandoc) |
+| ... whose modules all compile | 30 of 30 |
 | Random packages that need only base, containers, array, split, void or pretty: resolve and fetch | 145 of 150 |
 | ... whose modules all compile | 117 of 150 |
 
@@ -667,9 +667,9 @@ The 10 that differ: cabal also wants system libraries (3) and the dependencies o
 executables (6), and one needs a bytestring that was pinned for the comparison only.
 
 "Compiles" means that a program which imports every exposed module builds and runs
-(`tools/packages.py small 150`); measured for 0.3.1. pandoc stops in
-toml-parser. servant-client, which is not among the 30, does not compile
-either. Of the 29 others in the sample that do not compile, nearly each has a gap of
+(`tools/packages.py small 150`); measured for 0.3.2. servant-client,
+which is not among the 30, does not compile yet. Of the 29 in the sample that do not
+compile, nearly each has a gap of
 its own, such as names that clash with newer ones in base, missing instances and syntax for
 types that is not read yet.
 
