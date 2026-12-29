@@ -1,0 +1,12 @@
+[package]
+name = "pkg"
+version.workspace = true
+edition.workspace = true
+
+# The only crates outside the code generator: SPEC.md, "Decisions". Nothing but
+# the `ghs` binary depends on this crate, so compiler passes never wait for it.
+[dependencies]
+flate2 = "1.2"
+sha2 = "0.11"
+tar = { version = "0.4", default-features = false }
+ureq = { version = "3.6", default-features = false, features = ["rustls"] }
