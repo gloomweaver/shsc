@@ -73,13 +73,15 @@ total = case $wcollatz 27# 0# of r_2
                           case +# n_2 0# of b_2
                             _ -> jump j b_2
                     : (f :: Char) (ys :: String) -> jump go_1 ys (+# n_3 1#)
-                case const of s_2
-                  _ -> 
-                    case ++ @Char s_2 ([] @Char) of s_3
-                      _ -> jump go_1 s_3 0#
-              : (f_1 :: Char) (ys_1 :: String) -> jump go ys_1 (+# n_2 1#)
-          case unpackCString# "False"# of s_4
-            _ -> 
-              case ++ @Char s_4 ([] @Char) of s_5
-                _ -> jump go s_5 0#
+                joinrec go_2 (i :: Int#) (ys_1 :: String) (n_4 :: Int#) =
+                  case indexCharOffAddr# "False"# i of s_2
+                    0# -> jump go_1 ys_1 n_4
+                    _ -> jump go_2 (+# i 1#) ys_1 (+# n_4 1#)
+                jump go_2 0# ([] @Char) 0#
+              : (f_1 :: Char) (ys_2 :: String) -> jump go ys_2 (+# n_2 1#)
+          joinrec go_3 (i_1 :: Int#) (ys_3 :: String) (n_5 :: Int#) =
+            case indexCharOffAddr# "False"# i_1 of s_3
+              0# -> jump go ys_3 n_5
+              _ -> jump go_3 (+# i_1 1#) ys_3 (+# n_5 1#)
+          jump go_3 0# ([] @Char) 0#
 

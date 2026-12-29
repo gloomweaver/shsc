@@ -37,9 +37,10 @@ def build(p, how):
 def once(p, exe, d, stats=False):
     stdin = [os.path.join(p["dir"], p["name"] + "." + s) for s in (n.EXTRA + "stdin", "stdin")]
     stdin = next((s for s in stdin if os.path.exists(s)), os.devnull)
+    limit = lambda: resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
     env = dict(os.environ, SHSC_GC_STATS="1") if stats else os.environ
     with open(stdin, "rb") as i, open(os.devnull, "wb") as null:
-        q = subprocess.Popen([exe] + p["args"], cwd=d, stdin=i, stdout=null, stderr=subprocess.PIPE if stats else null, env=env)
+        q = subprocess.Popen([exe] + p["args"], cwd=d, stdin=i, stdout=null, stderr=subprocess.PIPE if stats else null, env=env, preexec_fn=limit)
         err = q.stderr.read().decode("utf-8", "replace") if stats else ""
         _, _, u = os.wait4(q.pid, 0)
         q.returncode = 0

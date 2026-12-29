@@ -3,6 +3,7 @@ pub mod constants;
 pub mod core;
 pub mod desugar;
 pub mod dump;
+pub mod fusion;
 pub mod lint;
 pub mod occur;
 pub mod patterns;
@@ -18,6 +19,9 @@ use crate::core::Core;
 pub fn optimise(c: &mut Core, release: bool, check: bool) -> Vec<String> {
     let mut passes: Vec<(&str, fn(&mut Core))> = vec![
         ("simplify", |c| simplify::simplify(c, 3)),
+        ("fusion", |c| {
+            fusion::fuse(c);
+        }),
         ("strictness", strict::strictness),
         ("simplify again", |c| simplify::simplify(c, 3)),
     ];
