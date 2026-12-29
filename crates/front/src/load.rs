@@ -286,6 +286,9 @@ pub struct Loader<'a> {
     main: Sym,
     /// For editors: keep going after errors, and note them here by file.
     pub recover: bool,
+    /// Whether splices run. Without it they are left as they are, as with `recover`, so
+    /// that looking at code never runs code of whoever wrote it.
+    pub splices: bool,
     /// May `.hsc` files be compiled, or only found if they were before?
     pub make: bool,
     pub errors: Vec<(String, Diag)>,
@@ -411,6 +414,7 @@ impl<'a> Loader<'a> {
             prelude,
             main,
             recover: false,
+            splices: true,
             make: true,
             errors: Vec::new(),
             overlay: HashMap::new(),
@@ -1059,7 +1063,7 @@ impl<'a> Loader<'a> {
             also.push(self.library(m)?);
         }
         // The program text that splices give takes their place.
-        if !self.recover && !boot && splice::used(&ast) {
+        if !self.recover && self.splices && !boot && splice::used(&ast) {
             let m = self.names.intern(splice::RUN);
             also.push(self.library(m)?);
             // A splice may run what is only known by an `.hs-boot` file so far. It does not
@@ -1075,7 +1079,7 @@ impl<'a> Loader<'a> {
             ast.name = name;
         }
         // An editor does not run them, as that would run code of whoever wrote the file.
-        ast.unrun = self.recover && splice::used(&ast);
+        ast.unrun = (self.recover || !self.splices) && splice::used(&ast);
         ast.loose = ast.unrun && splice::loose(&ast);
         let derived = self.derived(&file, &src, &ast, &deps, &mut also)?;
         let i = self.mods.len();

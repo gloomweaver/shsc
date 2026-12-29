@@ -289,6 +289,8 @@ impl Engine {
             _ => {
                 let mut l = Loader::with_units(&mut self.names, units.to_vec(), self.lib.clone());
                 l.make = false;
+                // Packages are somebody else's code as well.
+                l.splices = false;
                 let r = l.all(set);
                 let mods = std::mem::take(&mut l.mods);
                 let mut f = First { set: set.clone(), units: packages.into(), ..First::default() };
@@ -325,6 +327,7 @@ impl Engine {
         }
         let mut l = Loader::with_units(&mut self.names, units.to_vec(), self.lib.clone()).with_modules(std::mem::take(&mut f.mods));
         l.make = false;
+        l.splices = false;
         let r = l.all(set);
         f.mods = std::mem::take(&mut l.mods);
         let out = rename::resume(std::mem::take(&mut f.done.out), &f.mods, &mut self.names, f.mods.len(), true, None);
@@ -379,6 +382,7 @@ impl Engine {
                     _ => {
                         let mut l = Loader::with_units(&mut self.names, units.clone(), self.lib.clone());
                         l.overlay = std::mem::take(&mut self.open);
+                        l.splices = false;
                         let s = l.guess(file);
                         self.open = std::mem::take(&mut l.overlay);
                         s
