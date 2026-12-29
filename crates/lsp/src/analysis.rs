@@ -2,7 +2,7 @@
 //!
 //! The whole program is renamed and checked again each time, which takes a few
 //! milliseconds. Only the parsed library is kept between runs.
-use crate::text::{narrow, words, Word};
+use crate::text::{narrow, words, Disk, Word};
 use cimport::bodies::Code;
 use cimport::{CModule, Item};
 use front::hir::{ModId, VarId, VarKind};
@@ -460,17 +460,46 @@ impl Engine {
         Ok(Analysis { file: file.into(), f, m, first, tail, words, refs, errors, lint })
     }
 
-    /// All uses in the file of what is defined at `def`, and its name there.
-    pub fn uses(&mut self, file: &Path, def: &Def) -> Vec<(Span, Ref)> {
+    /// The text of a file as the compiler sees it.
+    pub fn seen(&mut self, file: &Path) -> Option<String> {
+        let r = self.with(file, |mods, m, _, _| mods[m].src.clone());
+        Some(r.ok()?.0)
+    }
+
+    /// `d` as a place in the file on disk.
+    pub fn on_disk(&self, out: &rename::Output, d: Def) -> Def {
+        let Some(m) = out.hir.modules.iter().find(|m| m.file == d.file) else { return d };
+        let Some(raw) = self.text(Path::new(&d.file)) else { return d };
+        Def { span: Disk::new(&m.src, &raw).find(d.span), file: d.file }
+    }
+
+    /// Every name in the file, and where it is defined on disk.
+    #[cfg(test)]
+    pub fn places(&mut self, file: &Path) -> Vec<(String, Def)> {
+        let ((out, m), ..) = self.with(file, |mods, m, _, names| (rename::rename_indexed(mods, names, None), m)).unwrap();
+        let src = out.hir.modules[m].src.clone();
+        let words = self.words(&src);
+        let mut seen: HashMap<String, (String, Def)> = HashMap::new();
+        for (_, r) in refs_of(&out, &words, m) {
+            let key = format!("{r:?}");
+            let Some(n) = name_of(&out, r).filter(|_| !seen.contains_key(&key)) else { continue };
+            let Some(d) = self.def(&out, r) else { continue };
+            seen.insert(key, (self.names.str(n).to_string(), self.on_disk(&out, d)));
+        }
+        seen.into_values().collect()
+    }
+
+    /// All uses in the file of what is defined at `def`, and the text they are in.
+    pub fn uses(&mut self, file: &Path, def: &Def) -> (String, Vec<(Span, Ref)>) {
         let r = self.with(file, |mods, m, _, names| (rename::rename_indexed(mods, names, None), m));
-        let Ok(((out, m), ..)) = r else { return Vec::new() };
+        let Ok(((out, m), ..)) = r else { return Default::default() };
         let src = out.hir.modules[m].src.clone();
         let words = self.words(&src);
         let refs = refs_of(&out, &words, m);
         let mut same: HashMap<String, bool> = HashMap::new();
-        refs.into_iter()
-            .filter(|(_, r)| *same.entry(format!("{r:?}")).or_insert_with(|| self.def(&out, *r).as_ref() == Some(def)))
-            .collect()
+        let mut own = |r: Ref| *same.entry(format!("{r:?}")).or_insert_with(|| self.def(&out, r).as_ref() == Some(def));
+        let found = refs.into_iter().filter(|(_, r)| own(*r)).collect();
+        (src, found)
     }
 
     /// Where a C function that the project of `file` uses is written, if its library
@@ -558,6 +587,7 @@ impl Engine {
     }
 
     /// The definition of what a name refers to.
+    /// Where something is defined, in the text that the compiler sees.
     pub fn def(&mut self, out: &rename::Output, r: Ref) -> Option<Def> {
         let h = &out.hir;
         if let Some((c, i)) = header(out, r, &self.names) {
@@ -581,7 +611,9 @@ impl Engine {
         let name = name_of(out, r)?;
         // Only the definition's own text, which may lie in a long file.
         let text = m.src.get(span.lo as usize..span.hi as usize)?;
-        let ws = self.words(text);
+        // The pragma that allows `I#` is at the top of the file.
+        let exts: &[String] = if self.names.str(name).ends_with('#') { &["MagicHash".into()] } else { &[] };
+        let ws = words(&lexer::lex_with(text, &mut self.names, &self.reserved, exts), &self.names);
         let all = Span::new(0, text.len() as u32);
         let s = match narrow(&ws, all, name) {
             Some(s) => Span::new(s.lo + span.lo, s.hi + span.lo),

@@ -485,8 +485,9 @@ impl Want {
 }
 
 /// The edit that imports something, which `shsc fmt` has nothing to add to if the
-/// imports are in its style already.
-pub fn import_edit(a: &Analysis, names: &Interner, w: &Want) -> Def {
+/// imports are in its style already. Without `style`, as for a file with lines that
+/// `src` does not show, it changes nothing around.
+pub fn import_edit(a: &Analysis, names: &Interner, w: &Want, style: bool) -> Def {
     let src = a.src();
     let empty = Vec::new();
     let imports: &Vec<Import> = a.ast().map_or(&empty, |x| &x.imports);
@@ -495,7 +496,7 @@ pub fn import_edit(a: &Analysis, names: &Interner, w: &Want) -> Def {
     let Some(last) = imports.iter().map(|i| i.span.hi as usize).max() else { return made(at, text) };
     let end = src[last..].find('\n').map_or(src.len(), |i| last + i + 1);
     let head = &src[..end];
-    if at.hi as usize <= end && syntax::fmt::format(head).is_ok_and(|t| t == head) {
+    if style && at.hi as usize <= end && syntax::fmt::format(head).is_ok_and(|t| t == head) {
         let new = format!("{}{text}{}", &src[..at.lo as usize], &src[at.hi as usize..end]);
         if let Ok(new) = syntax::fmt::format(&new) {
             let (span, text) = difference(head, &new);

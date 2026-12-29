@@ -366,7 +366,10 @@ impl Server {
                 for (g, d) in &a.errors {
                     let text = a.f.out.hir.modules.iter().find(|m| m.file == *g).map_or("", |m| &m.src);
                     if !g.is_empty() {
-                        by_file.entry(g.into()).or_default().push(problem(text, d, units));
+                        let raw = self.e.text(Path::new(g)).unwrap_or_default();
+                        let disk = Disk::new(text, &raw);
+                        let (text, d) = if disk.more() > 0 { (&raw[..], Diag::new(disk.find(d.span), d.msg.clone())) } else { (text, d.clone()) };
+                        by_file.entry(g.into()).or_default().push(problem(text, &d, units));
                     }
                 }
                 by_file.get_mut(f).unwrap().extend(a.lint.iter().map(|l| advice(&src, l, units)));
@@ -551,7 +554,7 @@ impl Server {
                         _ if here.as_ref().is_some_and(|d| Path::new(&d.file) == f && d.span.lo <= at && at <= d.span.hi) => self.e.c_side(&f, out, r, true),
                         _ => self.e.binding(&f, out, r),
                     };
-                    c.or(here)
+                    c.or_else(|| here.map(|d| self.e.on_disk(out, d)))
                 });
                 let Some(to) = d.and_then(|d| self.place(&d)) else { return Ok(Json::Null) };
                 if !self.links.iter().any(|m| method.ends_with(&format!("/{m}"))) {
@@ -591,7 +594,9 @@ impl Server {
                 hints.into_iter().map(hint).collect::<Vec<_>>().into()
             }
             "textDocument/codeLens" => {
-                let v = features::missing_signatures(a, &mut self.e);
+                let mut v = features::missing_signatures(a, &mut self.e);
+                let raw = self.e.text(&f).unwrap_or_default();
+                v.retain(|x| Disk::new(&src, &raw).editable(Span::new(x.1, x.1)));
                 let lens = |(name, at, text): (Span, u32, String)| {
                     let edit = one_edit(&f, &src, at, &format!("{text}\n"), units);
                     let c = obj! { "title": text, "command": "shsc.applyEdit", "arguments": vec![edit] };
@@ -748,6 +753,7 @@ impl Server {
         let at = offset(a.src(), pos, units);
         let items = features::complete(&mut a, &mut self.e, &offers, at);
         let src = a.src();
+        let disk = Disk::new(src, &text);
         let (_, lo) = features::before(src, at);
         let here = range(src, Span::new(lo as u32, at as u32), units);
         let mut out = Vec::new();
@@ -759,7 +765,10 @@ impl Server {
             };
             let mut detail = i.detail.unwrap_or_default();
             if let Some(w) = i.import {
-                let d = edits.entry(w.item() + &w.module).or_insert_with(|| import_edit(&a, &self.e.names, &w));
+                let d = edits.entry(w.item() + &w.module).or_insert_with(|| import_edit(&a, &self.e.names, &w, disk.same()));
+                if !disk.editable(d.span) {
+                    continue;
+                }
                 j = j.with("additionalTextEdits", vec![obj! { "range": range(src, d.span, units), "newText": d.file.clone() }]);
                 j = j.with("labelDetails", obj! { "description": w.module.clone() });
                 detail += &format!("  (import {})", w.module);
@@ -784,14 +793,16 @@ impl Server {
         let src = a.src().to_string();
         let lo = offset(&src, &p["range"]["start"], units) as u32;
         let hi = offset(&src, &p["range"]["end"], units) as u32;
+        let raw = self.e.text(f).unwrap_or_default();
+        let disk = Disk::new(&src, &raw);
         let mut out = Vec::new();
         for (name, at, text) in features::missing_signatures(a, &mut self.e) {
-            if name.lo <= hi && lo <= name.hi {
+            if disk.editable(Span::new(at, at)) && name.lo <= hi && lo <= name.hi {
                 let edit = one_edit(f, &src, at, &format!("{text}\n"), units);
                 out.push(obj! { "title": format!("Add type signature: {text}"), "kind": "quickfix", "edit": edit });
             }
         }
-        for l in a.lint.iter().filter(|l| !l.fix.is_empty() && l.diag.span.lo <= hi && lo <= l.diag.span.hi) {
+        for l in a.lint.iter().filter(|l| !l.fix.is_empty() && l.fix.iter().all(|x| disk.editable(x.0)) && l.diag.span.lo <= hi && lo <= l.diag.span.hi) {
             let edits = l.fix.iter().map(|(s, t)| obj! { "range": range(&src, *s, units), "newText": t.clone() }).collect();
             let title = match l.rule {
                 "unused-import" => "Remove what is not used",
@@ -829,7 +840,7 @@ impl Server {
             };
             let a = &self.fresh[i];
             let at = a.words.iter().find(|w| w.start >= d.span.lo && self.e.names.str(w.name) == name);
-            if let Some(w) = at.filter(|_| qual.is_empty()) {
+            if let Some(w) = at.filter(|w| qual.is_empty() && disk.editable(w.span)) {
                 for s in features::similar(a, &self.e, name, types) {
                     let e = obj! { "range": range(&src, w.span, units), "newText": s.clone() };
                     add(format!("Change to `{s}`"), file_edit(f, vec![e]));
@@ -870,7 +881,10 @@ impl Server {
                 }
             }
             for (k, (title, w)) in wants.into_iter().enumerate() {
-                let d = import_edit(&self.fresh[i], &self.e.names, &w);
+                let d = import_edit(&self.fresh[i], &self.e.names, &w, disk.same());
+                if !disk.editable(d.span) {
+                    continue;
+                }
                 let edit = obj! { "range": range(&src, d.span, units), "newText": d.file };
                 let action = obj! { "title": title, "kind": "quickfix", "diagnostics": vec![shown.clone()], "edit": file_edit(f, vec![edit]) };
                 out.push(if k == 0 { action.with("isPreferred", true) } else { action });
@@ -914,17 +928,17 @@ impl Server {
         };
         let mut out = Vec::new();
         for f in files {
-            let uses = self.e.uses(&f, &def);
+            let (src, uses) = self.e.uses(&f, &def);
             if uses.is_empty() {
                 continue;
             }
             let text = self.e.text(&f).unwrap_or_default();
-            let mut last = None;
-            for (s, _) in uses {
-                if last.replace(s) != Some(s) {
-                    out.push((f.clone(), text.clone(), s, f == Path::new(&def.file) && s == def.span));
-                }
-            }
+            let disk = Disk::new(&src, &text);
+            // A macro can make several of one.
+            let mut found: Vec<(Span, bool)> = uses.into_iter().map(|(s, _)| (disk.find(s), f == Path::new(&def.file) && s == def.span)).collect();
+            found.sort_by_key(|(s, d)| (s.lo, s.hi, !d));
+            found.dedup_by_key(|x| x.0);
+            out.extend(found.into_iter().map(|(s, d)| (f.clone(), text.clone(), s, d)));
         }
         out
     }
@@ -946,6 +960,24 @@ impl Server {
             return Err(format!("`{new}' cannot take the place of `{old}'"));
         }
         let uses = self.references(i, r);
+        // What the preprocessor leaves out would keep the old name.
+        let local = matches!(r, Ref::Val(Val::Var(v)) if self.fresh[i].f.out.hir.var(v).kind == VarKind::Local);
+        let of = self.e.def(&self.fresh[i].f.out, r).map(|d| d.file).unwrap_or_default();
+        let module = self.fresh[i].f.out.hir.modules.iter().find(|m| m.file == of).map_or("", |m| self.e.names.str(m.name));
+        let file = self.fresh[i].file.clone();
+        for f in if local { vec![file] } else { self.mentions(old, &file) } {
+            let mut text = self.e.text(&f).unwrap_or_default();
+            if f.extension().is_some_and(|e| e == "lhs") {
+                text = front::source::unlit(&text);
+            }
+            if f != Path::new(&of) && !text.contains(module) && !uses.iter().any(|u| u.0 == f) {
+                continue;
+            }
+            let src = self.e.seen(&f).unwrap_or_default();
+            if Disk::new(&src, &text).hides(old) {
+                return Err(format!("cannot rename `{old}': {} also has it where the preprocessor leaves the code out", f.display()));
+            }
+        }
         let mut texts: Vec<(PathBuf, String, Vec<Span>)> = Vec::new();
         for (f, t, s, _) in uses {
             match texts.last_mut().filter(|x| x.0 == f) {
@@ -958,13 +990,14 @@ impl Server {
         let mut after: Vec<(PathBuf, String, Vec<Span>)> = Vec::new();
         for (f, t, spans) in &texts {
             let a = self.e.analyse(f, None)?;
+            let disk = Disk::new(a.src(), t);
             let (mut edits, mut text, mut moved, mut spans2) = (Vec::new(), t.clone(), 0i64, Vec::new());
             for s in spans {
                 if t.get(s.lo as usize..s.hi as usize) != Some(old) {
                     return Err(format!("cannot rename in {}: its text goes through a preprocessor", f.display()));
                 }
                 // `C { x }` means both the field and a variable.
-                let both = a.refs.iter().filter(|(q, _)| q == s).any(|(_, q)| {
+                let both = a.refs.iter().filter(|(q, _)| disk.find(*q) == *s).any(|(_, q)| {
                     let sel = |r: &Ref| matches!(r, Ref::Val(Val::Var(v)) if matches!(a.f.out.hir.var(*v).kind, VarKind::Selector(_)));
                     sel(q) != field && matches!(q, Ref::Val(_))
                 });
@@ -1011,9 +1044,12 @@ impl Server {
                 bad = Some(a.errors[0].1.msg.clone());
                 break;
             }
-            let Some((_, r)) = spans.first().and_then(|s| a.refs.iter().find(|x| x.0 == *s)).copied() else { continue };
+            let raw = self.e.text(f).unwrap_or_default();
+            let disk = Disk::new(a.src(), &raw);
+            let Some((_, r)) = spans.first().and_then(|s| a.refs.iter().find(|x| disk.find(x.0) == *s)).copied() else { continue };
             let Some(d) = self.e.def(&a.f.out, r) else { continue };
-            let mut now: Vec<Span> = self.e.uses(f, &d).into_iter().map(|x| x.0).collect();
+            let mut now: Vec<Span> = self.e.uses(f, &d).1.into_iter().map(|x| disk.find(x.0)).collect();
+            now.sort_by_key(|s| (s.lo, s.hi));
             now.dedup();
             if now != *spans {
                 bad = Some(format!("`{new}' already means something else in {}", f.display()));

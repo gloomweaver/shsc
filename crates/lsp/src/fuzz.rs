@@ -140,3 +140,38 @@ fn damaged_programs_get_answers() {
     });
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
+
+/// Whatever a module of the library mentions is found where it is defined, and the file
+/// has its name there.
+#[test]
+fn places_in_the_library() {
+    let lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib").canonicalize().unwrap();
+    let files = features::haskell_files(&lib);
+    let part = |k: usize| {
+        let (lib, files) = (lib.clone(), files.clone());
+        move || {
+            let mut e = Engine::new(lib, Vec::new());
+            let (mut n, mut bad) = (0, Vec::new());
+            for f in files.iter().skip(k).step_by(4) {
+                for (name, d) in e.places(f) {
+                    let text = std::fs::read_to_string(&d.file).unwrap();
+                    n += 1;
+                    if text.get(d.span.lo as usize..d.span.hi as usize) != Some(&name[..]) {
+                        bad.push(format!("{}: `{name}' in {} at {:?}", f.display(), d.file, d.span));
+                    }
+                }
+            }
+            (n, bad)
+        }
+    };
+    let all: Vec<_> = (0..4).map(|k| std::thread::Builder::new().stack_size(256 << 20).spawn(part(k)).unwrap()).collect();
+    let (mut n, mut bad) = (0, Vec::new());
+    for t in all {
+        let (m, b) = t.join().unwrap();
+        n += m;
+        bad.extend(b);
+    }
+    bad.sort();
+    assert!(bad.is_empty(), "{} of {n}\n{}", bad.len(), bad[..bad.len().min(40)].join("\n"));
+    assert!(n > 10_000, "{n}");
+}

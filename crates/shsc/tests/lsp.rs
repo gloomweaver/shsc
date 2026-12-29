@@ -902,6 +902,70 @@ fn c_headers() {
     assert_eq!(e.problems("Main.hs"), ["3:Could not find C library 'nosuchlamp' via pkg-config or -lnosuchlamp"]);
 }
 
+/// Places are those in the file on disk, not in what the preprocessor makes of it.
+#[test]
+fn preprocessed() {
+    let cpp = "{-# LANGUAGE CPP #-}\n#define TWICE(x) (x + x)\n#if defined(mingw32_HOST_OS) && some_more_words_to_make_this_long\nmodule Cpp where\nold = 1\n#else\nmodule Cpp where\n#endif\n\n-- | It has a comment.\nfar :: Int\nfar = TWICE(near) + near\n\nnear :: Int\nnear = 2\n\n#if 0\nhalf = 1\n#else\nhalf = 2\n#endif\n";
+    let main = "module Main where\n\nimport Cpp\nimport Foreign.C.Types (CInt)\nimport Lit\n\none :: CInt\none = 1\n\nmain :: IO ()\nmain = print (one, far, near, half, lit)\n";
+    let lit = "Prose that says lit, and a lot more than that.\n\n> module Lit where\n>\n> lit :: Int\n> lit = 3\n";
+    let mut e = Editor::new("cpp", &[("Main.hs", main), ("Cpp.hs", cpp), ("Lit.lhs", lit)]);
+    assert_eq!(e.problems("Main.hs"), [""; 0]);
+    let text = |e: &Editor, d: &Json, all: &str| {
+        let (a, b) = (&d["range"]["start"], &d["range"]["end"]);
+        assert_eq!(a["line"], b["line"], "{d}");
+        let l = all.lines().nth(a["line"].num().unwrap()).unwrap();
+        let _ = e;
+        l[a["character"].num().unwrap()..].to_string()[..b["character"].num().unwrap() - a["character"].num().unwrap()].to_string() + "|" + l
+    };
+    // In the import list and in a type.
+    let types = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../lib/Foreign/C/Types.hs")).unwrap();
+    for at in ["CInt)", "CInt\n"] {
+        let d = e.about("definition", "Main.hs", at, 1);
+        assert!(text(&e, &d, &types).starts_with("CInt|newtype CInt = "), "{d}");
+    }
+    for (n, want) in [("far,", "far|far = "), ("near,", "near|near = 2"), ("half,", "half|half = 2")] {
+        let d = e.about("definition", "Main.hs", n, 1);
+        assert_eq!(d["uri"].str(), Some(&e.uri("Cpp.hs")[..]));
+        assert!(text(&e, &d, cpp).starts_with(want), "{n}: {}", text(&e, &d, cpp));
+    }
+    let d = e.about("definition", "Main.hs", "lit)", 1);
+    assert!(text(&e, &d, lit).starts_with("lit|> lit = 3"), "{d}");
+    assert!(e.hover("far,", 1).contains("It has a comment."));
+
+    let p = obj! { "textDocument": obj! { "uri": e.uri("Main.hs") }, "position": e.at("Main.hs", "near,", 1), "context": obj! { "includeDeclaration": true } };
+    let r = e.ask("textDocument/references", p);
+    let mut lines: Vec<String> = r.items().iter().map(|x| text(&e, x, if x["uri"].str().unwrap().ends_with("Cpp.hs") { cpp } else { main })).collect();
+    lines.sort();
+    lines.dedup();
+    assert!(lines.iter().all(|l| l.starts_with("near|")) && lines.len() == 4, "{lines:?}");
+
+    // A quick fix keeps the `#if` lines, which the compiler does not see.
+    let own = "{-# LANGUAGE CPP #-}\nmodule Own where\n\nimport Data.Char (ord)\n#if 1\nimport Data.Maybe (fromMaybe)\n#endif\nimport Data.List (nub)\n\n#define ONE 1\nx = sort [ONE, ord 'a', fromMaybe 1 Nothing]\ny = nub [ONE]\n";
+    std::fs::write(e.dir.join("Own.hs"), own).unwrap();
+    e.open("Own.hs");
+    let p = obj! { "textDocument": obj! { "uri": e.uri("Own.hs") }, "range": obj! { "start": e.at("Own.hs", "sort", 1), "end": e.at("Own.hs", "sort", 1) }, "context": obj! { "diagnostics": vec![Json::Null; 0] } };
+    let r = e.ask("textDocument/codeAction", p);
+    let fix = r.items().iter().find(|a| a["title"].str().is_some_and(|t| t.starts_with("Import sort from Data.List"))).unwrap_or_else(|| panic!("{r}")).clone();
+    let Json::Obj(changes) = &fix["edit"]["changes"] else { panic!("{fix}") };
+    let edit = &changes[0].1.items()[0];
+    assert_eq!((edit["range"]["start"].clone(), edit["newText"].str()), (edit["range"]["end"].clone(), Some(", sort")), "{edit}");
+    assert_eq!(edit["range"]["start"]["line"].num(), Some(7), "{edit}");
+
+    // One is in code that is left out here, the others are not.
+    let bad = e.rename("half,", "whole");
+    assert!(bad["error"]["message"].str().is_some_and(|m| m.contains("preprocessor leaves the code out")), "{bad}");
+    for (n, new) in [("near,", "close"), ("lit)", "literal")] {
+        let r = e.rename(n, new);
+        assert!(r["error"].is_null(), "{n}: {r}");
+        for (uri, edits) in match &r["result"]["changes"] { Json::Obj(v) => v.clone(), x => panic!("{x}") } {
+            let all = if uri.ends_with("Cpp.hs") { cpp } else if uri.ends_with("Lit.lhs") { lit } else { main };
+            for x in edits.items() {
+                assert!(text(&e, x, all).starts_with(&format!("{}|", &n[..n.len() - 1])), "{x}");
+            }
+        }
+    }
+}
+
 /// The header's comments are there while completing, on hover and in the binding.
 #[test]
 fn c_comments() {
@@ -916,7 +980,7 @@ fn c_comments() {
         assert!(t.contains(&format!("```\n\n{want}\n\n")), "{n}: {t}");
     }
     e.edit("Main.hs", "S.beginAll\n", "S.be\n");
-    let mut doc = |e: &mut Editor, word: &str, name: &str| {
+    let doc = |e: &mut Editor, word: &str, name: &str| {
         let v = e.complete(word, word.len());
         let i = v.iter().find(|i| i["label"].str() == Some(name)).unwrap_or_else(|| panic!("no {name}")).clone();
         let r = e.ask("completionItem/resolve", i.clone());
