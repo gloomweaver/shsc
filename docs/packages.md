@@ -284,7 +284,15 @@ lockfile: versions in it are kept until someone asks for others.
 ## What is compiled when
 
 shsc compiles whole programs, so there is no compiled form of a single package to
-share. What is shared is `build/`: the finished program, keyed by the compiler, the
+share. Two things are.
+
+`checked/` has what shsc knows of the library and packages once they are parsed and
+type-checked. After a change to your program only your own modules are checked again.
+It is made anew when the compiler, a package, its flags or the modules that you import
+from packages change; each such set takes up to about 50 MB. Those not used for a month
+are removed, and the oldest when there are more than 400 MB. `SHSC_SAVED=0` does without.
+
+`build/` has the finished program, keyed by the compiler, the
 options, the packages with their flags, and the contents of every file that was read
 or looked for. Nothing changed means the program is copied. Programs that were not
 used for a month are removed.

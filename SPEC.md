@@ -11,7 +11,7 @@ Goal: beat GHC's compile times while growing from Haskell 2010 to `GHC2024`.
 | Measuring compile speed | always with an optimized (`--release`) build of shsc | chosen |
 | Haskell dev builds | Cranelift library, first backend to be built | chosen |
 | Haskell optimized builds | `shsc build -O`: generated C (`back::c`) compiled with clang 20 or later; direct LLVM only if nofib shows the C route holds runtime speed back | done, being tuned |
-| Compilation unit | whole program: parse and check every module, drop unreachable code, then generate code | chosen for Stage 1 |
+| Compilation unit | whole program: check every module, drop unreachable code, then generate code. What is known of the library and packages after checking is kept between builds | chosen for Stage 1 |
 | Garbage collector | our own: two generations, mostly copying, in `crates/back/rt/gc.h`. It took the place of bdwgc, which served the early stages | done |
 | Dependencies | none in the compiler apart from a codegen library | rule |
 | Dependencies of the toolchain manager (Stage 3) | exception to the rule: `ureq`, `flate2`, `tar` and `sha2`. HTTP, TLS, tar, gzip and SHA-256 are never hand-written | chosen |
@@ -35,6 +35,32 @@ structure has a human-readable dump: `shsc dump <stage> FILE.hs`.
 | 5 | Desugarer | `front::desugar` | HIR plus tables to typed Core | `core` |
 | 6 | Optimizer | `core::opt` | Core to Core | `core-opt` |
 | 7 | STG lowering, codegen, runtime | `back`, `rts/` | Core to STG to object code | `stg` |
+
+### Two phases
+
+Every build renames and checks the library and the packages of the store first
+(`front::phases`), and then goes on with the program's own modules. What came of the
+first phase is saved in `~/.shsc/checked` (`front::saved`), so the next build reads it
+instead: 10 to 15 ms rather than 100 to 250 with packages.
+
+- **A saved phase cannot change the result,** because a build without one takes the same
+  two steps. Tests compare the programs byte by byte. `SHSC_SAVED=0` does without.
+- **Which modules** the first phase has is guessed from lines that start with `import`.
+  Once the program is loaded, `phases::wrong` checks the guess. If it was wrong, the
+  phase is done again for the right modules: more would bring instances that the program
+  does not import.
+- **When it is valid.** The name of the file is a hash of the compiler, the library's
+  folder, the packages with their flags, clang, and the modules. Inside are the size, times
+  and inode of every file that was read or looked for in vain, other than those of
+  packages, which never change. A file that is newer than the build is not trusted, and
+  then nothing is saved. Damaged files are noticed and written again.
+- **Own modules** are all checked in each build. This takes less than a millisecond for
+  small programs.
+- `rename::resume` and `typecheck::resume` go on after any module; the prompt and the
+  language server use them on what they keep in memory. `syntax::save` writes structures.
+  Its macros name every field, so a new one that is forgotten does not compile.
+- **Still done each time:** everything after checking. For a program with packages the
+  optimizer now takes the most.
 
 ### Layout and `parse-error(t)`
 
@@ -114,8 +140,8 @@ starts the prompt under that name; `shsc repl` does the same. `crates/repl` hold
   runs the code. Machine code travels over a socket to addresses that
   `back::live` linked it for. A crash ends the evaluator, not the session.
 - **Every input is a module** behind the library and the user's modules. The
-  front end runs over all of them for each input (5 to 10 ms). Earlier inputs
-  are in scope through `load::Context`, the latest first.
+  front end keeps what it knows of those and checks only the new one. Loading again
+  keeps the library and packages if the same are needed. Earlier inputs are in scope through `load::Context`, the latest first.
 - **Constants live on.** An input brings all code it needs, except for constants
   of user modules and earlier inputs. The evaluator keeps those, and later code
   refers to their addresses (`Op::Live`). So nothing is computed or run twice.
@@ -136,9 +162,10 @@ starts the prompt under that name; `shsc repl` does the same. `crates/repl` hold
 `shsc lsp` speaks the Language Server Protocol; `crates/lsp` holds it, the small
 JSON reader and writer included. Setup is in `docs/editors.md`.
 
-- **No incremental engine.** Every change checks the file and all it imports again.
-  That takes 10 to 20 ms, library included, because only the parsed library is kept
-  between runs. Measure before adding anything smarter.
+- **Two phases,** as in a build. The checked library and packages stay in memory for the
+  last three sets of imports; the file and the project's own modules are checked again
+  after every change. That takes 1 ms, and 10 to 15 ms with large packages. The fuzz test
+  compares every answer with that of a server that keeps nothing.
 - **Auto-import** (`lsp::imports`): an index of what modules export, made once for the
   library and once for a project's packages, and again for its own modules when one of
   them changes. Packages are only renamed, not type-checked; the types shown are those of
