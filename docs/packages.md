@@ -10,6 +10,8 @@ shsc install split@0.2.3    or  "split@>=0.2 && <1"   a version, or a range
 shsc install https://hackage.haskell.org/package/split-0.2.5
 shsc install github.com/user/repo[/dir][@ref]         a tag, branch or commit
 shsc install split@none                remove it
+shsc link LIB[@RANGE]                  use a C library, see c.md
+shsc unlink LIB                        no longer
 shsc build        shsc run [ARGS]      see "Programs and profiles"
 shsc pkg list | why P | modules P | verify | update | clean
 ```
@@ -40,6 +42,13 @@ dependencies:
 
 flags:                           # cabal flags of packages, direct or not
   split: {fast: true}
+
+c-libs:                          # C libraries of the system, for `import C`
+  sqlite3: ">=3.40"
+  raylib: "*"                    # any version
+  mine:                          # not looked for, but where this says
+    cflags: -I/opt/mine/include
+    libs: -L/opt/mine/lib -lmine
 
 profiles:                        # these are the defaults
   dev:
@@ -96,6 +105,30 @@ which is meant for CI.
 
 A project from before, with `shsc.mod`, gets a `shsc.yaml` from it the first time, and
 its lockfile is written again with the same versions.
+
+### C libraries
+
+shsc cannot install these, so machines differ. The lockfile only records what the
+project was linked with:
+
+```yaml
+c-libs:
+  - name: raylib
+    version: unknown             # pkg-config does not know it
+    source: linker
+  - name: sqlite3
+    version: 3.45.1
+    source: pkg-config           # or `linker', or `flags' for those given by hand
+```
+
+- If this machine has another version, that is a note, also with `--locked`, and the
+  lockfile stays as it is. `shsc link sqlite3` and `shsc install --update` write down
+  the version that is here.
+- The range in `shsc.yaml` is enforced: `build`, `run` and `install` fail if the version
+  does not fit, or if there is a range and the version is unknown.
+- Ranges are `>=`, `>`, `<=`, `<` and `==`, joined with `&&`. Versions are compared the way
+  pkg-config does, so 1.1.1w is newer than 1.1.1k.
+- No paths and no hashes of system files are recorded.
 
 ## One copy on each machine
 

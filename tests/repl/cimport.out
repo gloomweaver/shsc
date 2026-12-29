@@ -1,0 +1,9 @@
+shsci> shsci> 5.0
+shsci> M.hypot :: Double -> Double -> IO Double
+shsci> 3.0
+shsci> shsci> 9.0
+shsci> 3.141592653589793
+shsci> <no location info>: error: could not find the C header `nosuchlamp.h'; if it belongs to a library, add that with `shsc link LIBRARY', such as `shsc link nosuchlamp'
+
+shsci> 2
+shsci> 

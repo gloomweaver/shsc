@@ -1,0 +1,9 @@
+import C "math.h" as M
+M.hypot 3 4
+:t M.hypot
+pureC (M.floor 2.5) + 1
+let root x = pureC (M.sqrt x)
+root 81
+M.M_PI
+import C "nosuchlamp.h" as L
+1 + 1

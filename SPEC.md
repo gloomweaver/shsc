@@ -147,13 +147,37 @@ JSON reader and writer included. Setup is in `docs/editors.md`.
   fetches nor writes: the editor never waits for the network.
 - `crates/shsc/tests/lsp.rs` plays editor sessions.
 
+## C libraries
+
+`import C "x.h" as X` reads a header; `shsc link LIB` says where libraries are.
+`crates/cimport` holds the first, `pkg::clib` the second. `docs/c.md` has the names and
+types; `c-libs` in `shsc.yaml` and `shsc.lock` is in `docs/packages.md`. There are no
+pragmas for linking: a source file never says where a library is.
+
+- **clang reads the header** and prints its syntax tree, macros and, in a second run,
+  sizes, offsets and values of constants. From that comes a Haskell module, written with
+  `lib/Shsc/C.hs`, and a C file with helpers for what a Haskell call cannot do: structs by
+  value, `static inline` and variadic functions, macros. Both are kept in
+  `~/.cache/shsc/c` until a file that was read changes.
+- **The module goes through the front end like any other**, so the type checker, the
+  prompt and the language server need little of their own.
+- **All functions are in IO**, as a header does not say which are pure. `pureC` takes a
+  result out, and lint's `pure-effect` catches the case that is surely wrong.
+- **What cannot be translated is left out**, not guessed (`CModule::skipped`).
+- **Resolution**: flags given by hand, else pkg-config, else `-lNAME` in the usual places,
+  else an error. It happens on each machine; no path is stored.
+- **Packages get no say.** Flags come only from the project's own file. What a package
+  needs is reported by name for the user to link.
+- Test: `import C "sqlite3.h"` in a small `Main.hs`, `shsc link sqlite3`, `shsc run` runs
+  `SELECT 1 + 1` and prints `2`.
+
 ## Stages
 
 1. **Haskell 2010 core.** Exit: 100% of the filtered `compile_and_run` Haskell
    2010 tests, and the basic `nofib` spectral programs compile and run.
 2. **`GHC2024` subset.** Exit: that subset of `compile_and_run`, and compile time
    at least 2x faster than `ghc -O0` on medium modules.
-3. **Toolchain manager.** `build`, `run`, `test`, `fmt`, `pkg`, with
+3. **Toolchain manager.** `build`, `run`, `test`, `fmt`, `pkg`, `link`, with
    content-addressed caching, lockfiles and Hackage fetching.
 4. **Boss fight.** `TypeFamilies`, `DataKinds`, `CPP`, `TemplateHaskell`,
    `ghc-prim` compatibility, real Hackage libraries.
