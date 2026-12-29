@@ -55,7 +55,8 @@ On purpose:
   pragmas of one line. Ormolu lays out RULES, SPECIALISE, WARNING and MINIMAL anew, and
   spells INLINABLE as INLINEABLE.
 - Nothing is added or left out: `infix +++` does not become `infix 9 +++`, and
-  `data T where` keeps its `where`.
+  `data T where` keeps its `where`. The one exception is Ormolu's too: in a class or an
+  instance, `type family F a` becomes `type F a` and `type instance F a` becomes `type F a`.
 - Where Ormolu needs several runs until nothing changes, `shsc fmt` does them in one.
 - A `case` in braces on one line keeps the braces it needs. Ormolu loses them, notices,
   and refuses the file.

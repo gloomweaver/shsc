@@ -21,7 +21,7 @@ use crate::parser::parse_traced;
 use crate::span::{Diag, Span};
 use comments::{attach, Anchors, Comment};
 use print::Printer;
-use tree::{Tk, Tree, K, N};
+use tree::{Exts, Tk, Tree, K, N};
 
 /// Whether the text is a complete module.
 pub fn parses(src: &str) -> bool {
@@ -214,7 +214,7 @@ impl<'a> Source<'a> {
 
     fn print(&self) -> Option<String> {
         let (toks, comments) = self.stream();
-        let (tree, toks) = Tree::read(self.src, toks);
+        let (tree, toks) = Tree::read(self.src, toks, self.reading());
         let tree = tree?;
         let lines = Lines::new(self.src);
         let (pragmas, comments) = header::pragmas(comments, self.header, &lines);
@@ -254,6 +254,9 @@ impl<'a> Source<'a> {
         let first = self.start.trim_end();
         Some(if first.trim_start_matches('\u{feff}').is_empty() { first.to_string() + &out } else { format!("{first}\n{}{out}", if out.is_empty() { "" } else { "\n" }) })
     }
+    fn reading(&self) -> Exts {
+        Exts { no_star: self.on("NoStarIsType"), synonyms: self.on("PatternSynonyms") }
+    }
     fn implicit(&self) -> bool {
         !self.on("NoImplicitPrelude") && !self.on("RebindableSyntax")
     }
@@ -266,7 +269,7 @@ impl<'a> Source<'a> {
     /// extensions, and the imports in the order that `fmt` gives them.
     fn program(&self) -> (Vec<&'a str>, Vec<String>, Vec<String>) {
         let (toks, _) = self.stream();
-        let (tree, toks) = Tree::read(self.src, toks);
+        let (tree, toks) = Tree::read(self.src, toks, self.reading());
         let raw = tree.map_or(vec![], |mut t| std::mem::take(&mut t.c[2].c));
         let imports = header::sorted(self.src, &toks, &raw, self.implicit());
         let skip = |t: &Token| {
@@ -275,8 +278,13 @@ impl<'a> Source<'a> {
         };
         let mut comma = false;
         let mut words = Vec::new();
-        for t in self.toks.iter().filter(|t| !skip(t)) {
+        for (i, t) in self.toks.iter().enumerate().filter(|(_, t)| !skip(t)) {
             use Tok::*;
+            let w = &self.src[t.span.lo as usize..t.span.hi as usize];
+            // Not needed in classes and instances; the tree tells whether it was.
+            if (w == "family" || w == "instance") && i > 0 && matches!(self.toks[i - 1].kind, Type | Data | Newtype) {
+                continue;
+            }
             if matches!(t.kind, Comma) {
                 comma = true;
                 continue;
@@ -286,9 +294,16 @@ impl<'a> Source<'a> {
                 words.push(",");
             }
             if !matches!(t.kind, LBrace | RBrace | Semi | LParen | RParen | Where) {
-                let w = &self.src[t.span.lo as usize..t.span.hi as usize];
-                // Gaps in strings change; what the string is, the tree says.
-                words.push(if t.kind == Str && w.contains('\\') { "\"" } else { w });
+                words.push(match t.kind {
+                    // Gaps in strings change; what the string is, the tree says.
+                    Str if w.contains('\\') => "\"",
+                    DColon => "::",
+                    DArrow => "=>",
+                    RArrow => "->",
+                    LArrow => "<-",
+                    VarId if w == "∀" => "forall",
+                    _ => w,
+                });
             }
         }
         let mut exts = self.exts.clone();

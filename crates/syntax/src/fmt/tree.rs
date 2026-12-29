@@ -21,13 +21,16 @@ pub enum K {
     /// Printed as its tokens without spaces: names, literals, `(+)`, `` `f` ``.
     Atom,
     // Expressions, patterns and types.
-    App, TyApp, Ops, Neg, Lam, LamCase, Let, If, MultiIf, Case, Do, Tuple, Hole, List, Seq, SeqBy, Comp,
+    App, TyApp, Ops, Neg, Lam, LamCase, LamCases, Let, If, MultiIf, Case, Do, Tuple, Hole, List, Seq, SeqBy, Comp,
     SectL, SectR, Rec, Field, Sig, Paren, As, Prefix, View, Fun, Forall, Qual,
+    /// `(# a, b #)`, `'[a, b]`, `f @k` in a type, `@k`, `{k}`.
+    Unboxed, Tick, KindApp, KindArg, Inferred,
     // Parts of them.
     Binds, Alt, Rhs, Grhs, Where, Bind, LetS, Group,
     // Declarations.
     TypeSig, Fixity, Funs, Clause, Infix, PatBind, Data, Con, ConInfix, ConRec, RecFields, RecField, Gadt, Clauses,
     Syn, KindSig, Class, Dep, Inst, Deriv, Default, Foreign, Pragma,
+    Family, TyInst, TyEq, Result, DefaultSig, Role, PatSig, PatSyn, PatSynInfix, PatSynRec,
     // Module.
     Module, Import, Item,
 }
@@ -48,13 +51,23 @@ pub struct Tree<'a> {
     i: usize,
     /// End of the last real token, and its index.
     hi: u32,
+    exts: Exts,
+}
+
+/// Extensions that change how tokens are read.
+#[derive(Clone, Copy, Default)]
+pub struct Exts {
+    /// `*` is an operator in types.
+    pub no_star: bool,
+    /// `pattern` begins a declaration.
+    pub synonyms: bool,
 }
 
 type P<T> = Option<T>;
 
 impl<'a> Tree<'a> {
-    pub fn read(src: &'a str, t: Vec<Tk>) -> (P<N>, Vec<Tk>) {
-        let mut p = Tree { src, t, i: 0, hi: 0 };
+    pub fn read(src: &'a str, t: Vec<Tk>, exts: Exts) -> (P<N>, Vec<Tk>) {
+        let mut p = Tree { src, t, i: 0, hi: 0, exts };
         let m = p.module();
         (m, p.t)
     }
@@ -122,9 +135,9 @@ impl<'a> Tree<'a> {
     /// ` !x`: space before and none after.
     fn prefix_occurrence(&self) -> bool {
         use Tok::*;
-        let closed = matches!(self.peek(1), Some(RParen | Comma | RBracket));
+        let closed = matches!(self.peek(1), Some(RParen | Comma | RBracket | RUnboxed));
         let open = self.i > 0 && matches!(self.t[self.i - 1].k,
-            Some(LParen | LBracket | Comma | Semi | LBrace | Backslash | VLBrace | VSemi));
+            Some(LParen | LUnboxed | LBracket | Comma | Semi | LBrace | Backslash | VLBrace | VSemi));
         !closed && self.tight_after() && (self.hi != self.t[self.i].sp.lo || open)
     }
 
@@ -187,18 +200,31 @@ impl<'a> Tree<'a> {
                 return Some(self.node(K::Group, t0, out));
             }
             let t0 = self.i;
-            let word = if self.at(Tok::Module) || self.at(Tok::Type) { self.tok() } else { self.none() };
-            let mut c = vec![word, self.name()?];
+            let mut c = vec![self.kind_of_item(), self.name()?];
             let mut subs = self.none();
             if self.at(Tok::LParen) {
                 let t0 = self.i;
                 self.next();
-                let l = self.sep_by(Tok::RParen, |p| if p.at(Tok::DotDot) { Some(p.tok()) } else { p.name() })?;
+                let l = self.sep_by(Tok::RParen, |p| {
+                    if p.at(Tok::DotDot) {
+                        return Some(p.tok());
+                    }
+                    let t0 = p.i;
+                    let word = p.kind_of_item();
+                    let name = p.name()?;
+                    let c = vec![word, name, p.none()];
+                    Some(if c[0].k == K::None { c.into_iter().nth(1)? } else { p.node(K::Item, t0, c) })
+                })?;
                 subs = self.node(K::Group, t0, l);
             }
             c.push(subs);
             out.push(self.node(K::Item, t0, c));
         }
+    }
+    /// `module`, `type` or `pattern` before a name.
+    fn kind_of_item(&mut self) -> N {
+        let pattern = self.word("pattern") && matches!(self.peek(1), Some(Tok::ConId | Tok::QConId | Tok::LParen));
+        if pattern || self.at(Tok::Module) || self.at(Tok::Type) { self.tok() } else { self.none() }
     }
     /// `x`, `M.x` or `(+)`.
     fn name(&mut self) -> P<N> {
@@ -211,11 +237,12 @@ impl<'a> Tree<'a> {
         }
         Some(self.node(K::Atom, t0, vec![]))
     }
-    /// Parts: `qualified`, package, module, `qualified` after it, alias, `hiding`, items.
+    /// Parts: `qualified`, package, module, `qualified` after it, alias, `hiding`, items, `safe`.
     fn import(&mut self) -> P<N> {
         let t0 = self.i;
         self.next();
         let opt = |p: &mut Self, yes: bool| if yes { p.tok() } else { p.none() };
+        let safe = opt(self, self.word("safe"));
         let mut c = Vec::new();
         c.push(opt(self, self.word("qualified")));
         // A package, or the `C` before a header.
@@ -230,6 +257,7 @@ impl<'a> Tree<'a> {
         c.push(opt(self, self.word("hiding")));
         let l = if self.at(Tok::LParen) { self.items()? } else { self.none() };
         c.push(l);
+        c.push(safe);
         Some(self.node(K::Import, t0, c))
     }
 
@@ -242,8 +270,25 @@ impl<'a> Tree<'a> {
             return Some(self.node(K::Pragma, t0, vec![]));
         };
         match k {
-            Tok::Data | Tok::Newtype if top => self.data(),
-            Tok::Type if top => {
+            Tok::Data | Tok::Newtype => self.data(top),
+            Tok::Type if self.peek(1) == Some(Tok::Instance) => {
+                self.next();
+                let word = self.tok();
+                let word = if top { word } else { self.none() };
+                let eq = self.type_equation()?;
+                Some(self.node(K::TyInst, t0, vec![word, eq]))
+            }
+            Tok::Type if !top || self.next_word("family") => self.family(top),
+            Tok::Type if self.next_word("role") && matches!(self.peek(2), Some(Tok::ConId | Tok::LParen)) => {
+                self.next();
+                self.next();
+                let mut c = vec![self.name()?];
+                while matches!(self.k(), Some(Tok::VarId | Tok::Underscore)) {
+                    c.push(self.tok());
+                }
+                Some(self.node(K::Role, t0, c))
+            }
+            Tok::Type => {
                 self.next();
                 let head = self.ty()?;
                 let kind = self.eat(Tok::DColon);
@@ -285,10 +330,12 @@ impl<'a> Tree<'a> {
             }
             Tok::Deriving if top => {
                 self.next();
+                let via = self.word("via");
                 let how = if self.at(Tok::Instance) { self.none() } else { self.tok() };
+                let via = if via { self.ty()? } else { self.none() };
                 self.need(Tok::Instance)?;
                 let t = self.ty()?;
-                Some(self.node(K::Deriv, t0, vec![how, t]))
+                Some(self.node(K::Deriv, t0, vec![how, t, via]))
             }
             Tok::Default if top => {
                 self.next();
@@ -296,6 +343,12 @@ impl<'a> Tree<'a> {
                 let l = self.sep_by(Tok::RParen, |p| p.ty())?;
                 Some(self.node(K::Default, t0, l))
             }
+            Tok::Default => {
+                self.next();
+                let s = self.value()?;
+                (s.k == K::TypeSig).then(|| self.node(K::DefaultSig, t0, vec![s]))
+            }
+            Tok::VarId if top && self.exts.synonyms && self.word("pattern") && matches!(self.peek(1), Some(Tok::ConId | Tok::LParen | Tok::VarId)) => self.synonym(),
             Tok::Foreign if top => {
                 self.next();
                 let mut c = Vec::new();
@@ -324,6 +377,127 @@ impl<'a> Tree<'a> {
             _ => self.value(),
         }
     }
+    fn next_word(&self, w: &str) -> bool {
+        self.peek(1) == Some(Tok::VarId) && {
+            let s = self.t[self.i + 1].sp;
+            &self.src[s.lo as usize..s.hi as usize] == w
+        }
+    }
+    /// `type` in a class or instance, or `type family`. Parts: the word `family` when it
+    /// has to stay, head, result, what the result determines, equations.
+    fn family(&mut self, top: bool) -> P<N> {
+        let t0 = self.i;
+        self.next();
+        let named = self.word("family");
+        let word = if named { self.tok() } else { self.none() };
+        let word = if top { word } else { self.none() };
+        let e0 = self.i;
+        if self.word_forall() {
+            let eq = self.type_equation()?;
+            return Some(self.node(K::TyInst, t0, vec![word, eq]));
+        }
+        let head = self.ty()?;
+        let (mut result, mut inj) = (self.none(), self.none());
+        let r0 = self.i;
+        if self.eat(Tok::DColon) {
+            let k = self.ty()?;
+            result = self.node(K::Result, r0, vec![k]);
+        } else if self.eat(Tok::Equals) {
+            let t = self.ty()?;
+            if !named && !self.at(Tok::Bar) {
+                let none = self.none();
+                let eq = self.node(K::TyEq, e0, vec![none, head, t]);
+                return Some(self.node(K::TyInst, t0, vec![word, eq]));
+            }
+            result = self.node(K::Result, r0, vec![t]);
+            if self.eat(Tok::Bar) {
+                let d0 = self.i;
+                let mut c = Vec::new();
+                while self.at(Tok::VarId) || self.at(Tok::RArrow) {
+                    c.push(self.tok());
+                }
+                inj = self.node(K::Dep, d0, c);
+            }
+        }
+        let mut eqs = self.none();
+        if top && self.eat(Tok::Where) {
+            eqs.c = self.block(|p| p.type_equation())?;
+            eqs.k = K::Where;
+        }
+        Some(self.node(K::Family, t0, vec![word, head, result, inj, eqs]))
+    }
+    /// Parts: binders, left side, right side.
+    fn type_equation(&mut self) -> P<N> {
+        let t0 = self.i;
+        let b = if self.word_forall() { self.binders()? } else { self.none() };
+        let l = self.type_ops(false)?;
+        self.need(Tok::Equals)?;
+        let r = self.ty()?;
+        Some(self.node(K::TyEq, t0, vec![b, l, r]))
+    }
+    /// Parts: name, sign, pattern, `where` with its clauses, then the arguments.
+    fn synonym(&mut self) -> P<N> {
+        let t0 = self.i;
+        self.next();
+        let s0 = self.i;
+        let head = self.ops()?;
+        if self.at(Tok::Comma) || self.at(Tok::DColon) {
+            let s = self.signature(s0, head)?;
+            return Some(self.node(K::PatSig, t0, vec![s]));
+        }
+        let (k, name, args) = match head.k {
+            K::Atom => (K::PatSyn, head, vec![]),
+            K::App => {
+                let mut c = head.c;
+                let args = c.split_off(1);
+                (K::PatSyn, c.pop()?, args)
+            }
+            K::Rec => {
+                let mut c = head.c;
+                let args = c.split_off(1).into_iter().filter_map(|mut f| f.c.pop()).collect();
+                (K::PatSynRec, c.pop()?, args)
+            }
+            K::Ops if head.c.len() == 3 => {
+                let mut c = head.c;
+                let (r, op, l) = (c.pop()?, c.pop()?, c.pop()?);
+                (K::PatSynInfix, op, vec![l, r])
+            }
+            _ => return None,
+        };
+        let sign = if matches!(self.k(), Some(Tok::Equals | Tok::LArrow)) { self.tok() } else { return None };
+        let pat = self.exp()?;
+        let mut wh = self.none();
+        if self.at(Tok::Where) {
+            let w0 = self.i;
+            self.next();
+            let l = self.block(|p| p.build())?;
+            wh = self.node(K::Where, w0, l);
+        }
+        let mut c = vec![name, sign, pat, wh];
+        c.extend(args);
+        Some(self.node(k, t0, c))
+    }
+    /// A clause that builds the constructor of a pattern synonym.
+    fn build(&mut self) -> P<N> {
+        let mut n = self.value()?;
+        if n.k != K::PatBind {
+            return None;
+        }
+        let rhs = n.c.pop()?;
+        let head = n.c.pop()?;
+        (n.k, n.c) = match head.k {
+            K::Atom => (K::Clause, vec![head]),
+            K::App => (K::Clause, head.c),
+            K::Ops if head.c.len() == 3 => {
+                let mut c = head.c;
+                c.swap(0, 1);
+                (K::Infix, c)
+            }
+            _ => return None,
+        };
+        n.c.push(rhs);
+        Some(n)
+    }
     /// The declarations after `where`, if there are any.
     fn body(&mut self) -> P<N> {
         if !self.at(Tok::Where) {
@@ -347,15 +521,19 @@ impl<'a> Tree<'a> {
     fn head(&mut self) -> P<(N, N)> {
         let mut t = self.ty()?;
         if t.k == K::Qual {
+            t.c.truncate(2);
             let h = t.c.pop()?;
             return Some((t.c.pop()?, h));
         }
         Some((self.none(), t))
     }
-    /// Parts: `data`, context, head, kind, constructors, deriving clauses.
-    fn data(&mut self) -> P<N> {
+    /// Parts: `data`, context, head, kind, constructors, deriving clauses, and `family`
+    /// or `instance` when it has to stay.
+    fn data(&mut self, top: bool) -> P<N> {
         let t0 = self.i;
         let word = self.tok();
+        let of = if self.at(Tok::Instance) || self.word("family") { self.tok() } else { self.none() };
+        let of = if top { of } else { self.none() };
         let (ctx, head) = self.head()?;
         let kind = if self.eat(Tok::DColon) { self.ty()? } else { self.none() };
         let mut cons = self.none();
@@ -379,15 +557,24 @@ impl<'a> Tree<'a> {
             let l0 = self.i;
             let l = if self.eat(Tok::LParen) { self.sep_by(Tok::RParen, |p| p.ty())? } else { vec![self.atype()?] };
             let l = self.node(K::Group, l0, l);
-            derivs.c.push(self.node(K::Clauses, d0, vec![how, l]));
+            let via = if self.word("via") {
+                self.next();
+                self.ty()?
+            } else {
+                self.none()
+            };
+            derivs.c.push(self.node(K::Clauses, d0, vec![how, l, via]));
         }
-        Some(self.node(K::Data, t0, vec![word, ctx, head, kind, cons, derivs]))
+        Some(self.node(K::Data, t0, vec![word, ctx, head, kind, cons, derivs, of]))
     }
     fn binders(&mut self) -> P<N> {
         let t0 = self.i;
         self.next();
         let mut l = Vec::new();
         while !self.sym(".") {
+            if self.at(Tok::Eof) {
+                return None;
+            }
             l.push(self.atype()?);
         }
         let n = self.node(K::Group, t0, l);
@@ -397,17 +584,17 @@ impl<'a> Tree<'a> {
     /// Parts: binders, context, name, arguments.
     fn constructor(&mut self) -> P<N> {
         let t0 = self.i;
-        let forall = if self.word("forall") { self.binders()? } else { self.none() };
+        let forall = if self.word_forall() { self.binders()? } else { self.none() };
         let record = |p: &Self| p.at(Tok::ConId) && p.peek(1) == Some(Tok::LBrace) || p.at(Tok::LParen) && p.peek(1) == Some(Tok::ConSym) && p.peek(3) == Some(Tok::LBrace);
         let prefix = |p: &Self| p.at(Tok::LParen) && p.peek(1) == Some(Tok::ConSym);
         let mut ctx = self.none();
         let mut first = None;
         if !record(self) && !prefix(self) {
-            let t = self.btype(true)?;
+            let t = self.type_ops(true)?;
             if self.eat(Tok::DArrow) {
                 ctx = t;
                 if !record(self) && !prefix(self) {
-                    first = Some(self.btype(true)?);
+                    first = Some(self.type_ops(true)?);
                 }
             } else {
                 first = Some(t);
@@ -425,10 +612,13 @@ impl<'a> Tree<'a> {
             }
             return Some(self.node(K::Con, t0, c));
         };
-        if self.at(Tok::ConSym) || self.at(Tok::Backquote) {
-            let op = self.operator()?;
-            let r = self.btype(true)?;
-            return Some(self.node(K::ConInfix, t0, vec![forall, ctx, op, first, r]));
+        if first.k == K::Ops {
+            // The others are operators of types.
+            let con = |o: &N| matches!(self.t[o.t0 as usize].k, Some(Tok::ConSym | Tok::Backquote));
+            let mut at = (1..first.c.len()).step_by(2).filter(|i| con(&first.c[*i]));
+            let i = at.next().filter(|_| at.next().is_none())?;
+            let c = vec![forall, ctx, first.c[i].clone(), chain_of(&first.c[..i]), chain_of(&first.c[i + 1..])];
+            return Some(self.node(K::ConInfix, t0, c));
         }
         let mut c = vec![forall, ctx];
         if first.k == K::App { c.extend(first.c) } else { c.push(first) }
@@ -462,16 +652,17 @@ impl<'a> Tree<'a> {
     }
     fn gadt_type(&mut self) -> P<N> {
         let t0 = self.i;
-        if self.word("forall") {
+        if self.word_forall() {
             let b = self.binders()?;
             let t = self.gadt_type()?;
             return Some(self.node(K::Forall, t0, vec![b, t]));
         }
-        let a = if self.at(Tok::LBrace) { self.record_fields()? } else { self.btype(true)? };
+        let a = if self.at(Tok::LBrace) { self.record_fields()? } else { self.type_ops(true)? };
+        let mult = self.multiplicity()?;
         for (t, k) in [(Tok::DArrow, K::Qual), (Tok::RArrow, K::Fun)] {
             if self.eat(t) {
                 let b = self.gadt_type()?;
-                return Some(self.node(k, t0, vec![a, b]));
+                return Some(self.node(k, t0, vec![a, b, mult]));
             }
         }
         Some(a)
@@ -482,13 +673,7 @@ impl<'a> Tree<'a> {
         let t0 = self.i;
         let head = self.ops()?;
         if self.at(Tok::Comma) || self.at(Tok::DColon) {
-            let mut c = vec![head];
-            while self.eat(Tok::Comma) {
-                c.push(self.name()?);
-            }
-            self.need(Tok::DColon)?;
-            c.push(self.ty()?);
-            return Some(self.node(K::TypeSig, t0, c));
+            return self.signature(t0, head);
         }
         let (k, mut c) = match self.clause_head(&head) {
             Some((infix, c)) => (if infix { K::Infix } else { K::Clause }, c),
@@ -496,6 +681,15 @@ impl<'a> Tree<'a> {
         };
         c.push(self.rhs(Tok::Equals)?);
         Some(self.node(k, t0, c))
+    }
+    fn signature(&mut self, t0: usize, first: N) -> P<N> {
+        let mut c = vec![first];
+        while self.eat(Tok::Comma) {
+            c.push(self.name()?);
+        }
+        self.need(Tok::DColon)?;
+        c.push(self.ty()?);
+        Some(self.node(K::TypeSig, t0, c))
     }
     /// The function and its arguments.
     fn clause_head(&self, e: &N) -> P<(bool, Vec<N>)> {
@@ -509,11 +703,7 @@ impl<'a> Tree<'a> {
             }
             K::Ops => {
                 let i = (1..e.c.len()).step_by(2).find(|i| self.is_var(&e.c[*i]))?;
-                let side = |l: &[N]| match l {
-                    [one] => one.clone(),
-                    _ => N { k: K::Ops, sp: around(l).unwrap(), t0: l[0].t0, t1: l[l.len() - 1].t1, c: l.to_vec() },
-                };
-                Some((true, vec![e.c[i].clone(), side(&e.c[..i]), side(&e.c[i + 1..])]))
+                Some((true, vec![e.c[i].clone(), chain_of(&e.c[..i]), chain_of(&e.c[i + 1..])]))
             }
             _ => None,
         }
@@ -562,31 +752,70 @@ impl<'a> Tree<'a> {
 
     fn ty(&mut self) -> P<N> {
         let t0 = self.i;
-        if self.word("forall") {
+        if self.word_forall() {
             let b = self.binders()?;
             let t = self.ty()?;
             return Some(self.node(K::Forall, t0, vec![b, t]));
         }
-        let mut t = self.btype(false)?;
-        if self.at(Tok::Tilde) {
-            let op = self.tok();
-            let r = self.btype(false)?;
-            t = self.node(K::Ops, t0, vec![t, op, r]);
-        }
+        let t = self.type_ops(false)?;
+        let mult = self.multiplicity()?;
         for (tok, k) in [(Tok::DArrow, K::Qual), (Tok::RArrow, K::Fun)] {
             if self.eat(tok) {
                 let r = self.ty()?;
-                return Some(self.node(k, t0, vec![t, r]));
+                return Some(self.node(k, t0, vec![t, r, mult]));
             }
         }
         Some(t)
     }
+    fn word_forall(&self) -> bool {
+        self.word("forall") || self.word("∀")
+    }
+    /// `%1` before an arrow.
+    fn multiplicity(&mut self) -> P<N> {
+        if !self.sym("%") {
+            return Some(self.none());
+        }
+        self.prefixed(|p| p.atype())
+    }
+    /// A type, or one with its kind.
+    fn kinded(&mut self) -> P<N> {
+        let t0 = self.i;
+        let t = self.ty()?;
+        if !self.eat(Tok::DColon) {
+            return Some(t);
+        }
+        let k = self.ty()?;
+        Some(self.node(K::Sig, t0, vec![t, k]))
+    }
+    /// `a + b ~ c`
+    fn type_ops(&mut self, strict: bool) -> P<N> {
+        let t0 = self.i;
+        let mut c = vec![self.btype(strict)?];
+        while self.at_type_operator() {
+            let o0 = self.i;
+            self.eat(Tok::Tick);
+            self.operator()?;
+            c.push(self.node(K::Atom, o0, vec![]));
+            c.push(self.btype(strict)?);
+        }
+        Some(if c.len() == 1 { c.pop()? } else { self.node(K::Ops, t0, c) })
+    }
+    fn at_type_operator(&self) -> bool {
+        match self.k() {
+            Some(Tok::VarSym) => !["%", "!", "."].contains(&self.text()),
+            Some(Tok::Tick) => matches!(self.peek(1), Some(Tok::ConSym | Tok::QConSym | Tok::Backquote)),
+            k => matches!(k, Some(Tok::ConSym | Tok::QVarSym | Tok::QConSym | Tok::Backquote | Tok::Tilde)),
+        }
+    }
     fn starts_atype(&self, strict: bool) -> bool {
         match self.k() {
-            Some(Tok::VarId) => self.text() != "forall",
-            Some(Tok::VarSym) => self.text() == "*" || strict && self.text() == "!",
+            Some(Tok::VarId) => !self.word_forall(),
+            Some(Tok::VarSym) => self.text() == "*" && !self.exts.no_star || strict && self.text() == "!",
             Some(Tok::Tilde) => strict && self.prefix_occurrence(),
-            k => matches!(k, Some(Tok::ConId | Tok::QConId | Tok::LParen | Tok::LBracket)),
+            Some(Tok::At) => self.prefix_occurrence(),
+            Some(Tok::Tick) => !self.at_type_operator(),
+            k => matches!(k, Some(Tok::ConId | Tok::QConId | Tok::LParen | Tok::LUnboxed | Tok::LBracket | Tok::LBrace
+                | Tok::Int | Tok::Str | Tok::Char | Tok::Underscore)),
         }
     }
     fn prefixed(&mut self, f: impl FnOnce(&mut Self) -> P<N>) -> P<N> {
@@ -602,6 +831,12 @@ impl<'a> Tree<'a> {
         let t0 = self.i;
         let mut c = vec![if strict { self.strict_atype()? } else { self.atype()? }];
         while self.starts_atype(strict) {
+            if self.at(Tok::At) {
+                let f = if c.len() == 1 { c.pop()? } else { self.node(K::App, t0, c) };
+                let k = self.atype()?;
+                c = vec![self.node(K::KindApp, t0, vec![f, k])];
+                continue;
+            }
             c.push(if strict { self.strict_atype()? } else { self.atype()? });
         }
         Some(if c.len() == 1 { c.pop()? } else { self.node(K::App, t0, c) })
@@ -609,15 +844,32 @@ impl<'a> Tree<'a> {
     fn atype(&mut self) -> P<N> {
         let t0 = self.i;
         match self.k()? {
-            Tok::VarId | Tok::ConId | Tok::QConId | Tok::VarSym => Some(self.tok()),
+            Tok::VarId | Tok::ConId | Tok::QConId | Tok::VarSym | Tok::Underscore | Tok::Int | Tok::Str | Tok::Char => Some(self.tok()),
             Tok::LBracket => {
                 self.next();
-                if self.eat(Tok::RBracket) {
-                    return Some(self.node(K::Atom, t0, vec![]));
-                }
-                let t = self.ty()?;
-                self.need(Tok::RBracket)?;
-                Some(self.node(K::List, t0, vec![t]))
+                let l = self.sep_by(Tok::RBracket, |p| p.kinded())?;
+                Some(self.node(if l.is_empty() { K::Atom } else { K::List }, t0, l))
+            }
+            Tok::LUnboxed => {
+                self.next();
+                let l = self.sep_by(Tok::RUnboxed, |p| p.kinded())?;
+                Some(self.node(K::Unboxed, t0, l))
+            }
+            Tok::LBrace => {
+                self.next();
+                let t = self.kinded()?;
+                self.need(Tok::RBrace)?;
+                Some(self.node(K::Inferred, t0, vec![t]))
+            }
+            Tok::At => {
+                self.next();
+                let t = self.atype()?;
+                Some(self.node(K::KindArg, t0, vec![t]))
+            }
+            Tok::Tick => {
+                self.next();
+                let t = self.atype()?;
+                Some(if t.k == K::Atom { self.node(K::Atom, t0, vec![]) } else { self.node(K::Tick, t0, vec![t]) })
             }
             Tok::LParen => {
                 self.next();
@@ -627,18 +879,18 @@ impl<'a> Tree<'a> {
                     }
                     return Some(self.node(K::Atom, t0, vec![]));
                 }
-                let s0 = self.i;
-                let mut t = self.ty()?;
-                if self.eat(Tok::DColon) {
-                    let k = self.ty()?;
-                    t = self.node(K::Sig, s0, vec![t, k]);
+                if self.peek(1) == Some(Tok::RParen) && (self.at_operator() || self.at(Tok::Tilde)) {
+                    self.next();
+                    self.next();
+                    return Some(self.node(K::Atom, t0, vec![]));
                 }
+                let t = self.kinded()?;
                 if self.eat(Tok::RParen) {
                     return Some(self.node(K::Paren, t0, vec![t]));
                 }
                 let mut c = vec![t];
                 while self.eat(Tok::Comma) {
-                    c.push(self.ty()?);
+                    c.push(self.kinded()?);
                 }
                 self.need(Tok::RParen)?;
                 Some(self.node(K::Tuple, t0, c))
@@ -711,6 +963,16 @@ impl<'a> Tree<'a> {
                 self.next();
                 if self.eat(Tok::Case) {
                     (K::LamCase, self.alts()?)
+                } else if self.eat(Tok::Cases) {
+                    (K::LamCases, self.block(|p| {
+                        let t0 = p.i;
+                        let mut c = Vec::new();
+                        while !p.at(Tok::RArrow) && !p.at(Tok::Bar) {
+                            c.push(p.aexp()?);
+                        }
+                        c.push(p.rhs(Tok::RArrow)?);
+                        Some(p.node(K::Alt, t0, c))
+                    })?)
                 } else {
                     let mut c = Vec::new();
                     while !self.at(Tok::RArrow) {
@@ -802,7 +1064,7 @@ impl<'a> Tree<'a> {
     fn starts_aexp(&self) -> bool {
         use Tok::*;
         match self.k() {
-            Some(VarId | QVarId | ConId | QConId | Underscore | LParen | LBracket | Int | Frac | Char | Str | IntHash
+            Some(VarId | QVarId | ConId | QConId | Underscore | LParen | LUnboxed | LBracket | Int | Frac | Char | Str | IntHash
                 | WordHash | DoubleHash | FloatHash | CharHash | StrHash | Tilde | Do | Backslash | Case | Let | If) => true,
             Some(VarSym) => self.text() == "!" && self.prefix_occurrence(),
             Some(At) => self.prefix_occurrence(),
@@ -869,10 +1131,39 @@ impl<'a> Tree<'a> {
             VarSym | Tilde => self.prefixed(|p| p.aexp()),
             LParen => self.paren(),
             LBracket => self.bracket(),
+            LUnboxed => {
+                self.next();
+                let mut l = Vec::new();
+                while !self.eat(RUnboxed) {
+                    let e0 = self.i;
+                    if self.at(Comma) {
+                        l.push(self.hole());
+                    } else {
+                        let mut e = self.exp()?;
+                        if self.eat(RArrow) {
+                            let q = self.exp()?;
+                            e = self.node(K::View, e0, vec![e, q]);
+                        }
+                        l.push(e);
+                    }
+                    if self.eat(Comma) {
+                        if self.at(RUnboxed) {
+                            l.push(self.hole());
+                        }
+                    } else if !self.at(RUnboxed) {
+                        return None;
+                    }
+                }
+                Some(self.node(K::Unboxed, t0, l))
+            }
             VarId | QVarId | ConId | QConId | Underscore | Int | Frac | Char | Str | IntHash | WordHash | DoubleHash
             | FloatHash | CharHash | StrHash => Some(self.tok()),
             _ => None,
         }
+    }
+    /// A missing element.
+    fn hole(&self) -> N {
+        N { k: K::Hole, ..self.none() }
     }
     fn paren(&mut self) -> P<N> {
         let t0 = self.i;
@@ -902,9 +1193,7 @@ impl<'a> Tree<'a> {
         let mut c = Vec::new();
         loop {
             if matches!(self.k(), Some(Tok::Comma | Tok::RParen)) {
-                let mut h = self.none();
-                h.k = K::Hole;
-                c.push(h);
+                c.push(self.hole());
             } else {
                 let e0 = self.i;
                 let (mut e, op) = self.chain()?;
@@ -963,6 +1252,14 @@ impl<'a> Tree<'a> {
 pub fn around(l: &[N]) -> Option<Span> {
     let (a, b) = (l.first()?, l.last()?);
     Some(Span::new(a.sp.lo, b.sp.hi))
+}
+
+/// Operands with operators between them.
+fn chain_of(l: &[N]) -> N {
+    match l {
+        [one] => one.clone(),
+        _ => N { k: K::Ops, sp: around(l).unwrap(), t0: l[0].t0, t1: l[l.len() - 1].t1, c: l.to_vec() },
+    }
 }
 
 /// Puts the clauses of a function next to each other in one node.

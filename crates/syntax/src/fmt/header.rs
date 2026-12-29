@@ -87,8 +87,15 @@ pub fn sorted(src: &str, toks: &[Tk], l: &[N], implicit: bool) -> Vec<N> {
         (n.k == K::Item && n.c[0].k != K::None, !bare.starts_with(char::is_alphanumeric), bare)
     };
     let tidy = |n: &mut N| {
+        // `..` stays where it is.
+        let all = n.c.iter().position(|x| text(x) == "..");
+        let dots = all.map(|i| n.c[i].clone());
+        n.c.retain(|x| text(x) != "..");
         n.c.sort_by_key(|x| order(x));
         n.c.dedup_by(|b, a| order(a) == order(b) && merge(a, b, &text));
+        if let (Some(i), Some(d)) = (all, dots) {
+            n.c.insert(i.min(n.c.len()), d);
+        }
     };
     let mut out: Vec<N> = l.to_vec();
     let has = |n: &N| n.k != K::None;
@@ -97,7 +104,7 @@ pub fn sorted(src: &str, toks: &[Tk], l: &[N], implicit: bool) -> Vec<N> {
         let module = text(&n.c[2]);
         // `{-# SOURCE #-}` is about one import only.
         let alone = src[n.sp.lo as usize..n.sp.hi as usize].contains("{-#").then_some(n.sp.lo);
-        (implicit && module == "Prelude", opt(&n.c[1]), module, has(&n.c[0]) || has(&n.c[3]), opt(&n.c[4]), has(&n.c[6]).then(|| has(&n.c[5])), alone)
+        (implicit && module == "Prelude", opt(&n.c[1]), module, has(&n.c[7]), has(&n.c[0]) || has(&n.c[3]), opt(&n.c[4]), has(&n.c[6]).then(|| has(&n.c[5])), alone)
     };
     out.sort_by_key(|n| id(n));
     let mut one: Vec<N> = Vec::new();
@@ -151,7 +158,7 @@ pub fn describe(src: &str, toks: &[Tk], n: &N) -> String {
     }).collect();
     let qualified = n.k == K::Import && (n.c[0].k != K::None || n.c[3].k != K::None);
     match n.k {
-        K::Import => format!("{qualified} {} {} {} {} {}", c[1], c[2], c[4], c[5], c[6]),
+        K::Import => format!("{qualified} {} {} {} {} {} {}", c[1], c[2], c[4], c[5], c[6], c[7]),
         _ => format!("({})", c.join(" ")),
     }
 }

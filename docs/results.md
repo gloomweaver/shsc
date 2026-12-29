@@ -452,20 +452,21 @@ contexts, promoted constructors (`'[]`), `deriving Typeable`, and the modules
 
 | | |
 | --- | --- |
-| Base library, nofib, GHC's and Ormolu's tests: files this parser can read | 8,683 formatted, 3 refused |
-| Files of those it cannot read, or with CPP and the like, left alone | 5,263 |
-| GHC 9.10.3 reads the file the same before and after (`-ddump-parsed`), three random samples | 3,090 of 3,093 |
+| Base library, nofib, GHC's and Ormolu's tests: files this parser can read | 11,338 formatted, 4 refused |
+| Files of those it cannot read, or with CPP and the like, left alone | 2,608 |
+| GHC 9.10.3 reads the file the same before and after (`-ddump-parsed`), five random samples | 5,171 of 5,177 |
 | Checking all 132 files of the base library | 0.08 s |
 
-The three are files that GHC must reject.
+Three of the six are files that GHC must reject. In the other three only parentheses
+around a context differ, which Ormolu adds as well.
 
 Against Ormolu 0.9.0 (`tools/ormolu-check.py`), files that both can format:
 
 | | Same | Differ | Lines that differ |
 | --- | --- | --- | --- |
 | Base library | 124 | 0 | 0 % |
-| nofib | 422 | 22 | 0.4 % |
-| GHC, all of its Haskell files | 6,800 | 319 | 1.9 % |
+| nofib | 426 | 23 | 0.4 % |
+| GHC, all of its Haskell files | 9,177 | 402 | 1.5 % |
 
 Most of what differs is on purpose; `docs/fmt.md` has the list.
 

@@ -231,6 +231,16 @@ impl<'a> Printer<'a> {
             p.inci_if(far, |p| p.txt(close));
         });
     }
+    /// `(# a, b #)`: on several lines the brackets stand alone.
+    pub fn hashes(&mut self, far: bool, f: impl FnOnce(&mut Self)) {
+        self.here(|p| {
+            p.txt("(#");
+            p.soft();
+            if p.multi { p.inci(f) } else { f(p) }
+            p.soft();
+            p.inci_if(far && p.multi, |p| p.txt("#)"));
+        });
+    }
     /// What follows stays on the line, or goes further in on the next.
     pub fn place(&mut self, hang: bool, f: impl FnOnce(&mut Self)) {
         if hang {
