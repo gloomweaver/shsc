@@ -1,0 +1,378 @@
+//! What happens to a file before lexing: literate Haskell and a small C
+//! preprocessor. Both keep every line where it was.
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+/// Keeps the program lines of a literate file and blanks out the text.
+pub fn unlit(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut block = false;
+    for l in src.lines() {
+        if l.starts_with("\\begin{code}") {
+            block = true;
+        } else if l.starts_with("\\end{code}") {
+            block = false;
+        } else if block || l.starts_with('#') {
+            out.push_str(l);
+        } else if let Some(r) = l.strip_prefix('>') {
+            out.push(' ');
+            out.push_str(r);
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// Is there a `LANGUAGE CPP` pragma or a `-cpp` option at the top?
+pub fn wants_cpp(src: &str) -> bool {
+    let mut rest = src;
+    while let Some(i) = rest.find("{-#") {
+        let Some(n) = rest[i..].find("#-}") else { return false };
+        let p = &rest[i + 3..i + n];
+        let mut words = p.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty());
+        let yes = match words.next() {
+            Some(w) if w.eq_ignore_ascii_case("LANGUAGE") => words.any(|w| w == "CPP"),
+            Some(w) if w.to_ascii_uppercase().starts_with("OPTIONS") => words.any(|w| w == "-cpp" || w == "-XCPP"),
+            // Pragmas further down no longer count.
+            _ => return false,
+        };
+        if yes {
+            return true;
+        }
+        rest = &rest[i + n..];
+    }
+    false
+}
+
+/// A macro: parameters, if it takes any, and what replaces it.
+type Macro = (Option<Vec<String>>, String);
+
+pub struct Cpp {
+    dir: PathBuf,
+    macros: HashMap<String, Macro>,
+    depth: u32,
+}
+
+type Res<T> = Result<T, (usize, String)>;
+
+fn ident(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '\''
+}
+
+impl Cpp {
+    pub fn new(dir: PathBuf) -> Cpp {
+        let os = if cfg!(target_os = "macos") { "darwin" } else { "linux" };
+        let defs = [
+            ("__GLASGOW_HASKELL__", "910"),
+            ("WORD_SIZE_IN_BITS", "64"),
+            ("SIZEOF_HSWORD", "8"),
+            ("__LINE__", "0"),
+            (if os == "darwin" { "darwin_HOST_OS" } else { "linux_HOST_OS" }, "1"),
+            (if cfg!(target_arch = "aarch64") { "aarch64_HOST_ARCH" } else { "x86_64_HOST_ARCH" }, "1"),
+        ];
+        let macros = defs.iter().map(|(k, v)| (k.to_string(), (None, v.to_string()))).collect();
+        Cpp { dir, macros, depth: 0 }
+    }
+
+    pub fn run(&mut self, src: &str) -> Res<String> {
+        let mut out = String::with_capacity(src.len());
+        // For each open `#if`: is this branch on, was one taken, is the outside on.
+        let mut ifs: Vec<(bool, bool, bool)> = Vec::new();
+        let mut lines = src.lines().enumerate();
+        while let Some((n, l)) = lines.next() {
+            let on = ifs.last().is_none_or(|i| i.0);
+            let Some(d) = l.strip_prefix('#').filter(|_| !l.starts_with("#!")) else {
+                if on {
+                    out.push_str(&self.expand(l, 0));
+                }
+                out.push('\n');
+                continue;
+            };
+            let mut d = d.trim().to_string();
+            let mut extra = 1;
+            while d.ends_with('\\') {
+                d.pop();
+                d.push_str(lines.next().map_or("", |l| l.1));
+                extra += 1;
+            }
+            let word = d.split(|c: char| !ident(c)).next().unwrap().to_string();
+            let rest = strip_comments(&d[word.len()..]);
+            let rest = rest.trim();
+            let err = |m: String| (n + 1, m);
+            match word.as_str() {
+                "if" | "ifdef" | "ifndef" => {
+                    let v = on
+                        && match word.as_str() {
+                            "if" => self.cond(rest).map_err(err)?,
+                            w => self.macros.contains_key(rest) == (w == "ifdef"),
+                        };
+                    ifs.push((v, v, on));
+                }
+                "elif" => {
+                    let Some(&(_, taken, outer)) = ifs.last() else { return Err(err("#elif without #if".into())) };
+                    let v = outer && !taken && self.cond(rest).map_err(err)?;
+                    *ifs.last_mut().unwrap() = (v, taken || v, outer);
+                }
+                "else" => {
+                    let Some(i) = ifs.last_mut() else { return Err(err("#else without #if".into())) };
+                    *i = (i.2 && !i.1, true, i.2);
+                }
+                "endif" => {
+                    ifs.pop().ok_or_else(|| err("#endif without #if".into()))?;
+                }
+                _ if !on => {}
+                "define" => {
+                    let end = rest.find(|c| !ident(c)).unwrap_or(rest.len());
+                    let (name, body) = rest.split_at(end);
+                    let m = match body.strip_prefix('(').and_then(|b| b.split_once(')')) {
+                        Some((ps, b)) => {
+                            (Some(ps.split(',').map(|p| p.trim().to_string()).collect()), b.trim().to_string())
+                        }
+                        None => (None, body.trim().to_string()),
+                    };
+                    self.macros.insert(name.to_string(), m);
+                }
+                "undef" => {
+                    self.macros.remove(rest);
+                }
+                "include" => {
+                    let name = rest.trim_matches(|c| c == '"' || c == '<' || c == '>');
+                    // Headers of GHC only define what is built in here.
+                    if !matches!(name, "MachDeps.h" | "HsBaseConfig.h" | "ghcautoconf.h" | "ghcplatform.h") {
+                        self.depth += 1;
+                        if self.depth > 50 {
+                            return Err(err("#include nested too deeply".into()));
+                        }
+                        let text = std::fs::read_to_string(self.dir.join(name))
+                            .map_err(|e| err(format!("#include {rest}: {e}")))?;
+                        let text = self.run(&text).map_err(|(l, m)| err(format!("{name}:{l}: {m}")))?;
+                        // Only macros leave the line count alone.
+                        if !text.trim().is_empty() {
+                            out.push_str(&text);
+                        }
+                        self.depth -= 1;
+                    }
+                }
+                "error" => return Err(err(format!("#error {rest}"))),
+                _ => {}
+            }
+            for _ in 0..extra {
+                out.push('\n');
+            }
+        }
+        if ifs.is_empty() { Ok(out) } else { Err((src.lines().count(), "unterminated #if".into())) }
+    }
+
+    /// Replaces macros outside of strings and comments.
+    fn expand(&self, l: &str, depth: u32) -> String {
+        if depth > 20 {
+            return l.to_string();
+        }
+        let cs: Vec<char> = l.chars().collect();
+        let mut out = String::with_capacity(l.len());
+        let mut i = 0;
+        while i < cs.len() {
+            let c = cs[i];
+            if c == '"' {
+                let start = i;
+                i += 1;
+                while i < cs.len() && cs[i] != '"' {
+                    i += if cs[i] == '\\' { 2 } else { 1 };
+                }
+                i = (i + 1).min(cs.len());
+                out.extend(&cs[start..i]);
+            } else if c == '-' && cs.get(i + 1) == Some(&'-') {
+                out.extend(&cs[i..]);
+                break;
+            } else if ident(c) {
+                let start = i;
+                while i < cs.len() && ident(cs[i]) {
+                    i += 1;
+                }
+                let w: String = cs[start..i].iter().collect();
+                match self.macros.get(&w) {
+                    Some((None, b)) if *b != w => out.push_str(&self.expand(b, depth + 1)),
+                    Some((Some(ps), b)) if cs.get(i) == Some(&'(') => {
+                        let (args, end) = arguments(&cs, i + 1);
+                        i = end;
+                        out.push_str(&self.expand(&subst(b, ps, &args), depth + 1));
+                    }
+                    _ => out.push_str(&w),
+                }
+            } else {
+                out.push(c);
+                i += 1;
+            }
+        }
+        out
+    }
+
+    fn cond(&self, s: &str) -> Result<bool, String> {
+        // `defined X` goes first, before X is replaced.
+        let mut t = String::new();
+        let mut rest = s;
+        while let Some(i) = rest.find("defined") {
+            t.push_str(&rest[..i]);
+            let r = rest[i + 7..].trim_start();
+            let paren = r.starts_with('(');
+            let r = r.trim_start_matches('(').trim_start();
+            let end = r.find(|c| !ident(c)).unwrap_or(r.len());
+            t.push_str(if self.macros.contains_key(&r[..end]) || r.starts_with("MIN_VERSION") { "1" } else { "0" });
+            rest = &r[end..];
+            if paren {
+                rest = rest.trim_start().strip_prefix(')').unwrap_or(rest);
+            }
+        }
+        t.push_str(rest);
+        let mut p = Cond { s: self.expand(&t, 0).chars().filter(|c| !c.is_whitespace()).collect(), i: 0 };
+        let v = p.binary(0)?;
+        if p.i < p.s.len() { Err(format!("cannot understand the condition `{s}'")) } else { Ok(v != 0) }
+    }
+}
+
+fn strip_comments(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find("/*") {
+        out.push_str(&rest[..i]);
+        rest = rest[i..].find("*/").map_or("", |j| &rest[i + j + 2..]);
+    }
+    out + rest
+}
+
+fn arguments(cs: &[char], mut i: usize) -> (Vec<String>, usize) {
+    let (mut args, mut depth) = (vec![String::new()], 0);
+    while i < cs.len() {
+        match cs[i] {
+            ')' if depth == 0 => return (args, i + 1),
+            ',' if depth == 0 => args.push(String::new()),
+            c => {
+                depth += (c == '(') as i32 - (c == ')') as i32;
+                args.last_mut().unwrap().push(c);
+            }
+        }
+        i += 1;
+    }
+    (args, i)
+}
+
+fn subst(body: &str, ps: &[String], args: &[String]) -> String {
+    let mut out = String::new();
+    let mut word = String::new();
+    for c in body.chars().chain([' ']) {
+        if ident(c) {
+            word.push(c);
+            continue;
+        }
+        match ps.iter().position(|p| *p == word) {
+            Some(i) => out.push_str(args.get(i).map_or("", |a| a.trim())),
+            None => out.push_str(&word),
+        }
+        word.clear();
+        out.push(c);
+    }
+    out.replace("##", "")
+}
+
+struct Cond {
+    s: Vec<char>,
+    i: usize,
+}
+
+impl Cond {
+    const OPS: [(&'static str, u32); 13] = [
+        ("||", 1),
+        ("&&", 2),
+        ("==", 3),
+        ("!=", 3),
+        ("<=", 4),
+        (">=", 4),
+        ("<", 4),
+        (">", 4),
+        ("+", 5),
+        ("-", 5),
+        ("*", 6),
+        ("/", 6),
+        ("%", 6),
+    ];
+    fn eat(&mut self, t: &str) -> bool {
+        let n = t.chars().count();
+        let yes = self.s[self.i..].iter().take(n).collect::<String>() == t;
+        self.i += if yes { n } else { 0 };
+        yes
+    }
+    fn binary(&mut self, min: u32) -> Result<i64, String> {
+        let mut a = self.unary()?;
+        'next: loop {
+            let at = self.i;
+            for (op, p) in Self::OPS {
+                if p >= min.max(1) && self.eat(op) {
+                    let b = self.binary(p + 1)?;
+                    a = match op {
+                        "||" => (a != 0 || b != 0) as i64,
+                        "&&" => (a != 0 && b != 0) as i64,
+                        "==" => (a == b) as i64,
+                        "!=" => (a != b) as i64,
+                        "<=" => (a <= b) as i64,
+                        ">=" => (a >= b) as i64,
+                        "<" => (a < b) as i64,
+                        ">" => (a > b) as i64,
+                        "+" => a.wrapping_add(b),
+                        "-" => a.wrapping_sub(b),
+                        "*" => a.wrapping_mul(b),
+                        "/" => a.checked_div(b).ok_or("division by zero")?,
+                        _ => a.checked_rem(b).ok_or("division by zero")?,
+                    };
+                    continue 'next;
+                }
+            }
+            self.i = at;
+            return Ok(a);
+        }
+    }
+    fn unary(&mut self) -> Result<i64, String> {
+        if self.eat("!") {
+            return Ok((self.unary()? == 0) as i64);
+        }
+        if self.eat("-") {
+            return Ok(-self.unary()?);
+        }
+        if self.eat("(") {
+            let v = self.binary(0)?;
+            return if self.eat(")") { Ok(v) } else { Err("missing `)' in a condition".into()) };
+        }
+        let start = self.i;
+        while self.i < self.s.len() && ident(self.s[self.i]) {
+            self.i += 1;
+        }
+        let w: String = self.s[start..self.i].iter().collect();
+        if w.is_empty() {
+            return Err("missing operand in a condition".into());
+        }
+        if w.starts_with("MIN_VERSION") && self.eat("(") {
+            // Every package is as new as the question asks for.
+            while self.i < self.s.len() && !self.eat(")") {
+                self.i += 1;
+            }
+            return Ok(1);
+        }
+        // An unknown name counts as zero.
+        Ok(w.trim_end_matches(['L', 'U', 'l', 'u']).parse().unwrap_or(0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn literate() {
+        assert_eq!(unlit("text\n\n> x = 1\n>  y\n\\begin{code}\nz\n\\end{code}\nend"), "\n\n  x = 1\n   y\n\nz\n\n\n");
+    }
+    #[test]
+    fn cpp() {
+        let src = "#define F(x) (x+1)\n#if defined(A) || (__GLASGOW_HASKELL__ >= 800 && !defined B)\na = F(2) \"F(2)\"\n#else\nb\n#endif\n";
+        assert_eq!(Cpp::new(".".into()).run(src).unwrap(), "\n\na = (2+1) \"F(2)\"\n\n\n\n");
+        assert!(wants_cpp("{-# LANGUAGE MagicHash, CPP #-}\nmodule M where"));
+        assert!(!wants_cpp("module M where\n{-# INLINE CPP #-}"));
+    }
+}

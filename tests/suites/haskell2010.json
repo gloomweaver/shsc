@@ -1,0 +1,5024 @@
+[
+{
+"name": "ado011",
+"dir": "ado",
+"code": 0,
+"plain": false
+},
+{
+"name": "T11607",
+"dir": "ado",
+"code": 0,
+"plain": false
+},
+{
+"name": "T13875",
+"dir": "ado",
+"code": 0,
+"plain": false
+},
+{
+"name": "T14163",
+"dir": "ado",
+"code": 0,
+"plain": false
+},
+{
+"name": "T15344",
+"dir": "ado",
+"code": 0,
+"plain": false
+},
+{
+"name": "T21652",
+"dir": "arityanal/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "arr001",
+"dir": "array/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arr002",
+"dir": "array/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arr003",
+"dir": "array/should_run",
+"code": 1,
+"plain": true
+},
+{
+"name": "arr004",
+"dir": "array/should_run",
+"code": 1,
+"plain": true
+},
+{
+"name": "arr005",
+"dir": "array/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arr006",
+"dir": "array/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arr007",
+"dir": "array/should_run",
+"code": 1,
+"plain": true
+},
+{
+"name": "arr008",
+"dir": "array/should_run",
+"code": 1,
+"plain": true
+},
+{
+"name": "arr009",
+"dir": "array/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arr010",
+"dir": "array/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arr011",
+"dir": "array/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arr012",
+"dir": "array/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arr013",
+"dir": "array/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arr014",
+"dir": "array/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arr015",
+"dir": "array/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arr017",
+"dir": "array/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arr018",
+"dir": "array/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arr019",
+"dir": "array/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arr020",
+"dir": "array/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T21962",
+"dir": "array/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T21301",
+"dir": "arrows/should_compile",
+"code": 1,
+"plain": false
+},
+{
+"name": "arrowrun001",
+"dir": "arrows/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "arrowrun002",
+"dir": "arrows/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "arrowrun003",
+"dir": "arrows/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "arrowrun004",
+"dir": "arrows/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "arrowrun005",
+"dir": "arrows/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T3822",
+"dir": "arrows/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "ArrowLambdaCase",
+"dir": "arrows/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T27633a",
+"dir": "bytecode/T27633",
+"code": 0,
+"plain": false
+},
+{
+"name": "T27633b",
+"dir": "bytecode/T27633",
+"code": 0,
+"plain": false
+},
+{
+"name": "TupleStress",
+"dir": "bytecode/tuplestress",
+"code": 0,
+"plain": false
+},
+{
+"name": "StrictLet",
+"dir": "callarity/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "cgrun001",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun002",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun003",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun004",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun005",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun006",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun007",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun008",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun009",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun010",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun011",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun012",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "cgrun013",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun014",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun015",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "cgrun016",
+"dir": "codeGen/should_run",
+"code": 1,
+"plain": true
+},
+{
+"name": "cgrun017",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun018",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "cgrun019",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun020",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun021",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun022",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun024",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun025",
+"dir": "codeGen/should_run",
+"code": 1,
+"plain": false
+},
+{
+"name": "cgrun026",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "cgrun027",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun028",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun031",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "cgrun032",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "cgrun033",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "cgrun034",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun035",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun036",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun037",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun038",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun039",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun040",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun043",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun044",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "cgrun045",
+"dir": "codeGen/should_run",
+"code": 1,
+"plain": true
+},
+{
+"name": "cgrun046",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun047",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun048",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun050",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun051",
+"dir": "codeGen/should_run",
+"code": 1,
+"plain": true
+},
+{
+"name": "cgrun053",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun054",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun055",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun056",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun057",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun058",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun060",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun061",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun062",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun063",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun064",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "cgrun065",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "cgrun066",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "cgrun067",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "cgrun070",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "cgrun071",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "cgrun072",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "cgrun075",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "cgrun076",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "cgrun077",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "cgrun078",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "cgrun079",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T1852",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T2080",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T2838",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T3207",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T3561",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T3677",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T4441",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T5129",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T5626",
+"dir": "codeGen/should_run",
+"code": 1,
+"plain": true
+},
+{
+"name": "T5785",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "setByteArray",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "compareByteArrays",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T6146",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T5900",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T7163",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T7319",
+"dir": "codeGen/should_run",
+"code": 1,
+"plain": false
+},
+{
+"name": "Word2Float64",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T7361",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T7600",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T8103",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "CgStaticPointers",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "CopySmallArray",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "SizeOfSmallArray",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "NewSmallArray",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T9001",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T9013",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T9340",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "cgrun074",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "CmmSwitchTest32",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "CmmSwitchTest64",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T10245",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T10246",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T9533",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T9533b",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T9533c",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T10521",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T10521b",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T10870",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T12059",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T12433",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T9577",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T14619",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T14754",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T14251",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T9811",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T21227",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T16617",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T16449_2",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T20275",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T21186",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T20640a",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T20640b",
+"dir": "codeGen/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "conc003",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "conc006",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "conc027",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "conc051",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "conc071",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "conc073",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T1980",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T2910",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T2910a",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T3429",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "throwto002",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "throwto003",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "mask001",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "mask002",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "async001",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T4813",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T4811",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "allowinterrupt001",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T5558",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T5421",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T5611",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T5611a",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T5238",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T5866",
+"dir": "concurrent/should_run",
+"code": 1,
+"plain": false
+},
+{
+"name": "readMVar1",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "readMVar2",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "readMVar3",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "tryReadMVar1",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "tryReadMVar2",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T7970",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "AtomicPrimops",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "threadstatus-9333",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T9379",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "allocLimit1",
+"dir": "concurrent/should_run",
+"code": 1,
+"plain": false
+},
+{
+"name": "allocLimit2",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "allocLimit3",
+"dir": "concurrent/should_run",
+"code": 1,
+"plain": false
+},
+{
+"name": "conc001",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "conc002",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "conc004",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "conc007",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "conc008",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "conc009",
+"dir": "concurrent/should_run",
+"code": 1,
+"plain": true
+},
+{
+"name": "conc010",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "conc013",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "conc014",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "conc015",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "conc015a",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "conc016",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "conc017",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "conc017a",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "conc018",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "conc019",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "conc020",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "conc021",
+"dir": "concurrent/should_run",
+"code": 1,
+"plain": false
+},
+{
+"name": "conc022",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "conc024",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "conc025",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "conc026",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "conc028",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "conc029",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "conc030",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "conc031",
+"dir": "concurrent/should_run",
+"code": 1,
+"plain": true
+},
+{
+"name": "conc032",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "conc033",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "conc034",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "conc035",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "conc037",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "conc039",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "conc040",
+"dir": "concurrent/should_run",
+"code": 1,
+"plain": false
+},
+{
+"name": "conc041",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "conc042",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "conc043",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "conc044",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "conc045",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "conc058",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "conc064",
+"dir": "concurrent/should_run",
+"code": 1,
+"plain": true
+},
+{
+"name": "conc068",
+"dir": "concurrent/should_run",
+"code": 1,
+"plain": false
+},
+{
+"name": "T16761",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T27657a",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T27657b",
+"dir": "concurrent/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "CPRRepeat",
+"dir": "cpranal/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "DsStrictFail",
+"dir": "deSugar/should_fail",
+"code": 1,
+"plain": false
+},
+{
+"name": "dsrun001",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "dsrun002",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "dsrun003",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "dsrun004",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "dsrun005",
+"dir": "deSugar/should_run",
+"code": 1,
+"plain": true
+},
+{
+"name": "dsrun006",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "dsrun007",
+"dir": "deSugar/should_run",
+"code": 1,
+"plain": true
+},
+{
+"name": "dsrun008",
+"dir": "deSugar/should_run",
+"code": 1,
+"plain": true
+},
+{
+"name": "dsrun009",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "dsrun010",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "dsrun011",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "dsrun012",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "dsrun013",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "dsrun015",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "dsrun016",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "dsrun017",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "dsrun018",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "dsrun019",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "dsrun020",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "dsrun021",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "dsrun022",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "dsrun023",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T246",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T3126",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T3382",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "mc01",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "mc02",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "mc03",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "mc04",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "mc05",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "mc06",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "mc07",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "mc08",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T5742",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "DsLambdaCase",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "DsMultiWayIf",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "DsStaticPointers",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T8952",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T9238",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T9844",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T10215",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "DsStrictData",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "DsStrict",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "DsPostfixOperators",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T11193",
+"dir": "deSugar/should_run",
+"code": 1,
+"plain": false
+},
+{
+"name": "T11572",
+"dir": "deSugar/should_run",
+"code": 1,
+"plain": false
+},
+{
+"name": "T11601",
+"dir": "deSugar/should_run",
+"code": 1,
+"plain": false
+},
+{
+"name": "T12595",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T13285",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T18151",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T18151x",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "DsDoExprFailMsg",
+"dir": "deSugar/should_run",
+"code": 1,
+"plain": true
+},
+{
+"name": "DsMonadCompFailMsg",
+"dir": "deSugar/should_run",
+"code": 1,
+"plain": false
+},
+{
+"name": "T19289",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T19680",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T19680A",
+"dir": "deSugar/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T20024",
+"dir": "deSugar/should_run",
+"code": 1,
+"plain": true
+},
+{
+"name": "default05",
+"dir": "default",
+"code": 0,
+"plain": true
+},
+{
+"name": "drvrun001",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "drvrun002",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "drvrun003",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "drvrun004",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "drvrun005",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "drvrun006",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "drvrun007",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "drvrun009",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "drvrun010",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "drvrun011",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "drvrun012",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "drvrun013",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "drvrun014",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "drvrun015",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "drvrun017",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "drvrun018",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "drvrun019",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "drvrun020",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "drvrun021",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T2529",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "drvrun-functor1",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "drvrun-foldable1",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T4136",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T4528a",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T5041",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T5628",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T5712",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T7401",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T7931",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T9576",
+"dir": "deriving/should_run",
+"code": 1,
+"plain": true
+},
+{
+"name": "T10104",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T10447",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T10598_bug",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T10598_run",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T11535",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T14918",
+"dir": "deriving/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "strun001",
+"dir": "dmdanal/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "strun002",
+"dir": "dmdanal/should_run",
+"code": 1,
+"plain": true
+},
+{
+"name": "strun003",
+"dir": "dmdanal/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "strun004",
+"dir": "dmdanal/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T2756b",
+"dir": "dmdanal/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T7649",
+"dir": "dmdanal/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T9254",
+"dir": "dmdanal/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T10148",
+"dir": "dmdanal/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T10218",
+"dir": "dmdanal/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T12368",
+"dir": "dmdanal/should_run",
+"code": 1,
+"plain": true
+},
+{
+"name": "T12368a",
+"dir": "dmdanal/should_run",
+"code": 1,
+"plain": true
+},
+{
+"name": "T13380",
+"dir": "dmdanal/should_run",
+"code": 1,
+"plain": true
+},
+{
+"name": "T13380d",
+"dir": "dmdanal/should_run",
+"code": 1,
+"plain": false
+},
+{
+"name": "T13380e",
+"dir": "dmdanal/should_run",
+"code": 1,
+"plain": true
+},
+{
+"name": "T14290",
+"dir": "dmdanal/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T17676",
+"dir": "dmdanal/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T19053",
+"dir": "dmdanal/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T21717b",
+"dir": "dmdanal/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T22475",
+"dir": "dmdanal/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T25439",
+"dir": "dmdanal/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T26748",
+"dir": "dmdanal/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "dynHelloWorld",
+"dir": "driver",
+"code": 0,
+"plain": true
+},
+{
+"name": "T3389",
+"dir": "driver",
+"code": 0,
+"plain": false
+},
+{
+"name": "T4931",
+"dir": "driver",
+"code": 0,
+"plain": false
+},
+{
+"name": "T11182",
+"dir": "driver",
+"code": 0,
+"plain": false
+},
+{
+"name": "T26759",
+"dir": "exceptions",
+"code": 1,
+"plain": true
+},
+{
+"name": "T26759a",
+"dir": "exceptions",
+"code": 1,
+"plain": true
+},
+{
+"name": "T27851",
+"dir": "exceptions",
+"code": 1,
+"plain": true
+},
+{
+"name": "T27851b",
+"dir": "exceptions",
+"code": 1,
+"plain": true
+},
+{
+"name": "extendedliterals03",
+"dir": "extendedliterals",
+"code": 0,
+"plain": false
+},
+{
+"name": "fed001",
+"dir": "ffi/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "ffi001",
+"dir": "ffi/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "ffi003",
+"dir": "ffi/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "ffi006",
+"dir": "ffi/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "ffi007",
+"dir": "ffi/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "ffi008",
+"dir": "ffi/should_run",
+"code": 1,
+"plain": true
+},
+{
+"name": "ffi010",
+"dir": "ffi/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "ffi011",
+"dir": "ffi/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "ffi013",
+"dir": "ffi/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "ffi016",
+"dir": "ffi/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "ffi017",
+"dir": "ffi/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "ffi019",
+"dir": "ffi/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T1679",
+"dir": "ffi/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "fptr02",
+"dir": "ffi/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T2917a",
+"dir": "ffi/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "ffi020",
+"dir": "ffi/should_run",
+"code": 1,
+"plain": true
+},
+{
+"name": "ffi021",
+"dir": "ffi/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T4038",
+"dir": "ffi/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T7170",
+"dir": "ffi/should_run",
+"code": 1,
+"plain": false
+},
+{
+"name": "gadt2",
+"dir": "gadt",
+"code": 0,
+"plain": false
+},
+{
+"name": "gadt4",
+"dir": "gadt",
+"code": 0,
+"plain": false
+},
+{
+"name": "gadt5",
+"dir": "gadt",
+"code": 0,
+"plain": false
+},
+{
+"name": "type-rep",
+"dir": "gadt",
+"code": 0,
+"plain": false
+},
+{
+"name": "while",
+"dir": "gadt",
+"code": 0,
+"plain": false
+},
+{
+"name": "tc",
+"dir": "gadt",
+"code": 0,
+"plain": false
+},
+{
+"name": "records",
+"dir": "gadt",
+"code": 0,
+"plain": false
+},
+{
+"name": "ubx-records",
+"dir": "gadt",
+"code": 0,
+"plain": false
+},
+{
+"name": "Session",
+"dir": "gadt",
+"code": 0,
+"plain": false
+},
+{
+"name": "T9380",
+"dir": "gadt",
+"code": 0,
+"plain": false
+},
+{
+"name": "GFullyStrict",
+"dir": "generics",
+"code": 0,
+"plain": false
+},
+{
+"name": "GenNewtype",
+"dir": "generics",
+"code": 0,
+"plain": false
+},
+{
+"name": "T11358",
+"dir": "generics",
+"code": 0,
+"plain": false
+},
+{
+"name": "T19819",
+"dir": "generics",
+"code": 0,
+"plain": false
+},
+{
+"name": "ghcirun001",
+"dir": "ghci/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "ghcirun002",
+"dir": "ghci/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "ghcirun003",
+"dir": "ghci/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T2589",
+"dir": "ghci/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T2881",
+"dir": "ghci/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "ghcirun004",
+"dir": "ghci/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T8377",
+"dir": "ghci/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T19733",
+"dir": "ghci/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T22829",
+"dir": "ghci/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T22958a",
+"dir": "ghci/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T2193",
+"dir": "impredicative",
+"code": 0,
+"plain": false
+},
+{
+"name": "T2985",
+"dir": "indexed-types/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T4235",
+"dir": "indexed-types/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T5719",
+"dir": "indexed-types/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "DataTypeOrd",
+"dir": "lib/base",
+"code": 0,
+"plain": false
+},
+{
+"name": "T17472",
+"dir": "lib/base",
+"code": 0,
+"plain": true
+},
+{
+"name": "Monoid_ByteArray",
+"dir": "lib/base",
+"code": 0,
+"plain": false
+},
+{
+"name": "Unsnoc",
+"dir": "lib/base",
+"code": 0,
+"plain": true
+},
+{
+"name": "First-Semigroup-sconcat",
+"dir": "lib/base",
+"code": 0,
+"plain": true
+},
+{
+"name": "First-Monoid-sconcat",
+"dir": "lib/base",
+"code": 0,
+"plain": true
+},
+{
+"name": "integerBits",
+"dir": "lib/integer",
+"code": 0,
+"plain": true
+},
+{
+"name": "integerConversions",
+"dir": "lib/integer",
+"code": 0,
+"plain": true
+},
+{
+"name": "plusMinusInteger",
+"dir": "lib/integer",
+"code": 0,
+"plain": true
+},
+{
+"name": "gcdInteger",
+"dir": "lib/integer",
+"code": 0,
+"plain": false
+},
+{
+"name": "gcdeInteger",
+"dir": "lib/integer",
+"code": 0,
+"plain": false
+},
+{
+"name": "integerPowMod",
+"dir": "lib/integer",
+"code": 0,
+"plain": false
+},
+{
+"name": "integerGcdExt",
+"dir": "lib/integer",
+"code": 0,
+"plain": false
+},
+{
+"name": "integerRecipMod",
+"dir": "lib/integer",
+"code": 0,
+"plain": false
+},
+{
+"name": "T18813",
+"dir": "lib/integer",
+"code": 0,
+"plain": false
+},
+{
+"name": "T19170",
+"dir": "lib/integer",
+"code": 0,
+"plain": false
+},
+{
+"name": "integerImportExport",
+"dir": "lib/integer",
+"code": 0,
+"plain": false
+},
+{
+"name": "T19345",
+"dir": "lib/integer",
+"code": 0,
+"plain": true
+},
+{
+"name": "T20066",
+"dir": "lib/integer",
+"code": 1,
+"plain": true
+},
+{
+"name": "T26017",
+"dir": "lib/integer",
+"code": 0,
+"plain": false
+},
+{
+"name": "LinearTypeable",
+"dir": "linear/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T25770",
+"dir": "llvm/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T22487",
+"dir": "llvm/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T22033",
+"dir": "llvm/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "mdo001",
+"dir": "mdo/should_compile",
+"code": 0,
+"plain": false
+},
+{
+"name": "mdo002",
+"dir": "mdo/should_compile",
+"code": 0,
+"plain": false
+},
+{
+"name": "mdo003",
+"dir": "mdo/should_compile",
+"code": 0,
+"plain": false
+},
+{
+"name": "mdo004",
+"dir": "mdo/should_compile",
+"code": 0,
+"plain": false
+},
+{
+"name": "mdo005",
+"dir": "mdo/should_compile",
+"code": 0,
+"plain": false
+},
+{
+"name": "mdofail006",
+"dir": "mdo/should_fail",
+"code": 1,
+"plain": false
+},
+{
+"name": "mdorun001",
+"dir": "mdo/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "mdorun002",
+"dir": "mdo/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "mdorun003",
+"dir": "mdo/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "mdorun004",
+"dir": "mdo/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "mdorun005",
+"dir": "mdo/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "arith001",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arith002",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arith003",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arith004",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arith005",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arith006",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arith007",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arith008",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arith009",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arith010",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arith011",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arith012",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arith013",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arith014",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arith015",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "numrun009",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "numrun010",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "numrun011",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "numrun012",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "numrun013",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "numrun014",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "numrun015",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "numrun016",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arith016",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "arith017",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arith018",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "arith019",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "expfloat",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "FloatFnInverses",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T4381",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T4383",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T5863",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T7233",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "NumDecimals",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T8726",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "CarryOverflow",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T9407",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T10011",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T11702",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T12136",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T17303",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T18499",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T18509",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T18515",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T18604",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "IntegerToFloat",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T20291",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T22671",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T24066",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "div01",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T25653",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T18619",
+"dir": "numeric/should_run",
+"code": 1,
+"plain": true
+},
+{
+"name": "T26230",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T21176",
+"dir": "numeric/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "overloadedlistsrun01",
+"dir": "overloadedlists/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "overloadedlistsrun02",
+"dir": "overloadedlists/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "overloadedlistsrun03",
+"dir": "overloadedlists/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "overloadedlistsrun04",
+"dir": "overloadedlists/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "overloadedlistsrun05",
+"dir": "overloadedlists/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "overloadedrecfldsrun03",
+"dir": "overloadedrecflds/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "overloadedrecfldsrun05",
+"dir": "overloadedrecflds/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "overloadedrecfldsrun07",
+"dir": "overloadedrecflds/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "overloadedrecflds_generics",
+"dir": "overloadedrecflds/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "overloadedlabelsrun01",
+"dir": "overloadedrecflds/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "overloadedlabelsrun02",
+"dir": "overloadedrecflds/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "overloadedlabelsrun03",
+"dir": "overloadedrecflds/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "hasfieldrun01",
+"dir": "overloadedrecflds/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "hasfieldrun02",
+"dir": "overloadedrecflds/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T12243",
+"dir": "overloadedrecflds/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T11228",
+"dir": "overloadedrecflds/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "overloadedstringsrun01",
+"dir": "overloadedstrings/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T15730a",
+"dir": "parser/should_compile",
+"code": 0,
+"plain": true
+},
+{
+"name": "readRun001",
+"dir": "parser/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "readRun002",
+"dir": "parser/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "readRun003",
+"dir": "parser/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T1344",
+"dir": "parser/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "operator",
+"dir": "parser/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "operator2",
+"dir": "parser/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "ParserMultiWayIf",
+"dir": "parser/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "BinaryLiterals0",
+"dir": "parser/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T10807",
+"dir": "parser/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "NegativeZero",
+"dir": "parser/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "HexFloatLiterals",
+"dir": "parser/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "NumericUnderscores0",
+"dir": "parser/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "LexNegLit",
+"dir": "parser/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "StringStartsWithNull",
+"dir": "parser/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "RecordDotSyntax2",
+"dir": "parser/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "RecordDotSyntax5",
+"dir": "parser/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T25937",
+"dir": "parser/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "utf8_024",
+"dir": "parser/unicode",
+"code": 0,
+"plain": false
+},
+{
+"name": "T1744",
+"dir": "parser/unicode",
+"code": 0,
+"plain": true
+},
+{
+"name": "eval",
+"dir": "patsyn/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "match",
+"dir": "patsyn/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "ex-prov-run",
+"dir": "patsyn/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "bidir-explicit",
+"dir": "patsyn/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "bidir-explicit-scope",
+"dir": "patsyn/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T9783",
+"dir": "patsyn/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "match-unboxed",
+"dir": "patsyn/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "unboxed-wrapper",
+"dir": "patsyn/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "records-run",
+"dir": "patsyn/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T14228",
+"dir": "patsyn/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "records-poly-update",
+"dir": "patsyn/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T24552",
+"dir": "patsyn/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "join002",
+"dir": "perf/join_points",
+"code": 0,
+"plain": true
+},
+{
+"name": "join003",
+"dir": "perf/join_points",
+"code": 0,
+"plain": true
+},
+{
+"name": "join007",
+"dir": "perf/join_points",
+"code": 0,
+"plain": false
+},
+{
+"name": "T5205",
+"dir": "perf/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "DeriveNullTermination",
+"dir": "perf/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "space_leak_001",
+"dir": "perf/space_leaks",
+"code": 0,
+"plain": true
+},
+{
+"name": "PolyKinds09",
+"dir": "polykinds",
+"code": 0,
+"plain": false
+},
+{
+"name": "PolyKinds10",
+"dir": "polykinds",
+"code": 0,
+"plain": false
+},
+{
+"name": "Freeman",
+"dir": "polykinds",
+"code": 0,
+"plain": false
+},
+{
+"name": "MonoidsTF",
+"dir": "polykinds",
+"code": 0,
+"plain": false
+},
+{
+"name": "MonoidsFD",
+"dir": "polykinds",
+"code": 0,
+"plain": false
+},
+{
+"name": "T6135",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T7689",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T9430",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T4442",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T10481",
+"dir": "primops/should_run",
+"code": 1,
+"plain": false
+},
+{
+"name": "T13825-compile",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T16164",
+"dir": "primops/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "ShowPrim",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T12492",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "ArithInt8",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "ArithWord8",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "ArithInt16",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "ArithWord16",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "ArithInt32",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "ArithWord32",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "CmpInt8",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "CmpWord8",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "CmpInt16",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "CmpWord16",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "CmpInt32",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "CmpWord32",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "Sized",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "LevPolyPtrEquality1",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "UnliftedArray1",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "UnliftedArray2",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "UnliftedArrayCAS",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "UnliftedMutVar1",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "UnliftedMutVar2",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "UnliftedMutVar3",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "UnliftedMutVarCAS",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "UnliftedMVar",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "UnliftedSmallArray1",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "UnliftedSmallArray2",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "UnliftedStablePtr",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "UnliftedTVar1",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "UnliftedTVar2",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "UnliftedWeakPtr",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T22710",
+"dir": "primops/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "dynamic-prof",
+"dir": "profiling/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "dynamic-prof2",
+"dir": "profiling/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "dynamic-prof3",
+"dir": "profiling/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T21455",
+"dir": "profiling/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T3001",
+"dir": "profiling/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T5654-O0",
+"dir": "profiling/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T5654-O1",
+"dir": "profiling/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T5654b-O0",
+"dir": "profiling/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T5654b-O1",
+"dir": "profiling/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T5314",
+"dir": "profiling/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T949",
+"dir": "profiling/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T5363",
+"dir": "profiling/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T11627a",
+"dir": "profiling/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T11978a",
+"dir": "profiling/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "toplevel_scc_1",
+"dir": "profiling/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "qdorun004",
+"dir": "qualifieddo/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T17267d",
+"dir": "quantified-constraints",
+"code": 0,
+"plain": false
+},
+{
+"name": "rebindable2",
+"dir": "rebindable",
+"code": 0,
+"plain": false
+},
+{
+"name": "rebindable3",
+"dir": "rebindable",
+"code": 0,
+"plain": false
+},
+{
+"name": "rebindable4",
+"dir": "rebindable",
+"code": 0,
+"plain": false
+},
+{
+"name": "rebindable5",
+"dir": "rebindable",
+"code": 0,
+"plain": false
+},
+{
+"name": "rebindable7",
+"dir": "rebindable",
+"code": 0,
+"plain": false
+},
+{
+"name": "rebindable10",
+"dir": "rebindable",
+"code": 0,
+"plain": false
+},
+{
+"name": "RebindableFailA",
+"dir": "rebindable",
+"code": 1,
+"plain": false
+},
+{
+"name": "RebindableFailB",
+"dir": "rebindable",
+"code": 0,
+"plain": false
+},
+{
+"name": "T5038",
+"dir": "rebindable",
+"code": 0,
+"plain": false
+},
+{
+"name": "pattern-fails",
+"dir": "rebindable",
+"code": 0,
+"plain": true
+},
+{
+"name": "simple-rec",
+"dir": "rebindable",
+"code": 0,
+"plain": false
+},
+{
+"name": "bug1010",
+"dir": "rts",
+"code": 0,
+"plain": true
+},
+{
+"name": "T2783",
+"dir": "rts",
+"code": 1,
+"plain": true
+},
+{
+"name": "stack001",
+"dir": "rts",
+"code": 0,
+"plain": true
+},
+{
+"name": "stack002",
+"dir": "rts",
+"code": 0,
+"plain": false
+},
+{
+"name": "T3424",
+"dir": "rts",
+"code": 0,
+"plain": true
+},
+{
+"name": "traceEvent",
+"dir": "rts",
+"code": 0,
+"plain": true
+},
+{
+"name": "return_mem_to_os",
+"dir": "rts",
+"code": 0,
+"plain": true
+},
+{
+"name": "T5993",
+"dir": "rts",
+"code": 0,
+"plain": true
+},
+{
+"name": "T7087",
+"dir": "rts",
+"code": 1,
+"plain": true
+},
+{
+"name": "T7160",
+"dir": "rts",
+"code": 0,
+"plain": false
+},
+{
+"name": "T7227",
+"dir": "rts",
+"code": 0,
+"plain": true
+},
+{
+"name": "T7636",
+"dir": "rts",
+"code": 1,
+"plain": false
+},
+{
+"name": "stablename001",
+"dir": "rts",
+"code": 0,
+"plain": true
+},
+{
+"name": "ffishutdown",
+"dir": "rts",
+"code": 0,
+"plain": true
+},
+{
+"name": "T8035",
+"dir": "rts",
+"code": 0,
+"plain": false
+},
+{
+"name": "T8242",
+"dir": "rts",
+"code": 0,
+"plain": false
+},
+{
+"name": "T9078",
+"dir": "rts",
+"code": 0,
+"plain": true
+},
+{
+"name": "T11108",
+"dir": "rts",
+"code": 0,
+"plain": false
+},
+{
+"name": "GcStaticPointers",
+"dir": "rts",
+"code": 0,
+"plain": false
+},
+{
+"name": "ListStaticPointers",
+"dir": "rts",
+"code": 0,
+"plain": false
+},
+{
+"name": "overflow1",
+"dir": "rts",
+"code": 251,
+"plain": false
+},
+{
+"name": "overflow2",
+"dir": "rts",
+"code": 251,
+"plain": false
+},
+{
+"name": "overflow3",
+"dir": "rts",
+"code": 251,
+"plain": false
+},
+{
+"name": "T9839_01",
+"dir": "rts",
+"code": 0,
+"plain": true
+},
+{
+"name": "T9839_02",
+"dir": "rts",
+"code": 0,
+"plain": true
+},
+{
+"name": "T9839_03",
+"dir": "rts",
+"code": 0,
+"plain": true
+},
+{
+"name": "T9839_04",
+"dir": "rts",
+"code": 0,
+"plain": true
+},
+{
+"name": "T9839_05",
+"dir": "rts",
+"code": 0,
+"plain": true
+},
+{
+"name": "T10590",
+"dir": "rts",
+"code": 0,
+"plain": true
+},
+{
+"name": "T27801",
+"dir": "rts",
+"code": 0,
+"plain": false
+},
+{
+"name": "T15427",
+"dir": "rts",
+"code": 0,
+"plain": false
+},
+{
+"name": "decodeMyStack_emptyListForMissingFlag",
+"dir": "rts",
+"code": 0,
+"plain": false
+},
+{
+"name": "T25560",
+"dir": "rts",
+"code": 0,
+"plain": false
+},
+{
+"name": "resizeMutableByteArrayInPlace",
+"dir": "rts",
+"code": 0,
+"plain": false
+},
+{
+"name": "T27434",
+"dir": "rts",
+"code": 0,
+"plain": true
+},
+{
+"name": "T27649",
+"dir": "rts",
+"code": 0,
+"plain": true
+},
+{
+"name": "T28012",
+"dir": "rts",
+"code": 0,
+"plain": true
+},
+{
+"name": "T27526",
+"dir": "rts",
+"code": 0,
+"plain": false
+},
+{
+"name": "T28171",
+"dir": "rts",
+"code": 0,
+"plain": true
+},
+{
+"name": "T24812",
+"dir": "rts",
+"code": 1,
+"plain": true
+},
+{
+"name": "unsafe_rts_pause",
+"dir": "rts/pause-resume/shouldfail",
+"code": 1,
+"plain": false
+},
+{
+"name": "SafeLang04",
+"dir": "safeHaskell/safeLanguage",
+"code": 0,
+"plain": true
+},
+{
+"name": "SafeLang05",
+"dir": "safeHaskell/safeLanguage",
+"code": 0,
+"plain": false
+},
+{
+"name": "SafeLang09",
+"dir": "safeHaskell/safeLanguage",
+"code": 1,
+"plain": true
+},
+{
+"name": "simplrun001",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "simplrun002",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "simplrun003",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "simplrun004",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "simplrun005",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "simplrun007",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "simplrun009",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T2756",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T3437",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "runST",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T3591",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T4814",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T3959",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T3972",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T5315",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T5453",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T5603",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T5625",
+"dir": "simplCore/should_run",
+"code": 1,
+"plain": true
+},
+{
+"name": "T5587",
+"dir": "simplCore/should_run",
+"code": 1,
+"plain": true
+},
+{
+"name": "T5915",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T5920",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T5997",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T7101",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T7924",
+"dir": "simplCore/should_run",
+"code": 1,
+"plain": false
+},
+{
+"name": "T457",
+"dir": "simplCore/should_run",
+"code": 1,
+"plain": true
+},
+{
+"name": "T9128",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T9390",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T10830",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T11172",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T13227",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T13429",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T13429_2",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T13750",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T14868",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T14894",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T14965",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T15114",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T15436",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T17206",
+"dir": "simplCore/should_run",
+"code": 1,
+"plain": false
+},
+{
+"name": "T18638",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "NumConstantFolding8",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "NumConstantFolding16",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "NumConstantFolding32",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "NumConstantFolding",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T19413",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T20749",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T23289",
+"dir": "simplCore/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T13536",
+"dir": "simplStg/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T13536a",
+"dir": "simplStg/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T27857",
+"dir": "simplStg/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "TH_StaticPointers",
+"dir": "th",
+"code": 0,
+"plain": false
+},
+{
+"name": "T24620",
+"dir": "type-data/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tc159",
+"dir": "typecheck/should_compile",
+"code": 0,
+"plain": false
+},
+{
+"name": "T17343",
+"dir": "typecheck/should_compile",
+"code": 1,
+"plain": false
+},
+{
+"name": "tcfail149",
+"dir": "typecheck/should_fail",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun001",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "tcrun002",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun003",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun004",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun005",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "Defer01",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "TcNullaryTC",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "TcCoercible",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun006",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun008",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun009",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun010",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun011",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun012",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun013",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun014",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "tcrun016",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun017",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun018",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun019",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun020",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun026",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun027",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun028",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun029",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun030",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun031",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun032",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun033",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun034",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun035",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun036",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun037",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun039",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun040",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "tcrun041",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun043",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun044",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun046",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun047",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun048",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun049",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun050",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "tcrun051",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "church",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "testeq2",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T1624",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T10845",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T10846",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T3731-short",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T3500a",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T3500b",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T2722",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "mc17",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T5759",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T5570",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T5573a",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T5573b",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T7023",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T7126",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T6117",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T5751",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T5913",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T7748",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "TcTypeNatSimpleRun",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "TcTypeSymbolSimpleRun",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T8492",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T8739",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T9858c",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T9858d",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T10284",
+"dir": "typecheck/should_run",
+"code": 1,
+"plain": true
+},
+{
+"name": "T11049",
+"dir": "typecheck/should_run",
+"code": 1,
+"plain": false
+},
+{
+"name": "T11230",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "TypeRep",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T11120",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "StrictPats",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T12809",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "EtaExpandLevPoly",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "TypeableEq",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T13435",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T11715",
+"dir": "typecheck/should_run",
+"code": 1,
+"plain": false
+},
+{
+"name": "T14218",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T14236",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T14925",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T14341",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T16453M0",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T16453M1",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T16453M2",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T16453M3",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T16453M4",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T16453M5",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "UnliftedNewtypesDependentFamilyRun",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "LevPolyResultInst",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T17104",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T19397M0",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T19397M1",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "T20768",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T25529",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T25998",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T18324",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T15598",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T22086",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "T24411",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": false
+},
+{
+"name": "DefaultExceptionContext",
+"dir": "typecheck/should_run",
+"code": 0,
+"plain": true
+},
+{
+"name": "unarise",
+"dir": "unboxedsums",
+"code": 0,
+"plain": false
+},
+{
+"name": "unboxedsums9",
+"dir": "unboxedsums",
+"code": 0,
+"plain": false
+},
+{
+"name": "unboxedsums10",
+"dir": "unboxedsums",
+"code": 0,
+"plain": false
+},
+{
+"name": "unboxedsums11",
+"dir": "unboxedsums",
+"code": 0,
+"plain": false
+},
+{
+"name": "thunk",
+"dir": "unboxedsums",
+"code": 0,
+"plain": false
+},
+{
+"name": "T12375",
+"dir": "unboxedsums",
+"code": 0,
+"plain": false
+},
+{
+"name": "empty_sum",
+"dir": "unboxedsums",
+"code": 0,
+"plain": false
+},
+{
+"name": "T19645",
+"dir": "unboxedsums",
+"code": 0,
+"plain": false
+},
+{
+"name": "unpack_sums_8",
+"dir": "unboxedsums",
+"code": 0,
+"plain": false
+}
+]

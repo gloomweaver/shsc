@@ -1,5 +1,5 @@
 //! Finds, reads and parses the modules a program needs, in dependency order.
-use crate::derive;
+use crate::{derive, source};
 use std::path::{Path, PathBuf};
 use syntax::ast::Ast;
 use syntax::intern::{FxMap, Interner, Sym};
@@ -64,11 +64,13 @@ impl<'a> Loader<'a> {
             }
             None => {}
         }
-        let rel = self.names.str(name).replace('.', "/") + ".hs";
+        let rel = self.names.str(name).replace('.', "/");
         for d in &self.dirs {
-            let p = d.join(&rel);
-            if p.is_file() {
-                return self.file(&p, Some(name));
+            for ext in [".hs", ".lhs"] {
+                let p = d.join(format!("{rel}{ext}"));
+                if p.is_file() {
+                    return self.file(&p, Some(name));
+                }
             }
         }
         Err(format!("{from}: error: could not find module `{}'", self.names.str(name)))
@@ -76,7 +78,15 @@ impl<'a> Loader<'a> {
 
     fn file(&mut self, path: &Path, want: Option<Sym>) -> Result<usize, String> {
         let file = path.display().to_string();
-        let src = std::fs::read_to_string(path).map_err(|e| format!("{file}: error: {e}"))?;
+        let bytes = std::fs::read(path).map_err(|e| format!("{file}: error: {e}"))?;
+        let mut src = String::from_utf8(bytes).map_err(|_| format!("{file}: error: the file is not UTF-8"))?;
+        if path.extension().is_some_and(|e| e == "lhs") {
+            src = source::unlit(&src);
+        }
+        if source::wants_cpp(&src) {
+            let dir = path.parent().unwrap_or(Path::new("")).to_path_buf();
+            src = source::Cpp::new(dir).run(&src).map_err(|(l, e)| format!("{file}:{l}:1: error: {e}"))?;
+        }
         let mut lexed = lexer::lex(&src, self.names, &self.reserved);
         if let Some(e) = lexed.errors.first() {
             return Err(e.render(&file, &src));

@@ -7,3 +7,4 @@ pub mod rename;
 pub mod solve;
 pub mod typecheck;
 pub mod types;
+pub mod source;

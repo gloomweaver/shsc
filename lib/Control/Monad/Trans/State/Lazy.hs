@@ -12,13 +12,13 @@ import Data.Functor.Identity
 newtype StateT s m a = StateT { runStateT :: s -> m (a, s) }
 type State s = StateT s Identity
 instance Functor m => Functor (StateT s m) where
-  fmap f m = StateT (\s -> fmap (\~(a, s') -> (f a, s')) (runStateT m s))
+  fmap f m = StateT (\s -> fmap (\ ~(a, s') -> (f a, s')) (runStateT m s))
 instance Monad m => Applicative (StateT s m) where
   pure a = StateT (\s -> return (a, s))
-  StateT mf <*> StateT mx = StateT (\s -> mf s >>= \~(f, s') -> mx s' >>= \~(x, s'') -> return (f x, s''))
+  StateT mf <*> StateT mx = StateT (\s -> mf s >>= \ ~(f, s') -> mx s' >>= \ ~(x, s'') -> return (f x, s''))
   m *> k = m >>= \_ -> k
 instance Monad m => Monad (StateT s m) where
-  m >>= k = StateT (\s -> runStateT m s >>= \~(a, s') -> runStateT (k a) s')
+  m >>= k = StateT (\s -> runStateT m s >>= \ ~(a, s') -> runStateT (k a) s')
 instance MonadFail m => MonadFail (StateT s m) where fail str = StateT (\_ -> fail str)
 instance MonadPlus m => Alternative (StateT s m) where
   empty = StateT (\_ -> mzero)
@@ -41,9 +41,9 @@ mapState f = mapStateT (Identity . f . runIdentity)
 withState :: (s -> s) -> State s a -> State s a
 withState = withStateT
 evalStateT :: Monad m => StateT s m a -> s -> m a
-evalStateT m s = runStateT m s >>= \~(a, _) -> return a
+evalStateT m s = runStateT m s >>= \ ~(a, _) -> return a
 execStateT :: Monad m => StateT s m a -> s -> m s
-execStateT m s = runStateT m s >>= \~(_, s') -> return s'
+execStateT m s = runStateT m s >>= \ ~(_, s') -> return s'
 mapStateT :: (m (a, s) -> n (b, s)) -> StateT s m a -> StateT s n b
 mapStateT f m = StateT (f . runStateT m)
 withStateT :: (s -> s) -> StateT s m a -> StateT s m a

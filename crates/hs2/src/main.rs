@@ -6,9 +6,12 @@ use std::process::ExitCode;
 use syntax::intern::Interner;
 use syntax::{layout, lexer, parser};
 
-const USAGE: &str = "usage: hs2 build FILE.hs [-o OUT]
+const USAGE: &str = "usage: hs2 build [-iDIR] FILE.hs [-o OUT]
        hs2 run FILE.hs [ARGS]
        hs2 dump <tokens|layout|ast|hir|types|core|opt|stg> FILE.hs";
+
+/// Extra places to look for modules, from `-i`.
+static DIRS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 fn main() -> ExitCode {
     // Passes recurse over source nesting, so give them room.
@@ -17,7 +20,16 @@ fn main() -> ExitCode {
 }
 
 fn run() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "build") {
+        args.retain(|a| match a.strip_prefix("-i") {
+            Some(d) if !d.is_empty() => {
+                DIRS.lock().unwrap().push(d.into());
+                false
+            }
+            _ => true,
+        });
+    }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let r = match args[..] {
         ["dump", what @ ("tokens" | "layout" | "ast"), file] => dump_file(what, file),
@@ -110,7 +122,10 @@ fn program(what: &str, file: &str) -> Result<Option<back::stg::Program>, String>
     let path = Path::new(file);
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut time = Timer::new();
-    let mut l = load::Loader::new(&mut names, vec![dir, lib_dir()]);
+    let mut dirs = vec![dir];
+    dirs.extend(DIRS.lock().unwrap().iter().cloned());
+    dirs.push(lib_dir());
+    let mut l = load::Loader::new(&mut names, dirs);
     l.program(path)?;
     let mods = l.mods;
     time.lap("parse");

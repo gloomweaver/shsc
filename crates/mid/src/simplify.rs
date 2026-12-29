@@ -11,7 +11,7 @@ use crate::prim::{Effect, Op};
 use front::hir::Hir;
 use front::types::*;
 use syntax::ast::List;
-use syntax::intern::FxMap;
+use syntax::intern::{FxMap, FxSet};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct KId(u32);
@@ -151,6 +151,8 @@ impl Simp<'_, '_> {
         self.sizes();
         // Nothing dead comes back.
         let tops: Vec<(V, E)> = a.live.iter().map(|i| self.c.tops[*i as usize]).collect();
+        let live: FxSet<V> = tops.iter().map(|t| t.0).collect();
+        self.specs.retain(|_, v| live.contains(v));
         self.unf.fill(None);
         let costs: Vec<u32> = tops
             .iter()
