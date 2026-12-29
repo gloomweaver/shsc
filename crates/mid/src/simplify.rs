@@ -5,6 +5,7 @@
 //! Every binder in the input is unique, so substitutions live in tables
 //! indexed by variable and need no environments. Whatever is copied gets fresh
 //! binders first. The context of the current expression is a continuation, `K`.
+use crate::compact::compact;
 use crate::core::*;
 use crate::occur::{self, Tables};
 use crate::prim::{Effect, Op};
@@ -104,7 +105,8 @@ pub struct Simp<'a, 'b> {
     epoch: u32,
     depth: u32,
     /// Specialised copies by function, types and dictionaries.
-    specs: FxMap<Box<[u32]>, V>,
+    /// With the number of dictionaries at the end.
+    specs: FxMap<Box<[u32]>, (V, usize)>,
     pending: Vec<(V, E)>,
     /// Last round: no more copying, just clean up.
     last: bool,
@@ -166,13 +168,45 @@ impl Simp<'_, '_> {
         self.unf.resize(self.c.vars.len(), None);
     }
 
+    /// Forgets old expressions between rounds.
+    fn compact(&mut self) {
+        let Some(m) = compact(self.c) else { return };
+        let mut def = vec![Def::None; self.c.vars.len()];
+        for (i, d) in self.def.iter().enumerate() {
+            let Some(v) = m.var(V(i as u32)) else { continue };
+            def[v.0 as usize] = match *d {
+                Def::Value(e) => m.expr(e).map_or(Def::None, Def::Value),
+                Def::Fun(e) => m.expr(e).map_or(Def::None, Def::Fun),
+                d => d,
+            };
+        }
+        self.def = def;
+        self.specs = std::mem::take(&mut self.specs)
+            .into_iter()
+            .filter_map(|(mut k, (v, dicts))| {
+                let from = k.len() - dicts;
+                for (i, x) in k.iter_mut().enumerate() {
+                    if i == 0 || i >= from {
+                        *x = m.var(V(*x))?.0;
+                    }
+                }
+                Some((k, (m.var(v)?, dicts)))
+            })
+            .collect();
+        self.t = Tables::default();
+        self.sub.clear();
+        self.unf.clear();
+        self.ren.clear();
+    }
+
     fn round(&mut self) {
+        self.compact();
         let mut a = occur::analyse(self.c, &mut self.t);
         self.sizes();
         // Nothing dead comes back.
         let tops: Vec<(V, E)> = a.live.iter().map(|i| self.c.tops[*i as usize]).collect();
         let live: FxSet<V> = tops.iter().map(|t| t.0).collect();
-        self.specs.retain(|_, v| live.contains(v));
+        self.specs.retain(|_, v| live.contains(&v.0));
         self.unf.fill(None);
         let costs: Vec<u32> = tops
             .iter()
@@ -2137,7 +2171,7 @@ impl Simp<'_, '_> {
             args.push(a);
         }
         if let Some(w) = self.specs.get(&key[..]) {
-            return Some((*w, k));
+            return Some((w.0, k));
         }
         let mut e = self.c.var(v);
         for l in &tys {
@@ -2149,7 +2183,7 @@ impl Simp<'_, '_> {
         self.c.vars[w.0 as usize].global = true;
         self.c.vars[w.0 as usize].own = self.c.vars[v.0 as usize].own;
         self.c.vars[w.0 as usize].inline = self.c.vars[v.0 as usize].inline;
-        self.specs.insert(key.into_boxed_slice(), w);
+        self.specs.insert(key.into_boxed_slice(), (w, nd));
         // The body: parameters replaced, not yet simplified.
         let mut body = self.copy(u.rhs, vec![]);
         for l in &tys {

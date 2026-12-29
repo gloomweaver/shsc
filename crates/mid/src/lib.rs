@@ -1,4 +1,5 @@
 //! Core: desugaring, optimisation, and checks between passes.
+pub mod compact;
 pub mod constants;
 pub mod core;
 pub mod desugar;
@@ -49,6 +50,7 @@ pub fn optimise(c: &mut Core, release: bool, check: bool) -> Vec<String> {
     }
     passes.push(("constants", constants::constants));
     for (name, f) in passes {
+        compact::compact(c);
         f(c);
         if check {
             let errors = lint::lint(c);
@@ -57,6 +59,7 @@ pub fn optimise(c: &mut Core, release: bool, check: bool) -> Vec<String> {
             }
         }
     }
+    compact::compact(c);
     vec![]
 }
 

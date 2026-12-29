@@ -478,7 +478,10 @@ impl Timer {
     }
     fn lap(&mut self, name: &str) {
         if self.on {
-            eprintln!("{name:>10} {:7.2} ms", self.last.elapsed().as_secs_f64() * 1e3);
+            // Memory in use now, where the system says it in pages.
+            let mb = std::fs::read_to_string("/proc/self/statm").ok().and_then(|s| s.split(' ').nth(1)?.parse::<usize>().ok());
+            let mb = mb.map_or(String::new(), |n| format!(" {:6} MB", n * 4096 >> 20));
+            eprintln!("{name:>10} {:7.2} ms{mb}", self.last.elapsed().as_secs_f64() * 1e3);
         }
         self.last = std::time::Instant::now();
     }

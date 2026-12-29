@@ -164,6 +164,8 @@ pub struct Core<'a> {
     tc_rep: Vec<Rep>,
     pub ret_con: ConId,
     str_map: FxMap<Vec<u8>, u32>,
+    /// How many expressions there were when none of them was waste.
+    pub dense: usize,
 }
 
 impl<'a> Core<'a> {
@@ -205,6 +207,7 @@ impl<'a> Core<'a> {
             tc_rep,
             ret_con,
             str_map: FxMap::default(),
+            dense: 0,
         }
     }
 
