@@ -119,6 +119,39 @@ fn errors_are_the_same() {
     }
 }
 
+/// Which modules a program needs is found out once, not in each build.
+#[test]
+fn wrong_guesses_are_remembered() {
+    let w = World::new("guess");
+    let main = |cond: &str, n: u32| {
+        w.write("Main.hs", &format!("{{-# LANGUAGE CPP #-}}\nmodule Main where\n#if {cond}\nimport Data.Map (size, fromList)\n#endif\nimport Data.List\n#if {cond}\nmain = print (size (fromList [(1, 2)]))\n#else\nmain = print (sort [{n}, 1])\n#endif\n"));
+    };
+    let passes = || {
+        let o = w.shsc(true, "with/program");
+        assert!(o.status.success());
+        String::from_utf8_lossy(&o.stderr).lines().filter(|l| l.trim_start().starts_with("parse ")).count()
+    };
+    main("0", 2);
+    assert_eq!(w.build().1, "[1,2]\n");
+    main("0", 3);
+    assert_eq!(passes(), 1);
+    main("0", 4);
+    assert_eq!(w.build(), (true, "[1,4]\n".into()));
+    // The same guess, but now it was right.
+    main("1", 5);
+    assert_eq!(w.build().1, "1\n");
+    main("1", 6);
+    assert_eq!(passes(), 1);
+    main("0", 7);
+    assert_eq!(w.build().1, "[1,7]\n");
+    // Damaged files are as good as none.
+    for f in w.files().iter().filter(|f| f.extension().is_some_and(|e| e == "set")) {
+        std::fs::write(f, "12345678 no").unwrap();
+    }
+    main("0", 8);
+    assert_eq!(w.build().1, "[1,8]\n");
+}
+
 #[test]
 fn imports_that_are_not_what_they_seem() {
     let w = World::new("imports");

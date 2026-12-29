@@ -58,16 +58,26 @@ impl Job<'_> {
         let mut names = Interner::new();
         let mut l = Loader::with_units(&mut names, self.units.clone(), self.lib.clone());
         let guess = l.guess(self.file);
+        // Imports for other systems or versions are guessed too, so for many programs the
+        // guess is wrong each time. What was right is known from the last build then:
+        // going on with the wrong modules would run all splices twice.
+        let better = self.saved.as_ref().filter(|_| !self.only_names).and_then(|s| s.better(&guess));
+        let start = better.unwrap_or_else(|| guess.clone());
         // What is wrong with the program itself should not wait for its packages. If the
         // first phase cannot be done, the program is, as a whole, what is wrong.
-        let Ok(first) = self.first(&guess) else { return self.rest(Done::default()).map(|r| r.0) };
+        let Ok(first) = self.first(&start) else { return self.rest(Done::default()).map(|r| r.0) };
         let (done, exact) = self.rest(first)?;
         match exact {
             None => Ok(done),
             Some(set) => {
                 let first = self.first(&set)?;
                 match self.rest(first)? {
-                    (done, None) => Ok(done),
+                    (done, None) => {
+                        if let Some(s) = self.saved.as_ref().filter(|_| !self.only_names) {
+                            s.learn(&guess, &set);
+                        }
+                        Ok(done)
+                    }
                     // Never expected; one phase is always right.
                     _ => self.rest(Done::default()).map(|r| r.0),
                 }

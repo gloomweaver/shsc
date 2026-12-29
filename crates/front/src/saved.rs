@@ -69,6 +69,33 @@ impl Place {
         self.dir.join((self.hash)(self.full(set).as_bytes())).with_extension("mods")
     }
 
+    /// The modules that a program needed the last time these were guessed. They are only
+    /// a better guess, so a wrong answer costs time and nothing else.
+    pub fn better(&self, guess: &Set) -> Option<Set> {
+        let path = self.file(guess).with_extension("set");
+        let b = std::fs::read(&path).ok()?;
+        let (sum, b) = b.split_first_chunk::<8>()?;
+        if u64::from_le_bytes(*sum) != checksum(b) {
+            return None;
+        }
+        let (full, set) = <(String, Vec<(u32, String)>)>::get(&mut In::new(b));
+        let _ = std::fs::File::options().append(true).open(&path).and_then(|f| f.set_modified(SystemTime::now()));
+        (full == self.full(guess)).then(|| set.into_iter().collect())
+    }
+
+    /// Keeps what `better` tells.
+    pub fn learn(&self, guess: &Set, set: &Set) {
+        let mut o = Out::default();
+        (self.full(guess), set.iter().cloned().collect::<Vec<_>>()).put(&mut o);
+        let path = self.file(guess).with_extension("set");
+        let part = path.with_extension(format!("part{}s", std::process::id()));
+        let all = [&checksum(&o.bytes).to_le_bytes()[..], &o.bytes].concat();
+        let ok = std::fs::create_dir_all(&self.dir).and_then(|()| std::fs::write(&part, all)).and_then(|()| std::fs::rename(&part, &path));
+        if ok.is_err() {
+            let _ = std::fs::remove_file(&part);
+        }
+    }
+
     pub fn load(&self, set: &Set) -> Option<Done> {
         let path = self.file(set);
         let file = std::fs::File::open(&path).ok()?;
@@ -178,12 +205,12 @@ fn trim(dir: &Path, limit: u64) {
         let m = e.metadata().ok()?;
         Some((m.modified().ok()?.elapsed().unwrap_or_default(), m.len(), e.path()))
     });
-    let mut files: Vec<_> = files.filter(|f| f.2.extension().is_some_and(|e| e.to_string_lossy().starts_with("part") || e == "mods")).collect();
+    let mut files: Vec<_> = files.filter(|f| f.2.extension().is_some_and(|e| e.to_string_lossy().starts_with("part") || e == "mods" || e == "set")).collect();
     files.sort();
     let mut sum = 0;
     for (age, len, path) in files {
         sum += len;
-        let part = path.extension().is_some_and(|e| e != "mods");
+        let part = path.extension().is_some_and(|e| e != "mods" && e != "set");
         if age.as_secs() > if part { 3600 } else { DAYS * 86400 } || sum > limit && !part {
             let _ = std::fs::remove_file(path);
         }
