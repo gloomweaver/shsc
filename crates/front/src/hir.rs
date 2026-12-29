@@ -195,6 +195,8 @@ pub struct Module {
     pub name: Sym,
     pub file: String,
     pub src: String,
+    /// Typed at the interactive prompt, which has rules of its own.
+    pub repl: bool,
 }
 
 pub struct Hir {

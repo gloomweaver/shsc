@@ -23,29 +23,85 @@ pub enum Ty {
 
 /// The names a module defines, exports or takes from an import.
 #[derive(Default)]
-struct Names {
-    vals: FxMap<Sym, Val>,
-    types: FxMap<Sym, Ty>,
+pub struct Names {
+    pub vals: FxMap<Sym, Val>,
+    pub types: FxMap<Sym, Ty>,
 }
 
-enum Filter {
+pub enum Filter {
     All,
     Only(Names),
     Hiding(FxSet<Sym>, FxSet<Sym>),
 }
 
-struct Imp {
-    dep: usize,
-    qual: Sym,
-    qualified: bool,
-    filter: Filter,
+pub struct Imp {
+    pub dep: usize,
+    pub qual: Sym,
+    pub qualified: bool,
+    pub filter: Filter,
 }
 
 #[derive(Default)]
-struct Scope {
-    tops: Names,
-    exports: Names,
-    imports: Vec<Imp>,
+pub struct Scope {
+    pub tops: Names,
+    pub exports: Names,
+    pub imports: Vec<Imp>,
+}
+
+/// What a name means at the top level of module `m`. `get` picks values or
+/// types, `hidden` the matching half of a hiding list.
+pub fn lookup<T: PartialEq + Copy>(
+    scopes: &[Scope],
+    mods: &[Source],
+    m: usize,
+    n: Name,
+    get: &impl Fn(&Names, Sym) -> Option<T>,
+    hidden: &impl for<'x> Fn(&'x FxSet<Sym>, &'x FxSet<Sym>) -> &'x FxSet<Sym>,
+) -> Vec<T> {
+    let mut out: Vec<T> = Vec::new();
+    let sc = &scopes[m];
+    if n.q == Sym(0) || n.q == mods[m].name {
+        out.extend(get(&sc.tops, n.n));
+    }
+    if let Some(r) = &mods[m].repl {
+        if n.q == Sym(0) {
+            // The latest definition hides all others.
+            let mut all = [m].into_iter().chain(r.session.iter().copied());
+            if let Some(t) = all.find_map(|s| get(&scopes[s].tops, n.n)) {
+                return vec![t];
+            }
+        }
+        for i in &r.inside {
+            for t in lookup(scopes, mods, *i, n, get, hidden) {
+                if !out.contains(&t) {
+                    out.push(t);
+                }
+            }
+        }
+    }
+    for i in &sc.imports {
+        if if n.q == Sym(0) { i.qualified } else { i.qual != n.q } {
+            continue;
+        }
+        let found = match &i.filter {
+            Filter::All => get(&scopes[i.dep].exports, n.n),
+            Filter::Only(only) => get(only, n.n),
+            Filter::Hiding(v, t) if hidden(v, t).contains(&n.n) => None,
+            Filter::Hiding(..) => get(&scopes[i.dep].exports, n.n),
+        };
+        if let Some(f) = found {
+            if !out.contains(&f) {
+                out.push(f);
+            }
+        }
+    }
+    out
+}
+pub fn lookup_val(scopes: &[Scope], mods: &[Source], m: usize, n: Name) -> Vec<Val> {
+    lookup(scopes, mods, m, n, &|s, n| s.vals.get(&n).copied(), &|v, _| v)
+}
+pub fn lookup_ty(scopes: &[Scope], mods: &[Source], m: usize, n: Name) -> Vec<Ty> {
+    lookup(scopes, mods, m, n, &|s, n| s.types.get(&n).copied(), &|_, t| t)
 }
 
 #[derive(Clone, Copy)]
@@ -73,6 +129,7 @@ pub struct Output {
     pub warnings: Vec<(ModId, Diag)>,
     /// `main` of the last module.
     pub main: Option<VarId>,
+    pub scopes: Vec<Scope>,
 }
 
 struct Renamer<'a> {
@@ -166,7 +223,7 @@ pub fn rename(mods: &[Source], names: &mut Interner, warn_shadowing: bool) -> Ou
         Some(Val::Var(v)) => Some(*v),
         _ => None,
     };
-    Output { hir: r.h, errors: r.errors, warnings: r.warnings, main }
+    Output { hir: r.h, errors: r.errors, warnings: r.warnings, main, scopes: r.scopes }
 }
 
 impl<'a> Renamer<'a> {
@@ -288,42 +345,16 @@ impl<'a> Renamer<'a> {
     }
 
     fn find_val(&self, n: Name) -> Vec<Val> {
-        self.find(n, |s, n| s.vals.get(&n).copied(), |v, _| v)
+        if n.q == self.base_qual {
+            return self.scopes[0].tops.vals.get(&n.n).copied().into_iter().collect();
+        }
+        lookup_val(&self.scopes, self.mods, self.m, n)
     }
     fn find_ty(&self, n: Name) -> Vec<Ty> {
-        self.find(n, |s, n| s.types.get(&n).copied(), |_, t| t)
-    }
-    fn find<T: PartialEq + Copy>(
-        &self,
-        n: Name,
-        get: impl Fn(&Names, Sym) -> Option<T>,
-        hidden: impl for<'x> Fn(&'x FxSet<Sym>, &'x FxSet<Sym>) -> &'x FxSet<Sym>,
-    ) -> Vec<T> {
-        let mut out: Vec<T> = Vec::new();
-        let sc = &self.scopes[self.m];
         if n.q == self.base_qual {
-            return get(&self.scopes[0].tops, n.n).into_iter().collect();
+            return self.scopes[0].tops.types.get(&n.n).copied().into_iter().collect();
         }
-        if n.q == Sym(0) || n.q == self.mods[self.m].name {
-            out.extend(get(&sc.tops, n.n));
-        }
-        for i in &sc.imports {
-            if if n.q == Sym(0) { i.qualified } else { i.qual != n.q } {
-                continue;
-            }
-            let found = match &i.filter {
-                Filter::All => get(&self.scopes[i.dep].exports, n.n),
-                Filter::Only(only) => get(only, n.n),
-                Filter::Hiding(v, t) if hidden(v, t).contains(&n.n) => None,
-                Filter::Hiding(..) => get(&self.scopes[i.dep].exports, n.n),
-            };
-            if let Some(f) = found {
-                if !out.contains(&f) {
-                    out.push(f);
-                }
-            }
-        }
-        out
+        lookup_ty(&self.scopes, self.mods, self.m, n)
     }
 
     fn show_name(&self, n: Name) -> String {
@@ -400,6 +431,7 @@ impl<'a> Renamer<'a> {
             name: src.name,
             file: src.file.clone(),
             src: src.src.clone(),
+            repl: src.repl.is_some(),
         });
         self.scopes.push(Scope::default());
         if i == 0 {

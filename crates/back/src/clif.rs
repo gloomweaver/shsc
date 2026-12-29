@@ -76,7 +76,20 @@ struct Ids {
     tick: DataId,
 }
 
-pub fn compile(p: &Program) -> Vec<u8> {
+/// What a piece of generated code is for.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Use {
+    /// A program of its own.
+    Program,
+    /// Only the helpers, once for every later `Part`.
+    Helpers,
+    /// Code that joins a running session, which has the helpers already.
+    Part,
+}
+/// Arities up to which a session's helpers go.
+const SHARED: u32 = 40;
+
+pub fn target() -> std::sync::Arc<dyn TargetIsa> {
     let mut flags = settings::builder();
     for (k, v) in [
         ("opt_level", "speed"),
@@ -87,13 +100,36 @@ pub fn compile(p: &Program) -> Vec<u8> {
     ] {
         flags.set(k, v).unwrap();
     }
-    let isa = cranelift_codegen::isa::lookup_by_name(&format!("{}-unknown-linux-gnu", std::env::consts::ARCH))
+    cranelift_codegen::isa::lookup_by_name(&format!("{}-unknown-linux-gnu", std::env::consts::ARCH))
         .unwrap()
         .finish(settings::Flags::new(flags))
-        .unwrap();
+        .unwrap()
+}
+
+pub fn compile(p: &Program) -> Vec<u8> {
+    let isa = target();
     let builder = ObjectBuilder::new(isa.clone(), "hs", cranelift_module::default_libcall_names()).unwrap();
     let mut m = ObjectModule::new(builder);
+    let ids = emit(p, &mut m, &*isa, Use::Program);
+    // What the runtime starts with.
+    let main = m.declare_data("hs_main", Linkage::Export, true, false).unwrap();
+    let mut d = DataDescription::new();
+    d.set_align(8);
+    d.define(vec![0; 8].into_boxed_slice());
+    let r = m.declare_data_in_data(ids.0[&p.main], &mut d);
+    d.write_data_addr(0, r, 0);
+    m.define_data(main, &d).unwrap();
+    m.finish().emit().unwrap()
+}
 
+/// Generates code and data for `p` into `m`. Returns where the top-level
+/// objects and the constructors without fields are.
+pub fn emit<M: Module>(
+    p: &Program,
+    m: &mut M,
+    isa: &dyn TargetIsa,
+    how: Use,
+) -> (HashMap<V, DataId>, Vec<Option<DataId>>) {
     // Names first, so that code can be made in any order.
     let sig = |n: usize| tail_sig(n);
     let mut codes = Vec::new();
@@ -101,8 +137,8 @@ pub fn compile(p: &Program) -> Vec<u8> {
         let n = c.params.len() + 1;
         codes.push(m.declare_function(&format!("{}.{i}", c.name), Linkage::Local, &sig(n)).unwrap());
     }
-    let import = |m: &mut ObjectModule, name: &str, s: &Signature| m.declare_function(name, Linkage::Import, s).unwrap();
-    let rt = RT.iter().map(|(n, k)| import(&mut m, n, &c_sig(&vec![false; *k], false))).collect();
+    let import = |m: &mut M, name: &str, s: &Signature| m.declare_function(name, Linkage::Import, s).unwrap();
+    let rt = RT.iter().map(|(n, k)| import(m, n, &c_sig(&vec![false; *k], false))).collect();
     let mut shapes: Vec<Option<(Vec<bool>, bool)>> = vec![None; p.cfuns.len()];
     for c in &p.codes {
         c.body.visit(&mut |s| {
@@ -117,12 +153,17 @@ pub fn compile(p: &Program) -> Vec<u8> {
         .zip(&shapes)
         .map(|(n, s)| {
             let (a, r) = s.clone().unwrap_or_default();
-            import(&mut m, n, &c_sig(&a, r))
+            import(m, n, &c_sig(&a, r))
         })
         .collect();
-    let eval = m.declare_function("hs_eval", Linkage::Local, &sig(1)).unwrap();
+    let shared = match how {
+        Use::Program => Linkage::Local,
+        Use::Helpers => Linkage::Export,
+        Use::Part => Linkage::Import,
+    };
+    let eval = m.declare_function("hs_eval", shared, &sig(1)).unwrap();
     let apply = (1..=WIDE)
-        .map(|n| m.declare_function(&format!("hs_apply{n}"), Linkage::Local, &sig(n + 1)).unwrap())
+        .map(|n| m.declare_function(&format!("hs_apply{n}"), shared, &sig(n + 1)).unwrap())
         .collect();
     let mut want: BTreeSet<(u32, u32)> = BTreeSet::new();
     let mut arities: BTreeSet<u32> = p.codes.iter().filter(|c| !c.thunk).map(|c| c.params.len() as u32).collect();
@@ -138,7 +179,7 @@ pub fn compile(p: &Program) -> Vec<u8> {
             }
         });
     }
-    let most = arities.last().copied().unwrap_or(1);
+    let most = if how == Use::Program { arities.last().copied().unwrap_or(1) } else { SHARED };
     for given in 1..=WIDE as u32 {
         for missing in 1..most {
             // Some arity of at least this size gets us here.
@@ -150,23 +191,24 @@ pub fn compile(p: &Program) -> Vec<u8> {
     let paps = want
         .into_iter()
         .map(|(g, k)| {
-            let f = m.declare_function(&format!("hs_pap_{g}_{k}"), Linkage::Local, &sig(k as usize + 1)).unwrap();
+            let l = if g as usize <= WIDE && g + k <= most { shared } else { Linkage::Local };
+            let f = m.declare_function(&format!("hs_pap_{g}_{k}"), l, &sig(k as usize + 1)).unwrap();
             ((g, k), f)
         })
         .collect();
-    let data = |m: &mut ObjectModule, n: &str, w: bool| m.declare_data(n, Linkage::Local, w, false).unwrap();
+    let data = |m: &mut M, n: &str, w: bool| m.declare_data(n, Linkage::Local, w, false).unwrap();
     let statics: HashMap<V, DataId> = p
         .statics
         .iter()
         .enumerate()
-        .map(|(i, (v, _))| (*v, data(&mut m, &format!("{}.d{i}", p.names[v.0 as usize]), true)))
+        .map(|(i, (v, _))| (*v, data(m, &format!("{}.d{i}", p.names[v.0 as usize]), true)))
         .collect();
-    let strs = (0..p.strs.len()).map(|i| data(&mut m, &format!("str.{i}"), false)).collect();
+    let strs = (0..p.strs.len()).map(|i| data(m, &format!("str.{i}"), false)).collect();
     let nullary: Vec<Option<DataId>> = p
         .cons
         .iter()
         .enumerate()
-        .map(|(i, k)| (k.fields == 0).then(|| data(&mut m, &format!("{}.k{i}", k.name), false)))
+        .map(|(i, k)| (k.fields == 0).then(|| data(m, &format!("{}.k{i}", k.name), false)))
         .collect();
     let free = ["hs_free", "hs_free_atomic"].map(|n| m.declare_data(n, Linkage::Import, true, false).unwrap());
     let tick = m.declare_data("hs_tick", Linkage::Import, true, false).unwrap();
@@ -175,15 +217,18 @@ pub fn compile(p: &Program) -> Vec<u8> {
     // Code, on several threads.
     let mut jobs: Vec<(FuncId, Job)> = Vec::new();
     jobs.extend(ids.codes.iter().enumerate().map(|(i, f)| (*f, Job::Code(i))));
+    let ours = |f: &FuncId| m.declarations().get_function_decl(*f).linkage != Linkage::Import;
+    jobs.extend(ids.paps.iter().filter(|(_, f)| ours(f)).map(|((g, k), f)| (*f, Job::Pap(*g as usize, *k as usize))));
+    if how != Use::Part {
     jobs.push((ids.eval, Job::Eval));
     jobs.extend(ids.apply.iter().enumerate().map(|(i, f)| (*f, Job::Apply(i + 1))));
-    jobs.extend(ids.paps.iter().map(|((g, k), f)| (*f, Job::Pap(*g as usize, *k as usize))));
     for (n, name) in ["hs_enter_eval", "hs_enter_apply1", "hs_enter_apply2"].iter().enumerate() {
         let f = m.declare_function(name, Linkage::Export, &c_sig(&vec![false; n + 1], false)).unwrap();
         jobs.push((f, Job::Enter(n)));
     }
     let f = m.declare_function("hs_reraise", Linkage::Export, &sig(1)).unwrap();
     jobs.push((f, Job::Reraise));
+    }
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(jobs.len() / 32 + 1);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let done: Vec<Vec<Made>> = std::thread::scope(|s| {
@@ -197,7 +242,7 @@ pub fn compile(p: &Program) -> Vec<u8> {
                     return out;
                 }
                 for (f, job) in &jobs[at..jobs.len().min(at + 16)] {
-                    out.push(make(p, &ids, &*isa, &mut ctx, &mut fctx, *f, job));
+                    out.push(make(p, &ids, isa, &mut ctx, &mut fctx, *f, job));
                 }
             }
         };
@@ -281,15 +326,7 @@ pub fn compile(p: &Program) -> Vec<u8> {
         d.define(b.into_boxed_slice());
         m.define_data(*id, &d).unwrap();
     }
-    // What the runtime starts with.
-    let main = m.declare_data("hs_main", Linkage::Export, true, false).unwrap();
-    let mut d = DataDescription::new();
-    d.set_align(8);
-    d.define(vec![0; 8].into_boxed_slice());
-    let r = m.declare_data_in_data(ids.statics[&p.main], &mut d);
-    d.write_data_addr(0, r, 0);
-    m.define_data(main, &d).unwrap();
-    m.finish().emit().unwrap()
+    (ids.statics, ids.nullary)
 }
 
 fn tail_sig(n: usize) -> Signature {
@@ -1218,6 +1255,7 @@ impl Gen<'_> {
                 self.high(x)
             }
             Op::World => self.int(0),
+            Op::Live(at) => self.int(at as i64),
             Op::Catch => {
                 let (a, b) = (self.atom(l[0]), self.atom(l[1]));
                 self.rt(CATCH, &[a, b])

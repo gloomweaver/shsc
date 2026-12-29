@@ -73,6 +73,12 @@ pub fn analyse(c: &Core, t: &mut Tables) -> Analysis {
     let mut refs = Vec::new();
     pos[live[0] as usize] = 0;
     g.t.occ[c.main.0 as usize].n = 1;
+    for v in &c.keep {
+        pos[top_of[v.0 as usize] as usize] = live.len() as u32;
+        live.push(top_of[v.0 as usize]);
+        // One use may not take the definition with it.
+        g.t.occ[v.0 as usize].n = 1;
+    }
     let mut i = 0;
     while i < live.len() {
         let (_, e) = c.tops[live[i] as usize];

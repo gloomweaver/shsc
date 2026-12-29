@@ -332,6 +332,12 @@ impl Checker<'_> {
             let other = self.t.inst_tys[j.0 as usize].args.clone();
             let same = matches!(self.match_inst(j, &args), Match::Yes(_))
                 && matches!(self.match_inst(i, &other), Match::Yes(_));
+            let repl = |i: InstId| self.h.modules[self.h.insts[i.0 as usize].module.0 as usize].repl;
+            if same && repl(i) && repl(j) {
+                // Typed again at the prompt: the new one counts.
+                self.by_class[c.0 as usize].retain(|k| *k != j);
+                continue;
+            }
             if same {
                 let p = self.t.tys.dict(c, &args);
                 let m = format!("duplicate instance declaration for `{}'", self.show(p));
@@ -433,8 +439,19 @@ impl Checker<'_> {
                 }
             }
         }
+        // The prompt uses GHC's extended rules.
+        let repl = self.h.modules[self.module.0 as usize].repl;
+        let shown = |c: ClassId| {
+            let c = self.h.class(c);
+            repl && c.module.0 == 0
+                && matches!(self.names.str(c.name), "Show" | "Eq" | "Ord" | "Foldable" | "Traversable")
+        };
         let declared = self.h.defaults.iter().find(|(m, _)| *m == self.module).map(|d| d.1.clone());
         let candidates: Vec<Ty> = match declared {
+            None if repl => {
+                let list = self.t.tys.con(self.h.known.list, &[]);
+                vec![self.k.unit, list, self.k.integer, self.k.double]
+            }
             None => vec![self.k.integer, self.k.double],
             Some(ts) => ts
                 .into_iter()
@@ -445,7 +462,7 @@ impl Checker<'_> {
                 .collect(),
         };
         for (m, cs) in seen {
-            if !cs.iter().any(|c| self.is_numeric(*c)) {
+            if !cs.iter().any(|c| self.is_numeric(*c) || shown(*c)) {
                 continue;
             }
             for t in &candidates {

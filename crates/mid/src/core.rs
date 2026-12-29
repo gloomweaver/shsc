@@ -146,6 +146,8 @@ pub struct Core<'a> {
     pub strs: Vec<Vec<u8>>,
     pub tops: Vec<(V, E)>,
     pub main: V,
+    /// Definitions that stay even when `main` does not need them.
+    pub keep: Vec<V>,
     /// Representation of types headed by each type constructor.
     tc_rep: Vec<Rep>,
     pub ret_con: ConId,
@@ -183,6 +185,7 @@ impl<'a> Core<'a> {
             strs: Vec::new(),
             tops: Vec::new(),
             main: V::NONE,
+            keep: Vec::new(),
             tc_rep,
             ret_con,
             str_map: FxMap::default(),

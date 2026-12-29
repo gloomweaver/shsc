@@ -10,7 +10,22 @@ use syntax::intern::{FxMap, Interner, Sym};
 use syntax::lexer::Tok;
 use syntax::span::{line_col, Span};
 
+/// Constants of an interactive session, which outlive the code that made them.
+#[derive(Default)]
+pub struct Session {
+    /// Those that exist already, with the addresses of their objects.
+    pub made: FxMap<VarId, u64>,
+    /// Constants of modules from this one on are kept.
+    pub from: u32,
+    /// The variables that `Core::keep` stands for.
+    pub kept: Vec<VarId>,
+}
+
 pub fn desugar<'a>(h: &'a Hir, t: Typed, names: &'a mut Interner, main: VarId) -> Core<'a> {
+    desugar_part(h, t, names, main, Session { from: u32::MAX, ..Default::default() }).0
+}
+/// The same for one input of an interactive session.
+pub fn desugar_part<'a>(h: &'a Hir, t: Typed, names: &'a mut Interner, main: VarId, session: Session) -> (Core<'a>, Session) {
     let mut t = t;
     let tys = std::mem::take(&mut t.tys);
     let mut d = Ds {
@@ -27,6 +42,7 @@ pub fn desugar<'a>(h: &'a Hir, t: Typed, names: &'a mut Interner, main: VarId) -
         dicts: FxMap::default(),
         module: ModId(0),
         fail: Vec::new(),
+        session,
     };
     d.constructors();
     d.bindings();
@@ -34,7 +50,7 @@ pub fn desugar<'a>(h: &'a Hir, t: Typed, names: &'a mut Interner, main: VarId) -
     while let Some(i) = d.queue.pop() {
         d.item(i);
     }
-    d.c
+    (d.c, d.session)
 }
 
 /// Top-level definition still to be translated.
@@ -64,6 +80,7 @@ struct Ds<'a> {
     module: ModId,
     /// Where to go when a match falls through, innermost last.
     fail: Vec<Fail>,
+    session: Session,
 }
 
 struct Fail {
@@ -320,6 +337,9 @@ impl Ds<'_> {
         if w != V::NONE {
             return w;
         }
+        if let Some(at) = self.session.made.get(&v).copied() {
+            return self.made(v, at);
+        }
         let kind = self.h.var(v).kind;
         let item = match kind {
             VarKind::Method(c, i) => Item::Method(v, c, i),
@@ -343,6 +363,29 @@ impl Ds<'_> {
         self.queue.push(item);
         self.declare(v, true)
     }
+    /// A constant that exists already: `case live# of Ret# x -> x`.
+    fn made(&mut self, v: VarId, at: u64) -> V {
+        let w = self.declare(v, true);
+        let mut t = self.c.vars[w.0 as usize].ty;
+        let mut tvs = vec![];
+        if let TyNode::Forall(vs, _, b) = self.c.tys.node(t) {
+            tvs = self.c.tys.vec(vs);
+            t = b;
+        }
+        let ret = self.c.ret_con;
+        let ty = self.c.tys.con(self.h.cons[ret.0 as usize].tycon, &[t]);
+        self.c.prims.push(Prim { op: Op::Live(at), name: self.h.var(v).name, ty });
+        let p = PrimId(self.c.prims.len() as u32 - 1);
+        let (ts, none) = (self.c.mk_tys(&[]), self.c.mk::<E>(&[]));
+        let e = self.c.e(CE::Prim(p, ts, none));
+        let (b, x) = (self.c.fresh("r", ty), self.c.fresh("x", t));
+        let body = self.c.var(x);
+        let vars = self.c.mk(&[x]);
+        let e = self.c.case(e, b, t, &[Alt { con: AltCon::Con(ret), tvs: List::new(0, 0), vars, body }]);
+        let e = self.c.ty_lam(&tvs, e);
+        self.top(w, e);
+        w
+    }
     fn is_own(&self, m: ModId) -> bool {
         m.0 as usize + 1 == self.h.modules.len()
     }
@@ -361,6 +404,20 @@ impl Ds<'_> {
                 self.module = self.h.bind(b).module;
                 let mut out = Vec::new();
                 self.bind(b, true, &mut out);
+                if self.module.0 >= self.session.from {
+                    let vars = match self.h.bind(b).kind {
+                        BindKind::Fun(v, _) => vec![v],
+                        BindKind::Pat(p, _) => self.pat_vars(p),
+                    };
+                    for v in vars.into_iter().filter(|v| self.h.var(*v).kind == VarKind::Top) {
+                        let w = self.vmap[v.0 as usize];
+                        let constant = |b: &Bnd| matches!(b, Bnd::One(x, e) if *x == w && !self.is_fun(*e));
+                        if out.iter().any(constant) && !self.c.names.str(self.h.var(v).name).starts_with('$') {
+                            self.session.kept.push(v);
+                            self.c.keep.push(w);
+                        }
+                    }
+                }
                 for b in out {
                     match b {
                         Bnd::One(v, e) => self.top(v, e),
@@ -402,6 +459,12 @@ impl Ds<'_> {
                 self.top(v, e);
             }
         }
+    }
+    fn is_fun(&self, mut e: E) -> bool {
+        while let CE::TyLam(_, b) = self.c.at(e) {
+            e = b;
+        }
+        matches!(self.c.at(e), CE::Lam(..))
     }
     fn top(&mut self, v: V, e: E) {
         self.c.tops.push((v, e));

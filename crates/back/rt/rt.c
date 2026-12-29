@@ -32,9 +32,18 @@ typedef W *P;
 enum { CON, FUN, THUNK = 3, IND, HOLE, ARRAY, BYTES };
 #define BLACKHOLE (HOLE | (W)0x0b1ac401 << 32)
 
+#ifdef GHS_REPL
+// Code arrives while the runtime runs, so these are filled in later.
+static W (*hs_enter_eval)(W), (*hs_enter_apply1)(W, W), (*hs_enter_apply2)(W, W, W);
+static char *hs_reraise;
+static char *live_data, *live_top;  // top-level objects of the code loaded so far
+static int serving = 1;
+#else
 extern P hs_main;
 extern W hs_enter_eval(W), hs_enter_apply1(W, W), hs_enter_apply2(W, W, W);
 extern char hs_reraise[];
+enum { serving = 0 };
+#endif
 W hs_raise(W exc, W self);
 
 static int argc_;
@@ -60,6 +69,8 @@ static void gc_start(void) {
 volatile sig_atomic_t hs_tick;  // read by loops as well
 #define tick hs_tick
 static void preempt(void);
+static volatile sig_atomic_t interrupted;  // Ctrl-C at the interactive prompt
+static void interrupt(void);
 static int held;
 W hs_refill(W words, W atomic) {
   P p;
@@ -136,7 +147,7 @@ typedef struct Thread {
 } Thread;
 static Thread first, *cur = &first, *all = &first, *run_head, *run_tail;
 static W threads = 1, ids = 1;
-static W exceptions[4];  // NonTermination, BlockedIndefinitelyOnMVar, ..OnSTM, StackOverflow
+static W exceptions[5];  // NonTermination, BlockedIndefinitelyOnMVar, ..OnSTM, StackOverflow, UserInterrupt
 #define top (cur->top)
 
 void hs_switch(void **save, void *sp);
@@ -235,6 +246,7 @@ static void deadlock(void) {
 // Picks the next thread. The current one is queued somewhere already.
 static void reschedule(void) {
   for (;;) {
+    if (interrupted) interrupt();
     U t = 0, first_wake = ~0ul;
     int busy = 0;
     for (Thread *r = run_head; r && !busy; r = r->next) busy = r->state != ON_HOLE;
@@ -274,9 +286,22 @@ static void deliver(void) {
   if (m->from && m->from->state == ON_THROW) wake(m->from);
   hs_raise(m->exc, 0);
 }
+// Ctrl-C goes to the first thread, which it wakes up.
+static void interrupt(void) {
+  Msg *m = GC_MALLOC(sizeof *m), **p = &first.pending;
+  interrupted = 0;
+  m->exc = exceptions[4];
+  while (*p) p = &(*p)->next;
+  *p = m;
+  if (first.state != RUNNING && first.state != ON_HOLE && first.mask < 2) wake(&first);
+}
 static void preempt(void) {
   tick = 0;
-  if (threads < 2) return;
+  if (interrupted) interrupt();
+  if (threads < 2) {
+    if (cur->pending && !cur->mask) deliver();
+    return;
+  }
   ready(cur);
   reschedule();
   if (cur->pending && !cur->mask) deliver();
@@ -509,7 +534,11 @@ static void poison(P p, W exc) {
   p[0] = THUNK;
 }
 W hs_raise(W exc, W self) {
+#ifdef GHS_REPL
+  char *__data_start = live_data, *_end = live_top;
+#else
   extern char __data_start[], _end[];
+#endif
   Frame *f = top;
   if (!f) {
     if (cur == &first) die("uncaught exception", 1);
@@ -1006,8 +1035,10 @@ W hs_out_end(Out *o) {
 static int byte(File *f) {
   if (f->pos == f->len) {
     ssize_t n;
-    do n = read(f->fd, f->in, sizeof f->in);
-    while (n < 0 && errno == EINTR);
+    // Commands and the program's input share stdin when it is not a terminal.
+    size_t most = serving && f->fd == 0 && f->mode == 2 ? 1 : sizeof f->in;
+    while ((n = read(f->fd, f->in, most)) < 0 && errno == EINTR)
+      if (interrupted) preempt();
     f->pos = 0, f->len = n > 0 ? n : 0;
     if (n <= 0) return -1;
   }
@@ -1150,14 +1181,21 @@ static void segv(int sig, siginfo_t *i, void *u) {
   }
   signal(sig, SIG_DFL);
 }
+#ifdef GHS_REPL
+static void run(void);
+#else
 static void run(void) {
   hs_enter_apply1((W)hs_main, 0);
   exit(0);
 }
+#endif
 int main(int argc, char **argv) {
   argc_ = argc, argv_ = argv;
   setlocale(LC_CTYPE, "C.UTF-8");
   file(&std[0], 0, 1, 0), file(&std[1], 1, 0, 1), file(&std[2], 2, 0, 1);
+#ifdef GHS_REPL
+  std[1].mode = 0;
+#endif
   GC_set_all_interior_pointers(0);
   // Haskell programs allocate far more than they keep: start with room for
   // that, as GHC does, and let the heap grow to twice the live data.

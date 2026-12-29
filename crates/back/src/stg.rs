@@ -101,6 +101,8 @@ pub struct Program {
     pub codes: Vec<Code>,
     pub statics: Vec<(V, Static)>,
     pub main: V,
+    /// What each of `Core::keep` has become.
+    pub keep: Vec<Atom>,
     pub strs: Vec<Vec<u8>>,
     pub cfuns: Vec<String>,
     /// Which variables hold doubles.
@@ -197,6 +199,7 @@ pub fn lower(c: &mut Core) -> Program {
         }
     }
     let double = l.c.vars.iter().map(|v| l.c.rep(v.ty) == Rep::Double).collect();
+    let keep = l.c.keep.clone().into_iter().map(|v| l.atom(v)).collect();
     let mut cons = Vec::new();
     for k in &l.c.cons {
         let atomic = !k.fields.is_empty() && k.fields.iter().all(|t| l.raw_number(*t));
@@ -214,6 +217,7 @@ pub fn lower(c: &mut Core) -> Program {
         codes: l.codes.into_iter().map(|c| c.unwrap()).collect(),
         statics: l.statics,
         main,
+        keep,
         strs: std::mem::take(&mut l.c.strs),
         cfuns: l.c.cfuns.clone(),
         double,

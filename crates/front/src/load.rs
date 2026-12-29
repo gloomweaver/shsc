@@ -16,6 +16,17 @@ pub struct Source {
     /// Indices of imported modules, one for each entry of `ast.imports`.
     pub deps: Vec<usize>,
     pub implicit_prelude: bool,
+    /// For text from the interactive prompt.
+    pub repl: Option<Context>,
+}
+
+/// What the interactive prompt sees besides its imports.
+#[derive(Clone, Default, Debug)]
+pub struct Context {
+    /// Earlier inputs, the latest first; each hides what comes after it.
+    pub session: Vec<usize>,
+    /// Modules whose whole top-level scope is visible.
+    pub inside: Vec<usize>,
 }
 
 pub struct Loader<'a> {
@@ -49,6 +60,14 @@ impl<'a> Loader<'a> {
         }
     }
 
+    /// Goes on from modules that were loaded before.
+    pub fn resume(names: &'a mut Interner, dirs: Vec<PathBuf>, mods: Vec<Source>) -> Loader<'a> {
+        let mut l = Loader::new(names, dirs);
+        l.state = mods.iter().enumerate().map(|(i, m)| (m.name, Some(i))).collect();
+        l.mods = mods;
+        l
+    }
+
     /// Loads `file` and everything it imports. `Ghs.Base` always comes first.
     pub fn program(&mut self, file: &Path) -> Result<(), String> {
         self.module(self.base, "<command line>")?;
@@ -56,7 +75,7 @@ impl<'a> Loader<'a> {
         Ok(())
     }
 
-    fn module(&mut self, name: Sym, from: &str) -> Result<usize, String> {
+    pub fn module(&mut self, name: Sym, from: &str) -> Result<usize, String> {
         match self.state.get(&name) {
             Some(Some(i)) => return Ok(*i),
             Some(None) => {
@@ -76,7 +95,7 @@ impl<'a> Loader<'a> {
         Err(format!("{from}: error: could not find module `{}'", self.names.str(name)))
     }
 
-    fn file(&mut self, path: &Path, want: Option<Sym>) -> Result<usize, String> {
+    pub fn file(&mut self, path: &Path, want: Option<Sym>) -> Result<usize, String> {
         let file = path.display().to_string();
         let bytes = std::fs::read(path).map_err(|e| format!("{file}: error: {e}"))?;
         let mut src = String::from_utf8(bytes).map_err(|_| format!("{file}: error: the file is not UTF-8"))?;
@@ -87,6 +106,11 @@ impl<'a> Loader<'a> {
             let dir = path.parent().unwrap_or(Path::new("")).to_path_buf();
             src = source::Cpp::new(dir).run(&src).map_err(|(l, e)| format!("{file}:{l}:1: error: {e}"))?;
         }
+        self.text(file, src, want, None)
+    }
+
+    /// Adds a module from its text.
+    pub fn text(&mut self, file: String, src: String, want: Option<Sym>, repl: Option<Context>) -> Result<usize, String> {
         let mut lexed = lexer::lex(&src, self.names, &self.reserved);
         if let Some(e) = lexed.errors.first() {
             return Err(e.render(&file, &src));
@@ -121,7 +145,7 @@ impl<'a> Loader<'a> {
             }
         };
         let i = self.mods.len();
-        self.mods.push(Source { name, file, src, ast, derived, deps, implicit_prelude });
+        self.mods.push(Source { name, file, src, ast, derived, deps, implicit_prelude, repl });
         self.state.insert(name, Some(i));
         Ok(i)
     }

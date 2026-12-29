@@ -20,6 +20,9 @@ pub struct Diag {
     pub msg: String,
 }
 
+/// Starts text whose first line is generated and does not count.
+pub const HIDDEN_LINE: u8 = 0x0c;
+
 /// 1-based line and character column of a byte offset.
 pub fn line_col(src: &str, off: u32) -> (usize, usize) {
     let mut off = (off as usize).min(src.len());
@@ -27,7 +30,7 @@ pub fn line_col(src: &str, off: u32) -> (usize, usize) {
         off -= 1;
     }
     let before = &src[..off];
-    let line = before.bytes().filter(|b| *b == b'\n').count() + 1;
+    let line = before.bytes().filter(|b| *b == b'\n').count() + (src.as_bytes().first() != Some(&HIDDEN_LINE)) as usize;
     let start = before.rfind('\n').map_or(0, |i| i + 1);
     (line, src[start..off].chars().count() + 1)
 }

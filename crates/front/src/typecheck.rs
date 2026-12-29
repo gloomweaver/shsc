@@ -1015,6 +1015,8 @@ impl<'a> Checker<'a> {
             }
             return;
         }
+        // The prompt has no monomorphism restriction.
+        restricted &= !self.h.modules[self.module.0 as usize].repl;
         if restricted {
             for i in mark..self.wanted.len() {
                 self.demote(self.wanted[i].pred);

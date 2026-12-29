@@ -2,13 +2,14 @@
 macro_rules! prims {
     ($($v:ident $s:literal $effect:ident,)*) => {
         #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-        pub enum Op { $($v,)* /** C function; index into `Core::cfuns`. */ C(u32) }
+        pub enum Op { $($v,)* /** C function; index into `Core::cfuns`. */ C(u32),
+            /** Address of an object that a session made earlier. */ Live(u64) }
         impl Op {
             pub fn named(s: &str) -> Option<Op> {
                 Some(match s { $($s => Op::$v,)* _ => return None })
             }
             pub fn effect(self) -> Effect {
-                match self { $(Op::$v => Effect::$effect,)* Op::C(_) => Effect::CanFail }
+                match self { $(Op::$v => Effect::$effect,)* Op::C(_) => Effect::CanFail, Op::Live(_) => Effect::Pure }
             }
         }
     };
