@@ -49,6 +49,9 @@ pub struct Types {
     map: FxMap<Box<[u32]>, Ty>,
     key: Vec<u32>,
     pub tv_names: Vec<Sym>,
+    /// Variables that some context equates with another type; Core leaves such
+    /// equalities implicit.
+    pub loose: Vec<bool>,
     /// `->`, set once at the start.
     pub fun: u32,
 }
@@ -83,6 +86,7 @@ impl Types {
 
     pub fn new_tv(&mut self, name: Sym) -> TvId {
         self.tv_names.push(name);
+        self.loose.push(false);
         TvId(self.tv_names.len() as u32 - 1)
     }
 

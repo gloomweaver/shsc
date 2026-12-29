@@ -1,0 +1,85 @@
+{-# LANGUAGE NoImplicitPrelude #-}
+module Numeric (showSigned, showIntAtBase, showInt, showBin, showHex, showOct, showEFloat, showFFloat, showGFloat, showFFloatAlt, showFloat
+  , floatToDigits, readSigned, readInt, readBin, readDec, readOct, readHex, readFloat, lexDigits, fromRat) where
+import Hs2.Base
+
+showSigned :: Real a => (a -> ShowS) -> Int -> a -> ShowS
+showSigned showPos p x | x < 0 = showParen (p > 6) (showChar '-' . showPos (negate x))
+                       | otherwise = showPos x
+showInt :: Integral a => a -> ShowS
+showInt n r | n < 0 = errorWithoutStackTrace "Numeric.showInt: can't show negative numbers"
+            | otherwise = shows (toInteger n) r
+showIntAtBase :: Integral a => a -> (Int -> Char) -> a -> ShowS
+showIntAtBase base toChr n0 r0
+  | base <= 1 = errorWithoutStackTrace "Numeric.showIntAtBase: applied to unsupported base"
+  | n0 < 0 = errorWithoutStackTrace "Numeric.showIntAtBase: applied to negative number"
+  | otherwise = showIt (quotRem n0 base) r0
+  where showIt (n, d) r = let { c = toChr (fromIntegral d); r' = c : r } in c `seq` (if n == 0 then r' else showIt (quotRem n base) r')
+showHex, showOct, showBin :: Integral a => a -> ShowS
+showHex = showIntAtBase 16 intToDigit
+showOct = showIntAtBase 8 intToDigit
+showBin = showIntAtBase 2 intToDigit
+
+-- The digits come from the value as a Double or a Float.
+digitsFor :: RealFloat a => FFFormat -> Maybe Int -> a -> String
+digitsFor fmt d x = if floatDigits x == 24 then formatRealFloat fmt d (narrow x) else formatRealFloat fmt d (wide x)
+  where narrow :: RealFloat a => a -> Float
+        narrow v = conv v
+        wide :: RealFloat a => a -> Double
+        wide v = conv v
+        conv :: (RealFloat a, RealFloat b) => a -> b
+        conv v | isNaN v = 0 / 0
+               | isInfinite v = if v < 0 then -1 / 0 else 1 / 0
+               | isNegativeZero v = -0.0
+               | otherwise = case decodeFloat v of (m, n) -> encodeFloat m n
+showEFloat, showFFloat, showGFloat, showFFloatAlt :: RealFloat a => Maybe Int -> a -> ShowS
+showEFloat d x = showString (digitsFor FFExponent d x)
+showFFloat d x = showString (digitsFor FFFixed d x)
+showGFloat d x | x /= 0 && (abs x < 0.1 || abs x >= 10000000) = showEFloat d x
+               | otherwise = showFFloat d x
+showFFloatAlt d x = let s = digitsFor FFFixed d x in showString (if '.' `elem` s then s else s ++ ".")
+showFloat :: RealFloat a => a -> ShowS
+showFloat x = showString (digitsFor FFGeneric Nothing x)
+floatToDigits :: RealFloat a => Integer -> a -> ([Int], Int)
+floatToDigits _ 0 = ([0], 0)
+floatToDigits 10 x = case decodeFloat x of
+  (m, n) | floatDigits x == 24 -> shortestDigits (encodeFloat m n :: Float)
+         | otherwise -> shortestDigits (encodeFloat m n :: Double)
+floatToDigits base x = gen (toRational x)
+  where gen r = let e = expo r 0 in (digits (r / (toRational base ^^ e)), e)
+        expo r e | r >= 1 = expo (r / toRational base) (e + 1)
+                 | r * toRational base < 1 = expo (r * toRational base) (e - 1)
+                 | otherwise = e
+        digits r | r == 0 = []
+                 | otherwise = let { v = r * toRational base; d = truncate v } in d : digits (v - toRational d)
+fromRat :: RealFloat a => Rational -> a
+fromRat = fromRational
+
+readInt :: Num a => a -> (Char -> Bool) -> (Char -> Int) -> ReadS a
+readInt base isDig valDigit r = case span isDig r of
+  ([], _) -> []
+  (ds, t) -> [(foldl (\n d -> n * base + fromIntegral (valDigit d)) 0 ds, t)]
+readBin, readDec, readOct, readHex :: (Eq a, Num a) => ReadS a
+readBin = readInt 2 (`elem` "01") digitToInt
+readDec = readInt 10 isDigit digitToInt
+readOct = readInt 8 isOctDigit digitToInt
+readHex = readInt 16 isHexDigit digitToInt
+readSigned :: Real a => ReadS a -> ReadS a
+readSigned readPos = readParen False read'
+  where read' r = read'' r ++ [(negate x, t) | ("-", s) <- lex r, (x, t) <- read'' s]
+        read'' r = [(n, s) | (str, s) <- lex r, (n, "") <- readPos str]
+readFloat :: RealFrac a => ReadS a
+readFloat r = [(fromRational ((n % 1) * 10 ^^ (k - d)), t) | (n, d, s) <- readFix r, (k, t) <- readExp s]
+    ++ [(0 / 0, t) | ("NaN", t) <- lex r] ++ [(1 / 0, t) | ("Infinity", t) <- lex r]
+  where readFix s = [(readBase 10 (ds ++ ds'), length ds', t) | (ds, d) <- lexDigits s, (ds', t) <- lexFrac d]
+        lexFrac ('.' : ds) | (c : _) <- ds, isDigit c = lexDigits ds
+        lexFrac s = [("", s)]
+        readExp (e : s) | e `elem` "eE", k@(_ : _) <- readExp' s = k
+        readExp s = [(0, s)]
+        readExp' ('-' : s) = [(negate k, t) | (k, t) <- readDec s]
+        readExp' ('+' : s) = readDec s
+        readExp' s = readDec s
+lexDigits :: ReadS String
+lexDigits s = case span isDigit s of
+  ([], _) -> []
+  p -> [p]

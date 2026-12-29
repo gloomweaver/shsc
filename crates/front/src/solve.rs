@@ -77,6 +77,9 @@ impl Checker<'_> {
         }
         let eqs: Vec<(TvId, Ty)> =
             self.active[mark..].iter().map(|v| (*v, self.tv_is[v.0 as usize].unwrap())).collect();
+        for (v, _) in &eqs {
+            self.t.tys.loose[v.0 as usize] = true;
+        }
         let any_eq = !eqs.is_empty() || self.scopes[self.scope.0 as usize].any_eq;
         self.scopes.push(Scope { parent: self.scope, givens, eqs, any_eq });
         self.scope = ScopeId(self.scopes.len() as u32 - 1);

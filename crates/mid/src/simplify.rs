@@ -427,6 +427,7 @@ impl Simp<'_, '_> {
         let mut out = Vec::new();
         for v in self.c.vec(l) {
             let w = self.c.tys.new_tv(self.c.tys.tv_names[v.0 as usize]);
+            self.c.tys.loose[w.0 as usize] = self.c.tys.loose[v.0 as usize];
             out.push(w);
             let t = self.c.tys.var(w);
             // The innermost binding of a variable counts.

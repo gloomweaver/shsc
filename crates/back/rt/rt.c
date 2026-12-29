@@ -19,6 +19,8 @@
 #include <unistd.h>
 #include <wctype.h>
 
+#include "unicode.h"
+
 typedef int64_t W;
 typedef uint64_t U;
 typedef unsigned __int128 UU;
@@ -641,12 +643,27 @@ W hs_argv(W i) { return (W)argv_[i]; }
 
 // ----- characters -----
 
-W hs_iswalpha(W c) { return !!iswalpha(c); }
-W hs_iswalnum(W c) { return !!iswalnum(c); }
-W hs_iswupper(W c) { return !!iswupper(c); }
-W hs_iswlower(W c) { return !!iswlower(c); }
-W hs_iswprint(W c) { return !!iswprint(c); }
-W hs_iswspace(W c) { return !!iswspace(c); }
+W hs_gencat(W c) {
+  int lo = 0, hi = sizeof cats / sizeof *cats;
+  while (hi - lo > 1) {
+    int m = (lo + hi) / 2;
+    if ((W)(cats[m] >> 5) <= c) lo = m;
+    else hi = m;
+  }
+  return cats[lo] & 31;
+}
+W hs_iswalpha(W c) { return hs_gencat(c) <= 4; }
+W hs_iswalnum(W c) {
+  W g = hs_gencat(c);
+  return g <= 4 || (g >= 8 && g <= 10);
+}
+W hs_iswupper(W c) {
+  W g = hs_gencat(c);
+  return g == 0 || g == 2;
+}
+W hs_iswlower(W c) { return hs_gencat(c) == 1; }
+W hs_iswprint(W c) { return hs_gencat(c) <= 22; }
+W hs_iswspace(W c) { return hs_gencat(c) == 22; }
 W hs_towupper(W c) { return towupper(c); }
 W hs_towlower(W c) { return towlower(c); }
 

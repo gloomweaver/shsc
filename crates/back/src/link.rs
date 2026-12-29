@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const RUNTIME: &str = include_str!("../rt/rt.c");
+const UNICODE: &str = include_str!("../rt/unicode.h");
 
 fn run(c: &mut Command) -> Result<(), String> {
     let out = c.output().map_err(|e| format!("cannot run {:?}: {e}", c.get_program()))?;
@@ -14,7 +15,7 @@ fn run(c: &mut Command) -> Result<(), String> {
 
 /// Object file of the runtime, from the cache if its source has not changed.
 fn runtime() -> Result<PathBuf, String> {
-    let hash = RUNTIME.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+    let hash = RUNTIME.bytes().chain(UNICODE.bytes()).fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
     let base = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cache")))
@@ -27,7 +28,8 @@ fn runtime() -> Result<PathBuf, String> {
     std::fs::create_dir_all(&base).map_err(|e| format!("{}: {e}", base.display()))?;
     let tag = std::process::id();
     let (src, tmp) = (base.join(format!("rt-{tag}.c")), base.join(format!("rt-{tag}.o")));
-    std::fs::write(&src, RUNTIME).map_err(|e| format!("{}: {e}", src.display()))?;
+    let text = RUNTIME.replace("#include \"unicode.h\"", UNICODE);
+    std::fs::write(&src, text).map_err(|e| format!("{}: {e}", src.display()))?;
     let made = run(Command::new("cc").args(["-O2", "-std=gnu11", "-c", "-o"]).arg(&tmp).arg(&src));
     let _ = std::fs::remove_file(&src);
     made?;

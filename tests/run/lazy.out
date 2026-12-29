@@ -2,11 +2,7 @@
 222232244629420445529739893461909967206666939096499764990979600
 (2,3)
 Left boom
-CallStack (from HasCallStack):
-  error, called at tests/run/lazy.hs:15:46 in main:Main
 Left boom
-CallStack (from HasCallStack):
-  error, called at tests/run/lazy.hs:15:46 in main:Main
 Left user error (deep)
 "divide by zero"
 1

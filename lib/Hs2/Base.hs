@@ -769,9 +769,7 @@ instance Num Word where
 instance Real Word where
   toRational x = toInteger x :% 1
 instance Integral Word where
-  toInteger (W# a) = case word2Int# a >=# 0# of
-    0# -> IB (bigFromWord# a)
-    _ -> IS (word2Int# a)
+  toInteger = integerFromWord
   quot (W# a) (W# b) = case b of { 0## -> divZeroError; _ -> W# (quotWord# a b) }
   rem (W# a) (W# b) = case b of { 0## -> divZeroError; _ -> W# (remWord# a b) }
   div = quot
@@ -800,6 +798,11 @@ integerToInt (IB b) = I# (bigToInt# b)
 integerToDouble :: Integer -> Double
 integerToDouble (IS a) = D# (int2Double# a)
 integerToDouble (IB b) = D# (bigToDouble# b)
+
+integerFromWord :: Word -> Integer
+integerFromWord (W# a) = case word2Int# a >=# 0# of
+  0# -> IB (bigFromWord# a)
+  _ -> IS (word2Int# a)
 
 instance Num Integer where
   IS a + IS b = case addOv# a b of
@@ -2631,3 +2634,120 @@ runMainIO m = catchAny (m >> flushStd) top
       Just (ExitFailure n) -> quiet (hFlush stderr) >> exit n
       Nothing -> catchAny (getProgName >>= \p -> hPutStrLn stderr (p ++ ": " ++ displayException e)) top
         >> quiet (hFlush stderr) >> exit 1)
+
+------------------------------------------------------------------------------
+-- Ix
+
+class Ord a => Ix a where
+  range :: (a, a) -> [a]
+  index :: (a, a) -> a -> Int
+  unsafeIndex :: (a, a) -> a -> Int
+  inRange :: (a, a) -> a -> Bool
+  rangeSize :: (a, a) -> Int
+  index b i | inRange b i = unsafeIndex b i
+            | otherwise = indexError
+  unsafeIndex b i = index b i
+  rangeSize b@(_, h) | inRange b h = unsafeIndex b h + 1
+                     | otherwise = 0
+
+indexError :: a
+indexError = errorWithoutStackTrace "Error in array index"
+
+indexErrorAt :: Show a => (a, a) -> a -> String -> b
+indexErrorAt rng i tp = errorWithoutStackTrace
+  (showString "Ix{" . showString tp . showString "}.index: Index " .
+   showParen True (showsPrec 0 i) . showString " out of range " $ showParen True (showsPrec 0 rng) "")
+
+instance Ix Int where
+  range (m, n) = enumFromTo m n
+  unsafeIndex (m, _) i = i - m
+  index (m, n) i | m <= i && i <= n = i - m
+                 | otherwise = indexErrorAt (m, n) i "Int"
+  inRange (m, n) i = m <= i && i <= n
+instance Ix Word where
+  range (m, n) = enumFromTo m n
+  unsafeIndex (m, _) i = fromIntegral (i - m)
+  inRange (m, n) i = m <= i && i <= n
+instance Ix Integer where
+  range (m, n) = enumFromTo m n
+  unsafeIndex (m, _) i = fromInteger (i - m)
+  index b i | inRange b i = unsafeIndex b i
+            | otherwise = indexErrorAt b i "Integer"
+  inRange (m, n) i = m <= i && i <= n
+instance Ix Char where
+  range (m, n) = enumFromTo m n
+  unsafeIndex (m, _) i = ord i - ord m
+  index b i | inRange b i = unsafeIndex b i
+            | otherwise = indexErrorAt b i "Char"
+  inRange (m, n) i = m <= i && i <= n
+instance Ix () where
+  range _ = [()]
+  unsafeIndex _ _ = 0
+  inRange _ _ = True
+instance (Ix a, Ix b) => Ix (a, b) where
+  range ((l1, l2), (u1, u2)) = [(i1, i2) | i1 <- range (l1, u1), i2 <- range (l2, u2)]
+  unsafeIndex ((l1, l2), (u1, u2)) (i1, i2) = unsafeIndex (l1, u1) i1 * rangeSize (l2, u2) + unsafeIndex (l2, u2) i2
+  inRange ((l1, l2), (u1, u2)) (i1, i2) = inRange (l1, u1) i1 && inRange (l2, u2) i2
+instance (Ix a, Ix b, Ix c) => Ix (a, b, c) where
+  range ((l1, l2, l3), (u1, u2, u3)) =
+    [(i1, i2, i3) | i1 <- range (l1, u1), i2 <- range (l2, u2), i3 <- range (l3, u3)]
+  unsafeIndex ((l1, l2, l3), (u1, u2, u3)) (i1, i2, i3) =
+    unsafeIndex (l3, u3) i3 + rangeSize (l3, u3) * (unsafeIndex (l2, u2) i2 + rangeSize (l2, u2) * unsafeIndex (l1, u1) i1)
+  inRange ((l1, l2, l3), (u1, u2, u3)) (i1, i2, i3) =
+    inRange (l1, u1) i1 && inRange (l2, u2) i2 && inRange (l3, u3) i3
+instance (Ix a, Ix b, Ix c, Ix d) => Ix (a, b, c, d) where
+  range ((l1, l2, l3, l4), (u1, u2, u3, u4)) =
+    [(i1, i2, i3, i4) | i1 <- range (l1, u1), i2 <- range (l2, u2), i3 <- range (l3, u3), i4 <- range (l4, u4)]
+  unsafeIndex ((l1, l2, l3, l4), (u1, u2, u3, u4)) (i1, i2, i3, i4) =
+    unsafeIndex (l4, u4) i4 + rangeSize (l4, u4) * (unsafeIndex (l3, u3) i3 + rangeSize (l3, u3) *
+      (unsafeIndex (l2, u2) i2 + rangeSize (l2, u2) * unsafeIndex (l1, u1) i1))
+  inRange ((l1, l2, l3, l4), (u1, u2, u3, u4)) (i1, i2, i3, i4) =
+    inRange (l1, u1) i1 && inRange (l2, u2) i2 && inRange (l3, u3) i3 && inRange (l4, u4) i4
+instance Ix Bool where
+  range (a, b) = [x | x <- [False, True], a <= x, x <= b]
+  unsafeIndex (a, _) x = tagOf x - tagOf a
+  inRange (a, b) x = a <= x && x <= b
+instance Ix Ordering where
+  range (a, b) = [x | x <- [LT, EQ, GT], a <= x, x <= b]
+  unsafeIndex (a, _) x = tagOf x - tagOf a
+  inRange (a, b) x = a <= x && x <= b
+
+------------------------------------------------------------------------------
+-- ST
+
+newtype ST s a = ST (World# -> Ret# a)
+
+unST :: ST s a -> World# -> Ret# a
+unST (ST m) = m
+
+instance Functor (ST s) where
+  fmap f (ST m) = ST (\w -> case m w of Ret# a -> Ret# (f a))
+instance Applicative (ST s) where
+  pure a = ST (\_ -> Ret# a)
+  ST m <*> ST n = ST (\w -> case m w of Ret# f -> case n w of Ret# a -> Ret# (f a))
+  liftA2 f (ST m) (ST n) = ST (\w -> case m w of Ret# a -> case n w of Ret# b -> Ret# (f a b))
+  ST m *> ST n = ST (\w -> case m w of Ret# _ -> n w)
+instance Monad (ST s) where
+  ST m >>= k = ST (\w -> case m w of Ret# a -> unST (k a) w)
+  ST m >> ST n = ST (\w -> case m w of Ret# _ -> n w)
+
+runST :: (forall s. ST s a) -> a
+runST m = case m of ST f -> case f world# of Ret# a -> a
+
+unsafeIOToST :: IO a -> ST s a
+unsafeIOToST (IO m) = ST m
+unsafeSTToIO :: ST s a -> IO a
+unsafeSTToIO (ST m) = IO m
+
+data STRef s a = STRef (MutVar# a)
+instance Eq (STRef s a) where
+  STRef a == STRef b = isTrue# (sameMutVar# a b)
+newSTRef :: a -> ST s (STRef s a)
+newSTRef x = ST (\w -> case newMutVar# x w of Ret# r -> Ret# (STRef r))
+readSTRef :: STRef s a -> ST s a
+readSTRef (STRef r) = ST (\w -> readMutVar# r w)
+writeSTRef :: STRef s a -> a -> ST s ()
+writeSTRef (STRef r) x = ST (\w -> writeMutVar# r x w)
+modifySTRef, modifySTRef' :: STRef s a -> (a -> a) -> ST s ()
+modifySTRef r f = readSTRef r >>= \x -> writeSTRef r (f x)
+modifySTRef' r f = readSTRef r >>= \x -> let x' = f x in x' `seq` writeSTRef r x'
