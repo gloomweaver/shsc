@@ -17,6 +17,11 @@ Homebrew tap, `gloomweaver/homebrew-tap`, is updated by hand for now.
    A tag that is out is never moved: Homebrew checks the archives against their
    checksums.
 
+   GitHub's Macs can be busy for long, and the release waits for them. When that takes
+   too long, cancel the run and publish by hand with `gh release create`: the Linux
+   archives and the extension of the checks of `main`, an archive that `tools/package.sh`
+   made on a Mac from a clean checkout of the tag, and `SHA256SUMS`.
+
 3. **Homebrew tap**, once the release is there. In a checkout of the tap, this takes the
    checksums from the release and writes them into `Formula/shsc.rb`:
 
