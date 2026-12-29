@@ -337,6 +337,25 @@ main = print (area (Square 2), extent (Circle 1), radius (Circle 1), foldl' (+) 
     assert_eq!(doc("Shape", 7), "Things with an area, see `area` and `Square 2`.");
     assert_eq!(doc("Shape", 3), "");
     assert_eq!(doc("radius", 5), "Half as wide.");
+    // From the list of completions, as an editor asks for it.
+    let mut doc = |typed: &str, label: &str, is_type: bool| {
+        e.edit("Main.hs", "x = 1", &format!("x = {typed} 1"));
+        let v = e.complete(&format!("{typed} 1"), typed.len());
+        let fits = |i: &&Json| i["label"].str() == Some(label) && matches!(i["kind"].num(), Some(7 | 8)) == is_type;
+        let i = v.iter().find(fits).unwrap_or_else(|| panic!("{label}: {:?}", labels(&v))).clone();
+        assert!(i["documentation"].str().is_none() && i["documentation"]["value"].str().is_none());
+        let r = e.ask("completionItem/resolve", i.clone());
+        assert_eq!(r["textEdit"]["newText"].str(), Some(label));
+        assert_eq!(r["additionalTextEdits"].items().len(), i["additionalTextEdits"].items().len());
+        e.edit("Main.hs", &format!("x = {typed} 1"), "x = 1");
+        r["documentation"]["value"].str().unwrap_or("").to_string()
+    };
+    assert!(doc("exte", "extent", false).contains("Its size:"));
+    assert_eq!(doc("radi", "radius", false), "Half as wide.");
+    assert_eq!(doc("Squ", "Square", false), "All sides are the same.");
+    assert!(doc("forM", "forM_", false).len() > 20);
+    assert!(doc("mapMay", "mapMaybe", false).len() > 20);
+    assert!(doc("undefined :: Sha", "Shape", true).starts_with("Things with an area"));
 }
 
 #[test]

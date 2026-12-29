@@ -9,7 +9,7 @@
 - go to definition and to the type's definition, also into the library
 - from a name of `import C` to its Haskell type and comment, and from there to the C code; see [c.md](c.md)
 - uses, rename across files, outline, search for names in the project
-- completion, which also offers what is not imported yet and imports it; see [Imports](#imports)
+- completion, with documentation, which also offers what is not imported yet and imports it; see [Imports](#imports)
 - the types of a function's arguments while you write a call
 - the advice of `shsc lint` while you type, with quick fixes
 - formatting in the style of `shsc fmt` (the one of Ormolu), also on every save if you want
