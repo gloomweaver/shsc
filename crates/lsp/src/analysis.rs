@@ -191,6 +191,10 @@ impl Engine {
                 on[*i] = true;
             }
         }
+        // `Shsc.Base` comes first, also when nothing here imports it.
+        if let Some(base) = on.first_mut() {
+            *base = true;
+        }
         for i in (0..on.len()).rev() {
             if on[i] {
                 self.pool[i].deps.iter().for_each(|d| on[*d] = true);

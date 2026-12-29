@@ -85,6 +85,20 @@ fn one_file() {
     std::thread::Builder::new().stack_size(256 << 20).spawn(go).unwrap().join().unwrap();
 }
 
+/// The first file that a server sees, while it is being typed.
+#[test]
+fn unfinished_files_get_answers() {
+    let lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib").canonicalize().unwrap();
+    for src in [
+        "import Data.Kind (Type)\nimport No.Such\n",
+        "import Data.Coerce\nnewtype Age = Age\nf :: Age -> Int\nf = coerce\n",
+    ] {
+        let lib = lib.clone();
+        let go = move || ask(&mut Engine::new(lib, Vec::new()), Path::new("/tmp/New.hs"), src, &mut Rng(1));
+        std::thread::Builder::new().stack_size(256 << 20).spawn(go).unwrap().join().unwrap();
+    }
+}
+
 #[test]
 fn damaged_programs_get_answers() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();

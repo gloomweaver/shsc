@@ -371,7 +371,7 @@ impl Checker<'_> {
             return None;
         }
         let ct = &self.t.cons[self.h.tycon(c).cons.first()?.0 as usize];
-        let (n, f) = (ct.univ.len(), ct.fields[0]);
+        let (n, f) = (ct.univ.len(), *ct.fields.first()?);
         let args = self.t.tys.vec(l);
         if args.len() < n {
             return None;
