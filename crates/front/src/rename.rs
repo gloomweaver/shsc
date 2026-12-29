@@ -2,7 +2,7 @@
 //!
 //! Modules arrive in dependency order. Names from imports are looked up on
 //! demand, so importing a large module costs nothing per unused name.
-use crate::derive::BASE_QUAL;
+use crate::derive::{BASE_QUAL, QUALS};
 use crate::hir::*;
 use crate::load::Source;
 use syntax::ast::*;
@@ -184,6 +184,7 @@ struct Renamer<'a> {
     /// Every variable use so far, for dependency analysis.
     uses: Vec<VarId>,
     base_qual: Sym,
+    quals: [(Sym, Sym); 3],
     empty: Sym,
     s_go: Sym,
     s_v: Sym,
@@ -260,6 +261,7 @@ fn run(
         known: Known::default(),
     };
     let base_qual = names.intern(BASE_QUAL);
+    let quals = QUALS.map(|(q, m)| (names.intern(q), names.intern(m)));
     let (s_go, s_v) = (names.intern("go"), names.intern("v"));
     let s_newtype = names.intern("newtype'deriving");
     let mut r = Renamer {
@@ -277,6 +279,7 @@ fn run(
         undo: Vec::new(),
         uses: Vec::new(),
         base_qual,
+        quals,
         empty: Sym(0),
         s_go,
         s_v,
@@ -448,15 +451,22 @@ impl<'a> Renamer<'a> {
         }
     }
 
+    /// The module that a qualifier of derived code means.
+    fn derived_qual(&self, q: Sym) -> Option<usize> {
+        if q == self.base_qual {
+            return Some(0);
+        }
+        self.quals.iter().find(|x| x.0 == q).and_then(|x| self.mods.iter().position(|m| m.name == x.1))
+    }
     fn find_val(&self, n: Name) -> Vec<Val> {
-        if n.q == self.base_qual {
-            return self.scopes[0].tops.vals.get(&n.n).copied().into_iter().collect();
+        if let Some(m) = self.derived_qual(n.q) {
+            return self.scopes[m].tops.vals.get(&n.n).copied().into_iter().collect();
         }
         lookup_val(&self.scopes, self.mods, self.m, n)
     }
     fn find_ty(&self, n: Name) -> Vec<Ty> {
-        if n.q == self.base_qual {
-            return self.scopes[0].tops.types.get(&n.n).copied().into_iter().collect();
+        if let Some(m) = self.derived_qual(n.q) {
+            return self.scopes[m].tops.types.get(&n.n).copied().into_iter().collect();
         }
         lookup_ty(&self.scopes, self.mods, self.m, n)
     }
@@ -2137,7 +2147,32 @@ impl<'a> Renamer<'a> {
             self.note(span, Ref::Val(Val::Var(method)));
             let name = self.names.intern(&format!("{prefix}{}", self.names.str(f)));
             let v = self.new_var(name, VarKind::Top, span);
-            let b = self.fun_bind(v, f, &clauses);
+            // A signature with `forall` names variables for the body, which
+            // then is `let f :: sig; f = .. in f`.
+            let sig = |default: bool| {
+                decls.iter().find_map(|d| match self.a[*d] {
+                    Decl::Sig(vs, t) if !default => self.a.list(vs).any(|s| s == f).then_some(t),
+                    Decl::DefaultSig(vs, t) if default => self.a.list(vs).any(|s| s == f).then_some(t),
+                    _ => None,
+                })
+            };
+            let sig = sig(true).or_else(|| sig(false)).filter(|t| matches!(self.a[*t], Type::Forall(..)));
+            let b = match sig {
+                None => self.fun_bind(v, f, &clauses),
+                Some(t) => {
+                    let g = self.fresh(f, span);
+                    let t = self.ty(t);
+                    self.h.sigs.insert(g, t);
+                    let b = self.fun_bind(g, f, &clauses);
+                    let gs = self.single_group(b, false);
+                    let body = self.evar(g, span);
+                    let gs = self.mk([gs]);
+                    let e = self.e(HExpr::Let(gs, body), span);
+                    let arm = self.arm(&[], e, span);
+                    let arms = self.mk([arm]);
+                    self.new_bind(BindKind::Fun(v, arms))
+                }
+            };
             out.push((slot, b));
         }
         out

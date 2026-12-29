@@ -479,11 +479,11 @@ impl Ds<'_> {
                 if self.h.tycon(tc).newtype {
                     // The field is the value itself.
                     let con = &self.c.cons[cons[0].0 as usize];
-                    let (univ, ty) = (con.univ.clone(), con.result);
+                    let (univ, ty, field) = (con.univ.clone(), con.result, con.fields[0]);
                     let x = self.c.fresh("x", ty);
                     let xe = self.c.var(x);
-                    let e = self.c.lam(&[x], xe);
-                    let e = self.c.ty_lam(&univ, e);
+                    let n = self.field_dicts(ConId(cons[0].0), 0);
+                    let e = self.selected(&univ, x, field, n, xe);
                     return self.top(self.vmap[v.0 as usize], e);
                 }
                 let h = self.h;
@@ -550,8 +550,46 @@ impl Ds<'_> {
         let re = self.c.var(r);
         let b = self.c.fresh("r", rt);
         let e = self.c.case(re, b, res, &alts);
+        if matches!(self.h.var(v).kind, VarKind::Selector(_)) {
+            let n = ks.iter().find_map(|k| Some(self.field_dicts(*k, field(*k)?))).unwrap();
+            return self.selected(tvs, r, res, n, e);
+        }
         let e = self.c.lam(&[r], e);
         self.c.ty_lam(tvs, e)
+    }
+    /// How many dictionaries the value of a field takes.
+    fn field_dicts(&self, k: ConId, i: usize) -> usize {
+        match self.c.tys.node(self.t.cons[k.0 as usize].fields[i]) {
+            TyNode::Forall(_, ps, _) => self.c.tys.list(ps).filter(|p| self.c.tys.has_ev(*p)).count(),
+            _ => 0,
+        }
+    }
+    /// `\r -> e`, where `e` is the selected field. The quantifiers and the
+    /// contexts of its type come before `r`, as in the type of the selector.
+    fn selected(&mut self, tvs: &[TvId], r: V, field: Ty, dicts: usize, mut e: E) -> E {
+        let mut tvs = tvs.to_vec();
+        let mut params = Vec::new();
+        if let TyNode::Forall(vs, _, mut t) = self.c.tys.node(field) {
+            let mut s = Vec::new();
+            for v in self.c.tys.vec(vs) {
+                let w = self.c.tys.new_tv(self.c.tys.tv_names[v.0 as usize]);
+                tvs.push(w);
+                s.push((v, self.c.tys.var(w)));
+            }
+            t = self.c.tys.subst(t, &s);
+            let args: Vec<Ty> = s.into_iter().map(|x| x.1).collect();
+            e = self.c.ty_app(e, &args);
+            for _ in 0..dicts {
+                let (d, rest) = self.c.tys.as_fun(t).unwrap();
+                params.push(self.c.fresh("d", d));
+                t = rest;
+            }
+            let ds: Vec<E> = params.iter().map(|d| self.c.var(*d)).collect();
+            e = self.c.app(e, &ds);
+        }
+        params.push(r);
+        let e = self.c.lam(&params, e);
+        self.c.ty_lam(&tvs, e)
     }
 
     fn cfun(&mut self, name: &str) -> Op {

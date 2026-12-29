@@ -47,6 +47,10 @@ impl Lint<'_, '_> {
     fn show(&self, t: Ty) -> String {
         TyPrinter::new(&self.c.tys, self.c.h, self.c.names).show(t)
     }
+    fn proof(&self, e: E) -> bool {
+        let CE::Case(_, _, _, alts) = self.c.at(e) else { return false };
+        matches!(self.c.alts[alts.start as usize].con, AltCon::Con(k) if self.c.con_of(k).gadt)
+    }
     fn same(&mut self, want: Ty, got: Ty, what: impl FnOnce() -> String) {
         if self.trust == 0 && !self.eq(want, got, 0) {
             let m = format!("{}: expected {}, found {}", what(), self.show(want), self.show(got));
@@ -173,7 +177,11 @@ impl Lint<'_, '_> {
                     let f = self.c.tys.subst(f, &s);
                     let name = self.c.con_of(k).name;
                     let name = self.c.names.str(name).to_string();
-                    self.same(f, t, || format!("field {i} of {name}"));
+                    // The type of a match on a proof may be the one that holds
+                    // inside of it.
+                    if !self.proof(x) {
+                        self.same(f, t, || format!("field {i} of {name}"));
+                    }
                 }
                 self.trust -= gadt as u32;
                 let r = self.c.con_of(k).result;

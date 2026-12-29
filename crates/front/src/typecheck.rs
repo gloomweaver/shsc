@@ -135,6 +135,7 @@ pub struct Checker<'a> {
     pub scope: ScopeId,
     pub scopes: Vec<Scope>,
     pub wanted: Vec<Wanted>,
+    pub depth: u32,
     pub closed: FxMap<Ty, EvId>,
     pub by_class: Vec<Vec<InstId>>,
     pub eq_classes: Vec<bool>,
@@ -236,6 +237,7 @@ pub fn check(h: &Hir, names: &mut Interner, main: Option<VarId>) -> (Typed, Vec<
         scope: ScopeId(0),
         scopes: vec![Scope { parent: ScopeId(0), givens: Vec::new(), eqs: Vec::new(), fams: Vec::new(), any_eq: false, open: false, quantified: false, local: false }],
         wanted: Vec::new(),
+        depth: 0,
         closed: FxMap::default(),
         by_class: vec![Vec::new(); h.classes.len()],
         eq_classes: Vec::new(),
@@ -696,6 +698,16 @@ impl<'a> Checker<'a> {
             HTy::Fun(a, b) => {
                 let a = self.ty(a);
                 let b = self.ty(b);
+                // Quantifiers of a result move to the front, so that a type
+                // has them in one place only: `a -> forall f. ..` is
+                // `forall f. a -> ..`.
+                if let TyNode::Forall(..) = self.t.tys.node(b) {
+                    let b = self.freshen(b);
+                    let TyNode::Forall(vs, ps, r) = self.t.tys.node(b) else { unreachable!() };
+                    let (vs, ps) = (self.t.tys.vec(vs), self.t.tys.vec(ps));
+                    let r = self.t.tys.func(a, r);
+                    return self.t.tys.forall(&vs, &ps, r);
+                }
                 self.t.tys.func(a, b)
             }
             HTy::Forall(vs, b) => {

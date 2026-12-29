@@ -1,0 +1,16 @@
+Tree/Main/False RNode<Prefix,True>(left(NoSourceStrictness,NoSourceUnpackedness,DecidedLazy)=Leaf*(value(NoSourceStrictness,NoSourceUnpackedness,DecidedLazy)='x'*right(SourceStrict,NoSourceUnpackedness,DecidedStrict)=Node {left = Leaf, value = 'y', right = Leaf}))
+True
+Op/Main/False LL:+<Infix RightAssociative 5,False>((NoSourceStrictness,NoSourceUnpackedness,DecidedLazy)=1*(NoSourceStrictness,NoSourceUnpackedness,DecidedLazy)=2)
+Op/Main/False RLNeg<Prefix,False>(NoSourceStrictness,NoSourceUnpackedness,DecidedLazy)=3 :+ 4
+Op/Main/False RRHalt<Prefix,False>((NoSourceStrictness,NoSourceUnpackedness,DecidedLazy)=True*(NoSourceStrictness,NoSourceUnpackedness,DecidedLazy)='c')
+Op/Main/False LRThen<Infix LeftAssociative 3,False>((NoSourceStrictness,NoSourceUnpackedness,DecidedLazy)=1 :+ 2*(NoSourceStrictness,NoSourceUnpackedness,DecidedLazy)=Halt False 'd')
+Age/Main/True Age<Prefix,True>years(NoSourceStrictness,NoSourceUnpackedness,DecidedLazy)=3
+([1,1,1,97,1,2,0,0],[0,1,0,0,1,2,1,1,1,99])
+Node {left = Leaf, value = 'y', right = Node {left = Leaf, value = 'z', right = Leaf}}
+(2,Just [3,4],Just 4,21)
+5
+P [1,2] "ab"
+M1 {unM1 = M1 {unM1 = M1 {unM1 = K1 {unK1 = 1}} :*: (M1 {unM1 = K1 {unK1 = 'c'}} :*: M1 {unM1 = K1 {unK1 = "s"}})}}
+List/GHC.Types/False R:<Infix RightAssociative 5,False>((NoSourceStrictness,NoSourceUnpackedness,DecidedLazy)='a'*(NoSourceStrictness,NoSourceUnpackedness,DecidedLazy)="b")
+Tuple2/GHC.Tuple/False (,)<Prefix,False>((NoSourceStrictness,NoSourceUnpackedness,DecidedLazy)=True*(NoSourceStrictness,NoSourceUnpackedness,DecidedLazy)=LT)
+"main"

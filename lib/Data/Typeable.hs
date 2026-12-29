@@ -7,15 +7,16 @@ import Data.Type.Equality
 import Data.Void (Void)
 import GHC.Fingerprint
 import Shsc.Base
+import Shsc.Same
 
 eqT :: forall a b. (Typeable a, Typeable b) => Maybe (a :~: b)
 eqT
-  | typeRep (Proxy :: Proxy a) == typeRep (Proxy :: Proxy b) = Just (unsafeCoerce# Refl)
+  | typeRep (Proxy :: Proxy a) == typeRep (Proxy :: Proxy b) = Just same#
   | otherwise = Nothing
 
 heqT :: forall a b. (Typeable a, Typeable b) => Maybe (a :~~: b)
 heqT
-  | typeRep (Proxy :: Proxy a) == typeRep (Proxy :: Proxy b) = Just (unsafeCoerce# HRefl)
+  | typeRep (Proxy :: Proxy a) == typeRep (Proxy :: Proxy b) = Just hsame#
   | otherwise = Nothing
 
 decT :: (Typeable a, Typeable b) => Either ((a :~: b) -> Void) (a :~: b)

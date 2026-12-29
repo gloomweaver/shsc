@@ -9,6 +9,8 @@ use syntax::intern::{Interner, Sym};
 use syntax::span::Diag;
 
 pub const BASE_QUAL: &str = "B'";
+/// The modules that `Generic` and `Data` need, with their qualifiers.
+pub const QUALS: [(&str, &str); 3] = [("T'", "Data.Typeable"), ("G'", "GHC.Generics"), ("D'", "Data.Data")];
 
 struct C {
     /// As an expression or pattern head: `Foo` or `(:+:)`.
@@ -19,6 +21,7 @@ struct C {
     labels: Vec<String>,
     infix: bool,
     prec: u32,
+    assoc: Assoc,
 }
 
 fn is_op(s: &str) -> bool {
@@ -41,7 +44,7 @@ impl C {
 /// recognises by the marker method `newtype'deriving`.
 /// Also says where each instance starts in the text and where it was asked for.
 /// `other` finds a data type of another module.
-pub fn instances<'a>(a: &'a Ast, names: &Interner, other: impl Fn(Sym) -> Option<(&'a Ast, DataDecl)>) -> Result<(String, Vec<(u32, Span)>), Box<Diag>> {
+pub fn instances<'a>(a: &'a Ast, names: &Interner, other: impl Fn(Name) -> Option<(&'a Ast, DataDecl)>) -> Result<(String, Vec<(u32, Span)>), Box<Diag>> {
     let mut out = String::new();
     let mut from = Vec::new();
     let mut standalone: Vec<((Strategy, u32), TypeId, (Sym, &Ast, DataDecl))> = Vec::new();
@@ -70,7 +73,7 @@ pub fn instances<'a>(a: &'a Ast, names: &Interner, other: impl Fn(Sym) -> Option
                         }
                         _ => None,
                     });
-                    own.map(|d| (q, a, d)).or_else(|| other(n).map(|(b, d)| (q, b, d)))
+                    own.map(|d| (q, a, d)).or_else(|| other(Name { q, n }).map(|(b, d)| (q, b, d)))
                 });
                 match data {
                     Some(d) => standalone.push(((s, v), t, d)),
@@ -91,10 +94,15 @@ pub fn instances<'a>(a: &'a Ast, names: &Interner, other: impl Fn(Sym) -> Option
         let Type::App(cls, args) = a[head] else { unreachable!() };
         let arg = a.list(args).last().unwrap();
         let ctx = format!("({}) => ", ctx.join(", "));
+        let given = match a[arg] {
+            Type::App(_, l) => a.list(l).map(|t| ty(a, names, t)).collect(),
+            Type::Ops(l) if l.len == 3 => a.list(l).step_by(2).map(|t| ty(a, names, t)).collect(),
+            _ => vec![],
+        };
         let args: Vec<TypeId> = a.list(args).collect();
         let class = args[..args.len() - 1].iter().map(|t| ty(a, names, *t)).collect::<Vec<_>>().join(" ");
         from.push((out.len() as u32, a.type_span(head)));
-        emit(&mut out, a, names, (d.0, d.1, &d.2), (s.0 as u32, s.1), cls, Some((ctx, class, ty(a, names, arg))))?;
+        emit(&mut out, a, names, (d.0, d.1, &d.2), (s.0 as u32, s.1), cls, Some((ctx, class, ty(a, names, arg), given)))?;
     }
     Ok((out, from))
 }
@@ -122,10 +130,14 @@ fn subject(a: &Ast, head: TypeId) -> Option<Name> {
 }
 
 fn ty(a: &Ast, names: &Interner, t: TypeId) -> String {
-    let go = |t| ty(a, names, t);
+    ty_in(a, names, t, &[])
+}
+/// With other types for some variables.
+fn ty_in(a: &Ast, names: &Interner, t: TypeId, s: &[(Sym, String)]) -> String {
+    let go = |t| ty_in(a, names, t, s);
     let many = |l: List<TypeId>, sep: &str| a.list(l).map(go).collect::<Vec<_>>().join(sep);
     match a[t] {
-        Type::Var(s) => names.str(s).to_string(),
+        Type::Var(v) => s.iter().find(|x| x.0 == v).map_or_else(|| names.str(v).to_string(), |x| x.1.clone()),
         Type::Con(n) if n.q == Sym(0) => paren_op(names.str(n.n)),
         Type::Con(n) => format!("{}.{}", names.str(n.q), names.str(n.n)),
         Type::App(f, l) => format!("({} {})", go(f), many(l, " ")),
@@ -176,7 +188,7 @@ fn emit(
     (qual, b, d): (Sym, &Ast, &DataDecl),
     (strategy, via): (u32, u32),
     class: TypeId,
-    head: Option<(String, String, String)>,
+    head: Option<(String, String, String, Vec<String>)>,
 ) -> Result<(), Box<Diag>> {
     // `C t` of a class with several parameters.
     let head_con = if let Type::App(f, _) = a[class] { f } else { class };
@@ -190,7 +202,7 @@ fn emit(
             let c = b[c];
             let plain = names.str(c.name).to_string();
             let prec = b.decls.iter().find_map(|d| match b[*d] {
-                Decl::Fixity(_, p, ops) if b.list(ops).any(|o| o == c.name) => Some(p),
+                Decl::Fixity(a, p, ops) if b.list(ops).any(|o| o == c.name) => Some((a, p)),
                 _ => None,
             });
             C {
@@ -198,7 +210,8 @@ fn emit(
                 n: c.args.len as usize,
                 labels: b.list(c.labels).map(|l| names.str(l).to_string()).collect(),
                 infix: c.infix,
-                prec: prec.unwrap_or(9),
+                prec: prec.map_or(9, |p| p.1),
+                assoc: prec.map_or(Assoc::Left, |p| p.0),
                 plain,
             }
         })
@@ -207,12 +220,36 @@ fn emit(
     let functor = matches!(cname, "Functor" | "Foldable" | "Traversable");
     // Without kinds, classes over type constructors are known by name.
     let higher = functor
-        || matches!(cname, "Applicative" | "Alternative")
+        || matches!(cname, "Applicative" | "Alternative" | "Generic1")
         || cname.starts_with("Monad");
     let shown = if higher && !tyvars.is_empty() { &tyvars[..tyvars.len() - 1] } else { &tyvars[..] };
     let t = format!("({} {})", paren_op(names.str(d.name)), shown.join(" "));
-    let (ctx, more, t) = head.unwrap_or_else(|| (String::new(), String::new(), t));
+    let (ctx, more, t, given) = head.unwrap_or_else(|| (String::new(), String::new(), t, vec![]));
+    let sub: Vec<(Sym, String)> = b
+        .list(d.vars)
+        .zip(given)
+        .filter_map(|(v, t)| match b[v] {
+            Type::Var(v) => Some((v, t)),
+            Type::Kinded(v, _) => match b[v] {
+                Type::Var(v) => Some((v, t)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
     let class_text = if more.is_empty() { ty(a, names, class) } else { ty(a, names, class) + " " + &more };
+    let anyclass = a.exts.iter().any(|e| names.str(*e) == "DeriveAnyClass");
+    let module = match (names.str(b.name), names.str(d.name)) {
+        ("", _) => "Main",
+        // Where GHC has the types of our base module.
+        ("Shsc.Base", "Bool" | "Ordering") => "GHC.Types",
+        ("Shsc.Base", "Maybe") => "GHC.Internal.Maybe",
+        ("Shsc.Base", "Either") => "GHC.Internal.Data.Either",
+        ("Shsc.Base", _) => "GHC.Internal.Base",
+        (m, _) => m,
+    };
+    let standalone = !ctx.is_empty();
+    let start = out.len();
     let stock = strategy != Strategy::Newtype as u32 && via == NONE;
     let _ = writeln!(out, "instance {ctx}{class_text} {t} where {{");
     match cname {
@@ -245,13 +282,35 @@ fn emit(
                 return Err(Box::new(Diag::new(a.type_span(class), m)));
             }
         }
+        "Generic" | "Generic1" if stock => {
+            let v = b.list(d.vars).last().filter(|_| cname == "Generic1").map(|v| match b[v] {
+                Type::Kinded(v, _) => b[v],
+                v => v,
+            });
+            let v = match (cname, v) {
+                ("Generic", _) => None,
+                (_, Some(Type::Var(v))) => Some(v),
+                _ => return Err(Box::new(Diag::new(a.type_span(class), "cannot derive `Generic1' for a type without parameters"))),
+            };
+            let mut functors = Vec::new();
+            if generic(out, b, names, d, &cons, module, &t, v, &sub, &mut functors).is_none() {
+                return Err(Box::new(Diag::new(a.type_span(class), format!("cannot derive `{cname}' for this type"))));
+            }
+            if !standalone {
+                // Fields need no instances, but `:.:` needs functors.
+                functors.sort();
+                functors.dedup();
+                out.insert_str(start + "instance ".len(), &format!("({}) => ", functors.join(", ")));
+            }
+        }
+        "Data" if stock => data(out, b, names, d, &cons, module),
         _ if via != NONE => {
             let _ = writeln!(out, "newtype'deriving = () :: {}", ty(a, names, TypeId(via)));
         }
-        _ if d.newtype && strategy != Strategy::Anyclass as u32 => {
+        _ if d.newtype && strategy != Strategy::Anyclass as u32 && !(anyclass && strategy != Strategy::Newtype as u32) => {
             let _ = writeln!(out, "newtype'deriving = ()");
         }
-        _ if strategy == Strategy::Anyclass as u32 => {}
+        _ if strategy == Strategy::Anyclass as u32 || anyclass => {}
         _ => {
             let m = format!("deriving `{cname}' is not supported yet");
             return Err(Box::new(Diag::new(a.type_span(class), m)));
@@ -652,4 +711,218 @@ fn ix(o: &mut String, cons: &[C]) {
     let _ = writeln!(o, "_ -> B'.toEnumError n }}) (B'.enumFromTo (B'.tagOf a) (B'.tagOf b))");
     let _ = writeln!(o, "; index (a, b) c = B'.index (B'.tagOf a, B'.tagOf b) (B'.tagOf c)");
     let _ = writeln!(o, "; inRange (a, b) c = B'.inRange (B'.tagOf a, B'.tagOf b) (B'.tagOf c)");
+}
+
+/// Splits like GHC does: the first half has the smaller part.
+fn balanced(l: &[String], op: &str) -> String {
+    match l {
+        [] => unreachable!(),
+        [x] => x.clone(),
+        _ => {
+            let (a, b) = l.split_at(l.len() / 2);
+            format!("({} G'.{op} {})", balanced(a, op), balanced(b, op))
+        }
+    }
+}
+/// `e` in place `i` of a sum of `n`.
+fn inject(i: usize, n: usize, e: &str) -> String {
+    if n <= 1 {
+        return e.to_string();
+    }
+    if i < n / 2 { format!("(G'.L1 {})", inject(i, n / 2, e)) } else { format!("(G'.R1 {})", inject(i - n / 2, n - n / 2, e)) }
+}
+
+/// How a field is represented: the type, and patterns around a value `_`.
+struct Field {
+    ty: String,
+    from: String,
+    to: String,
+}
+
+type Subst<'a> = &'a [(Sym, String)];
+
+fn field(w: &Walk, names: &Interner, t: TypeId, v: Option<Sym>, x: &str, sub: Subst, functors: &mut Vec<String>) -> Option<Field> {
+    let a = w.a;
+    let new = |ty: String, con: &str| Field { ty, from: format!("(G'.{con} {x})"), to: x.to_string() };
+    if let Type::Kinded(t, _) | Type::Bang(t) = a[t] {
+        return field(w, names, t, v, x, sub, functors);
+    }
+    let shown = ty_in(a, names, t, sub);
+    if v.is_none() || !w.has(t) {
+        let raw = match shown.trim_end_matches('#') {
+            _ if !shown.ends_with('#') => None,
+            "Int" => Some("UInt"),
+            "Word" => Some("UWord"),
+            "Char" => Some("UChar"),
+            "Double" => Some("UDouble"),
+            "Float" => Some("UFloat"),
+            "Addr" => Some("UAddr"),
+            _ => return None,
+        };
+        return Some(match raw {
+            Some(u) => new(format!("G'.{u}"), u),
+            None => new(format!("(G'.Rec0 {shown})"), "K1"),
+        });
+    }
+    if let Type::Var(_) = a[t] {
+        return Some(new("G'.Par1".into(), "Par1"));
+    }
+    // The last argument has the parameter.
+    let (f, arg) = match a[t] {
+        Type::List(y) => ("[]".to_string(), y),
+        Type::Fun(p, y) if !w.has(p) => (format!("((->) {})", ty_in(a, names, p, sub)), y),
+        Type::Tuple(l) => {
+            let l: Vec<TypeId> = a.list(l).collect();
+            let (y, rest) = l.split_last()?;
+            if rest.iter().any(|t| w.has(*t)) {
+                return None;
+            }
+            let rest: Vec<String> = rest.iter().map(|t| ty_in(a, names, *t, sub)).collect();
+            (format!("(({}) {})", ",".repeat(rest.len()), rest.join(" ")), *y)
+        }
+        Type::App(g, l) => {
+            let y = w.inner(t)?;
+            let l: Vec<String> = a.list(l).take(l.len as usize - 1).map(|t| ty_in(a, names, t, sub)).collect();
+            (format!("({} {})", ty_in(a, names, g, sub), l.join(" ")), y)
+        }
+        _ => return None,
+    };
+    if matches!(a[arg], Type::Var(_)) {
+        return Some(new(format!("(G'.Rec1 {f})"), "Rec1"));
+    }
+    let inner = field(w, names, arg, v, "y'", sub, functors)?;
+    // Only a head with a variable needs an instance from outside.
+    if matches!(a[t], Type::App(g, l) if variable(a, g) || a.list(l).take(l.len as usize - 1).any(|t| variable(a, t))) {
+        functors.push(format!("B'.Functor {f}"));
+    }
+    let con = inner.from.trim_start_matches('(').split(' ').next().unwrap().to_string();
+    Some(Field {
+        ty: format!("({f} G'.:.: {})", inner.ty),
+        from: format!("(G'.Comp1 (B'.fmap (\\y' -> {}) {x}))", inner.from),
+        to: format!("(B'.fmap (\\({con} y') -> {}) {x})", inner.to),
+    })
+}
+
+/// `v` is the last parameter for `Generic1`.
+#[allow(clippy::too_many_arguments)]
+fn generic(o: &mut String, a: &Ast, names: &Interner, d: &DataDecl, cons: &[C], module: &str, t: &str, v: Option<Sym>, sub: Subst, functors: &mut Vec<String>) -> Option<()> {
+    let w = Walk { a, v: v.unwrap_or(Sym(0)), next: 0 };
+    let one = if v.is_some() { "1" } else { "" };
+    let mut sums = Vec::new();
+    let (mut from, mut to) = (String::new(), String::new());
+    for (i, (c, k)) in cons.iter().zip(a.list(d.cons)).enumerate() {
+        let k = a[k];
+        let (mut tys, mut fs, mut ps, mut ts) = (vec![], vec![], vec![], vec![]);
+        for (j, t) in a.list(k.args).enumerate() {
+            let f = field(&w, names, t, v, &format!("a{j}"), sub, functors)?;
+            let bang = matches!(a[t], Type::Bang(_));
+            let (s, dec) = if bang { ("SourceStrict", "DecidedStrict") } else { ("NoSourceStrictness", "DecidedLazy") };
+            let name = match c.labels.get(j) {
+                Some(l) => format!("(B'.Just {l:?})"),
+                None => "B'.Nothing".into(),
+            };
+            tys.push(format!("(G'.S1 (G'.MetaSel {name} G'.NoSourceUnpackedness G'.{s} G'.{dec}) {})", f.ty));
+            fs.push(format!("(G'.M1 {})", f.from));
+            let con = f.from.trim_start_matches('(').split(' ').next().unwrap();
+            ps.push(format!("(G'.M1 ({con} a{j}))"));
+            ts.push(f.to);
+        }
+        let (prod, e, p) = if tys.is_empty() {
+            ("G'.U1".to_string(), "G'.U1".to_string(), "G'.U1".to_string())
+        } else {
+            (balanced(&tys, ":*:"), balanced(&fs, ":*:"), balanced(&ps, ":*:"))
+        };
+        let fix = if c.infix {
+            let s = match c.assoc {
+                Assoc::Left => "Left",
+                Assoc::Right => "Right",
+                Assoc::None => "Not",
+            };
+            format!("(G'.InfixI G'.{s}Associative {})", c.prec)
+        } else {
+            "G'.PrefixI".into()
+        };
+        let rec = if c.labels.is_empty() { "False" } else { "True" };
+        sums.push(format!("(G'.C1 (G'.MetaCons {:?} {fix} B'.{rec}) {prod})", c.plain));
+        let _ = write!(from, "{} -> {}; ", c.pat("a"), inject(i, cons.len(), &format!("(G'.M1 {e})")));
+        let _ = write!(to, "{} -> {} {}; ", inject(i, cons.len(), &format!("(G'.M1 {p})")), c.head, ts.join(" "));
+    }
+    let sum = if sums.is_empty() { "G'.V1".to_string() } else { balanced(&sums, ":+:") };
+    if cons.is_empty() {
+        from.push_str("y' -> B'.seq y' (B'.error \"Void from\")");
+        to.push_str("y' -> B'.seq y' (B'.error \"Void to\")");
+    }
+    let nt = if d.newtype { "True" } else { "False" };
+    let package = match module {
+        "GHC.Types" => "ghc-prim",
+        m if m.starts_with("GHC.Internal.") => "ghc-internal",
+        _ => "main",
+    };
+    let _ = writeln!(o, "type G'.Rep{one} {t} = G'.D1 (G'.MetaData {:?} {module:?} {package:?} B'.{nt}) {sum}", names.str(d.name));
+    let _ = writeln!(o, "; from{one} x' = G'.M1 (case x' of {{ {from} }})");
+    let _ = writeln!(o, "; to{one} (G'.M1 x') = case x' of {{ {to} }}");
+    Some(())
+}
+
+fn data(o: &mut String, a: &Ast, names: &Interner, d: &DataDecl, cons: &[C], module: &str) {
+    if cons.is_empty() {
+        let _ = writeln!(o, "gfoldl _ _ v = B'.seq v (B'.error \"Void gfoldl\")\n; toConstr v = B'.seq v (B'.error \"Void toConstr\")");
+    }
+    for (i, c) in cons.iter().enumerate() {
+        let vs = vars("a", c.n);
+        let e = vs.iter().fold(format!("z' {}", c.head), |e, v| format!("k' ({e}) {v}"));
+        let _ = writeln!(o, "{}gfoldl k' z' {} = {e}", if i == 0 { "" } else { "; " }, c.pat("a"));
+    }
+    if !cons.is_empty() {
+        let _ = writeln!(o, "; toConstr x' = D'.indexConstr (D'.dataTypeOf x') (B'.tagOf x' B'.+ 1)");
+    }
+    let _ = write!(o, "; gunfold k' z' c' = case D'.constrIndex c' of {{ ");
+    for (i, c) in cons.iter().enumerate() {
+        let e = (0..c.n).fold(format!("z' {}", c.head), |e, _| format!("k' ({e})"));
+        let _ = write!(o, "{} -> {e}; ", i + 1);
+    }
+    let _ = writeln!(o, "_ -> B'.errorWithoutStackTrace \"Data.Data.gunfold: no such constructor\" }}");
+    let list: Vec<String> = cons
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let l: Vec<String> = c.labels.iter().map(|l| format!("{l:?}")).collect();
+            format!("D'.mkConstrTag t' {:?} {} [{}] D'.{}", c.plain, i + 1, l.join(", "), if is_op(&c.plain) { "Infix" } else { "Prefix" })
+        })
+        .collect();
+    let _ = writeln!(o, "; dataTypeOf = let t' = D'.mkDataType \"{module}.{}\" [{}] in \\_ -> t'", names.str(d.name), list.join(", "));
+    // For a type constructor over types, which is a guess without kinds.
+    let vs: Vec<TypeId> = a.list(d.vars).collect();
+    let applied = |v: Sym| a.list(d.cons).flat_map(|c| a.list(a[c].args)).any(|t| applies(a, t, v));
+    let plain = vs.iter().all(|t| match a[*t] {
+        Type::Var(v) => !applied(v),
+        Type::Kinded(_, k) => matches!(a[k], Type::Star) || matches!(a[k], Type::Con(n) if names.str(n.n) == "Type"),
+        _ => false,
+    });
+    if plain && (vs.len() == 1 || vs.len() == 2) {
+        let _ = writeln!(o, "; dataCast{0} f' = T'.gcast{0} f'", vs.len());
+    }
+}
+/// Whether `v` is applied to something in `t`.
+pub fn applies(a: &Ast, t: TypeId, v: Sym) -> bool {
+    let any = |l: List<TypeId>| a.list(l).any(|t| applies(a, t, v));
+    match a[t] {
+        Type::App(f, l) => matches!(a[f], Type::Var(w) if w == v) || any(l),
+        Type::Fun(x, y) => applies(a, x, v) || applies(a, y, v),
+        Type::List(x) | Type::Kinded(x, _) | Type::Bang(x) | Type::Forall(_, x) | Type::Qual(_, x) => applies(a, x, v),
+        Type::Tuple(l) | Type::Ops(l) | Type::Unboxed(l) => any(l),
+        _ => false,
+    }
+}
+
+/// Whether a type has a variable.
+fn variable(a: &Ast, t: TypeId) -> bool {
+    match a[t] {
+        Type::Var(_) => true,
+        Type::App(f, l) => variable(a, f) || a.list(l).any(|t| variable(a, t)),
+        Type::Fun(x, y) => variable(a, x) || variable(a, y),
+        Type::List(x) | Type::Kinded(x, _) | Type::Bang(x) | Type::Forall(_, x) | Type::Qual(_, x) => variable(a, x),
+        Type::Tuple(l) | Type::Ops(l) | Type::Unboxed(l) => a.list(l).any(|t| variable(a, t)),
+        _ => false,
+    }
 }

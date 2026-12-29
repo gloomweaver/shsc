@@ -14,6 +14,7 @@ import qualified Data.Typeable as T
 import Data.Void (Void)
 import Shsc.Base (SomeTypeRep, typeRep#, unsafeCoerce#)
 import qualified Shsc.Base as B
+import Shsc.Same (hsame#)
 
 newtype TypeRep a = Rep B.TypeRep
 
@@ -95,7 +96,7 @@ rnfTypeRep (Rep r) = T.rnfTypeRep r
 
 eqTypeRep :: TypeRep a -> TypeRep b -> Maybe (a :~~: b)
 eqTypeRep (Rep a) (Rep b)
-  | a == b = Just (unsafeCoerce# HRefl)
+  | a == b = Just (hsame#)
   | otherwise = Nothing
 
 decTypeRep :: TypeRep a -> TypeRep b -> Either ((a :~~: b) -> Void) (a :~~: b)

@@ -28,6 +28,8 @@ pub struct Wanted {
     pub ev: EvId,
     pub scope: ScopeId,
     pub span: Span,
+    /// How many steps led here.
+    pub depth: u32,
 }
 
 pub struct InstTy {
@@ -62,7 +64,7 @@ impl Checker<'_> {
     }
     pub fn want(&mut self, pred: Ty, span: Span) -> EvId {
         let ev = self.new_ev(Ev::Unsolved);
-        self.wanted.push(Wanted { pred, ev, scope: self.scope, span });
+        self.wanted.push(Wanted { pred, ev, scope: self.scope, span, depth: self.depth });
         ev
     }
 
@@ -620,7 +622,13 @@ impl Checker<'_> {
         let saved = self.scope;
         self.set_scope(w.scope);
         self.span = w.span;
+        if w.depth > 200 {
+            self.set_scope(saved);
+            return Outcome::Impossible;
+        }
+        self.depth = w.depth + 1;
         let r = self.solve_scoped(w, last);
+        self.depth = 0;
         self.set_scope(saved);
         r
     }
@@ -1026,7 +1034,9 @@ impl Checker<'_> {
             let s = self.show(p);
             let mut ms = Vec::new();
             self.free_metas(p, &mut ms);
-            let m = if let TyNode::Eq(a, b) = self.t.tys.node(p) {
+            let m = if let Some(m) = self.type_error(p) {
+                m
+            } else if let TyNode::Eq(a, b) = self.t.tys.node(p) {
                 let (a, b) = (self.show(a), self.show(b));
                 format!("couldn't match type `{a}' with `{b}'")
             } else if ms.is_empty() {
@@ -1035,6 +1045,38 @@ impl Checker<'_> {
                 format!("ambiguous type variable in the constraint `{s}'")
             };
             self.err(w.span, m);
+        }
+    }
+
+    /// The message of a `TypeError` within a type.
+    fn type_error(&mut self, t: Ty) -> Option<String> {
+        match self.t.tys.node(t) {
+            TyNode::Fam(c, l) => {
+                let c = self.h.tycon(c);
+                let l = self.t.tys.vec(l);
+                if self.names.str(c.name) == "TypeError" && self.names.str(self.h.modules[c.module.0 as usize].name) == "GHC.TypeError" {
+                    return Some(self.message(*l.last()?));
+                }
+                l.into_iter().find_map(|t| self.type_error(t))
+            }
+            TyNode::Con(_, l) | TyNode::Dict(_, l) => self.t.tys.vec(l).into_iter().find_map(|t| self.type_error(t)),
+            TyNode::App(a, b) | TyNode::Eq(a, b) => self.type_error(a).or_else(|| self.type_error(b)),
+            _ => None,
+        }
+    }
+    fn message(&mut self, t: Ty) -> String {
+        let t = self.head(t);
+        let TyNode::Con(c, l) = self.t.tys.node(t) else { return self.show(t) };
+        let l = self.t.tys.vec(l);
+        match (self.names.str(self.h.tycon(c).name).trim_start_matches('\''), &l[..]) {
+            ("Text", [s]) => match self.t.tys.as_lit(self.head(*s)) {
+                Some(TyLit::Str(s)) => s.iter().filter_map(|c| char::from_u32(*c)).collect(),
+                _ => self.show(*s),
+            },
+            ("ShowType", [.., t]) => self.show(*t),
+            (":<>:", [a, b]) => self.message(*a) + &self.message(*b),
+            (":$$:", [a, b]) => self.message(*a) + "\n" + &self.message(*b),
+            _ => self.show(t),
         }
     }
 
@@ -1224,6 +1266,20 @@ impl Checker<'_> {
         }
     }
 
+    /// Types that are applied to others in `t`.
+    fn applied(&self, t: Ty, out: &mut Vec<Ty>) {
+        match self.t.tys.node(t) {
+            TyNode::App(f, x) => {
+                out.push(f);
+                self.applied(f, out);
+                self.applied(x, out);
+            }
+            TyNode::Con(_, l) => self.t.tys.vec(l).into_iter().for_each(|x| self.applied(x, out)),
+            TyNode::Forall(_, _, b) => self.applied(b, out),
+            _ => {}
+        }
+    }
+
     fn derived_context(&mut self, i: InstId) -> Vec<Ty> {
         let inst = &self.h.insts[i.0 as usize];
         self.module = inst.module;
@@ -1233,12 +1289,19 @@ impl Checker<'_> {
             preds.extend(self.rep_pred(i));
         } else if let TyNode::Con(tc, targs) = self.t.tys.node(arg) {
             let targs = self.t.tys.vec(targs);
+            // `Data` also for parameters that are in no field.
+            let class = self.h.class(inst.class);
+            let is_data = self.names.str(class.name) == "Data" && self.names.str(self.h.modules[class.module.0 as usize].name) == "Data.Data";
+            let mut heads = Vec::new();
             for c in &self.h.tycon(tc).cons {
                 let ct = &self.t.cons[c.0 as usize];
                 let s: Vec<(TvId, Ty)> = ct.univ.iter().copied().zip(targs.iter().copied()).collect();
                 let missing = ct.univ[targs.len().min(ct.univ.len())..].first().copied();
                 for f in ct.fields.clone() {
                     let f = self.t.tys.subst(f, &s);
+                    if is_data {
+                        self.applied(f, &mut heads);
+                    }
                     if let Some(v) = missing {
                         // `Functor` and its like, for the types around `v`.
                         self.around(inst.class, f, v, &mut preds);
@@ -1247,6 +1310,19 @@ impl Checker<'_> {
                     if self.t.tys.has_var(f) {
                         preds.push(self.t.tys.dict(inst.class, &[f]));
                     }
+                }
+            }
+            if is_data {
+                for t in &targs {
+                    if matches!(self.t.tys.node(*t), TyNode::Var(_)) && !heads.contains(t) {
+                        preds.push(self.t.tys.dict(inst.class, &[*t]));
+                    }
+                }
+                // What the class itself asks for.
+                let ct = &self.t.classes[inst.class.0 as usize];
+            let s = [(ct.tvs[0], arg)];
+            for p in ct.supers.clone() {
+                    preds.push(self.t.tys.subst(p, &s));
                 }
             }
         }

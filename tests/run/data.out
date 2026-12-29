@@ -1,0 +1,45 @@
+GHC.Internal.Maybe.Maybe AlgRep [Nothing,Just] Just AlgConstr 2
+([],Prefix,2,2,['a'])
+Prelude.[] AlgRep [[],(:)] (:) AlgConstr 2
+([],Infix,2,2,[1,[]])
+GHC.Tuple.Tuple2 AlgRep [(,)] (,) AlgConstr 1
+([],Prefix,1,1,[1,'c'])
+Prelude.Char CharRep 'c' CharConstr 'c'
+Prelude.Int IntRep 3 IntConstr 3
+Prelude.Double FloatRep 2.5 FloatConstr (5 % 2)
+Data.Word.Word8 IntRep 3 IntConstr 3
+GHC.Tuple.Unit AlgRep [()] () AlgConstr 1
+([],Prefix,1,1,[])
+GHC.Types.Bool AlgRep [False,True] True AlgConstr 2
+([],Prefix,2,2,[])
+GHC.Internal.Data.Either.Either AlgRep [Left,Right] Left AlgConstr 1
+([],Prefix,1,2,[1])
+Main.T AlgRep [L,:*,N,In] N AlgConstr 3
+(["x","y"],Prefix,3,4,[1,'c'])
+Main.T AlgRep [L,:*,N,In] :* AlgConstr 2
+([],Infix,2,4,['c',L])
+Main.T AlgRep [L,:*,N,In] In AlgConstr 4
+([],Prefix,4,4,['c',True])
+GHC.Internal.Base.NonEmpty AlgRep [:|] :| AlgConstr 1
+([],Infix,1,1,[1,(:)])
+GHC.Real.Ratio AlgRep [:%] :% AlgConstr 1
+([],Infix,1,1,[2,3])
+Prelude.Integer IntRep 12345678901234567890 IntConstr 12345678901234567890
+Data.Complex.Complex AlgRep [:+] :+ AlgConstr 1
+([],Infix,1,1,[1.0,2.0])
+Main.Phantom AlgRep [Phantom] Phantom AlgConstr 1
+([],Prefix,1,1,[])
+Main.Nest AlgRep [Nest] Nest AlgConstr 1
+([],Prefix,1,1,[Just,Right])
+Add (Num 2) (Call "f" [Neg (Num 3),Num 4])
+Add (Num 1) (Call "f" [Num (-2),Num 3])
+[1,2,3]
+("Call",2)
+L
+N {x = 7, y = 7}
+(Just Neg,Just 'x',Just 42,Nothing)
+["list of 2","list of 0"]
+Nothing
+(Just (0,10),Just (2,'c',3))
+(True,True)
+(T Char,"C","A.B")

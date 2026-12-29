@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use cimport::CModule;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use syntax::ast::Ast;
+use syntax::ast::{Ast, Name};
 use syntax::intern::{FxMap, Interner, Sym};
 use syntax::lexer::{self, Reserved};
 use syntax::parser;
@@ -363,8 +363,14 @@ impl<'a> Loader<'a> {
     }
 
     /// A data type by name in these modules or in what they import.
-    fn data_type(&self, deps: &[usize], n: Sym) -> Option<(&Ast, syntax::ast::DataDecl)> {
-        let mut todo: std::collections::VecDeque<usize> = deps.iter().copied().collect();
+    fn data_type(&self, ast: &Ast, deps: &[usize], Name { q, n }: Name) -> Option<(&Ast, syntax::ast::DataDecl)> {
+        // Imports that bring the name into scope, then the implicit Prelude.
+        let has = |i: &syntax::ast::Import| {
+            (if q == Sym(0) { !i.qualified } else { i.alias.unwrap_or(i.module) == q })
+                && i.items.as_ref().is_none_or(|l| l.iter().any(|x| x.name.n == n) != i.hiding)
+        };
+        let mut todo: std::collections::VecDeque<usize> =
+            deps.iter().enumerate().filter(|(k, _)| ast.imports.get(*k).is_none_or(has)).map(|x| *x.1).collect();
         let mut seen = vec![false; self.mods.len()];
         while let Some(m) = todo.pop_front() {
             if std::mem::replace(&mut seen[m], true) {
@@ -436,7 +442,7 @@ impl<'a> Loader<'a> {
         if implicit_prelude {
             deps.push(self.module(self.prelude, &file)?);
         }
-        let derived = match derive::instances(&ast, self.names, |n| self.data_type(&deps, n)) {
+        let derived = match derive::instances(&ast, self.names, |n| self.data_type(&ast, &deps, n)) {
             Err(e) if self.recover => {
                 self.errors.push((file.clone(), *e));
                 None
