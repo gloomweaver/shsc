@@ -11,6 +11,7 @@
 #include <poll.h>
 #include <setjmp.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -165,7 +166,7 @@ typedef struct Msg {
   struct Thread *from;
   struct Msg *next;
 } Msg;
-enum { RUNNING, ON_MVAR, ON_DELAY, ON_THROW, ON_HOLE, ON_CHANGE, FINISHED };
+enum { RUNNING, ON_MVAR, ON_DELAY, ON_THROW, ON_HOLE, ON_CHANGE, ON_FD, FINISHED };
 typedef struct Thread {
   W head;  // looks like a constructor
   W id;
@@ -182,6 +183,7 @@ typedef struct Thread {
   P mvar;    // what it waits for
   W val;     // what it gives or got
   W op;      // take, read or put
+  int fd, events;  // for `poll`
   U wake;
   W io;
   W marked;  // by the collector
@@ -340,6 +342,26 @@ static void deadlock(void) {
   }
   if (!any) die("<<deadlock>>", 1);
 }
+static W waiting_for_files;
+// Wakes the threads that wait for a file which is ready by now. Waits for one of
+// them, or as long as `d` says; says whether there are any.
+static int look_at_files(struct timespec *d) {
+  static struct pollfd *ps;
+  static size_t room;
+  size_t n = 0;
+  for (Thread *t = all; t; t = t->all_next) {
+    if (t->state != ON_FD) continue;
+    if (n == room && !(ps = realloc(ps, (room = room ? 2 * room : 16) * sizeof *ps))) die("heap exhausted", 251);
+    ps[n++] = (struct pollfd){t->fd, t->events, 0};
+  }
+  if (!n) return 0;
+  W ms = d ? d->tv_sec * 1000 + (d->tv_nsec + 999999) / 1000000 : -1;
+  if (poll(ps, n, ms > 1000000 ? 1000000 : ms) <= 0) return 1;
+  size_t i = 0;
+  for (Thread *t = all; t && i < n; t = t->all_next)
+    if (t->state == ON_FD && ps[i++].revents) wake(t);
+  return 1;
+}
 // Picks the next thread. The current one is queued somewhere already.
 static void reschedule(void) {
   for (;;) {
@@ -355,8 +377,19 @@ static void reschedule(void) {
       }
     if (!busy && first_wake != ~0ul) {
       struct timespec d = {(first_wake - t) / 1000000000, (first_wake - t) % 1000000000};
-      nanosleep(&d, 0);
+      if (!look_at_files(&d)) nanosleep(&d, 0);
       continue;
+    }
+    if (!busy && look_at_files(0)) continue;
+    if (busy && waiting_for_files) {
+      // Not each time, as that would make switching slow.
+      static U last;
+      if (!t) t = now();
+      if (t - last > 1000000) {
+        struct timespec none = {0, 0};
+        last = t;
+        look_at_files(&none);
+      }
     }
     if (!run_head) {
       deadlock();
@@ -419,6 +452,41 @@ static void block(W state) {
     deliver();
   }
 }
+// Lets other threads run until something can be read or written. An exception
+// may end this, unless `quiet`.
+static void await_fd(int fd, int events, int quiet) {
+  if (threads < 2) return;
+  for (;;) {
+    struct pollfd p = {fd, events, 0};
+    if (poll(&p, 1, 0) != 0) return;
+    cur->fd = fd, cur->events = events;
+    waiting_for_files++;
+    if (quiet) cur->state = ON_FD, reschedule();
+    else {
+      if (cur->pending && cur->mask < 2) waiting_for_files--, deliver();
+      cur->state = ON_FD;
+      reschedule();
+    }
+    waiting_for_files--;
+    if (!quiet && cur->pending && cur->mask < 2) deliver();
+  }
+}
+W hs_wait_fd(W fd, W events) {
+  if (threads < 2) {
+    struct pollfd p = {fd, events, 0};
+    while (poll(&p, 1, -1) < 0 && errno == EINTR)
+      if (interrupted) preempt();
+    return 0;
+  }
+  await_fd(fd, events, 0);
+  return 0;
+}
+// For those that wait for a file that was closed: they look at it again.
+W hs_fd_closed(W fd) {
+  for (Thread *t = all; t; t = t->all_next)
+    if (t->state == ON_FD && t->fd == fd) wake(t);
+  return 0;
+}
 static void on_tick(int sig) {
   tick = 1;
   stop_allocation();
@@ -479,7 +547,7 @@ W hs_my_thread(void) { return (W)cur; }
 W hs_thread_id(Thread *t) { return t->id; }
 // 0 running, 1 finished, 2 died, 3 on an MVar, 4 on a black hole, 5 throwing, 6 STM
 W hs_thread_status(Thread *t) {
-  static const char codes[] = {0, 3, 3, 5, 4, 6, 1};
+  static const char codes[] = {0, 3, 3, 5, 4, 6, 3, 1};
   return t->state == FINISHED && t->died ? 2 : codes[t->state];
 }
 W hs_thread_died(void) { return cur->died = 1; }
@@ -620,7 +688,7 @@ W hs_loop(W p) {
   while (is_hole(p)) {
     int others = 0;
     for (Thread *t = all; t; t = t->all_next)
-      others |= t != cur && ((t->state == RUNNING) || t->state == ON_DELAY);
+      others |= t != cur && ((t->state == RUNNING) || t->state == ON_DELAY || t->state == ON_FD);
     if (!others) hs_raise(exceptions[0], 0);
     cur->state = ON_HOLE;
     ready(cur);
@@ -1081,6 +1149,7 @@ typedef struct File {
   int back_len;  // and how many bytes it has
   int enc, crlf_in, crlf_out;  // see `encode`
   int named, mark_in, mark_out;  // encoding as it was set, and whether its mark is still to come
+  int busy;  // a thread waits until it can write this
   dev_t dev;
   ino_t ino;
   struct File *others;  // open files, for `locked`
@@ -1092,10 +1161,19 @@ static W default_enc;
 
 static W put_out(File *f) {
   unsigned at = 0;
+  while (f->busy) cur->wake = now() + 1000000, cur->state = ON_DELAY, reschedule();
   while (at < f->out) {
-    ssize_t n = write(f->fd, f->buf + at, f->out - at);
+    size_t most = f->out - at;
+    if (threads > 1) {
+      f->busy = 1;
+      await_fd(f->fd, POLLOUT, 1);
+      f->busy = 0;
+      // A pipe that is ready has at least so much room.
+      if (most > 4096) most = 4096;
+    }
+    ssize_t n = write(f->fd, f->buf + at, most);
     if (n < 0) {
-      if (errno == EINTR) continue;
+      if (errno == EINTR || errno == EAGAIN) continue;
       f->out = 0;
       return WRONG;
     }
@@ -1205,6 +1283,7 @@ static int byte(File *f) {
     ssize_t n;
     // Commands and the program's input share stdin when it is not a terminal.
     size_t most = serving && f->fd == 0 && f->mode == 2 ? 1 : sizeof f->in;
+    await_fd(f->fd, POLLIN, 0);
     while ((n = read(f->fd, f->in, most)) < 0 && errno == EINTR)
       if (interrupted) preempt();
     f->pos = 0, f->len = n > 0 ? n : 0;
@@ -1262,6 +1341,7 @@ static __attribute__((noinline)) void skip_mark(File *f) {
   while (f->len - f->pos < n) {
     memmove(f->in, f->in + f->pos, f->len - f->pos);
     f->len -= f->pos, f->pos = 0;
+    await_fd(f->fd, POLLIN, 0);
     ssize_t r = read(f->fd, f->in + f->len, sizeof f->in - f->len);
     if (r <= 0) return;
     f->len += r;
@@ -1414,8 +1494,9 @@ W hs_file_write(File *f, unsigned char *from, W n) {
     return f->mode < 2 ? put_out(f) : 0;
   }
   while (n > 0) {
-    ssize_t k = write(f->fd, from, n);
-    if (k < 0 && errno != EINTR) return WRONG;
+    await_fd(f->fd, POLLOUT, 1);
+    ssize_t k = write(f->fd, from, threads > 1 && n > 4096 ? 4096 : n);
+    if (k < 0 && errno != EINTR && errno != EAGAIN) return WRONG;
     if (k > 0) from += k, n -= k;
   }
   return 0;
@@ -1473,6 +1554,7 @@ W hs_view_put(File *f, W pos, W len, W out) {
 W hs_fd_read(File *f, void *to, W n) {
   ssize_t r;
   if (f->out && f->can_read) put_out(f);
+  await_fd(f->fd, POLLIN, 0);
   while ((r = read(f->fd, to, n)) < 0 && errno == EINTR)
     if (interrupted) preempt();
   return r < 0 ? WRONG : r;
@@ -1493,6 +1575,7 @@ W hs_decode(File *f, uint32_t *to, W n) {
     if (!wide && have >= (c >= 0xf0 ? 4 : c >= 0xe0 ? 3 : c >= 0xc0 ? 2 : 1)) break;
     memmove(f->in, f->in + f->pos, have);
     f->pos = 0, f->len = have;
+    await_fd(f->fd, POLLIN, 0);
     ssize_t r = read(f->fd, f->in + have, sizeof f->in - have);
     if (r <= 0) break;
     f->len += r;
@@ -1579,8 +1662,14 @@ W hs_ready(File *f, W ms) {
   W s = readable(f);
   if (s) return s;
   if (f->back != -2 || f->pos < f->len) return 1;
-  struct pollfd p = {f->fd, POLLIN, 0};
-  if (poll(&p, 1, ms) <= 0) return 0;
+  U until = now() + (U)ms * 1000000;
+  for (;;) {
+    struct pollfd p = {f->fd, POLLIN, 0};
+    int others = threads > 1;
+    if (poll(&p, 1, others ? 0 : ms) > 0) break;
+    if (!others || (ms >= 0 && now() >= until)) return 0;
+    hs_delay(1000);
+  }
   if (byte(f) < 0) return -1;
   f->pos--;
   return 1;
@@ -1639,6 +1728,7 @@ W hs_handle_set(File *f, W k, W v) {
 // Stable names: objects move, so each one that was asked about gets a number.
 static W survivor(W w);
 #include "ffi.h"
+#include "posix.h"
 typedef struct { W obj, id; } Name;
 static Name *names;  // hash table by address
 static size_t name_cap, name_count;

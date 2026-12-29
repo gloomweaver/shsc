@@ -115,8 +115,10 @@ fn run(lexed: &mut Lexed, names: &mut Interner, recover: bool, trace: bool) -> P
         known.synonyms |= names.str(*e) == "PatternSynonyms";
         known.quotes |= matches!(names.str(*e), "TemplateHaskell" | "TemplateHaskellQuotes" | "QuasiQuotes");
     }
+    let mut l = Layout::new(&lexed.toks);
+    l.loose = lexed.exts.iter().any(|e| names.str(*e) == "NondecreasingIndentation");
     let mut p = Parser {
-        l: Layout::new(&lexed.toks),
+        l,
         lexed,
         names,
         known,

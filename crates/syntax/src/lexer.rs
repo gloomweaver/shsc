@@ -124,6 +124,7 @@ struct Lexer<'a> {
     adj: isize,
     bol: bool,
     magic_hash: bool,
+    decimals: bool,
     unboxed: bool,
     lambda_case: bool,
     quotes: bool,
@@ -173,6 +174,7 @@ pub fn lex_with(src: &str, names: &mut Interner, reserved: &Reserved, exts: &[St
         adj: 0,
         bol: true,
         magic_hash: false,
+        decimals: false,
         unboxed: false,
         lambda_case: false,
         quotes: false,
@@ -445,6 +447,7 @@ impl<'a> Lexer<'a> {
             "UnboxedTuples" | "UnboxedSums" => self.unboxed = true,
             "TemplateHaskell" | "TemplateHaskellQuotes" => self.quotes = true,
             "QuasiQuotes" => self.quasi = true,
+            "NumDecimals" => self.decimals = true,
             "LambdaCase" | "GHC2024" => self.lambda_case = true,
             _ => {}
         }
@@ -646,6 +649,17 @@ impl<'a> Lexer<'a> {
         if !frac {
             let lit = self.int_lit(&text, 10);
             return self.finish_int(lo, col, lit);
+        }
+        // `1e3` is an integer with `NumDecimals`.
+        if self.decimals {
+            let (m, e) = text.split_once(['e', 'E']).unwrap_or((&text, "0"));
+            let (a, b) = m.split_once('.').unwrap_or((m, ""));
+            let b = b.trim_end_matches('0');
+            let e: i64 = e.trim_start_matches('+').parse().unwrap_or(i64::MAX);
+            if e >= b.len() as i64 && e < 100_000 {
+                let lit = self.int_lit(&format!("{a}{b}{}", "0".repeat(e as usize - b.len())), 10);
+                return self.finish_int(lo, col, lit);
+            }
         }
         let mut kind = Tok::Frac;
         if self.magic_hash && self.at(0) == b'#' {

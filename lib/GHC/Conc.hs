@@ -16,6 +16,15 @@ module GHC.Conc
     registerDelay,
     ensureIOManagerIsRunning,
     ioManagerCapabilitiesChanged,
+    threadWaitRead,
+    threadWaitWrite,
+    threadWaitReadSTM,
+    threadWaitWriteSTM,
+    closeFdWith,
+    Signal,
+    HandlerFun,
+    setHandler,
+    runHandlers,
     enableAllocationLimit,
     disableAllocationLimit,
     getAllocationCounter,
@@ -27,6 +36,8 @@ where
 import Control.Concurrent
 import Control.Exception (SomeException)
 import Data.Int (Int64)
+import GHC.Conc.IO
+import GHC.Conc.Signal
 import Shsc.Conc (BlockReason (..), STM (..), TVar (..), ThreadId (..), ThreadStatus (..), atomically, catchSTM, childHandler, forkIO, forkIOWithUnmask, killThread, myThreadId, newTVar, newTVarIO, orElse, readTVar, readTVarIO, retry, threadDelay, threadStatus, throwSTM, throwTo, unsafeIOToSTM, writeTVar, yield)
 
 numCapabilities :: Int
@@ -50,17 +61,6 @@ par _ b = b
 
 pseq :: a -> b -> b
 pseq = seq
-
--- | A variable that turns `True` after so many microseconds.
-registerDelay :: Int -> IO (TVar Bool)
-registerDelay n = do
-  v <- newTVarIO False
-  _ <- forkIO (threadDelay n >> atomically (writeTVar v True))
-  return v
-
-ensureIOManagerIsRunning, ioManagerCapabilitiesChanged :: IO ()
-ensureIOManagerIsRunning = return ()
-ioManagerCapabilitiesChanged = return ()
 
 -- Allocation is not limited or counted for each thread.
 enableAllocationLimit, disableAllocationLimit :: IO ()

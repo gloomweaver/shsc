@@ -15,6 +15,10 @@ module Control.Concurrent
     threadCapability,
     yield,
     threadDelay,
+    threadWaitRead,
+    threadWaitWrite,
+    threadWaitReadSTM,
+    threadWaitWriteSTM,
     module Control.Concurrent.MVar,
     module Control.Concurrent.Chan,
     module Control.Concurrent.QSem,
@@ -33,6 +37,7 @@ import Control.Concurrent.Chan
 import Control.Concurrent.MVar
 import Control.Concurrent.QSem
 import Control.Concurrent.QSemN
+import GHC.Conc.IO (threadWaitRead, threadWaitReadSTM, threadWaitWrite, threadWaitWriteSTM)
 import Shsc.Conc
 import System.Mem.Weak
 

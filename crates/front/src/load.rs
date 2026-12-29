@@ -99,6 +99,8 @@ pub struct Unit {
     pub known_as: Vec<(String, String)>,
     /// Why the packages that imports name are not there, for editors.
     pub wrong: Option<String>,
+    /// Its C sources, and what `.hsc` files are compiled with.
+    pub parts: cimport::parts::Parts,
 }
 
 /// A program with source folders or extensions of its own.
@@ -216,6 +218,8 @@ pub struct Loader<'a> {
     main: Sym,
     /// For editors: keep going after errors, and note them here by file.
     pub recover: bool,
+    /// May `.hsc` files be compiled, or only found if they were before?
+    pub make: bool,
     pub errors: Vec<(String, Diag)>,
     /// Text to use in place of what is on disk.
     pub overlay: HashMap<PathBuf, String>,
@@ -261,6 +265,7 @@ impl<'a> Loader<'a> {
             prelude,
             main,
             recover: false,
+            make: true,
             errors: Vec::new(),
             overlay: HashMap::new(),
             remotes: Vec::new(),
@@ -343,10 +348,10 @@ impl<'a> Loader<'a> {
     }
 
     fn find(&mut self, dir: &Path, rel: &str) -> Option<PathBuf> {
-        self.find_with(dir, rel, [".hs", ".lhs"])
+        self.find_with(dir, rel, &[".hs", ".lhs", ".hsc"])
     }
 
-    fn find_with(&mut self, dir: &Path, rel: &str, exts: [&str; 2]) -> Option<PathBuf> {
+    fn find_with(&mut self, dir: &Path, rel: &str, exts: &[&str]) -> Option<PathBuf> {
         for ext in exts {
             let p = dir.join(format!("{rel}{ext}"));
             if self.overlay.contains_key(&p) || p.is_file() {
@@ -371,7 +376,7 @@ impl<'a> Loader<'a> {
         let rel = self.names.str(name).replace('.', "/");
         for i in 0..self.units.get(self.unit as usize).map_or(0, |u| u.dirs.len()) {
             let d = self.units[self.unit as usize].dirs[i].clone();
-            if let Some(p) = self.find_with(&d, &rel, [".hs-boot", ".lhs-boot"]) {
+            if let Some(p) = self.find_with(&d, &rel, &[".hs-boot", ".lhs-boot"]) {
                 return self.file(&p, Some(name));
             }
         }
@@ -470,7 +475,7 @@ impl<'a> Loader<'a> {
         }
         let rel = text.replace('.', "/");
         for d in dirs {
-            for (ext, tool) in [("hsc", "hsc2hs"), ("x", "alex"), ("y", "happy"), ("ly", "happy"), ("chs", "c2hs")] {
+            for (ext, tool) in [("x", "alex"), ("y", "happy"), ("ly", "happy"), ("chs", "c2hs")] {
                 if d.join(format!("{rel}.{ext}")).is_file() {
                     e.push_str(&format!("; there is a {rel}.{ext}, but shsc does not run {tool}"));
                 }
@@ -479,14 +484,54 @@ impl<'a> Loader<'a> {
         e
     }
 
+    /// The C side of a unit. The C libraries of the program are there for all.
+    fn parts(&self, unit: u32) -> cimport::parts::Parts {
+        let mut p = self.units.get(unit as usize).map(|u| u.parts.clone()).unwrap_or_default();
+        p.flags.extend(self.units.first().into_iter().flat_map(|u| u.cflags.iter().cloned()));
+        p
+    }
+
+    /// The C sources of all units from which something was loaded, as flags for the
+    /// linker: what needs others comes first.
+    pub fn c_archives(&self) -> Result<Vec<String>, String> {
+        let used: Vec<bool> = (0..self.units.len() as u32).map(|i| self.mods.iter().any(|m| m.unit == i)).collect();
+        fn visit(units: &[Unit], i: usize, seen: &mut Vec<bool>, order: &mut Vec<usize>) {
+            if !std::mem::replace(&mut seen[i], true) {
+                units[i].deps.iter().for_each(|d| visit(units, *d as usize, seen, order));
+                order.push(i);
+            }
+        }
+        let (mut seen, mut order) = (vec![false; self.units.len()], Vec::new());
+        (0..self.units.len()).for_each(|i| visit(&self.units, i, &mut seen, &mut order));
+        let (mut out, mut cxx) = (Vec::new(), false);
+        for i in order.into_iter().rev().filter(|i| used[*i]) {
+            if let Some((lib, c)) = self.parts(i as u32).archive()? {
+                out.push(lib.display().to_string());
+                cxx |= c;
+            }
+        }
+        if cxx {
+            out.push(if cfg!(target_os = "macos") { "-lc++" } else { "-lstdc++" }.into());
+        }
+        Ok(out)
+    }
+
     pub fn file(&mut self, path: &Path, want: Option<Sym>) -> Result<usize, String> {
-        let file = path.display().to_string();
+        let (mut file, mut read) = (path.display().to_string(), path.to_path_buf());
+        if path.extension().is_some_and(|e| e == "hsc") {
+            if let Some(w) = &mut self.watch {
+                w(path, std::fs::read(path).ok().as_deref());
+            }
+            read = self.parts(self.unit).haskell(path, self.make)?;
+            // Errors name the file with the numbers in it.
+            file = read.display().to_string();
+        }
         let mut src = match self.overlay.get(path) {
             Some(s) => s.clone(),
             None => {
-                let bytes = std::fs::read(path).map_err(|e| format!("{file}: error: {e}"))?;
+                let bytes = std::fs::read(&read).map_err(|e| format!("{file}: error: {e}"))?;
                 if let Some(w) = &mut self.watch {
-                    w(path, Some(&bytes));
+                    w(&read, Some(&bytes));
                 }
                 String::from_utf8(bytes).map_err(|_| format!("{file}: error: the file is not UTF-8"))?
             }
@@ -496,10 +541,16 @@ impl<'a> Loader<'a> {
         }
         let unit = self.units.get(self.unit as usize);
         if source::wants_cpp(&src) || unit.is_some_and(|u| u.exts.iter().any(|e| e == "CPP")) {
+            if self.make {
+                if let Some(u) = unit {
+                    u.parts.configure()?;
+                }
+            }
             let dir = path.parent().unwrap_or(Path::new("")).to_path_buf();
             let mut cpp = source::Cpp::new(dir);
             if let Some(u) = unit {
                 cpp.include(&u.includes);
+                cpp.include(&cimport::parts::own_headers().into_iter().collect::<Vec<_>>());
                 cpp.define(&u.macros);
             }
             let r = cpp.run(&src);

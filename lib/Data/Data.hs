@@ -50,6 +50,7 @@ where
 
 import Control.Monad
 import Data.Complex (Complex (..))
+import Data.Fixed (Fixed (..))
 import Data.Functor.Compose (Compose (..))
 import Data.Functor.Const (Const (..))
 import Data.Functor.Identity (Identity (..))
@@ -585,6 +586,18 @@ deriving instance (Data a) => Data (Complex a)
 deriving instance (Data a) => Data (Down a)
 
 deriving instance (Data a) => Data (Identity a)
+
+instance (Typeable a) => Data (Fixed a) where
+  gfoldl k z (MkFixed a) = k (z MkFixed) a
+  gunfold k z _ = k (z MkFixed)
+  dataTypeOf _ = tyFixed
+  toConstr _ = conMkFixed
+
+tyFixed :: DataType
+tyFixed = mkDataType "Fixed" [conMkFixed]
+
+conMkFixed :: Constr
+conMkFixed = mkConstr tyFixed "MkFixed" [] Prefix
 
 deriving instance (Data a) => Data (Dual a)
 

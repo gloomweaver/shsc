@@ -136,6 +136,8 @@ pub struct Checker<'a> {
     pub scopes: Vec<Scope>,
     pub wanted: Vec<Wanted>,
     pub depth: u32,
+    /// Some constraint led to too many others.
+    pub too_deep: bool,
     pub closed: FxMap<Ty, EvId>,
     pub by_class: Vec<Vec<InstId>>,
     pub eq_classes: Vec<bool>,
@@ -238,6 +240,7 @@ pub fn check(h: &Hir, names: &mut Interner, main: Option<VarId>) -> (Typed, Vec<
         scopes: vec![Scope { parent: ScopeId(0), givens: Vec::new(), eqs: Vec::new(), fams: Vec::new(), any_eq: false, open: false, quantified: false, local: false }],
         wanted: Vec::new(),
         depth: 0,
+        too_deep: false,
         closed: FxMap::default(),
         by_class: vec![Vec::new(); h.classes.len()],
         eq_classes: Vec::new(),

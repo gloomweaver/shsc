@@ -23,6 +23,9 @@ pub struct Layout<'a> {
     close: bool,
     /// Indentation of `toks[next]` still has to be compared.
     fresh: bool,
+    /// With `NondecreasingIndentation` a `do` block may start in the column of the
+    /// block around it.
+    pub loose: bool,
     /// When wanted: each virtual token with the raw token it came before.
     pub trace: Option<Vec<(u32, Tok)>>,
 }
@@ -39,6 +42,7 @@ impl<'a> Layout<'a> {
             open: !matches!(first, Tok::Module | Tok::LBrace),
             close: false,
             fresh: true,
+            loose: false,
             trace: None,
         };
         l.fill();
@@ -86,7 +90,8 @@ impl<'a> Layout<'a> {
             self.open = false;
             if t.kind != Tok::LBrace {
                 self.virt(Tok::VLBrace);
-                if t.col > self.top() {
+                let same = self.loose && t.col == self.top() && self.next > 0 && self.toks[self.next - 1].kind == Tok::Do;
+                if t.col > self.top() || same {
                     self.ctx.push(t.col);
                     self.fresh = false;
                 } else {

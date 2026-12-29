@@ -726,6 +726,7 @@ fn unit(u: project::Unit) -> load::Unit {
         generated: u.generated,
         hidden: u.hidden,
         known_as: u.known_as,
+        parts: u.parts,
         apart: u.apart.into_iter().map(|a| load::Apart { main: a.main, dirs: a.dirs, exts: a.extensions }).collect(),
         ..Default::default()
     }

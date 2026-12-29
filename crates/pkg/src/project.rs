@@ -521,6 +521,7 @@ pub struct Unit {
     pub known_as: Vec<(String, String)>,
     /// What shsc cannot do for it: C code, and tools that write modules.
     pub warnings: Vec<String>,
+    pub parts: cimport::parts::Parts,
 }
 
 /// A program with source folders or extensions of its own.
@@ -529,6 +530,31 @@ pub struct Apart {
     pub main: PathBuf,
     pub dirs: Vec<PathBuf>,
     pub extensions: Vec<String>,
+}
+
+/// Macros as flags for clang.
+fn defines(macros: &[(String, Option<Vec<String>>, String)]) -> Vec<String> {
+    let one = |(n, ps, b): &(String, Option<Vec<String>>, String)| match ps {
+        Some(ps) => format!("-D{n}({})={b}", ps.join(",")),
+        None => format!("-D{n}={b}"),
+    };
+    macros.iter().map(one).collect()
+}
+
+/// The headers that the package's `configure` would write, and their templates.
+fn templates(dir: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let Some(text) = ["configure.ac", "configure.in"].iter().find_map(|f| std::fs::read_to_string(dir.join(f)).ok()) else { return vec![] };
+    let mut out = Vec::new();
+    for l in text.lines().map(str::trim) {
+        let Some(l) = ["AC_CONFIG_HEADERS(", "AC_CONFIG_HEADER("].iter().find_map(|p| l.strip_prefix(p)) else { continue };
+        for w in l.split(|c: char| c.is_whitespace() || "[](),".contains(c)).filter(|w| w.ends_with(".h")) {
+            let t = dir.join(format!("{w}.in"));
+            if t.is_file() && t.starts_with(dir) && !w.contains("..") && !dir.join(w).is_file() {
+                out.push((t, cimport::parts::place(dir).join(Path::new(w).file_name().unwrap())));
+            }
+        }
+    }
+    out
 }
 
 /// The modules that Cabal would write.
@@ -602,12 +628,14 @@ pub fn units(home: &Home, m: &Manifest, lock: &Lock) -> Result<Vec<Unit>, String
         dirs: b.main.parent().map(Path::to_path_buf).into_iter().chain(b.sources.iter().map(|s| m.dir.join(s))).collect(),
         extensions: b.extensions.clone().unwrap_or_else(|| m.extensions.clone()),
     };
+    let includes: Vec<PathBuf> = m.include_dirs.iter().map(|d| m.dir.join(d)).chain([m.dir.clone()]).collect();
     b.units.push(Unit {
+        parts: cimport::parts::Parts { name: m.name.clone(), version: m.version.clone(), flags: defines(&macros), includes: includes.clone(), dir: m.dir.clone(), ..Default::default() },
         name: m.name.clone(),
         dirs: m.source_dirs(),
         extensions: m.extensions.clone(),
         macros,
-        includes: m.include_dirs.iter().map(|d| m.dir.join(d)).chain([m.dir.clone()]).collect(),
+        includes,
         generated: generated(&m.name, &version, "", &m.dir),
         // Only programs of their own look at the project from outside.
         exposed: if bins.is_empty() { None } else { Some(m.modules()?) },
@@ -681,16 +709,13 @@ impl Builder<'_> {
             }
         };
         let mut warnings = Vec::new();
-        if !k.c_sources.is_empty() {
-            warnings.push(format!("has C code ({})", k.c_sources.join(", ")));
-        }
         if !k.tools.is_empty() {
             warnings.push(format!("needs tools that shsc does not run ({})", k.tools.join(", ")));
         }
         if !k.signatures.is_empty() {
             warnings.push("uses Backpack signatures".into());
         }
-        if !matches!(c.build_type.as_str(), "Simple" | "") {
+        if !matches!(c.build_type.as_str(), "Simple" | "Configure" | "") {
             warnings.push(format!("has a {} build; shsc never runs it", c.build_type));
         }
         let mut known_as = vec![(l.name.clone(), l.version.to_string())];
@@ -698,13 +723,32 @@ impl Builder<'_> {
             known_as.push((repo.url(), at.clone()));
         }
         let label = if lib.is_empty() || lib == l.name { format!("{}-{}", l.name, l.version) } else { format!("{}-{}:{lib}", l.name, l.version) };
+        let macros = self.macros(&l.name, &l.version, &k.deps, &k.cpp_options);
+        let mut includes: Vec<PathBuf> = within(&k.include_dirs)?.into_iter().chain([dir.clone()]).collect();
+        let templates = templates(&dir);
+        if !templates.is_empty() {
+            includes.insert(0, cimport::parts::place(&dir));
+        }
+        // Only those that say how to read the code, see `docs/c.md', "What is trusted".
+        let mut flags: Vec<String> = defines(&macros);
+        flags.extend(k.cc_options.iter().filter(|f| ["-D", "-U", "-std=", "-m", "-f"].iter().any(|p| f.starts_with(p)) && crate::clib::harmless(f, false)).cloned());
+        let parts = cimport::parts::Parts {
+            name: l.name.clone(),
+            version: l.version.to_string(),
+            flags,
+            includes: includes.clone(),
+            sources: within(&k.c_sources)?,
+            dir: dir.clone(),
+            templates,
+        };
         let u = Unit {
+            parts,
             name: label,
             dirs: within(&k.source_dirs)?,
             exposed: Some(k.exposed.clone()),
             extensions: k.extensions.clone(),
-            macros: self.macros(&l.name, &l.version, &k.deps, &k.cpp_options),
-            includes: within(&k.include_dirs)?.into_iter().chain([dir.clone()]).collect(),
+            macros,
+            includes,
             generated: generated(&l.name, &l.version, &c.synopsis, &dir),
             hidden: self.hidden.clone(),
             c_libs: k.c_libs.clone(),

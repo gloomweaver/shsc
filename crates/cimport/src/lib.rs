@@ -7,6 +7,7 @@
 pub mod bodies;
 mod gen;
 mod json;
+pub mod parts;
 mod types;
 pub mod view;
 

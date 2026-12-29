@@ -333,6 +333,7 @@ impl Engine {
             let (mods, from) = self.borrow(&want);
             let mut l = Loader::with_units(&mut self.names, units.clone(), self.lib.clone()).with_modules(mods);
             l.recover = true;
+            l.make = false;
             l.overlay = std::mem::take(&mut self.open);
             let base = l.names.intern(front::load::BASE);
             let mut r = l.library(base);

@@ -240,7 +240,7 @@ fn build(file: &str, out: &Path, project: &Option<packages::Project>, o: &Option
 }
 
 fn compile(file: &str, out: &Path, project: &Option<packages::Project>, o: &Options, optimize: bool, inputs: &Inputs) -> Result<(), String> {
-    let (p, headers, remotes) = program("", file, project, &o.dirs, inputs)?.unwrap();
+    let (p, headers, remotes, own) = program("", file, project, &o.dirs, inputs)?.unwrap();
     let mut time = Timer::new();
     let code = if optimize {
         let text = back::c::compile(&p);
@@ -254,7 +254,9 @@ fn compile(file: &str, out: &Path, project: &Option<packages::Project>, o: &Opti
     for h in &headers {
         more.extend(h.object(false)?);
     }
-    let mut libs = project.as_ref().map_or(Ok(Vec::new()), |p| p.c_libs().map(|f| f.libs.clone()))?;
+    // The C of packages comes before the libraries that it uses.
+    let mut libs = own;
+    libs.extend(project.as_ref().map_or(Ok(Vec::new()), |p| p.c_libs().map(|f| f.libs.clone()))?);
     remotes.iter().for_each(|r| libs.extend(r.libs.iter().cloned()));
     back::link::link(&code, out, &more, &libs).map_err(|e| missing_library(e, &headers, project))?;
     time.lap("link");
@@ -297,8 +299,9 @@ fn run_program(file: &str, args: &[&str], project: &Option<packages::Project>, o
     Ok(ExitCode::from(r?.code().unwrap_or(134) as u8))
 }
 
-/// A program, the C headers it imports, and the libraries that these imports name.
-type Built = (back::stg::Program, Vec<Arc<CModule>>, Vec<Arc<load::Remote>>);
+/// A program, the C headers it imports, the libraries that these imports name, and
+/// the C code of its packages.
+type Built = (back::stg::Program, Vec<Arc<CModule>>, Vec<Arc<load::Remote>>, Vec<String>);
 
 /// Runs the passes up to the dump asked for, or all of them for `""`.
 fn program(what: &str, file: &str, project: &Option<packages::Project>, dirs: &[PathBuf], inputs: &Inputs) -> Result<Option<Built>, String> {
@@ -322,6 +325,7 @@ fn program(what: &str, file: &str, project: &Option<packages::Project>, dirs: &[
     let mut l = load::Loader::with_units(&mut names, units, lib_dir());
     l.watch = inputs.as_ref().map(packages::watch);
     l.program(path)?;
+    let c_code = if what.is_empty() { l.c_archives()? } else { vec![] };
     let mods = l.mods;
     let headers = mods.iter().filter_map(|m| m.c.clone()).collect();
     let remotes = load::remotes(&mods);
@@ -372,7 +376,7 @@ fn program(what: &str, file: &str, project: &Option<packages::Project>, dirs: &[
         print!("{}", back::stg::dump(&p, |v| all || own.get(v.0 as usize) == Some(&true)));
         return Ok(None);
     }
-    Ok(Some((p, headers, remotes)))
+    Ok(Some((p, headers, remotes, c_code)))
 }
 
 /// Pass timings on stderr when `SHSC_TIME` is set.

@@ -701,7 +701,9 @@ impl Checker<'_> {
         let saved = self.scope;
         self.set_scope(w.scope);
         self.span = w.span;
-        if w.depth > 200 {
+        // Where each step asks for several more, one that went too far is enough.
+        if w.depth > 200 || self.too_deep && w.depth > 3 {
+            self.too_deep = true;
             self.set_scope(saved);
             return Outcome::Impossible;
         }
@@ -1107,6 +1109,7 @@ impl Checker<'_> {
     // ----- end of a module -----
 
     pub fn finish_module(&mut self) {
+        self.too_deep = false;
         loop {
             while self.solve_pass(0, false) {}
             if !self.default_one() {
