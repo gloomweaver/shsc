@@ -9,6 +9,7 @@ use front::hir::{ModId, VarId};
 use front::load::{Context, Loader, Source, Unit};
 use front::named::Named;
 use front::rename::{self, Filter, Val, PROMPT_QUAL};
+use front::splice::Progress;
 use front::typecheck::{self, Typed};
 use front::types::TyNode;
 use std::path::{Path, PathBuf};
@@ -91,6 +92,8 @@ pub struct Session {
     base: usize,
     /// For these, which are some of the first `kept`.
     known: Option<Rc<Known>>,
+    /// The next input has splices, which need what is known so far.
+    splices: bool,
     /// Modules of the library and packages that the targets need come next. Loading again
     /// keeps them if this is still the same.
     fixed: Fixed,
@@ -148,6 +151,7 @@ impl Session {
             kept: 0,
             base: 0,
             known: None,
+            splices: false,
             fixed: Fixed::default(),
             open: Vec::new(),
             scope: None,
@@ -188,6 +192,9 @@ impl Session {
         let mods = std::mem::take(&mut self.mods);
         let mut l = Loader::with_units(&mut self.names, units, self.lib.clone()).with_modules(mods);
         l.for_c(&self.c.0, self.c_error.as_ref());
+        if let Some(k) = self.known.as_ref().filter(|_| self.splices) {
+            l.progress = Progress { out: k.out.clone(), checked: Some(k.checked.clone()) };
+        }
         let r = f(&mut l);
         self.mods = std::mem::take(&mut l.mods);
         r
@@ -622,6 +629,8 @@ impl Session {
         });
         let mut parse = |src: &str| parser::parse(&mut lexer::lex(src, &mut self.names, &reserved), &mut self.names).map_err(|e| explain(&e, src));
         match (parse(&format!("{hidden}{pragma} module M where{pad}{text}\n")), stmt) {
+            // An expression alone could be a splice of declarations, but here it is what to run.
+            (Ok(a), Ok(k)) if a.decls.iter().any(|d| matches!(a[*d], Decl::Splice(_))) => Ok(k),
             (Ok(_), _) => Ok(Kind::Decls(text.to_string())),
             (Err(e), Err(_)) if looks || toks.iter().any(|t| t.kind == Tok::Equals) && toks[0].kind != Tok::Let => Err(e),
             (_, Err(e)) => Err(e),
@@ -660,6 +669,21 @@ impl Session {
         }
     }
 
+    /// The input with the code that its splices give in their place. They run once,
+    /// although the input is tried in several ways.
+    fn expand(&mut self, text: &str, line: usize, bind: bool, ctx: &Context) -> Res<String> {
+        let pad = "\n".repeat(line);
+        let (open, close) = if bind { ("do {", "\n; ghci'v }}") } else { ("(", "\n) }") };
+        let before = self.head(false) + "{ ghci'v = " + open + &pad;
+        self.advance();
+        self.splices = true;
+        let r = self.loading(|l| l.text(INPUT.into(), format!("{before}{text}{close}"), None, Some(ctx.clone())));
+        self.splices = false;
+        r?;
+        let src = self.mods.pop().unwrap().src;
+        Ok(src[before.len()..src.len() - close.len()].to_string())
+    }
+
     /// Runs a statement or adds declarations. `line` is where the input
     /// starts, for messages.
     pub fn input(&mut self, text: &str, line: usize) -> Res<Ran> {
@@ -669,7 +693,20 @@ impl Session {
         let mut ctx = self.context(extra);
         ctx.recursive = matches!(kind, Kind::Decls(_));
         ctx.generated = ["ghci'r", "ghci'v", "ghci'main"].map(|n| self.names.intern(n)).to_vec();
-        let first = self.mods.len();
+        let reserved = Reserved::new(&mut self.names);
+        let toks = lexer::lex(&format!("{}\n{text}", self.pragma(true)), &mut self.names, &reserved).toks;
+        let spliced = toks.iter().any(|t| matches!(t.kind, Tok::Splice | Tok::Quasi));
+        let expanded;
+        let text = if spliced && !matches!(kind, Kind::Decls(_)) {
+            expanded = self.expand(text, line, matches!(kind, Kind::Bind(_)), &ctx)?;
+            &expanded
+        } else {
+            text
+        };
+        if spliced && matches!(kind, Kind::Decls(_)) {
+            self.advance();
+            self.splices = true;
+        }
         let end = line + text.lines().count().max(1) - 1;
         let pad = "\n".repeat(line);
         let g = PROMPT_QUAL;
@@ -696,8 +733,15 @@ impl Session {
         for b in &bodies {
             let text = self.head(false) + b;
             let ctx = ctx.clone();
-            self.loading(|l| l.text(INPUT.into(), text, None, Some(ctx)))?;
+            let r = self.loading(|l| l.text(INPUT.into(), text, None, Some(ctx)));
+            if r.is_err() {
+                self.splices = false;
+            }
+            r?;
         }
+        self.splices = false;
+        // What splices need may have been loaded before the input.
+        let first = self.mods.len() - bodies.len();
         let (front, errors) = self.check();
         let of = |i: usize| -> Errors { errors.iter().filter(|(m, _)| m.0 as usize == i).cloned().collect() };
         let last = self.mods.len() - 1;

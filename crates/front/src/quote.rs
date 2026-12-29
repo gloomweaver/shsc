@@ -179,6 +179,16 @@ impl Renamer<'_> {
             None => self.node("typeOfQuote", &[f], span),
         }
     }
+    /// A splice in an editor, which does not run it: only its names are looked at.
+    pub fn unrun(&mut self, e: ExprId) {
+        if !self.a.unrun {
+            self.err(self.a.expr_span(e), "internal error: a splice was not run");
+        }
+        match self.a[e] {
+            Expr::Quasi(n, l) => drop(self.quasi("quoteExp", n, l, self.a.expr_span(e))),
+            _ => drop(self.expr(e)),
+        }
+    }
     pub fn splice(&mut self, e: ExprId, typed: bool, span: Span) -> EId {
         match self.q.typing {
             Some(v) if typed => {
@@ -187,7 +197,7 @@ impl Renamer<'_> {
                 self.node("typeOfSplice", &[v, e], span)
             }
             _ => {
-                self.err(span, "internal error: a splice was not run");
+                self.unrun(e);
                 self.e(HExpr::Var(VarId::NONE), span)
             }
         }

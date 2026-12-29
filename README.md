@@ -23,7 +23,7 @@ echo "to be or not to be" | shsc run words.hs
 Early, and not a replacement for GHC. For recreational coding.
 
 - It handles Haskell 2010 and a growing part of `GHC2024`, with type families,
-  `Generic` and Template Haskell quotes. Template Haskell splices (`$(...)`) are missing.
+  `Generic` and [Template Haskell](docs/splices.md).
 - **Packages:** 26 of 30 well-known Hackage packages compile completely, such as `text`,
   `vector`, `containers`, `megaparsec`, `conduit`, `hspec`, `http-client` and `warp`. Not yet:
   `aeson`, `lens`, `servant` and `pandoc`. Of 150 random packages with few dependencies, 113

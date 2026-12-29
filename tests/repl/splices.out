@@ -1,0 +1,17 @@
+shsci> shsci> shsci> 3
+shsci> shsci> 8
+shsci> 1 Shsc.Base.+ 2
+shsci> "a"
+shsci> shsci> 5
+shsci> once
+7
+shsci> shsci> 13
+shsci> shsci> 2
+shsci> 'x'
+shsci> shsci> 6
+shsci> <interactive>:18:1: error: no such thing
+   |
+18 | $(fail "no such thing")
+   | ^^^^^^^^^^^^^^^^^^^^^^^
+
+shsci> 

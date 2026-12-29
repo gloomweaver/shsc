@@ -417,6 +417,10 @@ pub struct Ast {
     /// Names in the parts that `parse_recover` left out. That they are not in
     /// scope is no news.
     pub lost: Vec<Sym>,
+    /// It has splices that were not run.
+    pub unrun: bool,
+    /// Some of them may define names or instances.
+    pub loose: bool,
 
     pub expr: Arena<Expr>,
     pub pat: Arena<Pat>,
@@ -540,7 +544,7 @@ crate::save_struct! {
     Import { module, c, package, qualified, alias, hiding, items, span }
     Quoted { data, class, inst, family, patsyn }
     Ast {
-        name, exports, imports, decls, exts, lost, expr, pat, ty, decl, stmt, alt, rhs, field, con, data, class, inst, family, patsyn,
+        name, exports, imports, decls, exts, lost, unrun, loose, expr, pat, ty, decl, stmt, alt, rhs, field, con, data, class, inst, family, patsyn,
         quoted, lits, extra,
     }
 }

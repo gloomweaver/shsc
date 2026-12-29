@@ -7,7 +7,7 @@
 //! the part of the module above the splice is renamed, and checked if types of
 //! functions are asked for.
 use crate::hir::{ModId, VarId};
-use crate::load::{Loader, Source, Unit, LIB};
+use crate::load::{Context, Loader, Source, Unit, LIB};
 use crate::phases::report;
 use crate::rename::{Names, Output, Renamer, Scope};
 use crate::typecheck::{Checked, Typed};
@@ -137,6 +137,11 @@ pub fn used(a: &Ast) -> bool {
         || a.pat.nodes.iter().any(|p| matches!(p, Pat::Splice(_)))
         || a.ty.nodes.iter().any(|t| matches!(t, Type::Splice(_)))
         || a.expr.nodes.iter().any(|e| matches!(e, Expr::Splice(..) | Expr::Quasi(..)))
+}
+
+/// Whether they may bind names or give instances, and not only stand for an expression or a type.
+pub fn loose(a: &Ast) -> bool {
+    a.decls.iter().any(|d| matches!(a[*d], Decl::Splice(_))) || a.pat.nodes.iter().any(|p| matches!(p, Pat::Splice(_)))
 }
 
 fn own(a: &Ast, splices: &[Splice]) -> Own {
@@ -451,6 +456,7 @@ pub struct Module<'a> {
     pub deps: &'a [usize],
     pub also: &'a [usize],
     pub implicit_prelude: bool,
+    pub repl: &'a Option<Context>,
 }
 
 impl Loader<'_> {
@@ -465,7 +471,8 @@ impl Loader<'_> {
             also: m.also.to_vec(),
             implicit_prelude: m.implicit_prelude,
             unit: self.unit,
-            repl: None,
+            // The program has helpers of its own.
+            repl: m.repl.clone().map(|r| Context { recursive: true, ..r }),
             c: None,
             remote: None,
             boot: false,

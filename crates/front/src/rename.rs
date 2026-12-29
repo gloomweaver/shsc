@@ -398,11 +398,11 @@ impl<'a> Renamer<'a> {
     /// there, which was reported before.
     pub fn excused(&self, n: Name) -> bool {
         let src = &self.mods[self.m];
-        n.q == Sym(0) && src.ast.lost.contains(&n.n)
+        n.q == Sym(0) && (src.ast.loose || src.ast.lost.contains(&n.n))
             || src.deps.iter().enumerate().any(|(k, d)| {
                 let imp = src.ast.imports.get(k);
                 let fits = n.q == Sym(0) || imp.is_some_and(|i| i.alias.unwrap_or(i.module) == n.q);
-                fits && (self.mods[*d].missing || self.mods[*d].ast.lost.contains(&n.n))
+                fits && self.gone(*d, n.n)
             })
     }
 
@@ -687,9 +687,7 @@ impl<'a> Renamer<'a> {
         }
         self.exports();
         self.fixities();
-        for d in src.ast.decls.iter().filter(|d| matches!(src.ast[**d], Decl::Splice(_))) {
-            self.err(src.ast.decl_span(*d), "internal error: a splice was not run");
-        }
+        self.h.loose |= src.ast.loose;
 
         self.lit_base = self.h.lits.len() as u32;
         self.h.lits.extend(src.ast.lits.iter().cloned());
@@ -716,6 +714,11 @@ impl<'a> Renamer<'a> {
         let on = src.ast.exts.iter().any(|e| self.names.str(*e) == "OverloadedLists");
         self.lists = on.then(|| self.list_functions()).flatten();
         self.bindings(decls, true);
+        for d in decls {
+            if let Decl::Splice(e) = src.ast[*d] {
+                self.unrun(e);
+            }
+        }
         self.instance_bodies();
         self.typed_defaults();
         let after = count(&self.h);
@@ -953,7 +956,7 @@ impl<'a> Renamer<'a> {
 
     /// `s` may be missing from the module because of a reported error.
     fn gone(&self, dep: usize, s: Sym) -> bool {
-        self.mods[dep].missing || self.mods[dep].ast.lost.contains(&s)
+        self.mods[dep].missing || self.mods[dep].ast.loose || self.mods[dep].ast.lost.contains(&s)
     }
 
     /// Constructors and fields of a type, or methods of a class.
@@ -2069,8 +2072,8 @@ impl<'a> Renamer<'a> {
                 })
             }
             Type::Wild => HTy::Hole,
-            Type::Splice(_) => {
-                self.err(span, "Template Haskell splices are not supported yet");
+            Type::Splice(e) => {
+                self.unrun(e);
                 HTy::Hole
             }
         };
@@ -3148,9 +3151,11 @@ impl<'a> Renamer<'a> {
                 HPat::View(e, self.pat(p))
             }
             Pat::Paren(p) => return self.pat(p),
-            Pat::Splice(_) => {
-                self.err(span, "Template Haskell splices are not supported yet");
-                HPat::Wild
+            Pat::Splice(e) => {
+                self.unrun(e);
+                // Unlike a wildcard, it may not match everything.
+                let e = self.e(HExpr::Var(VarId::NONE), span);
+                HPat::View(e, self.p(HPat::Wild, span))
             }
             Pat::TyArg(_) => {
                 self.err(span, "a type argument needs a constructor");
@@ -3531,7 +3536,10 @@ impl<'a> Renamer<'a> {
             Expr::Quote(q, l) => return self.quote(q, l, span),
             Expr::NameOf(n, t) => return self.name_of(n, t, span),
             Expr::Splice(e, t) => return self.splice(e, t, span),
-            Expr::Quasi(..) => return self.splice(e, false, span),
+            Expr::Quasi(..) => {
+                self.unrun(e);
+                HExpr::Var(VarId::NONE)
+            }
             Expr::Wild => {
                 self.err(span, "found hole: `_'");
                 HExpr::Var(VarId::NONE)

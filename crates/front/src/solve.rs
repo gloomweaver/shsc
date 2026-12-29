@@ -1304,6 +1304,8 @@ impl Checker<'_> {
             self.free_metas(p, &mut ms);
             let m = if let Some(m) = self.type_error(p) {
                 m
+            } else if self.h.loose {
+                continue;
             } else if let TyNode::Eq(a, b) = self.t.tys.node(p) {
                 let (a, b) = (self.show(a), self.show(b));
                 format!("couldn't match type `{a}' with `{b}'")

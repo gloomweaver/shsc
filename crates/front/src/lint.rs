@@ -72,14 +72,16 @@ pub fn lint(mods: &[Source], o: &Output, m: usize, names: &mut Interner) -> Vec<
             l.defs.insert(key(*sp));
         }
     }
-    // What is left out by the preprocessor may use anything.
-    if !l.a.exts.iter().any(|e| l.names.str(*e) == "CPP") {
+    // What is left out by the preprocessor may use anything, and so may splices.
+    if !l.a.unrun && !l.a.exts.iter().any(|e| l.names.str(*e) == "CPP") {
         l.imports();
         l.top_level();
         l.locals();
     }
     l.shadowing();
-    l.patterns();
+    if !l.a.loose {
+        l.patterns();
+    }
     l.simpler();
     l.effects();
     let mut out = l.out;

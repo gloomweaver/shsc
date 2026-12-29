@@ -422,7 +422,8 @@ impl<'a> Lexer<'a> {
         let before = self.src[..lo].chars().next_back().unwrap_or(' ');
         let tight = is_ident_char(before) || is_symbol(before) || matches!(before, ')' | ']' | '}' | '"');
         let next = self.src[lo + n..].chars().next().unwrap_or(' ');
-        if tight || !(next == '(' || next == '_' || next.is_alphabetic()) {
+        let opened = self.out.toks.last().is_some_and(|t| t.kind == Tok::Open && t.span.hi as usize == lo);
+        if tight && !opened || !(next == '(' || next == '_' || next.is_alphabetic()) {
             return false;
         }
         self.pos += n;

@@ -1,0 +1,18 @@
+:set -XTemplateHaskell
+import Language.Haskell.TH
+$([| 1 + 2 |])
+let f x = x * 2
+$([| f 4 |])
+runQ [| 1 + 2 |] >>= putStrLn . pprint
+$(litE (stringL "a"))
+let y = $(litE (integerL 5))
+y
+$(runIO (putStrLn "once") >> litE (integerL 7))
+z <- return $(litE (integerL 8))
+z + y
+data T = A | B Int
+$(do { TyConI (DataD _ _ _ _ cs _) <- reify ''T; litE (integerL (fromIntegral (length cs))) })
+$$([|| 'x' ||])
+let h = $([| \q -> q + y |])
+h 1
+$(fail "no such thing")

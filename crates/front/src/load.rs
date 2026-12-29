@@ -1031,11 +1031,14 @@ impl<'a> Loader<'a> {
         if !self.recover && !boot && splice::used(&ast) {
             let m = self.names.intern(splice::RUN);
             also.push(self.library(m)?);
-            let m = splice::Module { file: &file, src: &src, name, deps: &deps, also: &also, implicit_prelude };
+            let m = splice::Module { file: &file, src: &src, name, deps: &deps, also: &also, implicit_prelude, repl: &repl };
             src = self.expand(&m, ast)?;
             ast = self.parse(&file, &src)?;
             ast.name = name;
         }
+        // An editor does not run them, as that would run code of whoever wrote the file.
+        ast.unrun = self.recover && splice::used(&ast);
+        ast.loose = ast.unrun && splice::loose(&ast);
         let derived = self.derived(&file, &src, &ast, &deps, &mut also)?;
         let i = self.mods.len();
         self.mods.push(Source { name, file, src, ast, derived, deps, also, implicit_prelude, repl, c, remote: None, missing: false, unit: self.unit, boot, of_boot: None, own: None });

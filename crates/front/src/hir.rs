@@ -337,6 +337,8 @@ pub struct Hir {
     pub groups: Vec<Group>,
     /// String literals that go through `fromString`.
     pub over_strs: syntax::intern::FxSet<u32>,
+    /// Splices that were not run may have given instances.
+    pub loose: bool,
     pub lits: Vec<Lit>,
     pub extra: Vec<u32>,
     pub known: Known,
@@ -496,7 +498,7 @@ save_struct! {
     PatSyn { builder, matcher, con, none, both }
     Hir {
         marks, syns, pat_tys, syn_of, modules, vars, cons, tycons, classes, insts, eqns, foreigns, sigs, top, defaults, exprs, espans,
-        pats, pspans, tys, tspans, stmts, matches, mspans, rhss, binds, groups, over_strs, lits, extra, known,
+        pats, pspans, tys, tspans, stmts, matches, mspans, rhss, binds, groups, over_strs, loose, lits, extra, known,
     }
 }
 /// Without what only modules of the prompt and C headers have; those are never saved.

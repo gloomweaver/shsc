@@ -265,6 +265,9 @@ does without the scripts that Cabal would run:
 The results are kept in `~/.cache/shsc/c`. The editor and `shsc lint` do not start this
 work; they use what `shsc build` or `shsc run` has left there.
 
+Template Haskell splices in a package's modules do run while compiling, see
+[Template Haskell](splices.md#splices-run-code-while-compiling).
+
 ## Choosing versions
 
 Go takes the lowest version that everyone accepts. It needs no search, because Go
