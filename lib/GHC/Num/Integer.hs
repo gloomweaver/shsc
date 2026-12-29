@@ -1,8 +1,9 @@
 {-# LANGUAGE MagicHash #-}
-{-# LANGUAGE NoImplicitPrelude #-}
 {-# LANGUAGE PatternSynonyms #-}
+{-# LANGUAGE UnboxedSums #-}
 {-# LANGUAGE UnboxedTuples #-}
 {-# LANGUAGE ViewPatterns #-}
+{-# LANGUAGE NoImplicitPrelude #-}
 
 -- | GHC's names for the operations of `Integer`. Its constructors for large
 -- numbers are pattern synonyms here.
@@ -97,14 +98,27 @@ module GHC.Num.Integer
     integerFromBigNatSign#,
     integerToBigNatClamp#,
     integerToBigNatSign#,
+    integerFromAddr,
+    integerFromAddr#,
+    integerFromByteArray,
+    integerFromByteArray#,
+    integerToAddr,
+    integerToAddr#,
+    integerToMutableByteArray,
+    integerToMutableByteArray#,
+    integerPowMod#,
+    naturalPowMod,
+    integerRecipMod#,
+    integerFromWordNeg#,
+    integerFromWordSign#,
   )
 where
 
 import Data.Bits
 import GHC.Prim
 import Numeric.Natural.Type
-import Shsc.Std hiding (integerFromWord, integerLog2, integerShiftL, integerShiftR, integerToInt, toList)
 import qualified Shsc.Base as B
+import Shsc.Std hiding (integerFromWord, integerLog2, integerShiftL, integerShiftR, integerToInt, toList)
 
 foreign import prim "c:hs_big_limbs" bigLimbs# :: BigInt# -> ByteArray#
 
@@ -401,3 +415,84 @@ integerToBigNatClamp# a = bigLimbs# (toBig# (if a < 0 then 0 else a))
 
 integerToBigNatSign# :: Integer -> (# Int#, ByteArray# #)
 integerToBigNatSign# a = (# integerIsNegative# a, bigLimbs# (toBig# a) #)
+
+integerFromWordNeg# :: Word# -> Integer
+integerFromWordNeg# w = negate (integerFromWord# w)
+
+integerFromWordSign# :: Int# -> Word# -> Integer
+integerFromWordSign# 0# w = integerFromWord# w
+integerFromWordSign# _ w = integerFromWordNeg# w
+
+-- | Fails without an inverse and a negative power.
+integerPowMod# :: Integer -> Integer -> Natural -> (# Natural | () #)
+integerPowMod# b e m
+  | e >= 0 = (# naturalPowMod (fromInteger (b `mod` toInteger m)) (fromInteger e) m | #)
+  | otherwise = case integerRecipMod# b m of
+      (# r | #) -> integerPowMod# (toInteger r) (negate e) m
+      (# | u #) -> (# | u #)
+
+integerRecipMod# :: Integer -> Natural -> (# Natural | () #)
+integerRecipMod# a n
+  | n == 0 = (# | () #)
+  | otherwise = case integerGcde a (toInteger n) of
+      (1, x, _) | n /= 1 -> (# fromInteger (x `mod` toInteger n) | #)
+      _ -> (# | () #)
+
+-- | Reads a number from its bytes: how many, where, and 1 if the highest comes first.
+integerFromAddr :: Word# -> Addr# -> Int# -> IO Integer
+integerFromAddr n a big = IO (integerFromAddr# n a big)
+
+integerFromAddr# :: Word# -> Addr# -> Int# -> State# s -> (# State# s, Integer #)
+integerFromAddr# n a = fromBytes# n (\i s -> readWord8OffAddr# a i s)
+
+integerFromByteArray :: Word# -> ByteArray# -> Word# -> Int# -> Integer
+integerFromByteArray n a at big = case integerFromByteArray# n a at big realWorld# of (# _, r #) -> r
+
+integerFromByteArray# :: Word# -> ByteArray# -> Word# -> Int# -> State# s -> (# State# s, Integer #)
+integerFromByteArray# n a at = fromBytes# n (\i s -> (# s, indexWord8Array# a (word2Int# at +# i) #))
+
+fromBytes# :: Word# -> (Int# -> State# s -> (# State# s, Word8# #)) -> Int# -> State# s -> (# State# s, Integer #)
+fromBytes# w get big s0 = case newByteArray# size s0 of
+  (# s1, m #) -> case (if isTrue# (size ># 0#) then writeWordArray# m (quotInt# size 8# -# 1#) 0## s1 else s1) of
+    s2 -> case go m 0# s2 of
+      s3 -> case unsafeFreezeByteArray# m s3 of
+        (# s4, b #) -> (# s4, integerFromBigNat# b #)
+  where
+    n = word2Int# w
+    size = andI# (n +# 7#) -8#
+    go m i s
+      | isTrue# (i >=# n) = s
+      | otherwise = case get (if isTrue# big then n -# 1# -# i else i) s of
+          (# t, b #) -> go m (i +# 1#) (writeWord8Array# m i b t)
+
+-- | Writes the bytes of a number without its sign, and says how many there were.
+integerToAddr :: Integer -> Addr# -> Int# -> IO Word
+integerToAddr x a big = IO (\s -> case integerToAddr# x a big s of (# t, n #) -> (# t, W# n #))
+
+integerToAddr# :: Integer -> Addr# -> Int# -> State# s -> (# State# s, Word# #)
+integerToAddr# x a = toBytes# x (\i b s -> writeWord8OffAddr# a i b s)
+
+integerToMutableByteArray :: Integer -> MutableByteArray# RealWorld -> Word# -> Int# -> IO Word
+integerToMutableByteArray x a at big = IO (\s -> case integerToMutableByteArray# x a at big s of (# t, n #) -> (# t, W# n #))
+
+integerToMutableByteArray# :: Integer -> MutableByteArray# s -> Word# -> Int# -> State# s -> (# State# s, Word# #)
+integerToMutableByteArray# x a at = toBytes# x (\i b s -> writeWord8Array# a (word2Int# at +# i) b s)
+
+toBytes# :: Integer -> (Int# -> Word8# -> State# s -> State# s) -> Int# -> State# s -> (# State# s, Word# #)
+toBytes# 0 _ _ s0 = (# s0, 0## #)
+toBytes# x put big s0 = go 0# s0
+  where
+    a = abs x
+    b = bigLimbs# (toBig# a)
+    n = word2Int# (uncheckedShiftRL# (integerLog2# a) 3#) +# 1#
+    go i s
+      | isTrue# (i >=# n) = (# s, int2Word# n #)
+      | otherwise = go (i +# 1#) (put (if isTrue# big then n -# 1# -# i else i) (indexWord8Array# b i) s)
+
+naturalPowMod :: Natural -> Natural -> Natural -> Natural
+naturalPowMod b e m
+  | m == 1 = 0
+  | otherwise = go (b `rem` m) e 1
+  where
+    go _ 0 r = r
+    go x n r = go (x * x `rem` m) (shiftR n 1) (if testBit n 0 then r * x `rem` m else r)

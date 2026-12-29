@@ -4055,6 +4055,16 @@ newtype Natural = Natural Integer deriving (Eq, Ord, Ix)
 
 data Symbol
 
+-- | With @OverloadedLabels@ the expression @#name@ is @fromLabel \@"name"@.
+class IsLabel (x :: Symbol) a where
+  fromLabel :: a
+
+-- | That records of the type @r@ have a field @x@ of type @a@. The compiler solves this
+-- for fields; instances can add more. With @OverloadedRecordDot@ the expression @r.x@ is
+-- @getField \@"x" r@.
+class HasField x r a | x r -> a where
+  getField :: r -> a
+
 newtype SNat n = UnsafeSNat Natural
 
 newtype SSymbol s = UnsafeSSymbol String

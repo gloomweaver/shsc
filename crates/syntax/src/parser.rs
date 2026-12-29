@@ -2096,7 +2096,7 @@ impl<'a> Parser<'a> {
             Tok::VarId | Tok::QVarId | Tok::ConId | Tok::QConId | Tok::Underscore | Tok::LParen | Tok::LUnboxed
             | Tok::LBracket | Tok::Int | Tok::Frac | Tok::Char | Tok::Str | Tok::IntHash
             | Tok::WordHash | Tok::DoubleHash | Tok::FloatHash | Tok::CharHash | Tok::StrHash
-            | Tok::Tilde | Tok::Open | Tok::Splice | Tok::Quasi => true,
+            | Tok::Tilde | Tok::Open | Tok::Splice | Tok::Quasi | Tok::Label => true,
             Tok::Tick => self.known.quotes,
             // BlockArguments
             Tok::Do | Tok::Backslash | Tok::Case | Tok::Let | Tok::If => true,
@@ -2147,7 +2147,15 @@ impl<'a> Parser<'a> {
     fn aexp(&mut self) -> P<ExprId> {
         let lo = self.lo();
         let mut e = self.atom()?;
-        while self.at(Tok::LBrace) {
+        loop {
+            if self.at(Tok::Proj) && self.tight_before() {
+                let t = self.next();
+                e = self.field_of(e, t, lo);
+                continue;
+            }
+            if !self.at(Tok::LBrace) {
+                break;
+            }
             self.next();
             self.brackets += 1;
             let m = self.mark();
@@ -2184,6 +2192,25 @@ impl<'a> Parser<'a> {
         Ok(e)
     }
 
+    /// `getField @"x" e`, with the names of the library.
+    fn field_of(&mut self, e: ExprId, t: Token, lo: u32) -> ExprId {
+        let f = self.at_name("getField", t);
+        let args = self.pair(f.1, e);
+        self.expr(Expr::App(f.0, args), self.since(lo))
+    }
+    /// A function of the library, and the type argument with the name in a token.
+    fn at_name(&mut self, f: &str, t: Token) -> (ExprId, ExprId) {
+        let name = Name { q: self.names.intern("B'"), n: self.names.intern(f) };
+        let f = self.expr(Expr::Var(name), t.span);
+        let ty = self.mkty(Type::Lit(LitId(t.val)), t.span);
+        (f, self.expr(Expr::TyArg(ty), t.span))
+    }
+    fn pair(&mut self, a: ExprId, b: ExprId) -> List<ExprId> {
+        let m = self.mark();
+        self.save(a);
+        self.save(b);
+        self.list(m)
+    }
     fn atom(&mut self) -> P<ExprId> {
         let t = self.cur();
         let lo = t.span.lo;
@@ -2270,6 +2297,13 @@ impl<'a> Parser<'a> {
                 self.next();
                 let (q, n, l) = self.lexed.quasi[t.val as usize];
                 Expr::Quasi(Name { q, n }, LitId(l))
+            }
+            Tok::Label => {
+                self.next();
+                let (f, x) = self.at_name("fromLabel", t);
+                let m = self.mark();
+                self.save(x);
+                Expr::App(f, self.list(m))
             }
             Tok::Open => return self.quote(),
             Tok::Tick if self.known.quotes => self.name_of()?,
@@ -2390,6 +2424,20 @@ impl<'a> Parser<'a> {
             Tok::RParen => {
                 self.next();
                 self.tuple_con(0)
+            }
+            // `(.x.y)`
+            Tok::Proj => {
+                let r = self.names.intern("r'");
+                let mut e = self.expr(Expr::Var(Name::unqual(r)), t.span);
+                while self.at(Tok::Proj) {
+                    let t = self.next();
+                    e = self.field_of(e, t, lo);
+                }
+                self.expect(Tok::RParen, "`)'")?;
+                let p = self.pat(Pat::Var(r), t.span);
+                let m = self.mark();
+                self.save(p);
+                Expr::Lam(self.list(m), e)
             }
             // `(op)`, `(op e)`. A minus or a tight bang starts an operand.
             Tok::VarSym | Tok::ConSym | Tok::QVarSym | Tok::QConSym | Tok::Backquote

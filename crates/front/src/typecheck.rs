@@ -38,6 +38,8 @@ pub enum Ev {
     Lit(Ty),
     /// `WithDict`, made from the class of its first argument.
     WithDict(Ty),
+    /// `HasField` of a field: its selector at these types.
+    Field(VarId, Vec<Ty>, Ty),
     /// For `forall tvs. ctx => p`.
     Abs(Ty, Abs, EvId),
     /// Such evidence applied, and what that proves.

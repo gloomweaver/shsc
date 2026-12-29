@@ -1,8 +1,8 @@
 {-# LANGUAGE MagicHash #-}
-{-# LANGUAGE NoImplicitPrelude #-}
 {-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE UnboxedTuples #-}
 {-# LANGUAGE ViewPatterns #-}
+{-# LANGUAGE NoImplicitPrelude #-}
 
 -- | GHC's names for the operations of `Natural`.
 module GHC.Num.Natural
@@ -86,8 +86,8 @@ import Data.Bits
 import GHC.Num.Integer
 import GHC.Prim
 import Numeric.Natural.Type
-import Shsc.Std hiding (integerFromWord, integerLog2, integerShiftL, integerShiftR, integerToInt, toList)
 import qualified Shsc.Base as B
+import Shsc.Std hiding (integerFromWord, integerLog2, integerShiftL, integerShiftR, integerToInt, toList)
 
 small :: Natural -> (# Int#, Word# #)
 small a = if a <= 18446744073709551615 then (# 1#, naturalToWord# a #) else (# 0#, 0## #)
@@ -309,14 +309,6 @@ naturalFromWordList ws = Natural (integerFromWordList False ws)
 
 naturalFromWord2# :: Word# -> Word# -> Natural
 naturalFromWord2# h l = naturalFromWordList [W# h, W# l]
-
-naturalPowMod :: Natural -> Natural -> Natural -> Natural
-naturalPowMod b e m
-  | m == 1 = 0
-  | otherwise = go (b `rem` m) e 1
-  where
-    go _ 0 r = r
-    go x n r = go (x * x `rem` m) (shiftR n 1) (if testBit n 0 then r * x `rem` m else r)
 
 naturalFromBigNat# :: ByteArray# -> Natural
 naturalFromBigNat# b = Natural (integerFromBigNat# b)

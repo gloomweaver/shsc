@@ -814,6 +814,11 @@ impl Checker<'_> {
         if c == self.h.known.c_with_dict {
             return self.with_dict(w, p, &args);
         }
+        if c == self.h.known.c_has_field {
+            if let Some(o) = self.has_field(w, p, &args) {
+                return o;
+            }
+        }
         let kn = &self.h.known;
         if c == kn.c_nat || c == kn.c_symbol || c == kn.c_char {
             let ok = match self.t.tys.as_lit(args[0]) {
@@ -937,6 +942,33 @@ impl Checker<'_> {
             TyNode::Fam(..) => true,
             _ => false,
         }
+    }
+
+    /// A record's own field. `None` leaves the constraint to the instances.
+    fn has_field(&mut self, w: &Wanted, p: Ty, args: &[Ty]) -> Option<Outcome> {
+        let Some(TyLit::Str(s)) = self.t.tys.as_lit(args[0]) else { return None };
+        let name: String = s.iter().filter_map(|c| char::from_u32(*c)).collect();
+        let r = self.head(args[1]);
+        let TyNode::Con(tc, targs) = self.t.tys.node(r) else { return None };
+        let targs = self.t.tys.vec(targs);
+        let h = self.h;
+        let of = |c: &DConId| h.con(*c).fields.iter().position(|f| self.names.str(h.var(*f).name) == name).map(|i| (*c, i));
+        let (con, at) = h.tycon(tc).cons.iter().find_map(of)?;
+        let ct = &self.t.cons[con.0 as usize];
+        let (univ, t) = (ct.univ.clone(), ct.fields[at]);
+        let mut free = Vec::new();
+        self.t.tys.free_vars(t, &mut free);
+        if targs.len() != univ.len() || free.iter().any(|v| !univ.contains(v)) || matches!(self.t.tys.node(t), TyNode::Forall(..)) {
+            return None;
+        }
+        let s: Vec<(TvId, Ty)> = univ.into_iter().zip(targs.iter().copied()).collect();
+        let t = self.t.tys.subst(t, &s);
+        if !self.unify(t, args[2]) {
+            return Some(Outcome::Impossible);
+        }
+        let (field, tys) = (h.con(con).fields[at], targs);
+        self.t.evs[w.ev.0 as usize] = Ev::Field(field, tys, p);
+        Some(Outcome::Done)
     }
 
     fn typeable(&mut self, w: &Wanted, c: ClassId, t: Ty) -> Outcome {

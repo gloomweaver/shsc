@@ -772,7 +772,7 @@ impl Ds<'_> {
                 }
                 self.shared(e)
             }
-            Ev::Typeable(..) | Ev::TypeableApp(..) | Ev::Lit(_) | Ev::WithDict(_) => self.shared(e),
+            Ev::Typeable(..) | Ev::TypeableApp(..) | Ev::Lit(_) | Ev::WithDict(_) | Ev::Field(..) => self.shared(e),
             Ev::Coercible(p) => {
                 let p = self.ty(p);
                 let TyNode::Dict(cls, l) = self.c.tys.node(p) else { unreachable!() };
@@ -804,7 +804,7 @@ impl Ds<'_> {
             Ev::Super(e, _) | Ev::Same(e) | Ev::Cast(e, _) => self.by_given(e),
             Ev::Inst(_, _, es) | Ev::Typeable(_, es) => es.into_iter().any(|e| self.by_given(e)),
             Ev::TypeableApp(a, b) => self.by_given(a) || self.by_given(b),
-            Ev::Lit(_) | Ev::WithDict(_) | Ev::Coercible(_) | Ev::Unsolved => false,
+            Ev::Lit(_) | Ev::WithDict(_) | Ev::Field(..) | Ev::Coercible(_) | Ev::Unsolved => false,
         };
         self.given.insert(e, b);
         b
@@ -866,6 +866,18 @@ impl Ds<'_> {
                 };
                 let k = self.c.dict_con(c);
                 let (ts, fs) = (self.c.mk_tys(&args), self.c.mk(&[x]));
+                self.c.e(CE::Con(k, ts, fs))
+            }
+            Ev::Field(v, tys, p) => {
+                let p = self.ty(p);
+                let TyNode::Dict(c, l) = self.c.tys.node(p) else { unreachable!() };
+                let f = self.global(v);
+                let f = self.c.var(f);
+                let tys: Vec<Ty> = tys.into_iter().map(|t| self.ty(t)).collect();
+                let f = self.c.ty_app(f, &tys);
+                let k = self.c.dict_con(c);
+                let args = self.c.tys.vec(l);
+                let (ts, fs) = (self.c.mk_tys(&args), self.c.mk(&[f]));
                 self.c.e(CE::Con(k, ts, fs))
             }
             Ev::WithDict(p) => {
@@ -988,7 +1000,7 @@ impl Ds<'_> {
                 self.c.tys.dict(self.h.known.c_typeable, &[t])
             }
             Ev::Cast(_, p) | Ev::Abs(p, ..) | Ev::App(_, _, _, p) => self.pred(p),
-            Ev::Coercible(p) | Ev::Lit(p) | Ev::WithDict(p) => self.ty(p),
+            Ev::Coercible(p) | Ev::Lit(p) | Ev::WithDict(p) | Ev::Field(_, _, p) => self.ty(p),
             Ev::Unsolved => unreachable!("unsolved constraint"),
         }
     }

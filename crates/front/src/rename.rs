@@ -26,6 +26,37 @@ pub enum Ty {
 pub struct Names {
     pub vals: FxMap<Sym, Val>,
     pub types: FxMap<Sym, Ty>,
+    /// Other fields of the same name, see DuplicateRecordFields.
+    pub more: FxMap<Sym, Vec<Val>>,
+}
+
+impl Names {
+    /// Adds a value. Two fields can have the same name; else false says that the
+    /// name was taken.
+    fn put(&mut self, s: Sym, v: Val, field: impl Fn(Val) -> bool) -> bool {
+        let Some(old) = self.vals.get(&s).copied() else {
+            self.vals.insert(s, v);
+            return true;
+        };
+        if old == v {
+            return true;
+        }
+        if !field(old) || !field(v) {
+            self.vals.insert(s, v);
+            return false;
+        }
+        let l = self.more.entry(s).or_default();
+        if !l.contains(&v) {
+            l.push(v);
+        }
+        true
+    }
+    pub fn has(&self, s: Sym, v: Val) -> bool {
+        self.vals.get(&s) == Some(&v) || self.more.get(&s).is_some_and(|l| l.contains(&v))
+    }
+    pub fn all(&self) -> impl Iterator<Item = (Sym, Val)> + '_ {
+        self.vals.iter().map(|(s, v)| (*s, *v)).chain(self.more.iter().flat_map(|(s, l)| l.iter().map(|v| (*s, *v))))
+    }
 }
 
 #[derive(Clone)]
@@ -102,7 +133,18 @@ pub fn lookup<T: PartialEq + Copy>(
     out
 }
 pub fn lookup_val(scopes: &[Scope], mods: &[Source], m: usize, n: Name) -> Vec<Val> {
-    lookup(scopes, mods, m, n, &|s, n| s.vals.get(&n).copied(), &|v, _| v)
+    let mut out = lookup(scopes, mods, m, n, &|s, n| s.vals.get(&n).copied(), &|v, _| v);
+    // Only fields have others of their name.
+    if matches!(out.last(), Some(Val::Var(_))) {
+        for k in 0.. {
+            let l = lookup(scopes, mods, m, n, &|s, n| s.more.get(&n)?.get(k).copied(), &|v, _| v);
+            if l.is_empty() {
+                break;
+            }
+            l.into_iter().for_each(|v| if !out.contains(&v) { out.push(v) });
+        }
+    }
+    out
 }
 pub fn lookup_ty(scopes: &[Scope], mods: &[Source], m: usize, n: Name) -> Vec<Ty> {
     lookup(scopes, mods, m, n, &|s, n| s.types.get(&n).copied(), &|_, t| t)
@@ -786,7 +828,10 @@ impl<'a> Renamer<'a> {
                         // a constructor of that name.
                         match val {
                             Some(v) if it.pattern || matches!(v, Val::Var(_)) && !(self.is_syn(v) && ty.is_some()) => {
-                                only.vals.insert(n, v);
+                                only.put(n, v, |v| self.is_field(v));
+                                for v in ex.more.get(&n).into_iter().flatten() {
+                                    only.put(n, *v, |v| self.is_field(v));
+                                }
                                 self.note(it.span, Ref::Val(v));
                                 ok = true;
                             }
@@ -803,8 +848,8 @@ impl<'a> Renamer<'a> {
                             let subs = self.children(t);
                             if matches!(it.subs, Subs::All | Subs::Both(..)) {
                                 for (s, v) in &subs {
-                                    if self.scopes[dep].exports.vals.get(s) == Some(v) {
-                                        only.vals.insert(*s, *v);
+                                    if self.scopes[dep].exports.has(*s, *v) {
+                                        only.put(*s, *v, |v| self.is_field(v));
                                     }
                                 }
                                 for (s, t) in self.assoc_types(t) {
@@ -822,10 +867,10 @@ impl<'a> Renamer<'a> {
                                             only.types.insert(s, t.1);
                                             continue;
                                         }
-                                        let ex = &self.scopes[dep].exports.vals;
-                                        match subs.iter().find(|(n, v)| *n == s && ex.get(n) == Some(v)) {
+                                        let ex = &self.scopes[dep].exports;
+                                        match subs.iter().find(|(n, v)| *n == s && ex.has(*n, *v)) {
                                             Some((_, v)) => {
-                                                only.vals.insert(s, *v);
+                                                only.put(s, *v, |v| self.is_field(v));
                                                 self.note(it.span, Ref::Val(*v));
                                             }
                                             None if i.hiding || self.gone(dep, s) => {}
@@ -871,7 +916,7 @@ impl<'a> Renamer<'a> {
             let own = |d: &DeclId| matches!(src.ast[*d], Decl::Clause(s, ..) if s == pure_c);
             let v = self.scopes[dep].exports.vals.get(&pure_c).copied();
             if let Some(v) = v.filter(|_| !src.ast.decls.iter().any(own)) {
-                let only = Names { vals: [(pure_c, v)].into_iter().collect(), types: FxMap::default() };
+                let only = Names { vals: [(pure_c, v)].into_iter().collect(), types: FxMap::default(), more: FxMap::default() };
                 let qual = i.alias.unwrap_or(i.module);
                 self.scopes[self.m].imports.push(Imp { dep, qual, qualified: false, filter: Filter::Only(only) });
             }
@@ -921,8 +966,8 @@ impl<'a> Renamer<'a> {
         let src = &self.mods[self.m];
         let mut ex = Names::default();
         let mut clash = Vec::new();
-        let mut add = |ex: &mut Names, s: Sym, v: Val, span: Span| {
-            if ex.vals.insert(s, v).is_some_and(|o| o != v) {
+        let mut add = |vars: &[Var], ex: &mut Names, s: Sym, v: Val, span: Span| {
+            if !ex.put(s, v, |v| matches!(v, Val::Var(v) if matches!(vars[v.0 as usize].kind, VarKind::Selector(_)))) {
                 clash.push((s, span));
             }
         };
@@ -930,6 +975,7 @@ impl<'a> Renamer<'a> {
             None => {
                 let t = &self.scopes[self.m].tops;
                 ex.vals = t.vals.clone();
+                ex.more = t.more.clone();
                 ex.types = t.types.clone();
             }
             Some(items) => {
@@ -938,8 +984,8 @@ impl<'a> Renamer<'a> {
                         let q = it.name.n;
                         let sc = &self.scopes[self.m];
                         if q == src.name {
-                            for (s, v) in &sc.tops.vals {
-                                add(&mut ex, *s, *v, it.span);
+                            for (s, v) in sc.tops.all() {
+                                add(&self.h.vars, &mut ex, s, v, it.span);
                             }
                             ex.types.extend(&sc.tops.types);
                         }
@@ -953,9 +999,9 @@ impl<'a> Renamer<'a> {
                                 Filter::Hiding(v, t) => Some((v, t)),
                                 _ => None,
                             };
-                            for (s, v) in &from.vals {
-                                if hide.is_none_or(|h| !h.0.contains(s)) {
-                                    add(&mut ex, *s, *v, it.span);
+                            for (s, v) in from.all() {
+                                if hide.is_none_or(|h| !h.0.contains(&s)) {
+                                    add(&self.h.vars, &mut ex, s, v, it.span);
                                 }
                             }
                             for (s, t) in &from.types {
@@ -977,7 +1023,7 @@ impl<'a> Renamer<'a> {
                                 // Only what is itself in scope here.
                                 let n = Name { q: it.name.q, n: *s };
                                 if self.find_val(n).contains(v) {
-                                    add(&mut ex, *s, *v, it.span);
+                                    add(&self.h.vars, &mut ex, *s, *v, it.span);
                                 }
                             }
                             for (s, t) in self.assoc_types(t) {
@@ -999,12 +1045,12 @@ impl<'a> Renamer<'a> {
                                     let syn = matches!(self.find_val(Name::unqual(s))[..], [v] if self.is_syn(v));
                                     match subs.iter().find(|(n, _)| *n == s && !syn) {
                                         Some((_, v)) => {
-                                            add(&mut ex, s, *v, it.span);
+                                            add(&self.h.vars, &mut ex, s, *v, it.span);
                                             self.note(it.span, Ref::Val(*v));
                                         }
                                         None if matches!(self.find_val(Name::unqual(s))[..], [v] if matches!(v, Val::Con(_)) || self.is_syn(v)) => {
                                             let v = self.find_val(Name::unqual(s))[0];
-                                            add(&mut ex, s, v, it.span);
+                                            add(&self.h.vars, &mut ex, s, v, it.span);
                                             self.bundles.push((t, s, v));
                                         }
                                         None => {
@@ -1020,7 +1066,7 @@ impl<'a> Renamer<'a> {
                             }
                         }
                     } else if let Some(v) = self.global(it.name, it.span, "exported variable") {
-                        add(&mut ex, it.name.n, v, it.span);
+                        add(&self.h.vars, &mut ex, it.name.n, v, it.span);
                         self.note(it.span, Ref::Val(v));
                     }
                 }
@@ -1053,7 +1099,10 @@ impl<'a> Renamer<'a> {
         }
     }
     fn add_val(&mut self, name: Sym, v: Val, span: Span) {
-        if self.scopes[self.m].tops.vals.insert(name, v).is_some() {
+        let twins = self.mods[self.m].ast.exts.iter().any(|e| self.names.str(*e) == "DuplicateRecordFields");
+        let vars = &self.h.vars;
+        let field = |v| twins && matches!(v, Val::Var(v) if matches!(vars[v.0 as usize].kind, VarKind::Selector(_)));
+        if !self.scopes[self.m].tops.put(name, v, field) {
             self.err(span, format!("multiple declarations of `{}'", self.names.str(name)));
         }
     }
@@ -1153,9 +1202,9 @@ impl<'a> Renamer<'a> {
     fn check_boot(&mut self) {
         let Some(b) = self.mods[self.m].of_boot else { return };
         let tops = &self.scopes[b].tops;
-        let vals = tops.vals.values().filter_map(|v| match v {
-            Val::Var(v) => Some((self.h.var(*v).module, self.h.var(*v).name)),
-            Val::Con(c) => Some((self.h.con(*c).module, self.h.con(*c).name)),
+        let vals = tops.all().filter_map(|(_, v)| match v {
+            Val::Var(v) => Some((self.h.var(v).module, self.h.var(v).name)),
+            Val::Con(c) => Some((self.h.con(c).module, self.h.con(c).name)),
         });
         let types = tops.types.values().map(|t| match t {
             Ty::Con(c) => (self.h.tycon(*c).module, self.h.tycon(*c).name),
@@ -3516,6 +3565,15 @@ impl<'a> Renamer<'a> {
 
     // ----- records -----
 
+    fn is_field(&self, v: Val) -> bool {
+        matches!(v, Val::Var(v) if matches!(self.h.var(v).kind, VarKind::Selector(_)))
+    }
+    /// The fields of a name, when there are several.
+    fn fields_of(&self, n: Name) -> Vec<VarId> {
+        let l = self.find_val(n);
+        let l: Vec<VarId> = l.into_iter().filter(|v| self.is_field(*v)).filter_map(|v| if let Val::Var(v) = v { Some(v) } else { None }).collect();
+        if l.len() > 1 { l } else { vec![] }
+    }
     fn field_var(&mut self, n: Name, span: Span) -> Option<VarId> {
         match self.global(n, span, "record field")? {
             Val::Var(v) if matches!(self.h.var(v).kind, VarKind::Selector(_)) || self.is_syn(Val::Var(v)) => {
@@ -3529,6 +3587,11 @@ impl<'a> Renamer<'a> {
         }
     }
     fn field_index(&mut self, c: DConId, n: Name, span: Span) -> Option<usize> {
+        let among = self.fields_of(n).into_iter().find_map(|v| Some((v, self.h.con(c).fields.iter().position(|f| *f == v)?)));
+        if let Some((v, at)) = among {
+            self.note(span, Ref::Val(Val::Var(v)));
+            return Some(at);
+        }
         let v = self.field_var(n, span)?;
         let at = self.h.con(c).fields.iter().position(|f| *f == v);
         if at.is_none() {
@@ -3594,10 +3657,28 @@ impl<'a> Renamer<'a> {
         let e = self.expr(e);
         let v: Vec<FieldId> = self.a.list(fs).collect();
         let mut ups: Vec<(VarId, EId)> = Vec::new();
+        // With fields of the same name, all of them together say which type is meant.
+        let names: Vec<Vec<VarId>> = v.iter().map(|f| self.fields_of(self.a[*f].name)).collect();
+        let several = names.iter().find(|l| !l.is_empty()).and_then(|l| {
+            let of = |v: &VarId| if let VarKind::Selector(tc) = self.h.var(*v).kind { Some(self.h.tycon(tc).cons.clone()) } else { None };
+            let has = |c: &DConId| v.iter().all(|f| self.h.con(*c).fields.iter().any(|g| self.h.var(*g).name == self.a[*f].name.n));
+            let mut fit = l.iter().filter_map(of).filter(|cons| cons.iter().any(has));
+            fit.next().filter(|_| fit.next().is_none())
+        });
         for f in v {
             let fspan = self.a.field_span(f);
             let f = self.a[f];
-            let Some(s) = self.field_var(f.name, fspan) else { continue };
+            let s = match &several {
+                Some(cons) => {
+                    let s = self.fields_of(f.name).into_iter().find(|v| cons.iter().any(|c| self.h.con(*c).fields.contains(v)));
+                    if let Some(v) = s {
+                        self.note(fspan, Ref::Val(Val::Var(v)));
+                    }
+                    s
+                }
+                None => None,
+            };
+            let Some(s) = s.or_else(|| self.field_var(f.name, fspan)) else { continue };
             let x = if f.val == NONE {
                 let node = self.var(Name::unqual(f.name.n), fspan);
                 self.e(node, fspan)

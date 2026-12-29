@@ -31,6 +31,10 @@ pub enum Tok {
     Splice,
     /// `[name|text|]`; the value is an index into `Lexed::quasi`.
     Quasi,
+    /// `.x`, only with OverloadedRecordDot; the name is a string in `lits`.
+    Proj,
+    /// `#x`, only with OverloadedLabels, in the same way.
+    Label,
     // Inserted by layout.
     VLBrace, VRBrace, VSemi,
     Eof,
@@ -125,6 +129,8 @@ struct Lexer<'a> {
     bol: bool,
     magic_hash: bool,
     decimals: bool,
+    record_dot: bool,
+    labels: bool,
     unboxed: bool,
     lambda_case: bool,
     quotes: bool,
@@ -175,6 +181,8 @@ pub fn lex_with(src: &str, names: &mut Interner, reserved: &Reserved, exts: &[St
         bol: true,
         magic_hash: false,
         decimals: false,
+        record_dot: false,
+        labels: false,
         unboxed: false,
         lambda_case: false,
         quotes: false,
@@ -275,6 +283,8 @@ impl<'a> Lexer<'a> {
                     self.pos += 1;
                     self.out.toks.last_mut().unwrap().span.hi += 1;
                 }
+                b'.' if self.record_dot && self.named(Tok::Proj) => {}
+                b'#' if self.labels && !self.glued() && self.named(Tok::Label) => {}
                 b'(' => self.special(Tok::LParen),
                 b')' => self.special(Tok::RParen),
                 b'[' if (self.quotes || self.quasi) && self.open_quote() => {}
@@ -306,6 +316,37 @@ impl<'a> Lexer<'a> {
         // End of file sits at column 0, which closes every implicit block.
         self.bol = true;
         self.push(Tok::Eof, self.pos, 0, 0);
+    }
+
+    /// Whether something ends just before.
+    fn glued(&self) -> bool {
+        self.pos > 0 && (self.b[self.pos - 1].is_ascii_alphanumeric() || self.b[self.pos - 1] >= 0x80 || b"_')]}\"".contains(&self.b[self.pos - 1]))
+    }
+    /// `.name` or `#name` as one token. An operator in front makes it part of that.
+    fn named(&mut self, t: Tok) -> bool {
+        let (lo, col) = (self.pos, self.col());
+        let first = self.src[lo + 1..].chars().next();
+        let label = t == Tok::Label;
+        if lo > 0 && is_ascii_symbol(self.b[lo - 1]) {
+            return false;
+        }
+        if label && first == Some('"') {
+            self.pos += 1;
+            self.string();
+            let s = self.out.toks.last_mut().unwrap();
+            (s.kind, s.span.lo, s.col) = (Tok::Label, lo as u32, col);
+            return true;
+        }
+        if !first.is_some_and(|c| is_ident_start(c) && (label || !c.is_uppercase())) {
+            return false;
+        }
+        let end = self.ident_end(lo + 1);
+        self.seek(end);
+        let lit = Lit::Str(self.src[lo + 1..end].chars().map(|c| c as u32).collect());
+        let val = self.out.lits.len() as u32;
+        self.out.lits.push(lit);
+        self.push(t, lo, col, val);
+        true
     }
 
     fn special(&mut self, t: Tok) {
@@ -447,6 +488,8 @@ impl<'a> Lexer<'a> {
             "UnboxedTuples" | "UnboxedSums" => self.unboxed = true,
             "TemplateHaskell" | "TemplateHaskellQuotes" => self.quotes = true,
             "QuasiQuotes" => self.quasi = true,
+            "OverloadedRecordDot" => self.record_dot = true,
+            "OverloadedLabels" => self.labels = true,
             "NumDecimals" => self.decimals = true,
             "LambdaCase" | "GHC2024" => self.lambda_case = true,
             _ => {}
