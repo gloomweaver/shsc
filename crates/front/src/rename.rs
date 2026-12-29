@@ -671,6 +671,7 @@ impl<'a> Renamer<'a> {
             file: src.file.clone(),
             src: src.src.clone(),
             repl: src.repl.is_some(),
+            general: src.ast.exts.iter().any(|e| self.names.str(*e) == "NoMonomorphismRestriction"),
             c: src.c.clone(),
         });
         self.scopes.push(Scope::default());
@@ -2404,7 +2405,12 @@ impl<'a> Renamer<'a> {
                     };
                     let mut kinds = Vec::new();
                     self.kinded(inst.head, &mut kinds);
-                    let args = args.into_iter().map(|t| self.ty(t)).collect();
+                    let mut args: Vec<TId> = args.into_iter().map(|t| self.ty(t)).collect();
+                    if self.in_derived {
+                        if let (Some(c), Some(t)) = (class, args.last_mut()) {
+                            self.shorten(c, t);
+                        }
+                    }
                     // Kept even when broken, so that bodies line up by index.
                     let class = class.unwrap_or(ClassId::NONE);
                     let n = if class == ClassId::NONE { 0 } else { self.h.class(class).methods.len() };
@@ -2428,6 +2434,69 @@ impl<'a> Renamer<'a> {
                 _ => {}
             }
         }
+    }
+
+    /// How many arguments the last parameter of a class takes, from its methods and
+    /// superclasses. `None` if they do not tell.
+    fn takes(&self, c: ClassId, depth: u32) -> Option<usize> {
+        let class = self.h.class(c);
+        let v = *class.vars.last()?;
+        let mut found = None;
+        class.sigs.iter().for_each(|t| self.applied_to(*t, v, &mut found));
+        for t in class.supers.iter().filter(|_| depth < 10) {
+            let HTy::App(f, l) = self.h.tys[t.0 as usize] else { continue };
+            let (HTy::Class(d), Some(last)) = (self.h.tys[f.0 as usize], self.h.list(l).last()) else { continue };
+            if found.is_none() && matches!(self.h.tys[last.0 as usize], HTy::Var(w) if w == v) {
+                found = self.takes(d, depth + 1);
+            }
+        }
+        found
+    }
+    fn applied_to(&self, t: TId, v: Sym, found: &mut Option<usize>) {
+        let is = |t: TId| matches!(self.h.tys[t.0 as usize], HTy::Var(w) if w == v);
+        match self.h.tys[t.0 as usize] {
+            HTy::App(f, l) => {
+                if is(f) {
+                    *found = Some(l.len as usize);
+                } else {
+                    self.applied_to(f, v, found);
+                }
+                // As an argument its kind is not known here.
+                self.h.list(l).filter(|t| !is(*t)).for_each(|t| self.applied_to(t, v, found));
+            }
+            HTy::Fun(a, b) => {
+                for t in [a, b] {
+                    if is(t) { *found = Some(0) } else { self.applied_to(t, v, found) }
+                }
+            }
+            HTy::Forall(_, t) => self.applied_to(t, v, found),
+            HTy::Qual(l, t) => {
+                self.h.list(l).for_each(|t| self.applied_to(t, v, found));
+                if is(t) { *found = Some(0) } else { self.applied_to(t, v, found) }
+            }
+            _ => {}
+        }
+    }
+    /// `T a b c` in a derived instance without the parameters that the class adds.
+    fn shorten(&mut self, c: ClassId, t: &mut TId) {
+        let HTy::App(f, l) = self.h.tys[t.0 as usize] else { return };
+        let HTy::Con(tc) = self.h.tys[f.0 as usize] else { return };
+        if self.h.tycon(tc).family.is_some() {
+            return;
+        }
+        let Some(n) = self.takes(c, 0) else { return };
+        let keep = self.h.tycon(tc).vars.len().saturating_sub(n);
+        if n == 0 || keep >= l.len as usize || self.h.tycon(tc).synonym.is_some() {
+            return;
+        }
+        let span = self.h.tspans[t.0 as usize];
+        let l: Vec<TId> = self.h.list(l).take(keep).collect();
+        *t = if keep == 0 {
+            f
+        } else {
+            let l = self.mk(l);
+            self.t(HTy::App(f, l), span)
+        };
     }
 
     fn instance_bodies(&mut self) {
@@ -2609,6 +2678,14 @@ impl<'a> Renamer<'a> {
     /// Each gets a binding of its own: `v = let p = e in v`.
     fn polymorphic(&self, p: PatId, decls: &[DeclId]) -> Vec<(Sym, Span)> {
         let mut vars = Vec::new();
+        // `!v = e' is checked against the signature as it is.
+        let mut inner = p;
+        while let Pat::Bang(q) | Pat::Paren(q) = self.a[inner] {
+            inner = q;
+        }
+        if matches!(self.a[inner], Pat::Var(_)) {
+            return vars;
+        }
         if decls.iter().any(|d| matches!(self.a[*d], Decl::Sig(..))) {
             self.pat_vars(p, &mut vars);
         }
@@ -3501,7 +3578,8 @@ impl<'a> Renamer<'a> {
             Expr::SectionL(a, op) => {
                 let a = self.expr(a);
                 let op = self.expr(op);
-                if matches!(self.h.exprs[op.0 as usize], HExpr::Con(_)) {
+                let postfix = self.mods[self.m].ast.exts.iter().any(|e| self.names.str(*e) == "PostfixOperators");
+                if postfix || matches!(self.h.exprs[op.0 as usize], HExpr::Con(_)) {
                     return self.app(op, &[a], span);
                 }
                 // `\x -> a op x`, a function even when `a op` fails.
@@ -3734,6 +3812,15 @@ impl<'a> Renamer<'a> {
         if let Some((v, at)) = among {
             self.note(span, Ref::Val(Val::Var(v)));
             return Some(at);
+        }
+        // The constructor says which field is meant, also if that is only in scope
+        // with a qualifier.
+        if n.q == self.empty && !self.find_val(n).into_iter().any(|v| matches!(v, Val::Var(v) if self.h.con(c).fields.contains(&v))) {
+            if let Some(at) = self.h.con(c).fields.iter().position(|f| self.h.var(*f).name == n.n) {
+                let v = self.h.con(c).fields[at];
+                self.note(span, Ref::Val(Val::Var(v)));
+                return Some(at);
+            }
         }
         let v = self.field_var(n, span)?;
         let at = self.h.con(c).fields.iter().position(|f| *f == v);

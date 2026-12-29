@@ -1,4 +1,5 @@
 {-# LANGUAGE ConstraintKinds #-}
+{-# LANGUAGE DataKinds #-}
 {-# LANGUAGE NoImplicitPrelude #-}
 
 -- | Call stacks. Calls are not recorded: every stack is empty.
@@ -24,6 +25,9 @@ data SrcLoc = SrcLoc
     srcLocEndCol :: Int
   }
   deriving (Eq, Show)
+
+-- | For @?callStack@, which @HasCallStack@ allows without saying so here.
+instance IP "callStack" CallStack where ip = EmptyCallStack
 
 instance Show CallStack where showsPrec _ = shows . getCallStack
 

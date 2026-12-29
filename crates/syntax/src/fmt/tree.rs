@@ -1245,13 +1245,23 @@ impl<'a> Tree<'a> {
         self.need(Tok::RParen)?;
         Some(self.node(if c.len() == 1 { K::Paren } else { K::Tuple }, t0, c))
     }
+    /// An expression, or `f -> p` in a pattern.
+    fn item(&mut self) -> P<N> {
+        let t0 = self.i;
+        let e = self.exp()?;
+        if !self.eat(Tok::RArrow) {
+            return Some(e);
+        }
+        let p = self.exp()?;
+        Some(self.node(K::View, t0, vec![e, p]))
+    }
     fn bracket(&mut self) -> P<N> {
         let t0 = self.i;
         self.next();
         if self.eat(Tok::RBracket) {
             return Some(self.node(K::Atom, t0, vec![]));
         }
-        let mut c = vec![self.exp()?];
+        let mut c = vec![self.item()?];
         let mut k = K::List;
         if self.eat(Tok::Bar) {
             k = K::Comp;
@@ -1263,7 +1273,7 @@ impl<'a> Tree<'a> {
             }
         }
         while self.eat(Tok::Comma) {
-            c.push(self.exp()?);
+            c.push(self.item()?);
         }
         if self.eat(Tok::DotDot) {
             k = if c.len() == 2 { K::SeqBy } else { K::Seq };

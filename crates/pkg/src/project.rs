@@ -557,19 +557,31 @@ fn templates(dir: &Path) -> Vec<(PathBuf, PathBuf)> {
     out
 }
 
+/// The extensions of all modules in a package. The default is GHC2021, and what older
+/// languages lack does no harm, but Haskell98, which is meant when nothing is said, has
+/// a layout rule of its own.
+fn language(k: &Component) -> Vec<String> {
+    let more = match k.language.as_str() {
+        "GHC2024" => Some("GHC2024"),
+        "" | "Haskell98" => Some("NondecreasingIndentation"),
+        _ => None,
+    };
+    more.into_iter().map(String::from).chain(k.extensions.iter().cloned()).collect()
+}
+
 /// The modules that Cabal would write.
 fn generated(name: &str, version: &Version, synopsis: &str, dir: &Path) -> Vec<(String, String)> {
     let id = name.replace('-', "_");
     let ver = version.0.iter().map(u64::to_string).collect::<Vec<_>>().join(", ");
     let dir = dir.display().to_string();
     let paths = format!(
-        "module Paths_{id} (version, getDataDir, getDataFileName) where\nimport Data.Version (Version(..))\n\
+        "module Paths_{id} (version, getDataDir, getDataFileName) where\nimport Prelude\nimport Data.Version (Version(..))\n\
          version :: Version\nversion = Version [{ver}] []\n\
          getDataDir :: IO FilePath\ngetDataDir = return {dir:?}\n\
          getDataFileName :: FilePath -> IO FilePath\ngetDataFileName n = return ({dir:?} ++ \"/\" ++ n)\n"
     );
     let info = format!(
-        "module PackageInfo_{id} where\nimport Data.Version (Version(..))\n\
+        "module PackageInfo_{id} where\nimport Prelude\nimport Data.Version (Version(..))\n\
          name :: String\nname = {name:?}\nversion :: Version\nversion = Version [{ver}] []\nsynopsis :: String\nsynopsis = {:?}\n",
         synopsis.chars().filter(char::is_ascii).collect::<String>()
     );
@@ -725,6 +737,10 @@ impl Builder<'_> {
         }
         let label = if lib.is_empty() || lib == l.name { format!("{}-{}", l.name, l.version) } else { format!("{}-{}:{lib}", l.name, l.version) };
         let macros = self.macros(&l.name, &l.version, &k.deps, &k.cpp_options);
+        // Its `configure' finds out which library has these functions.
+        if l.name == "terminfo" {
+            k.c_libs.push(if cfg!(target_os = "macos") { "ncurses" } else { "tinfo" }.into());
+        }
         let mut includes: Vec<PathBuf> = within(&k.include_dirs)?.into_iter().chain([dir.clone()]).collect();
         let templates = templates(&dir);
         if !templates.is_empty() {
@@ -748,7 +764,7 @@ impl Builder<'_> {
             name: label,
             dirs: within(&k.source_dirs)?,
             exposed: Some(k.exposed.clone()),
-            extensions: k.extensions.clone(),
+            extensions: language(&k),
             macros,
             includes,
             generated: generated(&l.name, &l.version, &c.synopsis, &dir),
@@ -778,7 +794,18 @@ impl Builder<'_> {
                 passed.push((to.clone(), *d, from.clone()));
             }
         }
+        // `HsUnixConfig.h' and the like: headers of what this depends on.
+        let near: Vec<_> = deps.iter().map(|d| &self.units[*d as usize]).collect();
+        let headers: Vec<PathBuf> = near.iter().flat_map(|d| d.includes[..d.includes.len().saturating_sub(1)].to_vec()).collect();
+        let templates: Vec<_> = near.iter().flat_map(|d| d.parts.templates.clone()).collect();
         let u = &mut self.units[i as usize];
+        for h in headers {
+            if !u.includes.contains(&h) {
+                u.includes.push(h.clone());
+                u.parts.includes.push(h);
+            }
+        }
+        u.parts.templates.extend(templates);
         (u.deps, u.reexported) = (deps, passed);
         Ok(i)
     }

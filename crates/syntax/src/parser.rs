@@ -56,6 +56,8 @@ pub struct Parser<'a> {
     brackets: u32,
     /// Inside of `[d| .. |]`.
     in_quote: bool,
+    /// The implicit parameters that a `let` binds, with their variables.
+    params: Vec<(Sym, Token)>,
 }
 
 fn put<T>(in_quote: bool, own: &mut Vec<T>, quoted: &mut Vec<T>, x: T) -> u32 {
@@ -132,6 +134,7 @@ fn run(lexed: &mut Lexed, names: &mut Interner, recover: bool, trace: bool) -> P
         errors: Vec::new(),
         brackets: 0,
         in_quote: false,
+        params: Vec::new(),
     };
     if trace {
         // The first token may have opened the module's block already.
@@ -505,7 +508,7 @@ impl<'a> Parser<'a> {
                     self.expect(Tok::RParen, "`)'")?;
                 }
                 // Equality of types is built in.
-                if t.kind == Tok::Tilde || t.kind == Tok::VarSym && Sym(t.val) == self.known.heq {
+                if t.kind == Tok::Tilde || typ && t.kind == Tok::VarSym && Sym(t.val) == self.known.heq {
                     if !self.eat(Tok::Comma) {
                         self.expect(Tok::RParen, "`,' or `)'")?;
                         return Ok(());
@@ -681,6 +684,10 @@ impl<'a> Parser<'a> {
                 }
                 self.expect(Tok::Equals, "`='")?;
                 let t = self.ty_sig()?;
+                // `type T = t :: kind`
+                if self.eat(Tok::DColon) {
+                    self.ty_sig()?;
+                }
                 Decl::TypeSyn(name, vars, t)
             }
             Tok::Class => self.class()?,
@@ -1418,8 +1425,63 @@ impl<'a> Parser<'a> {
             return Ok(());
         }
 
+        if self.at(Tok::IParam) {
+            let (t, v) = self.param();
+            let r = self.any_rhs(Tok::Equals)?;
+            let d = self.decl(Decl::Clause(v, List::empty(), r), self.since(lo));
+            self.params.push((v, t));
+            self.save(d);
+            return Ok(());
+        }
         let head = self.op_expr()?;
         self.value_decl_from(lo, head)
+    }
+    /// The token `?x`, and the variable that a `let` gives its value to.
+    fn param(&mut self) -> (Token, Sym) {
+        let t = self.next();
+        let crate::lexer::Lit::Str(s) = &self.lexed.lits[t.val as usize] else { unreachable!() };
+        let s: String = std::iter::once('?').chain(s.iter().filter_map(|c| char::from_u32(*c))).collect();
+        (t, self.names.intern(&s))
+    }
+    /// `let ?x = a in e` is `let v = a in bindIP @"x" v e`: this makes the part after `in`.
+    fn with_params(&mut self, ds: List<DeclId>, mut e: ExprId) -> ExprId {
+        let ds: Vec<DeclId> = self.a.list(ds).collect();
+        for d in ds {
+            let Decl::Clause(v, ..) = self.a[d] else { continue };
+            let Some((_, t)) = self.params.iter().rev().find(|p| p.0 == v).copied() else { continue };
+            let (f, x) = self.at_name("bindIP", t);
+            let v = self.expr(Expr::Var(Name::unqual(v)), t.span);
+            let m = self.mark();
+            [x, v, e].into_iter().for_each(|a| self.save(a));
+            let l = self.list(m);
+            let span = self.a.expr_span(e);
+            e = self.expr(Expr::App(f, l), span);
+        }
+        e
+    }
+    /// In a block all statements after such a `let` are its body.
+    fn params_in_do(&mut self, l: List<StmtId>) -> List<StmtId> {
+        if self.params.is_empty() {
+            return l;
+        }
+        let mut ss: Vec<StmtId> = self.a.list(l).collect();
+        for i in (0..ss.len().saturating_sub(1)).rev() {
+            let Stmt::Let(ds) = self.a[ss[i]] else { continue };
+            let binds = |p: &Self| p.a.list(ds).any(|d| matches!(p.a[d], Decl::Clause(v, ..) if p.params.iter().any(|x| x.0 == v)));
+            if !binds(self) {
+                continue;
+            }
+            let span = self.a.stmt_span(ss[i + 1]).to(self.a.stmt_span(ss[ss.len() - 1]));
+            let m = self.mark();
+            ss.drain(i + 1..).for_each(|s| self.save(s));
+            let rest = self.list(m);
+            let e = self.expr(Expr::Do(rest), span);
+            let e = self.with_params(ds, e);
+            ss.push(self.stmt(Stmt::Expr(e), span));
+        }
+        let m = self.mark();
+        ss.into_iter().for_each(|s| self.save(s));
+        self.list(m)
     }
     fn value_decl_from(&mut self, lo: u32, head: ExprId) -> P<()> {
         if self.at(Tok::Comma) || self.at(Tok::DColon) {
@@ -1557,6 +1619,14 @@ impl<'a> Parser<'a> {
         }
         let guards = self.list(m);
         let wheres = self.where_block()?;
+        if !self.params.is_empty() && !wheres.is_empty() {
+            // Each guard is its statements and an expression.
+            for i in (guards.start..guards.start + guards.len).step_by(3) {
+                let at = i as usize + 2;
+                let e = self.with_params(wheres, ExprId(self.a.extra[at]));
+                self.a.extra[at] = e.0;
+            }
+        }
         Ok(self.rhs_node(Rhs { guards, wheres }, self.since(lo)))
     }
     fn guard_alt(&mut self, sep: Tok, what: &str) -> P<()> {
@@ -1622,6 +1692,20 @@ impl<'a> Parser<'a> {
             let bs = self.binders()?;
             let t = self.ty()?;
             return Ok(self.mkty(Type::Forall(bs, t), self.since(lo)));
+        }
+        if self.at(Tok::IParam) {
+            // `?x :: t` is the constraint `IP "x" t`.
+            let x = self.next();
+            self.expect(Tok::DColon, "`::'")?;
+            let t = self.ty()?;
+            let name = Name { q: self.names.intern("B'"), n: self.names.intern("IP") };
+            let c = self.mkty(Type::Con(name), x.span);
+            let l = self.mkty(Type::Lit(LitId(x.val)), x.span);
+            let m = self.mark();
+            self.save(l);
+            self.save(t);
+            let args = self.list(m);
+            return Ok(self.mkty(Type::App(c, args), self.since(lo)));
         }
         let t = self.optype()?;
         if self.at_sym(Tok::VarSym, self.known.percent) {
@@ -2048,7 +2132,8 @@ impl<'a> Parser<'a> {
                 self.next();
                 let ds = self.decls()?;
                 self.expect(Tok::In, "`in'")?;
-                Expr::Let(ds, self.exp()?)
+                let e = self.exp()?;
+                Expr::Let(ds, self.with_params(ds, e))
             }
             Tok::If => {
                 self.next();
@@ -2093,7 +2178,8 @@ impl<'a> Parser<'a> {
                     Ok(())
                 })?;
                 let l: List<StmtId> = self.list(m);
-                Expr::Do(if rec { self.segments(l, &from) } else { l })
+                let l = if rec { self.segments(l, &from) } else { l };
+                Expr::Do(self.params_in_do(l))
             }
             _ => return self.fexp(),
         };
@@ -2245,6 +2331,7 @@ impl<'a> Parser<'a> {
             }
             // It was a `let` expression, which may go on as an operand.
             let body = self.exp()?;
+            let body = self.with_params(ds, body);
             let e = self.expr(Expr::Let(ds, body), self.since(lo));
             return Ok(self.stmt(Stmt::Expr(e), self.since(lo)));
         }
@@ -2275,7 +2362,7 @@ impl<'a> Parser<'a> {
             Tok::VarId | Tok::QVarId | Tok::ConId | Tok::QConId | Tok::Underscore | Tok::LParen | Tok::LUnboxed
             | Tok::LBracket | Tok::Int | Tok::Frac | Tok::Char | Tok::Str | Tok::IntHash
             | Tok::WordHash | Tok::DoubleHash | Tok::FloatHash | Tok::CharHash | Tok::StrHash
-            | Tok::Tilde | Tok::Open | Tok::Splice | Tok::Quasi | Tok::Label => true,
+            | Tok::Tilde | Tok::Open | Tok::Splice | Tok::Quasi | Tok::Label | Tok::IParam => true,
             Tok::Tick => self.known.quotes,
             // BlockArguments
             Tok::Do | Tok::Backslash | Tok::Case | Tok::Let | Tok::If => true,
@@ -2477,9 +2564,9 @@ impl<'a> Parser<'a> {
                 let (q, n, l) = self.lexed.quasi[t.val as usize];
                 Expr::Quasi(Name { q, n }, LitId(l))
             }
-            Tok::Label => {
+            Tok::Label | Tok::IParam => {
                 self.next();
-                let (f, x) = self.at_name("fromLabel", t);
+                let (f, x) = self.at_name(if t.kind == Tok::Label { "fromLabel" } else { "ip" }, t);
                 let m = self.mark();
                 self.save(x);
                 Expr::App(f, self.list(m))
@@ -2693,6 +2780,16 @@ impl<'a> Parser<'a> {
         Ok(self.expr(node, self.since(lo)))
     }
 
+    /// An expression, or `f -> p` in a pattern.
+    fn list_item(&mut self) -> P<ExprId> {
+        let lo = self.lo();
+        let e = self.exp()?;
+        if !self.eat(Tok::RArrow) {
+            return Ok(e);
+        }
+        let p = self.exp()?;
+        Ok(self.expr(Expr::View(e, p), self.since(lo)))
+    }
     fn bracket(&mut self) -> P<ExprId> {
         let lo = self.lo();
         self.next();
@@ -2701,7 +2798,7 @@ impl<'a> Parser<'a> {
         if self.eat(Tok::RBracket) {
             return Ok(self.expr(Expr::List(List::empty()), self.since(lo)));
         }
-        let first = self.exp()?;
+        let first = self.list_item()?;
         let node = match self.cur().kind {
             Tok::DotDot => {
                 self.next();
@@ -2723,7 +2820,7 @@ impl<'a> Parser<'a> {
                 self.save(first);
                 let mut seq = None;
                 while self.eat(Tok::Comma) {
-                    let e = self.exp()?;
+                    let e = self.list_item()?;
                     if self.mark() == m + 1 && self.eat(Tok::DotDot) {
                         let to = if self.at(Tok::RBracket) { none } else { self.exp()? };
                         seq = Some(Expr::Seq(first, e, to));

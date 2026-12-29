@@ -161,6 +161,8 @@ pub struct Checker<'a> {
     tvs: Vec<(Sym, TvId)>,
     /// Type variables that patterns bind, with what they stand for.
     tv_alias: Vec<(TvId, Ty)>,
+    /// Parameters of synonyms that stand for another synonym with too few arguments.
+    syn_alias: Vec<(TvId, TyConId, Vec<Ty>)>,
     synonyms: FxMap<TyConId, (Vec<TvId>, Ty)>,
     pub module: ModId,
     pub errors: Vec<(ModId, Diag)>,
@@ -263,6 +265,7 @@ pub fn resume(done: Option<Checked>, h: &Hir, names: &mut Interner, main: Option
         eq_classes: Vec::new(),
         tvs: Vec::new(),
         tv_alias: Vec::new(),
+        syn_alias: Vec::new(),
         synonyms: FxMap::default(),
         module: ModId(0),
         errors: Vec::new(),
@@ -754,8 +757,20 @@ impl<'a> Checker<'a> {
             },
             HTy::Con(c) => self.con_ty(c, vec![], span),
             HTy::App(f, l) => {
+                if let HTy::Con(c) = self.h.tys[f.0 as usize] {
+                    if let Some(t) = self.liberal(c, l, span) {
+                        return t;
+                    }
+                }
                 let args: Vec<Ty> = self.h.list(l).map(|a| self.ty(a)).collect();
                 self.span = span;
+                if let HTy::Var(s) = self.h.tys[f.0 as usize] {
+                    let alias = self.tv_named(s).and_then(|v| self.syn_alias.iter().rev().find(|a| a.0 == v).cloned());
+                    if let Some((_, c, mut all)) = alias {
+                        all.extend(args);
+                        return self.con_ty(c, all, span);
+                    }
+                }
                 match self.h.tys[f.0 as usize] {
                     HTy::Con(c) => self.con_ty(c, args, span),
                     HTy::Class(c) => self.dict_ty(c, args, span),
@@ -862,6 +877,51 @@ impl<'a> Checker<'a> {
             _ => return None,
         })
     }
+    /// The synonym `d` in `d` or `d a b`, when it needs more arguments.
+    fn partial(&self, t: TId) -> Option<(TyConId, List<TId>)> {
+        let (d, l) = match self.h.tys[t.0 as usize] {
+            HTy::Con(d) => (d, List::empty()),
+            HTy::App(f, l) => match self.h.tys[f.0 as usize] {
+                HTy::Con(d) => (d, l),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let tc = self.h.tycon(d);
+        (tc.synonym.is_some() && (l.len as usize) < tc.vars.len()).then_some((d, l))
+    }
+    /// `T S` with synonyms `T` and `S`, where `S` gets its arguments inside of `T`.
+    fn liberal(&mut self, c: TyConId, l: List<TId>, span: Span) -> Option<Ty> {
+        let h = self.h;
+        let body = h.tycon(c).synonym?;
+        let vars = &h.tycon(c).vars;
+        if (l.len as usize) < vars.len() || self.syn_alias.len() > 50 || !h.list(l).any(|a| self.partial(a).is_some()) {
+            return None;
+        }
+        let (marks, mut own) = ((self.tv_alias.len(), self.syn_alias.len()), Vec::new());
+        let (mut plain, mut late) = (Vec::new(), Vec::new());
+        for (s, a) in vars.iter().zip(h.list(l)) {
+            let v = self.new_tv(*s);
+            own.push((*s, v));
+            match self.partial(a) {
+                Some((d, given)) => {
+                    let given = h.list(given).map(|t| self.ty(t)).collect();
+                    late.push((v, d, given));
+                }
+                None => plain.push((v, self.ty(a))),
+            }
+        }
+        let rest: Vec<Ty> = h.list(l).skip(vars.len()).map(|a| self.ty(a)).collect();
+        self.tv_alias.extend(plain);
+        self.syn_alias.extend(late);
+        let saved = std::mem::replace(&mut self.tvs, own);
+        let r = self.ty(body);
+        self.tvs = saved;
+        self.tv_alias.truncate(marks.0);
+        self.syn_alias.truncate(marks.1);
+        self.span = span;
+        Some(self.t.tys.apps(r, &rest))
+    }
     fn con_ty(&mut self, c: TyConId, args: Vec<Ty>, span: Span) -> Ty {
         let tc = self.h.tycon(c);
         let n = tc.vars.len();
@@ -923,6 +983,8 @@ impl<'a> Checker<'a> {
         if s.iter().any(|x| matches!(self.t.tys.node(x.1), TyNode::Forall(..))) {
             r = self.float(r);
         }
+        // Each use has variables of its own: one can be inside of another's scope.
+        let r = self.freshen(r);
         self.t.tys.apps(r, &args[n..])
     }
     /// `a -> b` with the quantifiers of `b` in front.
@@ -1626,6 +1688,17 @@ impl<'a> Checker<'a> {
                     self.fun(ms, Some(t), self.h.var(v).span);
                 }
                 BindKind::Pat(p, r) => {
+                    let mut inner = p;
+                    while let HPat::Bang(q) = self.h.pats[inner.0 as usize] {
+                        inner = q;
+                    }
+                    if let HPat::Var(v) = self.h.pats[inner.0 as usize] {
+                        let t = self.t.var_ty[v.0 as usize];
+                        if matches!(self.t.tys.node(t), TyNode::Forall(..)) {
+                            self.rhs(r, t);
+                            continue;
+                        }
+                    }
                     let t = self.fresh();
                     self.pat(p, t);
                     self.rhs(r, t);
@@ -1652,7 +1725,8 @@ impl<'a> Checker<'a> {
             return;
         }
         // The prompt has no monomorphism restriction.
-        restricted &= !self.h.modules[self.module.0 as usize].repl;
+        let module = &self.h.modules[self.module.0 as usize];
+        restricted &= !module.repl && !module.general;
         if restricted {
             for i in mark..self.wanted.len() {
                 self.demote(self.wanted[i].pred);

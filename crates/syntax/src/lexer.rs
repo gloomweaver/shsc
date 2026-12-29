@@ -35,6 +35,8 @@ pub enum Tok {
     Proj,
     /// `#x`, only with OverloadedLabels, in the same way.
     Label,
+    /// `?x`, with its name as a literal.
+    IParam,
     // Inserted by layout.
     VLBrace, VRBrace, VSemi,
     Eof,
@@ -132,6 +134,10 @@ struct Lexer<'a> {
     recursive: bool,
     record_dot: bool,
     labels: bool,
+    implicit: bool,
+    /// Column of an SCC pragma, and whether it begins a line: the token after it
+    /// stands there for the layout.
+    scc: Option<(u32, bool)>,
     unboxed: bool,
     lambda_case: bool,
     /// The settings outside of a splice's text.
@@ -187,6 +193,8 @@ pub fn lex_with(src: &str, names: &mut Interner, reserved: &Reserved, exts: &[St
         recursive: false,
         record_dot: false,
         labels: false,
+        implicit: false,
+        scc: None,
         unboxed: false,
         lambda_case: false,
         around: None,
@@ -253,7 +261,8 @@ impl<'a> Lexer<'a> {
     #[inline]
     fn push(&mut self, kind: Tok, lo: usize, col: u32, val: u32) {
         let span = Span::new(lo as u32, self.pos as u32);
-        self.out.toks.push(Token { kind, bol: self.bol, col, span, val });
+        let (col, bol) = self.scc.take().map_or((col, self.bol), |(c, b)| (c, self.bol || b));
+        self.out.toks.push(Token { kind, bol, col, span, val });
         self.bol = false;
     }
     fn push_lit(&mut self, kind: Tok, lo: usize, col: u32, lit: Lit) {
@@ -290,6 +299,7 @@ impl<'a> Lexer<'a> {
                 }
                 b'.' if self.record_dot && self.named(Tok::Proj) => {}
                 b'#' if self.labels && !self.glued() && self.named(Tok::Label) => {}
+                b'?' if self.implicit && self.named(Tok::IParam) => {}
                 b'(' => self.special(Tok::LParen),
                 b')' => self.special(Tok::RParen),
                 b'[' if (self.quotes || self.quasi) && self.open_quote() => {}
@@ -454,6 +464,9 @@ impl<'a> Lexer<'a> {
         }
         if self.b[lo..].starts_with(b"{-#") {
             self.pragma();
+            if self.scc.is_none() && self.src[lo + 3..].trim_start().get(..4).is_some_and(|w| w.eq_ignore_ascii_case("scc ")) {
+                self.scc = Some((self.col(), self.bol));
+            }
         }
         let bol = self.bol;
         let mut depth = 0;
@@ -525,6 +538,7 @@ impl<'a> Lexer<'a> {
             "QuasiQuotes" => self.quasi = true,
             "OverloadedRecordDot" => self.record_dot = true,
             "OverloadedLabels" => self.labels = true,
+            "ImplicitParams" => self.implicit = true,
             "RecursiveDo" => self.recursive = true,
             "NumDecimals" => self.decimals = true,
             "LambdaCase" | "GHC2024" => self.lambda_case = true,

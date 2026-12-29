@@ -2,9 +2,10 @@
 {-# LANGUAGE UnboxedTuples #-}
 {-# LANGUAGE NoImplicitPrelude #-}
 
-module GHC.Classes (Eq (..), Ord (..), (&&), (||), not, eqInt, neInt, gtInt, geInt, ltInt, leInt, compareInt, compareInt#, eqWord, neWord, gtWord, geWord, ltWord, leWord, compareWord, compareWord#, eqChar, neChar, eqFloat, eqDouble, divInt#, modInt#, divModInt#) where
+module GHC.Classes (Eq (..), Ord (..), (&&), (||), not, eqInt, neInt, gtInt, geInt, ltInt, leInt, compareInt, compareInt#, eqWord, neWord, gtWord, geWord, ltWord, leWord, compareWord, compareWord#, eqChar, neChar, eqFloat, eqDouble, IP (..), divInt#, modInt#, divModInt#) where
 
 import GHC.Prim
+import Shsc.Base (IP (..))
 import Shsc.Std
 
 eqInt, neInt, gtInt, geInt, ltInt, leInt :: Int -> Int -> Bool

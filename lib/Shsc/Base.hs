@@ -2523,6 +2523,18 @@ instance (Semigroup a, Semigroup b, Semigroup c) => Semigroup (a, b, c) where
 instance (Monoid a, Monoid b, Monoid c) => Monoid (a, b, c) where
   mempty = (mempty, mempty, mempty)
 
+instance (Semigroup a, Semigroup b, Semigroup c, Semigroup d) => Semigroup (a, b, c, d) where
+  (a, b, c, d) <> (a', b', c', d') = (a <> a', b <> b', c <> c', d <> d')
+
+instance (Monoid a, Monoid b, Monoid c, Monoid d) => Monoid (a, b, c, d) where
+  mempty = (mempty, mempty, mempty, mempty)
+
+instance (Semigroup a, Semigroup b, Semigroup c, Semigroup d, Semigroup e) => Semigroup (a, b, c, d, e) where
+  (a, b, c, d, e) <> (a', b', c', d', e') = (a <> a', b <> b', c <> c', d <> d', e <> e')
+
+instance (Monoid a, Monoid b, Monoid c, Monoid d, Monoid e) => Monoid (a, b, c, d, e) where
+  mempty = (mempty, mempty, mempty, mempty, mempty)
+
 instance Functor ((,) a) where
   fmap f (x, y) = (x, f y)
 
@@ -3869,6 +3881,90 @@ instance (Read a, Read b, Read c) => Read (a, b, c) where
           ]
       )
 
+instance (Read a, Read b, Read c, Read d) => Read (a, b, c, d) where
+  readsPrec _ =
+    readParen
+      False
+      ( \r ->
+          [ ((a, b, c, d), z)
+          | ("(", s0) <- lex r,
+            (a, t0) <- reads s0,
+            (",", s1) <- lex t0,
+            (b, t1) <- reads s1,
+            (",", s2) <- lex t1,
+            (c, t2) <- reads s2,
+            (",", s3) <- lex t2,
+            (d, t3) <- reads s3,
+            (")", z) <- lex t3
+          ]
+      )
+
+instance (Read a, Read b, Read c, Read d, Read e) => Read (a, b, c, d, e) where
+  readsPrec _ =
+    readParen
+      False
+      ( \r ->
+          [ ((a, b, c, d, e), z)
+          | ("(", s0) <- lex r,
+            (a, t0) <- reads s0,
+            (",", s1) <- lex t0,
+            (b, t1) <- reads s1,
+            (",", s2) <- lex t1,
+            (c, t2) <- reads s2,
+            (",", s3) <- lex t2,
+            (d, t3) <- reads s3,
+            (",", s4) <- lex t3,
+            (e, t4) <- reads s4,
+            (")", z) <- lex t4
+          ]
+      )
+
+instance (Read a, Read b, Read c, Read d, Read e, Read f) => Read (a, b, c, d, e, f) where
+  readsPrec _ =
+    readParen
+      False
+      ( \r ->
+          [ ((a, b, c, d, e, f), z)
+          | ("(", s0) <- lex r,
+            (a, t0) <- reads s0,
+            (",", s1) <- lex t0,
+            (b, t1) <- reads s1,
+            (",", s2) <- lex t1,
+            (c, t2) <- reads s2,
+            (",", s3) <- lex t2,
+            (d, t3) <- reads s3,
+            (",", s4) <- lex t3,
+            (e, t4) <- reads s4,
+            (",", s5) <- lex t4,
+            (f, t5) <- reads s5,
+            (")", z) <- lex t5
+          ]
+      )
+
+instance (Read a, Read b, Read c, Read d, Read e, Read f, Read g) => Read (a, b, c, d, e, f, g) where
+  readsPrec _ =
+    readParen
+      False
+      ( \r ->
+          [ ((a, b, c, d, e, f, g), z)
+          | ("(", s0) <- lex r,
+            (a, t0) <- reads s0,
+            (",", s1) <- lex t0,
+            (b, t1) <- reads s1,
+            (",", s2) <- lex t1,
+            (c, t2) <- reads s2,
+            (",", s3) <- lex t2,
+            (d, t3) <- reads s3,
+            (",", s4) <- lex t3,
+            (e, t4) <- reads s4,
+            (",", s5) <- lex t4,
+            (f, t5) <- reads s5,
+            (",", s6) <- lex t5,
+            (g, t6) <- reads s6,
+            (")", z) <- lex t6
+          ]
+      )
+
 deriving instance Read Bool
 
 deriving instance Read Ordering
@@ -4077,6 +4173,15 @@ data Symbol
 -- | With @OverloadedLabels@ the expression @#name@ is @fromLabel \@"name"@.
 class IsLabel (x :: Symbol) a where
   fromLabel :: a
+
+-- | An implicit parameter: with @ImplicitParams@ the type @?x :: a@ is @IP "x" a@,
+-- and the expression @?x@ is @ip \@"x"@.
+class IP (x :: Symbol) a | x -> a where
+  ip :: a
+
+-- | What @let ?x = a in r@ becomes.
+bindIP :: forall x a r. a -> ((IP x a) => r) -> r
+bindIP a r = withDict @(IP x a) a r
 
 -- | That records of the type @r@ have a field @x@ of type @a@. The compiler solves this
 -- for fields; instances can add more. With @OverloadedRecordDot@ the expression @r.x@ is

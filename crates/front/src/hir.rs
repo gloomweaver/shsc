@@ -265,6 +265,8 @@ pub struct Module {
     pub src: String,
     /// Typed at the interactive prompt, which has rules of its own.
     pub repl: bool,
+    /// Without the monomorphism restriction.
+    pub general: bool,
     /// Of a C header.
     pub c: Option<std::sync::Arc<cimport::CModule>>,
 }
@@ -479,7 +481,7 @@ known! {
         c_eq "Eq", c_ord "Ord", c_show "Show", c_num "Num", c_integral "Integral",
         c_fractional "Fractional", c_monad "Monad", c_enum "Enum", c_is_string "IsString", c_typeable "Typeable",
         c_coercible "Coercible", c_nat "KnownNat", c_symbol "KnownSymbol", c_char "KnownChar",
-        c_with_dict "WithDict", c_has_field "HasField", c_equal "Equal#", c_unit "CUnit#", c_pair "CPair#",
+        c_with_dict "WithDict", c_has_field "HasField", c_equal "Equal#", c_unit "CUnit#", c_pair "CPair#", c_ip "IP",
     }
 }
 
@@ -504,13 +506,14 @@ save_struct! {
 /// Without what only modules of the prompt and C headers have; those are never saved.
 impl syntax::save::Save for Module {
     fn put(&self, o: &mut syntax::save::Out) {
-        let Module { name, file, src, repl, c } = self;
+        let Module { name, file, src, repl, general, c } = self;
         assert!(!repl && c.is_none());
         name.put(o);
         file.put(o);
         src.put(o);
+        general.put(o);
     }
     fn get(i: &mut syntax::save::In) -> Self {
-        Module { name: Sym::get(i), file: String::get(i), src: String::get(i), repl: false, c: None }
+        Module { name: Sym::get(i), file: String::get(i), src: String::get(i), general: bool::get(i), repl: false, c: None }
     }
 }

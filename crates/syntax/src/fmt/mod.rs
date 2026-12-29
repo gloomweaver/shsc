@@ -46,7 +46,7 @@ fn run(src: &str, runs: u32) -> Result<String, Box<Diag>> {
     }
     // Here it matters where there is space, and the parser does not tell.
     if let Some(e) = ["OverloadedRecordDot", "OverloadedRecordUpdate", "OverloadedLabels", "QualifiedDo", "NegativeLiterals", "LexicalNegation",
-        "ExtendedLiterals", "HexFloatLiterals", "NondecreasingIndentation", "RecursiveDo"].iter().find(|e| a.on(e)) {
+        "ExtendedLiterals", "HexFloatLiterals", "NondecreasingIndentation", "RecursiveDo", "ImplicitParams"].iter().find(|e| a.on(e)) {
         return refuse(e);
     }
     if (a.on("TemplateHaskell") || a.on("TemplateHaskellQuotes")) && a.splices() {
@@ -151,7 +151,9 @@ impl<'a> Source<'a> {
         for (i, t) in self.toks.iter().enumerate() {
             let mut prags: Vec<Span> = Vec::new();
             while let Some(m) = self.comments.get(c).filter(|m| m.sp.lo < t.span.lo) {
-                if m.sp.lo >= self.header && is_decl(m) && !m.after_code { prags.push(m.sp) } else { rest.push(m.clone()) }
+                // `{-# SCC "a" #-} e` is an expression.
+                let of_code = self.src[m.sp.lo as usize + 3..].trim_start().starts_with("SCC") && !self.src[m.sp.hi as usize..t.span.lo as usize].contains('\n');
+                if m.sp.lo >= self.header && is_decl(m) && !m.after_code && !of_code { prags.push(m.sp) } else { rest.push(m.clone()) }
                 c += 1;
             }
             let col = |s: Span| {

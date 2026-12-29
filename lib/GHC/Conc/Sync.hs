@@ -9,6 +9,8 @@ module GHC.Conc.Sync
     threadCapability,
     fromThreadId,
     showThreadId,
+    withMVar,
+    modifyMVar_,
   )
 where
 

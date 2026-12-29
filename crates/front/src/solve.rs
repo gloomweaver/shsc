@@ -1555,17 +1555,17 @@ impl Checker<'_> {
                     head = Some(self.t.tys.con(k, rest));
                 }
             }
-            TyNode::Forall(vs, _, b) => {
-                let from = out.len();
-                self.around(c, b, v, out);
-                // What is about its own variables has to follow from its own context.
-                let vs = self.t.tys.vec(vs);
-                let new = out.split_off(from);
-                out.extend(new.into_iter().filter(|p| {
+            TyNode::Forall(vs, ps, b) => {
+                // What the variables here need has to come from their own context.
+                let (vs, ps) = (self.t.tys.vec(vs), self.t.tys.vec(ps));
+                let mut own = Vec::new();
+                self.around(c, b, v, &mut own);
+                for p in own {
                     free.clear();
-                    self.t.tys.free_vars(*p, &mut free);
-                    !free.iter().any(|v| vs.contains(v))
-                }));
+                    self.t.tys.free_vars(p, &mut free);
+                    let p = if vs.iter().any(|v| free.contains(v)) { self.t.tys.forall(&vs, &ps, p) } else { p };
+                    out.push(p);
+                }
             }
             _ => {}
         }

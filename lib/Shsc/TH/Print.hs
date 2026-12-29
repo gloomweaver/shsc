@@ -109,7 +109,7 @@ litText l = case l of
   DoublePrimL r -> decimal "##" r
   StringPrimL ws -> show (map (toEnum . fromIntegral) ws :: String) ++ "#"
   CharPrimL c -> show c ++ "#"
-  BytesPrimL _ -> error "a splice with BytesPrimL is not supported"
+  BytesPrimL b -> show (show b) ++ "#"
 
 signed :: Integer -> String -> String
 signed n end = if n < 0 then parens (show n ++ end) else show n ++ end
