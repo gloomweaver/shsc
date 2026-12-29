@@ -41,7 +41,7 @@ async function start() {
     "shsc",
     { command, args: ["lsp"] },
     {
-      documentSelector: [{ scheme: "file", language: "haskell" }],
+      documentSelector: ["haskell", "literate haskell"].map((language) => ({ scheme: "file", language })),
       synchronize: { fileEvents: files },
       initializationOptions: { sourceDirs: vscode.workspace.getConfiguration("shsc").get("sourceDirs") },
     }

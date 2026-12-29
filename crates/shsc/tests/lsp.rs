@@ -584,6 +584,44 @@ fn auto_import_c() {
     assert!(e.after(&a[0]["edit"], "Main.hs").starts_with("import C \"vec.h\" as V\n\nmain"));
 }
 
+/// The editor may have less open than the project, and need not say what changes on disk.
+#[test]
+fn projects() {
+    let mut e = Editor::new("projects", &[
+        ("one/shsc.yaml", "name: one\nversion: 0.1.0\nexecutables: {one: {source-dirs: app}}\n"), ("one/app/Main.hs", "import Lib\nmain = print lib\n"),
+        ("one/src/Lib.hs", "module Lib where\n\nlib :: Int\nlib = 1\n"), ("one/src/Use.hs", "module Use where\n\nimport Lib\n\nuse :: Int\nuse = lib\n"),
+        ("two/shsc.yaml", "name: two\nversion: 0.1.0\n"), ("two/src/Lib.hs", "module Lib where\n\nlib :: Char\nlib = 'c'\n"),
+        ("two/src/Main.hs", "module Main where\n\nimport Lib\nimport New\n\nmain :: IO ()\nmain = print (lib, new)\n"),
+    ]);
+    // Each file is part of the project around it.
+    e.open("one/src/Use.hs");
+    assert_eq!(e.problems("one/src/Use.hs"), [""; 0]);
+    e.open("two/src/Main.hs");
+    let p = e.problems("two/src/Main.hs");
+    assert!(p.len() == 1 && p[0].contains("New"), "{p:?}");
+    assert!(e.jump("definition", "two/src/Main.hs", "lib,", 1).1.ends_with("two/src/Lib.hs"));
+    // Nobody tells the server of a new file, or of a change.
+    std::fs::write(e.dir.join("two/src/New.hs"), "module New where\n\nnew :: Int\nnew = 1\n").unwrap();
+    while !e.problems("two/src/Main.hs").is_empty() {}
+    std::fs::write(e.dir.join("two/src/New.hs"), "module New where\n\nnewer :: Int\nnewer = 1\n").unwrap();
+    while !e.problems("two/src/Main.hs").iter().any(|p| p.contains("`new'")) {}
+
+    // Only a folder of the project is open.
+    let root = e.uri("one/app");
+    let mut small = Editor::new("projects-small", &[("empty", "")]);
+    small.dir = e.dir.clone();
+    small.ask("initialize", obj! { "rootUri": root, "capabilities": obj! {} });
+    small.open("one/src/Use.hs");
+    let uri = small.uri("one/src/Use.hs");
+    let p = obj! { "textDocument": obj! { "uri": uri }, "position": small.at("one/src/Use.hs", "lib\n", 0), "context": obj! { "includeDeclaration": true } };
+    let r = small.ask("textDocument/references", p);
+    let mut files: Vec<&str> = r.items().iter().map(|x| x["uri"].str().unwrap().rsplit('/').next().unwrap()).collect();
+    files.sort();
+    files.dedup();
+    assert!(files.contains(&"Lib.hs") && files.contains(&"Use.hs"), "{r}");
+    assert!(r.items().iter().all(|x| x["uri"].str().unwrap().contains("/one/")), "{r}");
+}
+
 #[test]
 fn renaming() {
     let mut e = project("rename");

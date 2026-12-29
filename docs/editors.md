@@ -20,6 +20,10 @@ Modules are looked for next to the file, in the folder its module name implies, 
 the `hs-source-dirs` of the nearest `.cabal` file, and in folders given with `-iDIR`.
 In a project with a `shsc.yaml` also in its packages, once `shsc install` has fetched them.
 
+A file belongs to the project of the nearest `shsc.yaml` above it. This does not depend on
+what the editor has open: it may be the project, a folder in it, or one with several projects.
+Changes to other files on disk are noticed after a second.
+
 ## Imports
 
 A name that is not in scope is offered while you type, and accepting it adds the import.
@@ -83,6 +87,11 @@ It needs version 0.11 or later and no plugins. Copy `editors/nvim/shsc.lua` to
 | `<C-n>`, `<C-y>` | select and accept a completion |
 | `<leader>f` | format the file |
 | `<leader>h` | type hints on or off |
+| `<C-s>` | while typing: the types of a function's arguments |
+| `grx` | add the signature shown above a definition (Neovim 0.12) |
+
+It does what the extension for VS Code does. Settings go in `init.lua`: `vim.g.shsc_path`
+names another `shsc`, and `vim.g.shsc_source_dirs = { "gen" }` more folders with modules.
 
 To format whenever a file is saved, put `vim.g.shsc_format_on_save = true` in `init.lua`.
 

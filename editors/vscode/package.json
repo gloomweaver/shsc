@@ -17,7 +17,8 @@
   ],
   "main": "./dist/extension.js",
   "activationEvents": [
-    "onLanguage:haskell"
+    "onLanguage:haskell",
+    "onLanguage:literate haskell"
   ],
   "contributes": {
     "languages": [
@@ -28,6 +29,16 @@
         ],
         "extensions": [
           ".hs"
+        ],
+        "configuration": "./language.json"
+      },
+      {
+        "id": "literate haskell",
+        "aliases": [
+          "Literate Haskell"
+        ],
+        "extensions": [
+          ".lhs"
         ],
         "configuration": "./language.json"
       }

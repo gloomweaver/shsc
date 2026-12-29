@@ -21,7 +21,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc::{channel, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use syntax::span::{Diag, Span};
 use text::*;
 
@@ -62,6 +62,8 @@ struct Server {
     /// Files whose list of problems in the editor is not empty.
     shown: HashSet<PathBuf>,
     known: Known,
+    /// Files on disk that each open file was checked with, and when they changed.
+    disk: HashMap<PathBuf, Vec<(PathBuf, Option<SystemTime>)>>,
     requests: u32,
     down: bool,
 }
@@ -122,6 +124,7 @@ pub fn main(lib: PathBuf, dirs: Vec<PathBuf>, units: fn(&Path) -> Result<Vec<Uni
         found: HashMap::new(),
         shown: HashSet::new(),
         known: Known::default(),
+        disk: HashMap::new(),
         requests: 0,
         down: false,
     };
@@ -140,7 +143,7 @@ pub fn main(lib: PathBuf, dirs: Vec<PathBuf>, units: fn(&Path) -> Result<Vec<Uni
             // `shsc link` and `shsc get` change what an open file can import.
             let m = rx.recv_timeout(Duration::from_secs(1));
             if matches!(m, Err(RecvTimeoutError::Timeout)) {
-                if s.e.moved() {
+                if s.e.moved() || s.stale() {
                     s.changed(None);
                 } else if let Some(f) = s.last.clone().filter(|f| s.e.open.contains_key(f)) {
                     // So that the first completion does not have to wait for it.
@@ -226,6 +229,7 @@ impl Server {
                 self.e.open.remove(&f);
                 self.versions.remove(&f);
                 self.found.remove(&f);
+                self.disk.remove(&f);
                 self.changed(None);
                 self.publish();
             }
@@ -276,6 +280,8 @@ impl Server {
         match self.analysis(f) {
             Err(m) => by_file.get_mut(f).unwrap().push(problem(&src, &Diag::new(Span::default(), m), units)),
             Ok(i) => {
+                let used = self.used(i);
+                self.disk.insert(f.into(), used);
                 let a = &self.fresh[i];
                 for (g, d) in &a.errors {
                     let text = a.f.out.hir.modules.iter().find(|m| m.file == *g).map_or("", |m| &m.src);
@@ -291,6 +297,47 @@ impl Server {
             notify("window/showMessage", obj! { "type": 2, "message": m });
         }
         self.publish();
+    }
+
+    /// The modules of an analysis that are read from disk, and where missing ones
+    /// would be. Not every editor says when files change.
+    fn used(&mut self, i: usize) -> Vec<(PathBuf, Option<SystemTime>)> {
+        let file = self.fresh[i].file.clone();
+        let (units, unit) = self.e.project(&file);
+        let mut dirs = self.e.roots(&file);
+        dirs.extend(units.get(unit as usize).into_iter().flat_map(|u| u.dirs.clone()));
+        let mut out: Vec<PathBuf> = Vec::new();
+        for s in self.fresh[i].tail.iter().filter(|s| s.c.is_none()) {
+            if s.missing {
+                let name = self.e.names.str(s.name).replace('.', "/") + ".hs";
+                out.extend(dirs.iter().map(|d| d.join(&name)));
+            } else if !s.file.contains("/.shsc/store/") {
+                out.push(s.file.clone().into());
+            }
+        }
+        out.retain(|f| !self.e.open.contains_key(f));
+        out.into_iter().map(|f| (f.clone(), changed_at(&f))).collect()
+    }
+    /// Has one of them changed? Says so once.
+    fn stale(&mut self) -> bool {
+        let n = self.disk.len();
+        self.disk.retain(|_, l| l.iter().all(|(f, t)| changed_at(f) == *t));
+        self.disk.len() < n
+    }
+
+    /// Where the user's code is: the folders that the editor has open, and the
+    /// projects of open files, which may be larger.
+    fn folders(&self) -> Vec<PathBuf> {
+        let mut out = self.roots.clone();
+        for f in self.e.open.keys().filter(|f| !f.starts_with(&self.e.lib) && !f.iter().any(|p| p == ".shsc")) {
+            out.extend(f.ancestors().skip(1).find(|d| d.join("shsc.yaml").is_file()).map(Path::to_path_buf));
+        }
+        out.sort();
+        out.dedup();
+        // One inside another is looked through with that.
+        let all = out.clone();
+        out.retain(|d| !all.iter().any(|a| a != d && d.starts_with(a)));
+        out
     }
 
     /// Sends what changed. An open file reports about itself; others are
@@ -733,7 +780,7 @@ impl Server {
 
     /// Files that may mention `word`.
     fn mentions(&self, word: &str, also: &Path) -> Vec<PathBuf> {
-        let mut files: Vec<PathBuf> = self.roots.iter().flat_map(|r| features::haskell_files(r)).collect();
+        let mut files: Vec<PathBuf> = self.folders().iter().flat_map(|r| features::haskell_files(r)).collect();
         files.extend(self.e.open.keys().cloned());
         files.push(also.into());
         files.sort();
@@ -875,7 +922,7 @@ impl Server {
 
     fn workspace_symbols(&mut self, query: &str) -> Json {
         let q = query.to_lowercase();
-        let mut files: Vec<PathBuf> = self.roots.iter().flat_map(|r| features::haskell_files(r)).collect();
+        let mut files: Vec<PathBuf> = self.folders().iter().flat_map(|r| features::haskell_files(r)).collect();
         files.extend(self.e.open.keys().cloned());
         files.sort();
         files.dedup();
@@ -895,6 +942,9 @@ impl Server {
     }
 }
 
+fn changed_at(f: &Path) -> Option<SystemTime> {
+    std::fs::metadata(f).and_then(|m| m.modified()).ok()
+}
 fn problem(src: &str, d: &Diag, u: Units) -> Json {
     diagnostic(src, d, 1, u)
 }
