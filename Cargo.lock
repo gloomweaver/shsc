@@ -62,7 +62,7 @@ dependencies = [
 
 [[package]]
 name = "back"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -123,7 +123,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "cimport"
-version = "0.2.4"
+version = "0.2.5"
 
 [[package]]
 name = "cmake"
@@ -384,7 +384,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "front"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "cimport",
  "syntax",
@@ -516,7 +516,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lsp"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "cimport",
  "front",
@@ -532,7 +532,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "mid"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "front",
  "syntax",
@@ -574,7 +574,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pkg"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "cimport",
  "flate2",
@@ -630,7 +630,7 @@ dependencies = [
 
 [[package]]
 name = "repl"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "back",
  "front",
@@ -752,7 +752,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "shsc"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "back",
  "cimport",
@@ -811,7 +811,7 @@ dependencies = [
 
 [[package]]
 name = "syntax"
-version = "0.2.4"
+version = "0.2.5"
 
 [[package]]
 name = "tar"
