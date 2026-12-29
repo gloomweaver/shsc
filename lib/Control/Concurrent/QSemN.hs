@@ -1,6 +1,6 @@
 module Control.Concurrent.QSemN (QSemN, newQSemN, waitQSemN, signalQSemN) where
 import Control.Monad (when)
-import Hs2.Conc
+import Ghs.Conc
 
 -- | Free units and, oldest first, what others wait for.
 newtype QSemN = QSemN (MVar (Int, [(Int, MVar ())]))

@@ -1,8 +1,8 @@
 module GHC.Conc.Sync
-  ( module Hs2.Conc, numCapabilities, getNumProcessors, labelThread, getNumCapabilities, setNumCapabilities, forkOn, threadCapability
+  ( module Ghs.Conc, numCapabilities, getNumProcessors, labelThread, getNumCapabilities, setNumCapabilities, forkOn, threadCapability
   ) where
 import Control.Concurrent
-import Hs2.Conc (ThreadId, ThreadStatus(..), BlockReason(..), forkIO, forkIOWithUnmask, myThreadId, killThread, throwTo, yield, threadDelay, threadStatus, STM, TVar, atomically, retry, orElse, throwSTM, catchSTM, unsafeIOToSTM, newTVar, newTVarIO, readTVar, readTVarIO, writeTVar)
+import Ghs.Conc (ThreadId, ThreadStatus(..), BlockReason(..), forkIO, forkIOWithUnmask, myThreadId, killThread, throwTo, yield, threadDelay, threadStatus, STM, TVar, atomically, retry, orElse, throwSTM, catchSTM, unsafeIOToSTM, newTVar, newTVarIO, readTVar, readTVarIO, writeTVar)
 
 numCapabilities :: Int
 numCapabilities = 1

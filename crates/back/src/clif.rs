@@ -376,7 +376,7 @@ fn make(
     }
     g.b.seal_all_blocks();
     g.b.finalize(isa.frontend_config());
-    if std::env::var_os("HS2_CLIF").is_some() {
+    if std::env::var_os("GHS_CLIF").is_some() {
         if let Job::Code(i) = job {
             eprintln!("; {}.{i}\n{}", p.codes[*i].name, ctx.func.display());
         }

@@ -1,4 +1,4 @@
-# hs2: a fast Haskell compiler and toolchain
+# ghs (Glasgow Haskell Slop): a fast Haskell compiler and toolchain
 
 Goal: beat GHC's compile times while growing from Haskell 2010 to `GHC2024`.
 
@@ -7,8 +7,8 @@ Goal: beat GHC's compile times while growing from Haskell 2010 to `GHC2024`.
 | Topic | Decision | Status |
 | --- | --- | --- |
 | Implementation language | Rust, stable toolchain | chosen as default, can still change |
-| Building hs2 itself | debug builds may use rustc's Cranelift backend (`./dev`); it must never be needed | chosen |
-| Measuring compile speed | always with an optimized (`--release`) build of hs2 | chosen |
+| Building ghs itself | debug builds may use rustc's Cranelift backend (`./dev`); it must never be needed | chosen |
+| Measuring compile speed | always with an optimized (`--release`) build of ghs | chosen |
 | Haskell dev builds | Cranelift library, first backend to be built | chosen |
 | Haskell optimized builds | generated C compiled with clang; direct LLVM only if nofib shows the C route holds runtime speed back | chosen |
 | Compilation unit | whole program: parse and check every module, drop unreachable code, then generate code | chosen for Stage 1 |
@@ -20,7 +20,7 @@ Goal: beat GHC's compile times while growing from Haskell 2010 to `GHC2024`.
 ## Pipeline
 
 Every pass is a function from one flat, index-based structure to the next. Every
-structure has a human-readable dump: `hs2 dump <stage> FILE.hs`.
+structure has a human-readable dump: `ghs dump <stage> FILE.hs`.
 
 | # | Pass | Crate / module | Input to output | Dump |
 | --- | --- | --- | --- | --- |

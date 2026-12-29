@@ -5,7 +5,7 @@ module Data.Char
   , GeneralCategory(..), generalCategory
   , toUpper, toLower, toTitle, digitToInt, intToDigit, ord, chr, showLitChar, lexLitChar, readLitChar
   ) where
-import Hs2.Base
+import Ghs.Base
 
 isLetter, isPunctuation, isSymbol, isSeparator, isMark, isNumber, isLatin1 :: Char -> Bool
 isLetter = isAlpha

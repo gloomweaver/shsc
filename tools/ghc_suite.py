@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs GHC's own `compile_and_run` tests through hs2.
+"""Runs GHC's own `compile_and_run` tests through ghs.
 
   ghc_suite.py select              find the Haskell 2010 tests (slow, uses GHC)
   ghc_suite.py run [NAME...]       run them and print a summary
@@ -16,7 +16,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = os.environ.get("GHC_TESTS", os.path.expanduser("~/ref/ghc/testsuite/tests"))
 LIST = os.path.join(ROOT, "tests/suites/haskell2010.json")
 GHC = os.environ.get("GHC", os.path.expanduser("~/.ghcup/bin/ghc"))
-HS2 = os.environ.get("HS2", os.path.join(ROOT, "target/release/hs2"))
+GHS = os.environ.get("GHS", os.path.join(ROOT, "target/release/ghs"))
 JOBS = int(os.environ.get("JOBS", "6"))
 
 
@@ -75,7 +75,7 @@ def source(t):
             return p
 
 
-# hs2's programs reserve large stacks, so the collector limits them instead.
+# ghs's programs reserve large stacks, so the collector limits them instead.
 ENV = dict(os.environ, GC_MAXIMUM_HEAP_SIZE="1500000000")
 
 
@@ -167,10 +167,10 @@ def choose(t, tmp):
 def check(t, tmp):
     d = workdir(t, tmp)
     try:
-        exe = os.path.join(d, "hs2.exe")
+        exe = os.path.join(d, "ghs.exe")
         src = os.path.basename(source(t))
         try:
-            r = subprocess.run([HS2, "build", src, "-o", exe], cwd=d, capture_output=True, timeout=60)
+            r = subprocess.run([GHS, "build", src, "-o", exe], cwd=d, capture_output=True, timeout=60)
         except subprocess.TimeoutExpired:
             return "compile", "timeout"
         if r.returncode:

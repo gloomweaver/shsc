@@ -30,7 +30,7 @@ pub struct Loader<'a> {
     main: Sym,
 }
 
-pub const BASE: &str = "Hs2.Base";
+pub const BASE: &str = "Ghs.Base";
 
 impl<'a> Loader<'a> {
     pub fn new(names: &'a mut Interner, dirs: Vec<PathBuf>) -> Loader<'a> {
@@ -49,7 +49,7 @@ impl<'a> Loader<'a> {
         }
     }
 
-    /// Loads `file` and everything it imports. `Hs2.Base` always comes first.
+    /// Loads `file` and everything it imports. `Ghs.Base` always comes first.
     pub fn program(&mut self, file: &Path) -> Result<(), String> {
         self.module(self.base, "<command line>")?;
         self.file(file, None)?;

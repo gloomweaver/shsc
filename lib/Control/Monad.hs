@@ -4,7 +4,7 @@ module Control.Monad
   , forever, void, join, msum, mplus, mfilter, filterM, mapAndUnzipM, zipWithM, zipWithM_, foldM, foldM_, replicateM, replicateM_
   , guard, when, unless, liftM, liftM2, liftM3, ap, (<$!>), (<$>)
   ) where
-import Hs2.Base
+import Ghs.Base
 
 infixl 4 <$!>
 (<$!>) :: Monad m => (a -> b) -> m a -> m b

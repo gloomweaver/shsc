@@ -1,7 +1,7 @@
 {-# LANGUAGE NoImplicitPrelude, MagicHash #-}
 -- Fixed-width integers, each held in a full Int#.
-module Hs2.Sized (Int8(..), Int16(..), Int32(..), Int64(..), Word8(..), Word16(..), Word32(..), Word64(..), byteSwap16, byteSwap32, byteSwap64) where
-import Hs2.Base
+module Ghs.Sized (Int8(..), Int16(..), Int32(..), Int64(..), Word8(..), Word16(..), Word32(..), Word64(..), byteSwap16, byteSwap32, byteSwap64) where
+import Ghs.Base
 import Data.Bits
 
 data Int8 = I8# Int#

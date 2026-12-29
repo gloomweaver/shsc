@@ -1,6 +1,6 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 module System.IO.Unsafe (unsafePerformIO, unsafeInterleaveIO, unsafeDupablePerformIO) where
-import Hs2.Base
+import Ghs.Base
 
 unsafeDupablePerformIO :: IO a -> a
 unsafeDupablePerformIO = unsafePerformIO

@@ -5,7 +5,7 @@
 -- Primitive types end in #. Int#, Word#, Char#, Double# and Float# are unboxed.
 -- `Ret# a` is the result of a side effect: a returned but unevaluated `a`.
 -- `World#` carries no data; it only orders effects.
-module Hs2.Base where
+module Ghs.Base where
 
 infixr 9  .
 infixr 8  ^, ^^, **

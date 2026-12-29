@@ -1,6 +1,6 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 module Control.Monad.ST (ST, runST, stToIO, RealWorld) where
-import Hs2.Base
+import Ghs.Base
 
 data RealWorld
 stToIO :: ST RealWorld a -> IO a

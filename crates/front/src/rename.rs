@@ -511,7 +511,7 @@ impl<'a> Renamer<'a> {
         );
         self.h.known = k;
         if !missing.is_empty() {
-            self.err(Span::default(), format!("Hs2.Base does not define: {}", missing.join(", ")));
+            self.err(Span::default(), format!("Ghs.Base does not define: {}", missing.join(", ")));
         }
     }
 

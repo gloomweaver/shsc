@@ -20,7 +20,7 @@ fn runtime() -> Result<PathBuf, String> {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cache")))
         .unwrap_or_else(std::env::temp_dir)
-        .join("hs2");
+        .join("ghs");
     let obj = base.join(format!("rt-{hash:016x}.o"));
     if obj.exists() {
         return Ok(obj);

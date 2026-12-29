@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compiles and runs nofib's imaginary and spectral programs.
 
-  nofib.py check [NAME...]   build with hs2, run on the FAST input, compare
+  nofib.py check [NAME...]   build with ghs, run on the FAST input, compare
                              stdout and exit code with the program GHC builds
   nofib.py bench [NAME...]   one at a time: compile time, run time and peak
                              memory on the FAST or $MODE input against
@@ -12,8 +12,8 @@ import concurrent.futures as cf, json, os, re, shutil, subprocess, sys, tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NOFIB = os.environ.get("NOFIB", os.path.expanduser("~/ref/nofib"))
 GHC = os.environ.get("GHC", os.path.expanduser("~/.ghcup/bin/ghc"))
-HS2 = os.environ.get("HS2", os.path.join(ROOT, "target/release/hs2"))
-WORK = os.path.expanduser("~/.cache/hs2-nofib")
+GHS = os.environ.get("GHS", os.path.join(ROOT, "target/release/ghs"))
+WORK = os.path.expanduser("~/.cache/ghs-nofib")
 MODE = os.environ.get("MODE", "FAST")
 EXTRA = MODE.lower() if MODE != "NORM" else ""
 
@@ -55,8 +55,8 @@ def build(p, how):
         for f in ("Fast2haskell.hs", "Fast2haskell2.hs"):
             shutil.copy(os.path.join(p["dir"], "..", f), os.path.join(WORK, how))
     exe = os.path.join(d, "prog.exe")
-    if how == "hs2":
-        cmd = [HS2, "build", "-i" + NOFIB + "/nofib-common", p["main"], "-o", exe]
+    if how == "ghs":
+        cmd = [GHS, "build", "-i" + NOFIB + "/nofib-common", p["main"], "-o", exe]
     else:
         cmd = [GHC, "-v0", "-w", how, "-i.:" + NOFIB + "/nofib-common", "-outputdir", ".", "-package", "containers", "-package", "array", "-o", exe, p["main"]]
     r = run(cmd, d, timeout=120)
@@ -66,7 +66,7 @@ def build(p, how):
 def execute(p, exe, d, timeout=60):
     stdin = [os.path.join(p["dir"], p["name"] + "." + s) for s in (EXTRA + "stdin", "stdin")]
     stdin = next((s for s in stdin if os.path.exists(s)), None)
-    return run([exe] + p["args"], d, stdin, timeout, 3000 + (8192 if "/hs2/" in exe else 0))
+    return run([exe] + p["args"], d, stdin, timeout, 3000 + (8192 if "/ghs/" in exe else 0))
 
 
 def reference(p):
@@ -85,7 +85,7 @@ def check(p):
     code, out = reference(p)
     if code == "ghc":
         return "skipped", "GHC does not compile it: " + out.replace("\n", " ")
-    exe, d, r = build(p, "hs2")
+    exe, d, r = build(p, "ghs")
     if r[0] != 0:
         return "compile", r[2].decode("utf-8", "replace")[:300]
     r = execute(p, exe, d, 20)
@@ -110,7 +110,7 @@ def main():
                     print("%-8s %s: %s" % (r, p["name"], msg.strip().replace("\n", " | ")))
         print("%d of %d pass  %s" % (count.get("ok", 0), len(ps), count))
         return
-    hows = ["hs2", "-O0", "-O1"]
+    hows = ["ghs", "-O0", "-O1"]
     print("%-14s" % "" + "".join("%26s" % h for h in hows))
     print("%-14s" % "program" + "%9s %8s %7s" % ("compile", "run", "MB") * 3)
     ratios = {h: [] for h in hows}
@@ -135,7 +135,7 @@ def main():
         for r in ratios[h]:
             for i in range(3):
                 g[i] *= r[i] ** (1 / len(ratios[h]))
-        print("hs2 relative to ghc %s over %d programs (geometric mean): compile %.3f, run %.2f, memory %.2f" % (h, len(ratios[h]), *g))
+        print("ghs relative to ghc %s over %d programs (geometric mean): compile %.3f, run %.2f, memory %.2f" % (h, len(ratios[h]), *g))
 
 
 main()

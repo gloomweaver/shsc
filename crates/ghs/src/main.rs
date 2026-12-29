@@ -6,9 +6,12 @@ use std::process::ExitCode;
 use syntax::intern::Interner;
 use syntax::{layout, lexer, parser};
 
-const USAGE: &str = "usage: hs2 build [-iDIR] FILE.hs [-o OUT]
-       hs2 run FILE.hs [ARGS]
-       hs2 dump <tokens|layout|ast|hir|types|core|opt|stg> FILE.hs";
+const USAGE: &str = "ghs, the Glasgow Haskell Slop compiler
+
+usage: ghs build [-iDIR] FILE.hs [-o OUT]
+       ghs run FILE.hs [ARGS]
+       ghs dump <tokens|layout|ast|hir|types|core|opt|stg> FILE.hs
+       ghs --help | --version";
 
 /// Extra places to look for modules, from `-i`.
 static DIRS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
@@ -40,6 +43,14 @@ fn run() -> ExitCode {
             Err(e) => Err(e),
         },
         ["dump", what @ ("hir" | "types" | "core" | "opt" | "stg"), file] => dump_program(what, file),
+        ["--version"] => {
+            println!("ghs {} (Glasgow Haskell Slop)", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        ["--help"] => {
+            println!("{USAGE}");
+            Ok(())
+        }
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -54,9 +65,9 @@ fn run() -> ExitCode {
     }
 }
 
-/// The bundled library: `HS2_LIB`, or `lib` in the source tree.
+/// The bundled library: `GHS_LIB`, or `lib` in the source tree.
 fn lib_dir() -> PathBuf {
-    match std::env::var_os("HS2_LIB") {
+    match std::env::var_os("GHS_LIB") {
         Some(p) => p.into(),
         None => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lib"),
     }
@@ -106,7 +117,7 @@ fn build(file: &str, out: &Path) -> Result<(), String> {
 
 fn run_program(file: &str, args: &[&str]) -> Result<ExitCode, String> {
     let stem = Path::new(file).file_stem().unwrap_or_default();
-    let dir = std::env::temp_dir().join(format!("hs2-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("ghs-{}", std::process::id()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let exe = dir.join(stem);
     let r = build(file, &exe).and_then(|()| {
@@ -158,7 +169,7 @@ fn program(what: &str, file: &str) -> Result<Option<back::stg::Program>, String>
         errors = mid::optimise(&mut c, check);
         time.lap("optimise");
     }
-    let all = std::env::var_os("HS2_ALL").is_some();
+    let all = std::env::var_os("GHS_ALL").is_some();
     if matches!(what, "core" | "opt") {
         print!("{}", mid::dump::dump(&c, |v| all || c.vars[v.0 as usize].own));
     }
@@ -178,14 +189,14 @@ fn program(what: &str, file: &str) -> Result<Option<back::stg::Program>, String>
     Ok(Some(p))
 }
 
-/// Pass timings on stderr when `HS2_TIME` is set.
+/// Pass timings on stderr when `GHS_TIME` is set.
 struct Timer {
     on: bool,
     last: std::time::Instant,
 }
 impl Timer {
     fn new() -> Timer {
-        Timer { on: std::env::var_os("HS2_TIME").is_some(), last: std::time::Instant::now() }
+        Timer { on: std::env::var_os("GHS_TIME").is_some(), last: std::time::Instant::now() }
     }
     fn lap(&mut self, name: &str) {
         if self.on {

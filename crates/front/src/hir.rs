@@ -284,7 +284,7 @@ impl Hir {
 macro_rules! known {
     (vars { $($v:ident $vs:literal,)* } cons { $($c:ident $cs:literal,)* }
      types { $($t:ident $ts:literal,)* } classes { $($k:ident $ks:literal,)* }) => {
-        /// Entities the compiler itself refers to, all defined in `Hs2.Base`.
+        /// Entities the compiler itself refers to, all defined in `Ghs.Base`.
         #[derive(Clone)]
         pub struct Known {
             $(pub $v: VarId,)* $(pub $c: DConId,)* $(pub $t: TyConId,)* $(pub $k: ClassId,)*

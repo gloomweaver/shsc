@@ -14,4 +14,4 @@ module Data.Map.Lazy
   drop, splitAt, valid
   ) where
 import Prelude ()
-import Hs2.Map
+import Ghs.Map

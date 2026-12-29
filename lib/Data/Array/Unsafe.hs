@@ -1,5 +1,5 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 module Data.Array.Unsafe (unsafeFreeze, unsafeThaw) where
-import Hs2.Base
-import Hs2.Array hiding (array, listArray, accumArray, (!), bounds, indices, elems, assocs, (//), accum, ixmap)
-import Hs2.IArray
+import Ghs.Base
+import Ghs.Array hiding (array, listArray, accumArray, (!), bounds, indices, elems, assocs, (//), accum, ixmap)
+import Ghs.IArray

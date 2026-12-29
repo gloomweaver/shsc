@@ -1,5 +1,5 @@
 [package]
-name = "hs2"
+name = "ghs"
 version.workspace = true
 edition.workspace = true
 

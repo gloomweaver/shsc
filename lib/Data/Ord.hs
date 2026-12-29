@@ -1,6 +1,6 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 module Data.Ord (Ord(..), Ordering(..), comparing, Down(..), clamp) where
-import Hs2.Base
+import Ghs.Base
 
 newtype Down a = Down { getDown :: a } deriving (Eq)
 instance Show a => Show (Down a) where

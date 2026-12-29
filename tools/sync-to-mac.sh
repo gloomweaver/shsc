@@ -14,12 +14,16 @@ main=$(cat "$D/.git/refs/heads/main" 2>/dev/null || true)
   find ~/sync/cur -name .DS_Store -delete
   diff -rq ~/sync/last ~/sync/cur || { echo 'LOCAL EDITS on the Mac, not syncing'; exit 1; }
   [ '$main' = \"\$(cat ~/sync/main 2>/dev/null)\" ] || { echo 'LOCAL COMMITS on the Mac, not syncing'; exit 1; }"
-vm 'set -e; rm -rf ~/sync/new ~/sync/git; git clone -q --no-hardlinks ~/hs2 ~/sync/new
+vm 'set -e; rm -rf ~/sync/new ~/sync/git; git clone -q --no-hardlinks ~/ghs ~/sync/new
   mkdir ~/sync/git; cd ~/sync/new; mv .git/objects .git/index ~/sync/git/; rm -rf .git
   (cd ~/sync/last; find . -type f | sort) > ~/sync/old.lst; find . -type f | sort > ~/sync/new.lst'
-vm 'comm -23 ~/sync/old.lst ~/sync/new.lst' | while IFS= read -r f; do rm -- "$D/$f"; done
+vm 'comm -23 ~/sync/old.lst ~/sync/new.lst' | while IFS= read -r f; do
+  rm -- "$D/$f"
+  # Folders that this leaves empty; rmdir refuses all others.
+  d=$(dirname "$f"); while [ "$d" != . ] && rmdir -- "$D/$d" 2>/dev/null; do d=$(dirname "$d"); done
+done
 vm 'cd ~/sync/git && tar cf - objects' | tar xkf - -C "$D/.git"
 vm 'cd ~/sync/new && tar cf - .' | tar xf - -C "$D"
 vm 'cd ~/sync/git && tar cf - index' | tar xf - -C "$D/.git"
-vm 'cat ~/hs2/.git/refs/heads/main' > "$D/.git/refs/heads/main"
-vm 'rm -rf ~/sync/last ~/sync/cur ~/sync/git; mv ~/sync/new ~/sync/last; cat ~/hs2/.git/refs/heads/main > ~/sync/main; git -C ~/hs2 log --oneline -1'
+vm 'cat ~/ghs/.git/refs/heads/main' > "$D/.git/refs/heads/main"
+vm 'rm -rf ~/sync/last ~/sync/cur ~/sync/git; mv ~/sync/new ~/sync/last; cat ~/ghs/.git/refs/heads/main > ~/sync/main; git -C ~/ghs log --oneline -1'

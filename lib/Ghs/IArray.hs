@@ -1,8 +1,8 @@
 {-# LANGUAGE NoImplicitPrelude #-}
 -- | The overloaded names of "Data.Array.IArray".
-module Hs2.IArray where
-import Hs2.Base
-import Hs2.Array (IArray, iaBounds, iArray, iListArray, iAt, iIndices, iElems, iAssocs, iUpdate, iAccum, iAccumArray, iIxmap, iaSize)
+module Ghs.IArray where
+import Ghs.Base
+import Ghs.Array (IArray, iaBounds, iArray, iListArray, iAt, iIndices, iElems, iAssocs, iUpdate, iAccum, iAccumArray, iIxmap, iaSize)
 
 infixl 9 !, //, !?
 array :: (IArray a e, Ix i) => (i, i) -> [(i, e)] -> a i e

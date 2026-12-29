@@ -1,5 +1,5 @@
 module Data.Semigroup (Semigroup(..), Min(..), Max(..), First(..), Last(..), Dual(..), Endo(..), All(..), Any(..), Sum(..), Product(..), mtimesDefault) where
-import Hs2.Base (Semigroup(..), NonEmpty(..))
+import Ghs.Base (Semigroup(..), NonEmpty(..))
 import Data.Monoid (Dual(..), Endo(..), All(..), Any(..), Sum(..), Product(..))
 
 newtype Min a = Min { getMin :: a } deriving (Eq, Ord, Read, Show, Bounded)
