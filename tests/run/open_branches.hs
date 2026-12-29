@@ -49,13 +49,13 @@ append (a :. as) b = a :. append as b
 class Has (context :: [Type]) (val :: Type) where
   get :: Context context -> val
 
-instance {-# OVERLAPPABLE #-} Has xs val => Has (notIt ': xs) val where
+instance {-# OVERLAPPABLE #-} (Has xs val) => Has (notIt ': xs) val where
   get (_ :. xs) = get xs
 
 instance {-# OVERLAPPING #-} Has (val ': xs) val where
   get (x :. _) = x
 
-withDefault :: Has (c .++ '[Bool]) Bool => Context c -> Bool
+withDefault :: (Has (c .++ '[Bool]) Bool) => Context c -> Bool
 withDefault c = get (append c (True :. Empty))
 
 main :: IO ()

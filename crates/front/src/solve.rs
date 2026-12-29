@@ -242,9 +242,11 @@ impl Checker<'_> {
         }
         match (na, nb) {
             (TyNode::Meta(_), _) | (_, TyNode::Meta(_)) => {
+                let old = std::mem::replace(&mut self.guessing, true);
                 if !self.unify(a, b) {
                     self.late.push((a, b));
                 }
+                self.guessing = old;
             }
             (TyNode::Var(v), TyNode::Var(w)) => {
                 // The inner one is defined by the outer one.
