@@ -182,6 +182,7 @@ impl Ds<'_> {
             return self.c.tys.con(self.h.known.world, &[]);
         }
         let i = t.0 as usize;
+        assert!(t.0 != NO_TY, "something has no type");
         if self.memo.len() <= i {
             self.memo.resize(i + 256, NO_TY);
         }

@@ -1913,6 +1913,7 @@ impl<'a> Checker<'a> {
                     if let HPat::Var(v) = self.h.pats[inner.0 as usize] {
                         let t = self.t.var_ty[v.0 as usize];
                         if matches!(self.t.tys.node(t), TyNode::Forall(..)) {
+                            self.t.pat_ty[p.0 as usize] = t;
                             self.rhs(r, t);
                             continue;
                         }
