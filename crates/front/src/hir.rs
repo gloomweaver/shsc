@@ -123,6 +123,8 @@ pub struct TyEqn {
     pub default: bool,
     /// Of variables that are written with one.
     pub kinds: Vec<(Sym, Kind)>,
+    /// Those in `F @k a = ..`.
+    pub kind_args: Vec<Kind>,
     pub module: ModId,
     pub span: Span,
 }
@@ -167,6 +169,8 @@ pub struct Inst {
     /// Or of this type instead, from `deriving via`.
     pub via: Option<TId>,
     pub kinds: Vec<(Sym, Kind)>,
+    /// `C (T :: k -> Type)`: which argument is written with a kind.
+    pub head_kinds: Vec<(u32, Kind)>,
     pub span: Span,
 }
 
@@ -517,9 +521,9 @@ save_plain!(
 save_struct! {
     DCon { name, module, tycon, tag, args, strict, unpack, fields, ex_vars, kinds, ctx, result, infix, fixity, span }
     TyCon { name, module, vars, cons, newtype, synonym, fixity, lit, family, kinds, kind, span }
-    TyEqn { fam, lhs, rhs, inst, default, kinds, module, span }
+    TyEqn { fam, lhs, rhs, inst, default, kinds, kind_args, module, span }
     Class { name, module, vars, supers, methods, sigs, defaults, default_sigs, deps, kinds, fixity, span }
-    Inst { class, module, ctx, args, methods, infer_ctx, via_newtype, via, kinds, span }
+    Inst { class, module, ctx, args, methods, infer_ctx, via_newtype, via, kinds, head_kinds, span }
     Foreign { var, entity, prim, ty }
     PatSyn { builder, matcher, con, none, both }
     Hir {

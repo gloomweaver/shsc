@@ -15,7 +15,8 @@ fn run(c: &mut Command) -> Result<(), String> {
     if out.status.success() {
         return Ok(());
     }
-    Err(format!("{:?} failed:\n{}", c.get_program(), String::from_utf8_lossy(&out.stderr)))
+    // Without the status, one that was killed (for memory, say) would leave an empty message.
+    Err(format!("{:?} failed ({}):\n{}", c.get_program(), out.status, String::from_utf8_lossy(&out.stderr)))
 }
 
 /// Object file of the runtime, from the cache if its source has not changed.

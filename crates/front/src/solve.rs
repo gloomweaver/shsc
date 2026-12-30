@@ -54,6 +54,8 @@ pub struct InstTy {
     /// Newtype deriving: constraint on the represented type and its evidence.
     pub rep: Option<(Ty, EvId)>,
     pub via: Option<Ty>,
+    /// Kinds that arguments are written with.
+    pub kinds: Vec<(u32, Ty)>,
 }
 
 enum Outcome {
@@ -77,6 +79,9 @@ impl Checker<'_> {
     }
     pub fn want(&mut self, pred: Ty, span: Span) -> EvId {
         let ev = self.new_ev(Ev::Unsolved);
+        if !self.t.tys.meta_kinds.is_empty() {
+            self.note_want(pred, ev);
+        }
         self.wanted.push(Wanted { pred, ev, scope: self.scope, level: self.level, span, depth: self.depth, up: self.up });
         ev
     }
@@ -417,6 +422,11 @@ impl Checker<'_> {
     fn add_given(&mut self, p: Ty, ev: EvId, out: &mut Vec<(Ty, EvId)>) {
         self.add_given_at(p, ev, out, 0);
     }
+    /// A superclass `forall (z :: k). C z` with `k` as it is for the class's own types.
+    fn with_super_kinds(&mut self, q: Ty, s: &[(TvId, Ty)]) -> Ty {
+        let bound = matches!(self.t.tys.node(q), TyNode::Forall(..)) && !self.t.tys.tv_kinds.is_empty();
+        if bound { self.with_head_kinds(q, s, &[]) } else { q }
+    }
     fn add_given_at(&mut self, p: Ty, ev: EvId, out: &mut Vec<(Ty, EvId)>, depth: u32) {
         let p = self.t.tys.pred(p);
         // Superclasses may go on for ever.
@@ -432,6 +442,7 @@ impl Checker<'_> {
             let supers = ct.supers.clone();
             let s: Vec<(TvId, Ty)> = ct.tvs.iter().copied().zip(args).collect();
             for (i, q) in supers.into_iter().enumerate() {
+                let q = self.with_super_kinds(q, &s);
                 let q = self.t.tys.subst(q, &s);
                 let dicts = self.dict_vars(&ps);
                 let own: Vec<EvId> = dicts.iter().map(|d| self.new_ev(Ev::Given(*d))).collect();
@@ -463,6 +474,7 @@ impl Checker<'_> {
         let supers = ct.supers.clone();
         let s: Vec<(TvId, Ty)> = ct.tvs.iter().copied().zip(args).collect();
         for (i, q) in supers.into_iter().enumerate() {
+            let q = self.with_super_kinds(q, &s);
             let q = self.t.tys.subst(q, &s);
             let e = self.new_ev(Ev::Super(ev, i as u32));
             self.add_given_at(q, e, out, depth + 1);
@@ -1151,6 +1163,7 @@ impl Checker<'_> {
         }
         let mut best: Option<(InstId, Vec<(TvId, Ty)>)> = None;
         let mut maybe = false;
+        let hidden = !self.t.tys.tv_kinds.is_empty() && args.iter().any(|t| self.hidden_kind(*t));
         for i in 0..self.by_class[c.0 as usize].len() {
             let id = self.by_class[c.0 as usize][i];
             match self.match_inst(id, &args) {
@@ -1163,6 +1176,9 @@ impl Checker<'_> {
                     let better = match &best {
                         None => true,
                         // Overlap: the more specific head wins.
+                        Some((_, r)) if hidden && self.kinds_cover(r) != self.kinds_cover(&s) => {
+                            self.kinds_cover(&s)
+                        }
                         Some((b, _)) => {
                             let head = self.t.inst_tys[id.0 as usize].args.clone();
                             let b = *b;
@@ -1191,10 +1207,15 @@ impl Checker<'_> {
             };
         };
         let it = &self.t.inst_tys[id.0 as usize];
-        let (tvs, ctx) = (it.tvs.clone(), it.ctx.clone());
+        let (tvs, ctx, written) = (it.tvs.clone(), it.ctx.clone(), it.kinds.clone());
+        if !written.is_empty() {
+            self.head_vars(&written, w.ev, &mut s);
+        }
         for v in &tvs {
             if !s.iter().any(|(w, _)| w == v) {
-                let t = self.from_kinds(*v, &s).unwrap_or_else(|| self.fresh());
+                // Not `any`, which would do for every instance.
+                let t = self.from_kinds(*v, &s).filter(|t| self.t.tys.any != Some(*t));
+                let t = t.unwrap_or_else(|| self.fresh());
                 s.push((*v, t));
             }
         }
@@ -1205,6 +1226,7 @@ impl Checker<'_> {
             self.up = self.chain.len() as u32;
         }
         for q in ctx {
+            let q = self.with_super_kinds(q, &s);
             let q = self.t.tys.subst(q, &s);
             if let TyNode::Eq(a, b) = self.t.tys.node(q) {
                 if !self.unify(a, b) {
@@ -1218,6 +1240,32 @@ impl Checker<'_> {
         Outcome::Done
     }
 
+    /// Whether one of the types for `vs` is certainly not of the kind of its variable.
+    fn other_kinds(&mut self, vs: &[TvId], s: &[(TvId, Ty)]) -> bool {
+        s.iter().filter(|x| vs.contains(&x.0)).any(|(v, t)| {
+            let Some(k) = self.t.tys.tv_kinds.get(v).copied() else { return false };
+            let k = self.t.tys.subst(k, s);
+            let j = self.t.tys.kind_of(*t);
+            let (k, j) = (self.norm(k), self.norm(j));
+            self.kinds_clash(k, j, vs)
+        })
+    }
+    fn kinds_clash(&mut self, k: Ty, j: Ty, vs: &[TvId]) -> bool {
+        if k == j || [Some(k), Some(j)].contains(&self.t.tys.any) {
+            return false;
+        }
+        match (self.t.tys.node(k), self.t.tys.node(j)) {
+            (TyNode::Var(v), _) | (_, TyNode::Var(v)) if vs.contains(&v) => false,
+            (TyNode::Var(_), TyNode::Con(..)) | (TyNode::Con(..), TyNode::Var(_)) => true,
+            (TyNode::Con(c, l), TyNode::Con(d, m)) => {
+                c != d || {
+                    let (l, m) = (self.t.tys.vec(l), self.t.tys.vec(m));
+                    l.into_iter().zip(m).any(|(a, b)| self.kinds_clash(a, b, vs))
+                }
+            }
+            _ => false,
+        }
+    }
     /// Quantified constraints among the givens work like instances.
     fn by_quantified(&mut self, w: &Wanted, p: Ty, last: bool) -> Option<Outcome> {
         let mut sc = self.scope;
@@ -1246,6 +1294,9 @@ impl Checker<'_> {
                         continue;
                     }
                     Some(true) => {}
+                }
+                if !self.t.tys.tv_kinds.is_empty() && self.other_kinds(&vs, &s) {
+                    continue;
                 }
                 for v in &vs {
                     if !s.iter().any(|(w, _)| w == v) {
@@ -1393,6 +1444,15 @@ impl Checker<'_> {
         Outcome::Done
     }
 
+    /// Whether the variables of an instance are of kinds that say no more than those of
+    /// the types for them.
+    fn kinds_cover(&mut self, s: &[(TvId, Ty)]) -> bool {
+        s.iter().all(|(v, t)| {
+            let Some(k) = self.t.tys.tv_kinds.get(v).copied() else { return true };
+            let j = self.t.tys.kind_of(*t);
+            self.t.tys.covers(k, j)
+        })
+    }
     /// Whether the kind of `t` has variables that its arguments do not settle.
     fn hidden_kind(&mut self, t: Ty) -> bool {
         let (TyNode::Con(c, l) | TyNode::Fam(c, l)) = self.t.tys.node(t) else { return false };
@@ -1980,4 +2040,4 @@ impl Checker<'_> {
     }
 }
 
-syntax::save_struct! { InstTy { tvs, ctx, args, dicts, supers, rep, via } }
+syntax::save_struct! { InstTy { tvs, ctx, args, dicts, supers, rep, via, kinds } }

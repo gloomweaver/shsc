@@ -1978,19 +1978,23 @@ impl<'a> Parser<'a> {
         let lo = self.lo();
         let head = self.atype()?;
         let m = self.mark();
+        let mut kinds = Vec::new();
         while self.starts_atype() {
             if self.eat(Tok::At) {
-                self.atype()?;
+                kinds.push(self.atype()?);
                 continue;
             }
             let t = self.atype()?;
             self.save(t);
         }
-        if self.mark() == m {
-            return Ok(head);
-        }
-        let args = self.list(m);
-        Ok(self.mkty(Type::App(head, args), self.since(lo)))
+        let t = if self.mark() == m {
+            head
+        } else {
+            let args = self.list(m);
+            self.mkty(Type::App(head, args), self.since(lo))
+        };
+        self.a.kind_args.extend(kinds.into_iter().map(|k| (t, k)));
+        Ok(t)
     }
     fn atype(&mut self) -> P<TypeId> {
         let t = self.cur();

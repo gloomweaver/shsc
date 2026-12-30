@@ -241,6 +241,21 @@ impl Ds<'_> {
         };
         let (vs, ps) = (self.c.tys.vec(vs), self.c.tys.vec(ps));
         let mut r = self.pred(h);
+        // `forall f. (f ~ T) => C f`: an equality leaves nothing in Core, where `f` is then
+        // any type.
+        let mut vs = vs;
+        for p in &ps {
+            let TyNode::Eq(a, b) = self.c.tys.node(*p) else { continue };
+            for t in [a, b] {
+                let TyNode::Var(v) = self.c.tys.node(t) else { continue };
+                let Some(i) = vs.iter().position(|w| *w == v) else { continue };
+                let w = self.c.tys.new_tv(self.c.tys.tv_names[v.0 as usize]);
+                self.c.tys.loose[w.0 as usize] = true;
+                let to = self.c.tys.var(w);
+                r = self.c.tys.subst(r, &[(v, to)]);
+                vs[i] = w;
+            }
+        }
         for p in ps.into_iter().rev() {
             if self.c.tys.has_ev(p) {
                 let p = self.pred(p);
