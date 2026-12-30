@@ -164,9 +164,9 @@ helped both kinds of builds. That is the cheaper way as long as such gaps turn u
 
 ## Mistakes worth remembering
 
-- **Programs that are compiled in parts differ.** A function of another part has no body to look
-  at. Only pandoc is large enough to show a mistake there; no test and no package was.
-
+- **Normal builds work on parts of a program.** A function of another part may have no body to
+  look at. A mistake there went past all tests and packages, and only showed when a splice in
+  one of pandoc's packages was run.
 - **nofib is too small to show growth.** Its compile time and size did not change while two
   large programs became 40 and 50 % bigger and took 1.6 and 2.2 times as long to compile
   with `-O` (version 0.3.1). An overloaded function that calls itself at ever other types
@@ -188,4 +188,4 @@ helped both kinds of builds. That is the cheaper way as long as such gaps turn u
   what stands in between is mostly a call that may be expensive and must not be repeated.
 - Open: results with several fields returned in registers where the function is too large to
   put in place, constants that are never freed, the collector's time for each MB, and
-  `simple`. If the compiler itself breaks off in one thread, the others wait without end.
+  `simple`.

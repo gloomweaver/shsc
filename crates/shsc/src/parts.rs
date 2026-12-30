@@ -5,6 +5,7 @@ use front::load::{Source, Unit};
 use front::saved::{Held, Place};
 use mid::core::{Core, Form};
 use mid::parts::{show, split, Item, Parts, Shown};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, RwLock};
 use syntax::save::{In, Out, Save};
@@ -66,6 +67,8 @@ fn all(parts: &Parts, place: Option<&Place>, check: bool, exports: Vec<(usize, S
     let work = Mutex::new(Work { ready, waits, left: n, done: (0..n).map(|_| None).collect(), new: 0, error: None });
     let (more, shown) = (Condvar::new(), RwLock::new(Shown::default()));
     let held = place.map(|p| p.hold());
+    // For tests: the module at which the compiler is to crash.
+    let crash = std::env::var("SHSC_CRASH").ok();
     let run = || loop {
         let p = {
             let mut w = work.lock().unwrap();
@@ -79,7 +82,18 @@ fn all(parts: &Parts, place: Option<&Place>, check: bool, exports: Vec<(usize, S
                 w = more.wait(w).unwrap();
             }
         };
-        let r = one(parts, p, &shown, place.zip(held.as_ref()), check);
+        // Others wait for this part: they have to hear of it when the compiler breaks off here.
+        let r = catch_unwind(AssertUnwindSafe(|| {
+            if crash.as_deref().is_some_and(|m| parts.modules(p).any(|x| x == m)) {
+                panic!("SHSC_CRASH");
+            }
+            one(parts, p, &shown, place.zip(held.as_ref()), check)
+        }));
+        let r = r.unwrap_or_else(|_| {
+            let l: Vec<&str> = parts.modules(p).take(3).collect();
+            let of = if l.is_empty() { String::new() } else { format!(" while it worked on {}", l.join(", ")) };
+            Err(format!("error: the compiler crashed{of}. This is a fault in shsc, not in the program; the message above says where"))
+        });
         let mut w = work.lock().unwrap();
         match r {
             Ok((m, new)) => {

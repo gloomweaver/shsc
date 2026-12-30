@@ -533,3 +533,28 @@ fn nowhere_to_write() {
     w.write("home", "a file");
     assert_eq!(w.build(), (false, "1\n".into()));
 }
+
+/// The threads that wait for a part must not wait for ever if the compiler crashes there.
+#[test]
+fn a_crash_ends_the_build() {
+    let w = World::new("crash");
+    w.write("A.hs", "{-# LANGUAGE TemplateHaskell #-}\nmodule A where\nimport Language.Haskell.TH\na :: Int -> Int\na x = x * 2\n{-# NOINLINE a #-}\ne :: Q Exp\ne = [| 1 |]\n");
+    for main in ["module Main where\nimport A\nmain = print (a 3)\n", "{-# LANGUAGE TemplateHaskell #-}\nmodule Main where\nimport A\nmain = print $(e)\n"] {
+        w.write("Main.hs", main);
+        let mut c = Command::new(&w.exe);
+        c.args(["build", "Main.hs", "-o", "program"]).current_dir(&w.dir).env("SHSC_CRASH", "A").env("SHSC_SAVED", "0");
+        c.env("SHSC_HOME", w.dir.join("home")).env("SHSC_LIB", w.dir.join("lib")).stderr(std::process::Stdio::piped());
+        let mut p = c.spawn().unwrap();
+        let start = std::time::Instant::now();
+        while p.try_wait().unwrap().is_none() {
+            if start.elapsed().as_secs() > 120 {
+                p.kill().unwrap();
+                panic!("the build hangs");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let o = p.wait_with_output().unwrap();
+        let e = String::from_utf8_lossy(&o.stderr);
+        assert!(!o.status.success() && e.contains("the compiler crashed while it worked on A"), "{e}");
+    }
+}

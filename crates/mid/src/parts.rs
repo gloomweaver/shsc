@@ -1197,6 +1197,10 @@ impl<'h> Parts<'h> {
         Input { key: (hs[0].finish() as u128) << 64 | hs[1].finish() as u128, ext, defs: all }
     }
 
+    /// The names of the modules of a part.
+    pub fn modules(&self, p: usize) -> impl Iterator<Item = &str> {
+        self.parts[p].modules.iter().map(|m| self.names.str(self.h.modules[*m as usize].name))
+    }
     /// Optimises a part and hands it to `then`, with what it will show. The facts about
     /// these lack their form.
     pub fn make<R>(&self, p: usize, input: Input, check: bool, then: impl FnOnce(&mut Core, Vec<Item>) -> R) -> Result<R, String> {
