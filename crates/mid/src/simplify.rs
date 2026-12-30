@@ -1939,8 +1939,9 @@ impl Simp<'_, '_> {
             }
             K::Ty(l, n) => {
                 let t = self.c.type_of(e);
-                if matches!(self.c.tys.node(t), TyNode::Var(v) if self.c.tys.is_loose(v)) {
-                    // Something that never returns is of any type as it is.
+                if matches!(self.c.tys.node(t), TyNode::Var(v) if self.c.tys.is_loose(v)) && self.diverges(e) {
+                    // Something that never returns is of any type as it is. Something else
+                    // may get to know its type later, from a list that is written out.
                     return self.rebuild(e, n);
                 }
                 let e = self.c.e(CE::TyApp(e, l));
