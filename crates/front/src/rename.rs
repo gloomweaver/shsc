@@ -1964,7 +1964,10 @@ impl<'a> Renamer<'a> {
         match self.a[t] {
             Type::Star => Kind::Type,
             Type::Fun(..) => Kind::Arrow,
-            Type::App(f, _) => self.kind(f),
+            Type::App(f, l) => match self.a[f] {
+                Type::Con(n) if self.names.str(n.n) == "TYPE" => self.a.list(l).next().map_or(Kind::Unknown, |r| self.rep(r)),
+                _ => self.kind(f),
+            },
             Type::List(_) => Kind::Con(self.h.known.list),
             Type::Con(n) => match self.find_ty(n)[..] {
                 [Ty::Con(c)] => {
@@ -1972,6 +1975,7 @@ impl<'a> Renamer<'a> {
                     let module = self.names.str(self.h.modules[t.module.0 as usize].name);
                     let builtin = module == "Data.Kind";
                     match self.names.str(t.name) {
+                        "UnliftedType" if module == "GHC.Types" => Kind::Unlifted,
                         "ZeroBitType" if module == "GHC.Types" => Kind::Token,
                         "Type" if builtin => Kind::Type,
                         "Constraint" if builtin => Kind::Constraint,
@@ -1981,6 +1985,23 @@ impl<'a> Renamer<'a> {
                 _ => Kind::Unknown,
             },
             _ => Kind::Unknown,
+        }
+    }
+    /// `TYPE t`.
+    fn rep(&self, t: TypeId) -> Kind {
+        let n = match self.a[t] {
+            Type::Con(n) | Type::Promoted(n) => n.n,
+            Type::App(f, l) => match self.a[f] {
+                Type::Con(n) | Type::Promoted(n) if self.names.str(n.n) == "BoxedRep" => return self.a.list(l).next().map_or(Kind::Unknown, |t| self.rep(t)),
+                Type::Con(n) | Type::Promoted(n) => n.n,
+                _ => return Kind::Unknown,
+            },
+            _ => return Kind::Unknown,
+        };
+        match self.names.str(n) {
+            "LiftedRep" | "Lifted" => Kind::Type,
+            "UnliftedRep" | "Unlifted" => Kind::Unlifted,
+            _ => Kind::Rep(n),
         }
     }
     fn param_kinds(&self, vars: List<TypeId>) -> Vec<Kind> {
@@ -2320,6 +2341,19 @@ impl<'a> Renamer<'a> {
             self.h.tycons[tc.0 as usize].kinds = self.param_kinds(f.vars);
         }
     }
+    /// Of a primitive type.
+    fn prim_kind(&mut self, n: Sym) -> Kind {
+        let rep = match self.names.str(n) {
+            "Int#" => "IntRep",
+            "Word#" => "WordRep",
+            "Double#" => "DoubleRep",
+            "Float#" => "FloatRep",
+            "Addr#" => "AddrRep",
+            "MutVar#" | "MVar#" | "Thread#" | "Array#" | "MutArray#" | "ByteArray#" | "MutByteArray#" => return Kind::Unlifted,
+            _ => return Kind::Unknown,
+        };
+        Kind::Rep(self.names.intern(rep))
+    }
     fn type_bodies(&mut self) {
         for d in &self.a.decls {
             let span = self.a.decl_span(*d);
@@ -2330,8 +2364,9 @@ impl<'a> Renamer<'a> {
                     let mut kinds = self.param_kinds(d.vars);
                     kinds.resize(kinds.len() + d.more as usize, Kind::Unknown);
                     let prim = self.mid().0 == 0 && self.names.str(d.name).ends_with('#');
+                    let kind = if prim { self.prim_kind(d.name) } else { Kind::Type };
                     let t = &mut self.h.tycons[tc.0 as usize];
-                    (t.kinds, t.kind) = (kinds, if prim { Kind::Unknown } else { Kind::Type });
+                    (t.kinds, t.kind) = (kinds, kind);
                     self.con_bodies(d, tc, span);
                 }
                 Decl::Family(i) => {

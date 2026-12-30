@@ -34,6 +34,8 @@ pub enum Ev {
     Typeable(TyConId, Vec<EvId>),
     /// `Typeable` of an application, from both parts.
     TypeableApp(EvId, EvId),
+    /// `Typeable` of an unknown literal, from its `KnownNat` or the like.
+    TypeableKnown(EvId, Ty),
     /// `KnownNat` and the like of a literal, or `Typeable` of one.
     Lit(Ty),
     /// `WithDict`, made from the class of its first argument.
@@ -1902,7 +1904,7 @@ impl<'a> Checker<'a> {
         self.wanted.extend(rest);
     }
 
-    fn letter(&mut self, i: usize) -> Sym {
+    pub fn letter(&mut self, i: usize) -> Sym {
         let c = (b'a' + (i % 26) as u8) as char;
         let s = if i < 26 { c.to_string() } else { format!("{c}{}", i / 26) };
         self.names.intern(&s)
@@ -2537,7 +2539,7 @@ syntax::save_plain!(EvId, DictVar, ScopeId, Meta);
 syntax::save_enum! {
     Ev {
         0 Unsolved, 1 Given(a), 2 Super(a, b), 3 Inst(a, b, c), 4 Typeable(a, b), 5 TypeableApp(a, b), 6 Lit(a), 7 WithDict(a),
-        8 Abs(a, b, c), 9 App(a, b, c, d), 10 Cast(a, b), 11 Coercible(a), 12 Same(a), 13 Field(a, b, c),
+        8 Abs(a, b, c), 9 App(a, b, c, d), 10 Cast(a, b), 11 Coercible(a), 12 Same(a), 13 Field(a, b, c), 14 TypeableKnown(a, b),
     }
 }
 syntax::save_struct! {

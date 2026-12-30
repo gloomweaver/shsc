@@ -204,6 +204,8 @@ impl Types {
     pub fn unlike(&self, v: TvId, t: Ty) -> bool {
         match self.tv_kinds.get(&v) {
             None => false,
+            // Types are of kind `Type' if nothing else is known.
+            Some(k @ (Kind::Rep(_) | Kind::Unlifted)) => self.kind_of(t) != *k,
             Some(k) => ![Kind::Unknown, *k].contains(&self.kind_of(t)),
         }
     }

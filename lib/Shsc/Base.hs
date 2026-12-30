@@ -4212,6 +4212,16 @@ mkTrCon# s = MkRep (unpackCStringUtf8# s)
 mkTrApp# :: TypeRep -> TypeRep -> TypeRep
 mkTrApp# (MkRep n as) a = MkRep n (as ++ [a])
 
+-- The types that are literals, from what `KnownNat` and the like say.
+mkTrNat# :: SNat n -> TypeRep
+mkTrNat# (UnsafeSNat (Natural n)) = MkRep (show n) []
+
+mkTrSymbol# :: SSymbol s -> TypeRep
+mkTrSymbol# (UnsafeSSymbol s) = MkRep (show s) []
+
+mkTrChar# :: SChar c -> TypeRep
+mkTrChar# (UnsafeSChar c) = MkRep (show c) []
+
 -- | `withDict @c @m` gives a dictionary of a class `c` with one method, of type
 -- `m`. Instances come from the compiler.
 class WithDict cls meth where withDict :: forall r. meth -> ((cls) => r) -> r

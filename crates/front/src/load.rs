@@ -1093,13 +1093,8 @@ impl<'a> Loader<'a> {
         if !self.recover && self.splices && !boot && splice::used(&ast) {
             let m = self.names.intern(splice::RUN);
             also.push(self.library(m)?);
-            // A splice may run what is only known by an `.hs-boot` file so far. It does not
-            // when that needs this module.
-            let before = (self.mods.len(), self.state.clone(), self.boots.clone(), self.open);
-            if self.booted().is_err() {
-                self.mods.truncate(before.0);
-                (self.state, self.boots, self.open) = (before.1, before.2, before.3);
-            }
+            // A splice may run what is only known by an `.hs-boot` file so far.
+            self.try_booted();
             let m = splice::Module { file: &file, src: &src, name, deps: &deps, also: &also, implicit_prelude, repl: &repl };
             src = self.expand(&m, ast)?;
             ast = self.parse(&file, &src)?;
@@ -1109,6 +1104,10 @@ impl<'a> Loader<'a> {
         ast.unrun = (self.recover || !self.splices) && splice::used(&ast);
         ast.loose = ast.unrun && splice::loose(&ast);
         let derived = self.derived(&file, &src, &ast, &deps, &mut also)?;
+        if self.open == 1 && !boot && !self.recover {
+            // The module that all of this is for stays the last one.
+            self.try_booted();
+        }
         let i = self.mods.len();
         self.mods.push(Source { name, file, src, ast, derived, deps, also, implicit_prelude, repl, c, remote: None, missing: false, unit: self.unit, boot, of_boot: None, own: None });
         self.open -= 1;
@@ -1124,6 +1123,14 @@ impl<'a> Loader<'a> {
         Ok(i)
     }
 
+    /// `booted`, unless one of them needs the module that is being loaded.
+    fn try_booted(&mut self) {
+        let before = (self.mods.len(), self.state.clone(), self.boots.clone(), self.open);
+        if self.booted().is_err() {
+            self.mods.truncate(before.0);
+            (self.state, self.boots, self.open) = (before.1, before.2, before.3);
+        }
+    }
     /// Loads modules that were only imported by their `.hs-boot` files.
     fn booted(&mut self) -> Result<(), String> {
         let mut left: Vec<(usize, u32, Sym)> = self.boots.iter().filter(|b| !self.state.contains_key(b.0)).map(|(k, i)| (*i, k.0, k.1)).collect();

@@ -76,8 +76,12 @@ pub enum Kind {
     Con(TyConId),
     /// `ZeroBitType`: of `State# s` and `Proxy# a`.
     Token,
+    /// `TYPE r` for another `r` than `LiftedRep`: the name of its constructor.
+    Rep(Sym),
+    /// `TYPE UnliftedRep`.
+    Unlifted,
 }
-syntax::save_enum! { Kind { 0 Unknown, 1 Type, 2 Constraint, 3 Arrow, 4 Con(a), 5 Token } }
+syntax::save_enum! { Kind { 0 Unknown, 1 Type, 2 Constraint, 3 Arrow, 4 Con(a), 5 Token, 6 Rep(a), 7 Unlifted } }
 
 #[derive(Clone)]
 pub struct TyCon {
@@ -475,7 +479,7 @@ known! {
         pat_error "patError", sel_error "recSelError", con_error "recConError",
         no_method "noMethodError", unpack "unpackCString#", unpack_utf8 "unpackCStringUtf8#",
         eq_string "eqString", mk_ratio "mkRationalLit", big_lit "integerFromWords#",
-        main_wrapper "runMainIO", mk_tr_con "mkTrCon#", mk_tr_app "mkTrApp#", callback "callback#", otherwise "otherwise",
+        main_wrapper "runMainIO", mk_tr_con "mkTrCon#", mk_tr_app "mkTrApp#", mk_tr_nat "mkTrNat#", mk_tr_symbol "mkTrSymbol#", mk_tr_char "mkTrChar#", callback "callback#", otherwise "otherwise",
         tag_to_enum "tagToEnum#", as_integer "asInteger", as_rational "asRational", as_string "asString",
     }
     cons {

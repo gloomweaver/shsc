@@ -639,6 +639,8 @@ impl Checker<'_> {
                 let e = &self.t.tys.fams.map[&c].eqs[i];
                 let (tvs, lhs, rhs) = (e.tvs.clone(), e.lhs.clone(), e.rhs);
                 let mut s = Vec::new();
+                // A family within the result says nothing.
+                let rhs = if self.t.tys.has_fam(rhs) { self.blur(rhs) } else { rhs };
                 if self.match_ty(rhs, b, &mut s) != Some(true) {
                     continue;
                 }
@@ -663,6 +665,26 @@ impl Checker<'_> {
             }
         }
         Some(any)
+    }
+    /// `t` with a new variable for each family.
+    fn blur(&mut self, t: Ty) -> Ty {
+        match self.t.tys.node(t) {
+            _ if !self.t.tys.has_fam(t) => t,
+            TyNode::Fam(c, _) if !self.t.tys.is_data_fam(c) => {
+                let name = self.letter(0);
+                let v = self.new_tv(name);
+                self.t.tys.var(v)
+            }
+            TyNode::Con(c, l) => {
+                let l: Vec<Ty> = self.t.tys.vec(l).into_iter().map(|t| self.blur(t)).collect();
+                self.t.tys.con(c, &l)
+            }
+            TyNode::App(f, x) => {
+                let (f, x) = (self.blur(f), self.blur(x));
+                self.t.tys.app(f, x)
+            }
+            _ => t,
+        }
     }
     fn determine(&mut self, to: &[u32], l: &[Ty], args: &[Ty], span: Span) {
         for i in to {
@@ -1236,11 +1258,24 @@ impl Checker<'_> {
             TyNode::Meta(_) | TyNode::App(..) | TyNode::Fam(..) => Outcome::Stuck,
             // Kinds are not kept, so what is given for a kind may not say for which.
             TyNode::Var(_) => match self.given_open(c) {
+                None if self.known_lit(t).is_some() => {
+                    let ev = self.known_lit(t).unwrap();
+                    self.t.evs[w.ev.0 as usize] = Ev::TypeableKnown(ev, self.t.tys.dict(c, &[t]));
+                    Outcome::Done
+                }
                 Some(m) if self.unify(m, t) => Outcome::Stuck,
                 _ => Outcome::Impossible,
             },
             _ => Outcome::Impossible,
         }
+    }
+    /// What is given about `t` as a literal.
+    fn known_lit(&mut self, t: Ty) -> Option<EvId> {
+        let k = &self.h.known;
+        [k.c_symbol, k.c_nat, k.c_char].into_iter().find_map(|c| {
+            let p = self.t.tys.dict(c, &[t]);
+            self.by_given(p)
+        })
     }
     /// The argument of a given `c ?`.
     fn given_open(&self, c: ClassId) -> Option<Ty> {

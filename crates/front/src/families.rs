@@ -296,6 +296,8 @@ impl Types {
                 let (xs, l) = (self.vec(xs), self.vec(l));
                 self.unrep(r, &l).is_some_and(|(d, ys)| c == d && all(self, xs, ys, s))
             }
+            // A data family's type is not a literal, a constraint or a constructor.
+            (TyNode::Fam(..), TyNode::Lit(_) | TyNode::Dict(..)) | (TyNode::Lit(_) | TyNode::Dict(..), TyNode::Fam(..)) => false,
             (TyNode::Fam(..), _) | (_, TyNode::Fam(..)) => true,
             (TyNode::Con(c, xs), TyNode::Con(d, ys)) => {
                 c == d && all(self, self.vec(xs), self.vec(ys), s)

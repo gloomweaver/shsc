@@ -257,6 +257,18 @@ typedef struct StgTSO_ {
 #define TSO_ALLOC_LIMIT 256
 #define TSO_STOP_NEXT_BREAKPOINT 512
 #define TSO_STOP_AFTER_RETURN 1024
+/* Settings of the collector of ghc: they can be set, and change nothing. */
+#define NO_GC_STATS 0
+#define COLLECT_GC_STATS 1
+#define ONELINE_GC_STATS 2
+#define SUMMARY_GC_STATS 3
+#define VERBOSE_GC_STATS 4
+#define BLOCK_SIZE 4096
+static struct {
+    struct { StgWord32 giveStats, maxHeapSize, heapSizeSuggestion, minAllocAreaSize; } GcFlags;
+} RtsFlags __attribute__((unused));
+static bool keepCAFs __attribute__((unused));
+static void __attribute__((unused)) setKeepCAFs(void) { keepCAFs = true; }
 #ifdef __cplusplus
 extern \"C\" {
 #endif

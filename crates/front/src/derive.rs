@@ -401,7 +401,7 @@ fn emit(
             let fields: Vec<Vec<TypeId>> = b.list(d.cons).map(|c| b.list(b[c].args).collect()).collect();
             lift(out, b, names, &cons, &fields);
         }
-        "Data" if stock => data(out, b, names, d, &cons, module),
+        "Data" if stock => data(out, b, names, d, &cons, module, &sub),
         _ if via != NONE => {
             let _ = writeln!(out, "newtype'deriving = () :: {}", ty(a, names, TypeId(via)));
         }
@@ -1081,7 +1081,7 @@ fn lift(o: &mut String, a: &Ast, names: &Interner, cons: &[C], fields: &[Vec<Typ
     }
 }
 
-fn data(o: &mut String, a: &Ast, names: &Interner, d: &DataDecl, cons: &[C], module: &str) {
+fn data(o: &mut String, a: &Ast, names: &Interner, d: &DataDecl, cons: &[C], module: &str, sub: &[(Sym, String)]) {
     if cons.is_empty() {
         let _ = writeln!(o, "gfoldl _ _ v = B'.seq v (B'.error \"Void gfoldl\")\n; toConstr v = B'.seq v (B'.error \"Void toConstr\")");
     }
@@ -1112,7 +1112,8 @@ fn data(o: &mut String, a: &Ast, names: &Interner, d: &DataDecl, cons: &[C], mod
     let vs: Vec<TypeId> = a.list(d.vars).collect();
     let applied = |v: Sym| a.list(d.cons).flat_map(|c| a.list(a[c].args)).any(|t| applies(a, t, v));
     let plain = vs.iter().all(|t| match a[*t] {
-        Type::Var(v) => !applied(v),
+        // A literal or a constructor used as a type is not of kind `Type'.
+        Type::Var(v) => !applied(v) && !sub.iter().any(|(w, t)| *w == v && t.starts_with(['\'', '"', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'])),
         Type::Kinded(_, k) => matches!(a[k], Type::Star) || matches!(a[k], Type::Con(n) if names.str(n.n) == "Type"),
         _ => false,
     });

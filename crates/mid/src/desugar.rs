@@ -845,7 +845,7 @@ impl Ds<'_> {
                 }
                 self.shared(e)
             }
-            Ev::Typeable(..) | Ev::TypeableApp(..) | Ev::Lit(_) | Ev::WithDict(_) | Ev::Field(..) => self.shared(e),
+            Ev::Typeable(..) | Ev::TypeableApp(..) | Ev::TypeableKnown(..) | Ev::Lit(_) | Ev::WithDict(_) | Ev::Field(..) => self.shared(e),
             Ev::Coercible(p) => {
                 let p = self.ty(p);
                 let TyNode::Dict(cls, l) = self.c.tys.node(p) else { unreachable!() };
@@ -874,7 +874,7 @@ impl Ds<'_> {
         self.given.insert(e, false);
         let b = match self.t.evs[e.0 as usize].clone() {
             Ev::Given(_) | Ev::Abs(..) | Ev::App(..) => true,
-            Ev::Super(e, _) | Ev::Same(e) | Ev::Cast(e, _) => self.by_given(e),
+            Ev::Super(e, _) | Ev::Same(e) | Ev::Cast(e, _) | Ev::TypeableKnown(e, _) => self.by_given(e),
             Ev::Inst(_, _, es) | Ev::Typeable(_, es) => es.into_iter().any(|e| self.by_given(e)),
             Ev::TypeableApp(a, b) => self.by_given(a) || self.by_given(b),
             Ev::Lit(_) | Ev::WithDict(_) | Ev::Field(..) | Ev::Coercible(_) | Ev::Unsolved => false,
@@ -960,20 +960,30 @@ impl Ds<'_> {
                 let r = self.c.app(app, &[f, x]);
                 self.typeable_dict(e, r)
             }
+            Ev::TypeableKnown(ev, _) => {
+                let p = self.ev_ty(ev);
+                let d = self.ev(ev);
+                let x = self.field_of(d, p, 0);
+                let TyNode::Dict(c, l) = self.c.tys.node(p) else { unreachable!() };
+                let args = self.c.tys.vec(l);
+                let r = self.lit_rep(c, args[0], x);
+                self.typeable_dict(e, r)
+            }
             Ev::Lit(p) => {
                 let p = self.ty(p);
                 let TyNode::Dict(c, l) = self.c.tys.node(p) else { unreachable!() };
                 let args = self.c.tys.vec(l);
                 let lit = self.c.tys.as_lit(args[0]).unwrap().clone();
+                let k = &self.h.known;
+                let (known, x) = match lit {
+                    TyLit::Num(n) => (k.c_nat, self.integer(false, &format!("{n:x}"))),
+                    TyLit::Str(s) => (k.c_symbol, self.string(s.into_iter())),
+                    TyLit::Char(c) => (k.c_char, self.boxed(k.c_hash, Lit::Int(c as i64))),
+                };
                 if c == self.h.known.c_typeable {
-                    let r = self.con_rep(&lit.text(), &[]);
+                    let r = self.lit_rep(known, args[0], x);
                     return self.typeable_dict(e, r);
                 }
-                let x = match lit {
-                    TyLit::Num(n) => self.integer(false, &format!("{n:x}")),
-                    TyLit::Str(s) => self.string(s.into_iter()),
-                    TyLit::Char(c) => self.boxed(self.h.known.c_hash, Lit::Int(c as i64)),
-                };
                 let k = self.c.dict_con(c);
                 let (ts, fs) = (self.c.mk_tys(&args), self.c.mk(&[x]));
                 self.c.e(CE::Con(k, ts, fs))
@@ -1015,6 +1025,21 @@ impl Ds<'_> {
             }
             _ => self.ev(e),
         }
+    }
+    /// The representation of the literal `t` with value `x`, by its class.
+    fn lit_rep(&mut self, class: ClassId, t: Ty, x: E) -> E {
+        let k = &self.h.known;
+        let f = if class == k.c_nat {
+            k.mk_tr_nat
+        } else if class == k.c_symbol {
+            k.mk_tr_symbol
+        } else {
+            k.mk_tr_char
+        };
+        let f = self.global(f);
+        let f = self.c.var(f);
+        let f = self.c.ty_app(f, &[t]);
+        self.c.app(f, &[x])
     }
     /// `mkTrCon# "name" [args]`
     fn con_rep(&mut self, name: &str, args: &[E]) -> E {
@@ -1110,7 +1135,7 @@ impl Ds<'_> {
                 self.c.tys.dict(self.h.known.c_typeable, &[t])
             }
             Ev::Cast(_, p) | Ev::Abs(p, ..) | Ev::App(_, _, _, p) => self.pred(p),
-            Ev::Coercible(p) | Ev::Lit(p) | Ev::WithDict(p) | Ev::Field(_, _, p) => self.ty(p),
+            Ev::Coercible(p) | Ev::Lit(p) | Ev::TypeableKnown(_, p) | Ev::WithDict(p) | Ev::Field(_, _, p) => self.ty(p),
             Ev::Unsolved => unreachable!("unsolved constraint"),
         }
     }
