@@ -88,6 +88,12 @@ static void timer(int us) {
 void stopTimer(void) { timer(0); }
 void startTimer(void) { timer(10000); }
 int rtsSupportsBoundThreads(void) { return 0; }
+// How a program was linked with the runtime system of ghc.
+int rts_isProfiled(void) { return 0; }
+int rts_isDynamic(void) { return 0; }
+int rts_isThreaded(void) { return 0; }
+int rts_isDebugged(void) { return 0; }
+int rts_isTracing(void) { return 0; }
 void errorBelch(const char *s, ...) {
   va_list l;
   va_start(l, s);
