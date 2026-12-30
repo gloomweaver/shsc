@@ -1262,8 +1262,10 @@ impl<'a, 'b> Simp<'a, 'b> {
     }
     /// `v = r` for a finished `r`.
     fn bind_out(&mut self, v: V, mut r: E, wraps: &mut Vec<Wrap>) {
-        // let v = (let y = e in K y) in b: the inner binding goes first.
-        while self.exposes_value(r) {
+        // let v = (let y = e in K y) in b: the inner binding goes first. The same for a
+        // function that is used once, which can then go where it is used.
+        let once = self.occ(v).n == 1;
+        while self.exposes_value(r) || once && self.exposes_function(r) {
             match self.c.at(r) {
                 CE::Let(y, s, b) => {
                     wraps.push(Wrap::Let(y, s));
@@ -1328,6 +1330,15 @@ impl<'a, 'b> Simp<'a, 'b> {
             }
             _ => false,
         }
+    }
+    /// A function within bindings.
+    fn exposes_function(&self, mut e: E) -> bool {
+        let mut inside = false;
+        while let CE::Let(_, _, b) | CE::Rec(_, _, b) = self.c.at(e) {
+            inside = true;
+            e = b;
+        }
+        inside && self.peel(e).1.len > 0
     }
     /// Remembers what a new binding looks like.
     fn define(&mut self, v: V, r: E) {
