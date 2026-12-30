@@ -2022,13 +2022,20 @@ impl<'a> Renamer<'a> {
     fn split_kind(&mut self, mut k: TypeId, n: usize) -> (Vec<Kind>, Kind) {
         let mut l = Vec::new();
         let mut braced = Vec::new();
+        // Of the variables that a `forall` binds.
+        let mut bound = Vec::new();
         loop {
             match self.a[k] {
                 Type::Forall(vs, r) => {
                     braced.extend(self.braced(vs));
+                    bound = self.param_kinds(vs);
                     k = r;
                 }
-                Type::Fun(a, r) if self.a.is_required(a, self.names) => k = r,
+                // `forall a b -> kind` has one arrow for each of them.
+                Type::Fun(a, r) if self.a.is_required(a, self.names) && l.len() < n => {
+                    l.push(if bound.is_empty() { Kind::Unknown } else { bound.remove(0) });
+                    k = r;
+                }
                 Type::Fun(a, r) if l.len() < n => {
                     l.push(self.kind(a));
                     k = r;
@@ -2488,6 +2495,10 @@ impl<'a> Renamer<'a> {
                 Decl::Data(i) => {
                     let d = self.a.data[i as usize];
                     let Ty::Con(tc) = self.own_type(d.name) else { continue };
+                    let of = d.of.and_then(|of| match self.scopes[self.m].tops.types.get(&of) {
+                        Some(Ty::Con(c)) => Some(*c),
+                        _ => None,
+                    });
                     let (kinds, res) = self.decl_kinds(d.name, d.vars, d.more, d.kind);
                     let prim = self.mid().0 == 0 && self.names.str(d.name).ends_with('#');
                     // `data D :: Effect` or `Exp Type`, where that is the name of a kind with arrows.
@@ -2504,7 +2515,7 @@ impl<'a> Renamer<'a> {
                         _ => Kind::Type,
                     };
                     let t = &mut self.h.tycons[tc.0 as usize];
-                    (t.kinds, t.kind) = (kinds, kind);
+                    (t.kinds, t.kind) = (kinds, of.map_or(kind, Kind::Data));
                     self.con_bodies(d, tc, span);
                 }
                 Decl::Family(i) => {

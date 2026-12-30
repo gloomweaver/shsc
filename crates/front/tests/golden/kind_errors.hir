@@ -1,0 +1,28 @@
+data Nat
+  Z
+  S Nat
+data Vec n a
+  Vec ([] a)
+data T
+  T (Maybe Maybe)
+type P f = f Int
+data F a
+class C f
+  m :: f a -> f
+a :: Maybe -> Int
+a _ = 1
+b :: Vec Int Int -> Int
+b _ = 1
+c :: Either Int
+c = undefined
+d :: a -> a Int
+d = undefined
+e = (Nothing :: Maybe)
+f :: P Maybe -> Vec 'Z Int -> Vec ('S 'Z) Bool -> Int
+f _ _ _ = 1
+g :: (forall x. f x) -> P f
+g x_8 = x_8
+instance Functor Int
+  $cfmap = undefined
+instance Show Maybe
+  $cshow _ = ""

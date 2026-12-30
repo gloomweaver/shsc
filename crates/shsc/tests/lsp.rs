@@ -962,7 +962,7 @@ fn unknown_names() {
     assert!(e.hover("length", 1).contains("length ::"));
     let io = "module Main where\n\nforeign import ccall \"wrapper\" mk :: (Int -> Int) -> IO\n\nmain :: IO ()\nmain = print 1\n";
     let mut e = Editor::new("unknown5", &[("Main.hs", io)]);
-    assert!(e.problems("Main.hs")[0].starts_with("3:C cannot take or return"));
+    assert!(e.problems("Main.hs")[0].starts_with("3:`IO' needs 1 more argument"));
     // An equality that has to wait is reported where it comes from.
     let late = "{-# LANGUAGE TypeFamilies #-}\nmodule Main where\n\ntype family Swap a\n\ninner :: a -> Swap a\ninner x y = \"abc\"\n\nmain :: IO ()\nmain = print 1\n";
     let mut e = Editor::new("unknown8", &[("Main.hs", late)]);

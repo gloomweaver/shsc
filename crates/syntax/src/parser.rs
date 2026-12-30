@@ -898,7 +898,6 @@ impl<'a> Parser<'a> {
         let mut n = 0;
         loop {
             match self.a[k] {
-                Type::Fun(a, r) if self.a.is_required(a, self.names) => k = r,
                 Type::Fun(_, r) => (k, n) = (r, n + 1),
                 Type::Forall(_, r) => k = r,
                 _ => return n,

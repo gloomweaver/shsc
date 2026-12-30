@@ -660,7 +660,7 @@ impl<'a> Loader<'a> {
             };
             let mut names: Vec<(Option<&str>, &str)> = text.lines().filter_map(imported_name).collect();
             if !text.contains("NoImplicitPrelude") {
-                names.push((None, "Prelude"));
+                names.extend([(None, "Prelude"), (None, "Data.Kind")]);
             }
             if text.contains("TemplateHaskell") || text.contains("QuasiQuotes") {
                 names.extend([(None, quote::MODULE), (None, splice::RUN)]);
@@ -1101,6 +1101,13 @@ impl<'a> Loader<'a> {
             if m != name {
                 let i = self.module(m, &file)?;
                 also.push(i);
+            }
+        }
+        if implicit_prelude {
+            // Kinds are only told apart when `Type` is there.
+            let m = self.names.intern("Data.Kind");
+            if m != name {
+                also.push(self.library(m)?);
             }
         }
         if quote::used(&ast) {

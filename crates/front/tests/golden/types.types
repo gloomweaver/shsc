@@ -1,3 +1,11 @@
+type Nested :: Type -> Type
+type Showable :: Type
+type Expr :: Type -> Type
+type Age :: Type
+type Rose :: (Type -> Type) -> Type -> Type
+type P :: Type -> Type -> Type
+class Pretty :: Type -> Constraint
+class Container :: (Type -> Type) -> Constraint
 pair :: (Char, Bool)
 total :: Double
 twice :: forall a. (a -> a) -> a -> a

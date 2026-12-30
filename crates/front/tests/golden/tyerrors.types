@@ -1,4 +1,4 @@
-tyerrors.hs:21:1: error: duplicate instance declaration for `Show (Maybe a)'
+tyerrors.hs:22:6: error: `Maybe' needs 1 more argument: it has kind `Type -> Type'
 tyerrors.hs:4:5: error: couldn't match expected type `Int' with actual type `Char'
 tyerrors.hs:5:9: error: couldn't match expected type `?1' with actual type `?1 -> ?2'
 tyerrors.hs:8:7: error: couldn't match expected type `b' with actual type `a'

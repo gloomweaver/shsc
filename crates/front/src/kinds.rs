@@ -1,10 +1,12 @@
 //! Kinds of the parameters of types and classes that are written without one, from
 //! how the declarations use them. This reports nothing: where uses do not fit
 //! together, what was found first stays, and what stays open may be any kind.
+//! `check_kinds` goes over the types of a module again when all kinds are known, and
+//! reports those that lack arguments or have too many.
 use crate::hir::*;
 use crate::typecheck::Checker;
 use crate::types::*;
-use syntax::intern::{FxMap, Sym};
+use syntax::intern::{FxMap, FxSet, Sym};
 
 #[derive(Clone)]
 enum K {
@@ -27,12 +29,17 @@ struct Infer {
     nodes: Vec<K>,
     /// The group: kinds of the parameters and of the result.
     group: FxMap<Decl, (Vec<u32>, u32)>,
+    /// Those of the group whose kinds are all written: uses may differ in the variables.
+    known: FxSet<Decl>,
     env: Vec<(Sym, u32)>,
     /// Kind variables of the declaration by name.
     own: Vec<(Sym, TvId)>,
     vars: FxMap<TvId, u32>,
     star: u32,
     constraint: u32,
+    /// Uses that do not fit, when they are looked for: the type, the kind that its place
+    /// has and its own.
+    wrong: Option<Vec<(TId, u32, u32)>>,
 }
 
 impl Infer {
@@ -88,6 +95,28 @@ impl Infer {
             _ => {}
         }
     }
+    /// Can the two never be the same kind?
+    fn clash(&self, a: u32, b: u32) -> bool {
+        let (a, b) = (self.root(a), self.root(b));
+        let ground = |n: u32| n == self.root(self.star) || n == self.root(self.constraint) || self.is_same_con(n, self.star) || self.is_same_con(n, self.constraint);
+        match (&self.nodes[a as usize], &self.nodes[b as usize]) {
+            (K::Fun(a, r), K::Fun(b, s)) => self.clash(*a, *b) || self.clash(*r, *s),
+            (K::Fun(..), K::Con(..)) => ground(b),
+            (K::Con(..), K::Fun(..)) => ground(a),
+            // Tuples may be constraints, and those may be types with ConstraintKinds.
+            (K::Con(c, l), K::Con(d, m)) => if c == d { l.iter().zip(m).any(|(a, b)| self.clash(*a, *b)) } else { a != self.root(self.constraint) && !self.is_same_con(a, self.constraint) && !self.is_same_con(b, self.constraint) },
+            _ => false,
+        }
+    }
+    fn is_same_con(&self, a: u32, b: u32) -> bool {
+        matches!((&self.nodes[self.root(a) as usize], &self.nodes[self.root(b) as usize]), (K::Con(c, _), K::Con(d, _)) if c == d)
+    }
+    /// `t` is of kind `n`, at a place for kind `k`.
+    fn fits(&mut self, t: TId, n: u32, k: u32) {
+        if self.wrong.is_some() && self.clash(n, k) {
+            self.wrong.as_mut().unwrap().push((t, k, n));
+        }
+    }
     /// `k` where nothing else is known about `n`.
     fn fallback(&mut self, n: u32, k: u32) {
         let n = self.root(n);
@@ -138,10 +167,12 @@ impl Checker<'_> {
                 eqns.entry(e.fam).or_default().push(i);
             }
         }
+        // What is built in says nothing about its parameters.
+        let bare = |c: &TyCon| h.modules[c.module.0 as usize].poly || c.module.0 == 0 || self.names.str(c.name).ends_with('#');
         let mut decls: Vec<Decl> = Vec::new();
         for (i, c) in h.tycons.iter().enumerate().skip(tycons) {
             let plain = c.family.is_none() && !matches!(c.kind, Kind::Data(_));
-            if eqns.contains_key(&TyConId(i as u32)) || plain && (c.synonym.is_some() || !c.cons.is_empty() && (missing(&c.kinds) || c.kinds.len() < c.vars.len())) {
+            if eqns.contains_key(&TyConId(i as u32)) || plain && (c.synonym.is_some() || (!c.cons.is_empty() || !bare(c)) && (missing(&c.kinds) || c.kinds.len() < c.vars.len())) {
                 decls.push(Decl::Ty(TyConId(i as u32)));
             }
         }
@@ -150,7 +181,13 @@ impl Checker<'_> {
                 decls.push(Decl::Class(ClassId(i as u32)));
             }
         }
-        let at: FxMap<Decl, usize> = decls.iter().enumerate().map(|(i, d)| (*d, i)).collect();
+        let mut at: FxMap<Decl, usize> = decls.iter().enumerate().map(|(i, d)| (*d, i)).collect();
+        // The kinds of a class's families come with it.
+        for (c, l) in &fams {
+            if let Some(i) = at.get(&Decl::Class(*c)).copied() {
+                at.extend(l.iter().map(|f| (Decl::Ty(*f), i)));
+            }
+        }
         let edges: Vec<Vec<usize>> = decls
             .iter()
             .map(|d| {
@@ -228,6 +265,24 @@ impl Checker<'_> {
                 members.extend(fams.get(c).into_iter().flatten().map(|t| Decl::Ty(*t)));
             }
         }
+        for d in group {
+            let (vars, kinds) = match d {
+                Decl::Class(c) => (&h.classes[c.0 as usize].vars, &h.classes[c.0 as usize].kinds),
+                Decl::Ty(c) if h.tycon(*c).synonym.is_none() && h.tycon(*c).family.is_none() => (&h.tycon(*c).vars, &h.tycon(*c).kinds),
+                _ => continue,
+            };
+            // In `T k (a :: k)` the second says all about the first.
+            let mut named = Vec::new();
+            for k in kinds {
+                if let Kind::Of(t) = k {
+                    self.free_names(*t, &mut Vec::new(), &mut named);
+                }
+            }
+            if !kinds.is_empty() && vars.len() == kinds.len() && vars.iter().zip(kinds).all(|(v, k)| *k != Kind::Unknown || named.contains(v)) {
+                s.known.insert(*d);
+                self.families_of_known(&mut s, *d, fams);
+            }
+        }
         // Kind variables of one declaration are not those of another.
         let mut named = FxMap::default();
         for d in &members {
@@ -269,6 +324,9 @@ impl Checker<'_> {
                 Decl::Ty(c) if h.tycon(c).family.is_some() => {
                     // Its parameters that are the class's.
                     let class = h.tycon(c).family.unwrap().class;
+                    if s.known.contains(&Decl::Class(class)) {
+                        continue;
+                    }
                     let own = s.group[&Decl::Class(class)].0.clone();
                     for (v, k) in h.tycon(c).vars.iter().zip(ps) {
                         if let Some(i) = h.classes[class.0 as usize].vars.iter().position(|w| w == v) {
@@ -330,7 +388,9 @@ impl Checker<'_> {
             Decl::Ty(c) => h.tycon(c).module,
             Decl::Class(c) => h.classes[c.0 as usize].module,
         };
-        if !h.modules[module.0 as usize].poly {
+        // The type of a pattern synonym shows only its variables, not what they are of.
+        let made = matches!(group[0], Decl::Ty(c) if self.names.str(h.tycon(c).name).starts_with('$'));
+        if !h.modules[module.0 as usize].poly && !made {
             let named: Vec<u32> = named.values().flat_map(|l| l.values()).map(|n| s.root(*n)).collect();
             for n in 0..s.nodes.len() as u32 {
                 if matches!(s.nodes[n as usize], K::Open) && !named.contains(&n) {
@@ -361,8 +421,42 @@ impl Checker<'_> {
                     let r = if res == Kind::Unknown { r } else { old.1 };
                     self.t.tys.con_kinds[c.0 as usize] = (l, r);
                 }
+                _ if s.known.contains(d) => {}
                 Decl::Class(c) => self.t.tys.class_kinds[c.0 as usize].0 = l,
             }
+        }
+    }
+    /// The kinds of a class with all of them written are those of its families, which
+    /// mean its kind variables when they name them.
+    fn families_of_known(&mut self, s: &mut Infer, d: Decl, fams: &FxMap<ClassId, Vec<TyConId>>) {
+        let Decl::Class(class) = d else { return };
+        let h = self.h;
+        let kinds = self.written(d).0;
+        let mut own = Vec::new();
+        kinds.iter().for_each(|k| self.t.tys.free_vars(*k, &mut own));
+        let any = self.t.tys.any;
+        for f in fams.get(&class).into_iter().flatten() {
+            let (mut ps, r) = self.written(Decl::Ty(*f));
+            for (v, p) in h.tycon(*f).vars.iter().zip(&mut ps) {
+                if let Some(i) = h.classes[class.0 as usize].vars.iter().position(|w| w == v).filter(|_| any == Some(*p)) {
+                    *p = kinds[i];
+                }
+            }
+            let mut free = Vec::new();
+            ps.iter().chain([&r]).for_each(|k| self.t.tys.free_vars(*k, &mut free));
+            let name = |t: &Types, v: TvId| t.tv_names[v.0 as usize];
+            let mut to: Vec<(TvId, Ty)> = Vec::new();
+            for v in free {
+                if let Some(o) = own.iter().find(|o| **o != v && name(&self.t.tys, **o) == name(&self.t.tys, v)) {
+                    to.push((v, self.t.tys.var(*o)));
+                }
+            }
+            let ps: Vec<Ty> = ps.into_iter().map(|p| self.t.tys.subst(p, &to)).collect();
+            let r = self.t.tys.subst(r, &to);
+            if !ps.iter().chain([&r]).any(|k| any == Some(*k)) {
+                s.known.insert(Decl::Ty(*f));
+            }
+            self.t.tys.con_kinds[f.0 as usize] = (ps, r);
         }
     }
     fn written(&self, d: Decl) -> (Vec<Ty>, Ty) {
@@ -377,6 +471,7 @@ impl Checker<'_> {
             return s.node(K::Fun(a, b));
         }
         match self.t.tys.node(k) {
+            TyNode::Forall(..) => s.node(K::Other(k)),
             TyNode::Var(_) if self.t.tys.any == Some(k) => s.open(),
             TyNode::Var(v) => match s.vars.get(&v) {
                 Some(n) => *n,
@@ -420,7 +515,7 @@ impl Checker<'_> {
     }
     /// The kind of a type that is used, with new variables for those of its kind.
     fn kind_use(&mut self, s: &mut Infer, d: Decl) -> u32 {
-        let (ps, r) = match s.group.get(&d) {
+        let (ps, r) = match s.group.get(&d).filter(|_| !s.known.contains(&d)) {
             Some(g) => g.clone(),
             None => {
                 let (ps, r) = self.written(d);
@@ -485,16 +580,29 @@ impl Checker<'_> {
             HTy::App(f, l) => {
                 // `(Show a, Eq a)` is written like a type.
                 let tuple = matches!(h.tys[f.0 as usize], HTy::Con(c) if self.names.str(h.tycon(c).name).starts_with("(,"));
-                let l: Vec<TId> = h.list(l).collect();
-                let l: Vec<u32> = l.into_iter().map(|a| self.kind_in(s, a)).collect();
+                let args: Vec<TId> = h.list(l).collect();
+                let l: Vec<u32> = args.iter().map(|a| self.kind_in(s, *a)).collect();
                 let constraint = s.root(s.constraint);
                 if tuple && l.iter().any(|a| s.is_same_con(*a, constraint)) {
                     l.iter().for_each(|a| s.fallback(*a, s.constraint));
                     return s.constraint;
                 }
                 let mut k = self.kind_in(s, f);
-                for a in l {
+                for (i, a) in l.into_iter().enumerate() {
+                    let of = s.root(k);
                     k = s.apply(k, a);
+                    if s.wrong.is_some() {
+                        match s.nodes[of as usize] {
+                            K::Fun(p, _) => s.fits(args[i], a, p),
+                            K::Con(..) => {
+                                let p = s.open();
+                                let r = s.open();
+                                let p = s.node(K::Fun(p, r));
+                                s.fits(f, of, p);
+                            }
+                            _ => {}
+                        }
+                    }
                 }
                 k
             }
@@ -502,6 +610,7 @@ impl Checker<'_> {
                 for x in [a, b] {
                     let k = self.kind_in(s, x);
                     s.fallback(k, s.star);
+                    s.fits(x, k, s.star);
                 }
                 s.star
             }
@@ -522,6 +631,7 @@ impl Checker<'_> {
                 for p in h.list(l) {
                     let k = self.kind_in(s, p);
                     s.fallback(k, s.constraint);
+                    s.fits(p, k, s.constraint);
                 }
                 self.kind_in(s, b)
             }
@@ -533,6 +643,176 @@ impl Checker<'_> {
             HTy::Star => s.star,
             HTy::Hole => s.open(),
         }
+    }
+}
+
+/// Mistakes with kinds.
+impl Checker<'_> {
+    /// Reports types that lack arguments or have too many in the modules `from` to `to`.
+    pub fn check_kinds(&mut self, from: usize, to: usize) {
+        if Some(self.type_kind()) == self.t.tys.any {
+            return;
+        }
+        let h = self.h;
+        for m in from..to {
+            let (a, z) = (h.mark(m), h.mark(m + 1));
+            self.module = ModId(m as u32);
+            // Pattern synonyms have types of their own, for what a match gives: `$rP`.
+            for c in (a.tycons..z.tycons).map(TyConId) {
+                let d = h.tycon(c);
+                if d.family.is_some() || self.names.str(d.name).starts_with('$') || matches!(d.kind, Kind::Data(_)) || d.synonym.is_none() && d.cons.is_empty() {
+                    continue;
+                }
+                let mut s = self.strict();
+                self.params(&mut s, Decl::Ty(c), &d.vars);
+                if let Some(t) = d.synonym {
+                    self.kind_in(&mut s, t);
+                }
+                for k in &d.cons {
+                    let k = h.con(*k);
+                    let saved = (s.env.clone(), s.vars.clone(), s.own.clone());
+                    if k.result.is_some() {
+                        s.env.clear();
+                        s.vars.clear();
+                        s.own.clear();
+                    }
+                    for v in &k.ex_vars {
+                        let o = s.open();
+                        s.env.push((*v, o));
+                    }
+                    self.with_written(&mut s, &k.kinds);
+                    self.all_of(&mut s, &k.ctx, true);
+                    self.all_of(&mut s, &k.args, false);
+                    self.all_of(&mut s, k.result.as_slice(), false);
+                    (s.env, s.vars, s.own) = saved;
+                }
+                self.report_kinds(s);
+            }
+            for c in (a.classes..z.classes).map(ClassId) {
+                let d = &h.classes[c.0 as usize];
+                let mut s = self.strict();
+                self.params(&mut s, Decl::Class(c), &d.vars);
+                self.all_of(&mut s, &d.supers, true);
+                let n = s.env.len();
+                for t in &d.sigs {
+                    self.all_of(&mut s, &[*t], false);
+                    s.env.truncate(n);
+                }
+                self.report_kinds(s);
+            }
+            // Those from `deriving` get their types from the class.
+            for i in h.insts[a.insts as usize..z.insts as usize].iter().filter(|i| i.class != ClassId::NONE && !i.infer_ctx && !i.via_newtype) {
+                let mut s = self.strict();
+                self.with_written(&mut s, &i.kinds);
+                let mut k = self.kind_use(&mut s, Decl::Class(i.class));
+                for t in &i.args {
+                    let x = self.kind_in(&mut s, *t);
+                    let K::Fun(p, r) = s.nodes[s.root(k) as usize] else { break };
+                    s.unify(p, x);
+                    s.fits(*t, x, p);
+                    k = r;
+                }
+                self.all_of(&mut s, &i.ctx, true);
+                self.report_kinds(s);
+            }
+            for e in h.eqns[a.eqns as usize..z.eqns as usize].iter().filter(|e| e.kind_args.is_empty()) {
+                let mut s = self.strict();
+                self.with_written(&mut s, &e.kinds);
+                let mut k = self.kind_use(&mut s, Decl::Ty(e.fam));
+                for t in &e.lhs {
+                    let x = self.kind_in(&mut s, *t);
+                    let K::Fun(p, r) = s.nodes[s.root(k) as usize] else { break };
+                    s.unify(p, x);
+                    s.fits(*t, x, p);
+                    k = r;
+                }
+                if let EqnRhs::Ty(t) = e.rhs {
+                    let x = self.kind_in(&mut s, t);
+                    s.unify(k, x);
+                    s.fits(t, x, k);
+                }
+                self.report_kinds(s);
+            }
+            for e in a.exprs..z.exprs {
+                if let HExpr::Sig(_, t) = h.exprs[e as usize] {
+                    let mut s = self.strict();
+                    self.all_of(&mut s, &[t], false);
+                    self.report_kinds(s);
+                }
+            }
+            for v in a.vars..z.vars {
+                if let Some(t) = h.sigs.get(&VarId(v)) {
+                    let mut s = self.strict();
+                    self.all_of(&mut s, &[*t], false);
+                    self.report_kinds(s);
+                }
+            }
+        }
+    }
+    fn strict(&mut self) -> Infer {
+        let mut s = Infer { wrong: Some(Vec::new()), ..Infer::default() };
+        let (star, constraint) = (self.type_kind(), self.constraint_kind());
+        s.star = self.kind_node(&mut s, star);
+        s.constraint = self.kind_node(&mut s, constraint);
+        s
+    }
+    fn params(&mut self, s: &mut Infer, d: Decl, vars: &[Sym]) {
+        for (v, k) in vars.iter().zip(self.written(d).0) {
+            let k = self.kind_node(s, k);
+            s.env.push((*v, k));
+        }
+    }
+    fn with_written(&mut self, s: &mut Infer, kinds: &[(Sym, Kind)]) {
+        for (v, kind) in kinds {
+            let mut own = std::mem::take(&mut s.own);
+            let kind = self.kind(*kind, &mut own);
+            s.own = own;
+            let kind = self.kind_node(s, kind);
+            match s.env.iter().rev().find(|x| x.0 == *v).map(|x| x.1) {
+                Some(o) => s.unify(o, kind),
+                None => s.env.push((*v, kind)),
+            }
+        }
+    }
+    /// Types, or constraints, which take no more arguments.
+    fn all_of(&mut self, s: &mut Infer, l: &[TId], constraints: bool) {
+        let k = if constraints { s.constraint } else { s.star };
+        for t in l {
+            let n = self.kind_in(s, *t);
+            s.fallback(n, k);
+            s.fits(*t, n, k);
+        }
+    }
+    fn report_kinds(&mut self, mut s: Infer) {
+        // One mistake makes others.
+        let Some((t, want, got)) = s.wrong.take().and_then(|l| l.first().copied()) else { return };
+        let (w, g) = (s.root(want), s.root(got));
+        let depth = |s: &Infer, mut n: u32| {
+            let mut i = 0;
+            while let K::Fun(_, r) = s.nodes[s.root(n) as usize] {
+                (n, i) = (r, i + 1);
+            }
+            i
+        };
+        let (a, b) = (depth(&s, w), depth(&s, g));
+        let h = self.h;
+        let name = match h.tys[t.0 as usize] {
+            HTy::Var(v) => Some(v),
+            HTy::Con(c) => Some(h.tycon(c).name),
+            HTy::Class(c) => Some(h.classes[c.0 as usize].name),
+            _ => None,
+        };
+        let what = name.map_or("this type".to_string(), |n| format!("`{}'", self.names.str(n)));
+        let mut names = FxMap::default();
+        let (w, g) = (self.kind_from(&s, w, &mut names), self.kind_from(&s, g, &mut names));
+        let (w, g) = (self.show(w), self.show(g));
+        let m = if b > a && a == 0 {
+            let n = b - a;
+            format!("{what} needs {n} more argument{}: it has kind `{g}'", if n == 1 { "" } else { "s" })
+        } else {
+            format!("expected a type of kind `{w}', but {what} has kind `{g}'")
+        };
+        self.err(h.tspans[t.0 as usize], m);
     }
 }
 
@@ -944,11 +1224,5 @@ impl Checker<'_> {
         }
         self.t.metas[m as usize].sol = Some(k);
         true
-    }
-}
-
-impl Infer {
-    fn is_same_con(&self, a: u32, b: u32) -> bool {
-        matches!((&self.nodes[self.root(a) as usize], &self.nodes[b as usize]), (K::Con(c, _), K::Con(d, _)) if c == d)
     }
 }

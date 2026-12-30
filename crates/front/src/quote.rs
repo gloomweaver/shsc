@@ -1457,7 +1457,8 @@ impl Renamer<'_> {
             let vars = self.q_binders(d.vars, Some("BndrReq"), span);
             args.extend([self.q_types(d.ctx, span), n, vars]);
         }
-        args.push(self.maybe(None, span));
+        let kind = (d.kind.0 != NONE).then(|| self.q_type(d.kind));
+        args.push(self.maybe(kind, span));
         let cons: Vec<ConId> = self.a.list(d.cons).collect();
         let cons: Vec<EId> = cons.into_iter().map(|c| self.q_con(c)).collect();
         args.push(match cons[..] {

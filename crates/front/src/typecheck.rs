@@ -826,7 +826,7 @@ impl<'a> Checker<'a> {
     fn tv_named(&self, s: Sym) -> Option<TvId> {
         self.tvs.iter().rev().find(|(n, _)| *n == s).map(|(_, v)| *v)
     }
-    fn free_names(&self, t: TId, bound: &mut Vec<Sym>, out: &mut Vec<Sym>) {
+    pub fn free_names(&self, t: TId, bound: &mut Vec<Sym>, out: &mut Vec<Sym>) {
         match self.h.tys[t.0 as usize] {
             HTy::Var(s) => {
                 if !bound.contains(&s) && !out.contains(&s) && self.tv_named(s).is_none() {
@@ -1353,6 +1353,7 @@ impl<'a> Checker<'a> {
     fn program(&mut self, main: Option<VarId>, from: usize, to: usize) {
         let (a, z) = (self.h.mark(from), self.h.mark(to));
         self.families(a, z);
+        self.check_kinds(from, to);
         self.data_types(a.cons..z.cons);
         self.class_types(a.classes..z.classes);
         self.find_eq_classes();
