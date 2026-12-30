@@ -1298,7 +1298,8 @@ impl<'h> Parts<'h> {
 /// The name for the linker of a definition that other parts can see.
 pub fn symbol(c: &Core, v: V) -> Option<String> {
     let l = c.labels.get(&v)?;
-    Some(format!("{}.{l:016x}", c.names.str(c.vars[v.0 as usize].name)))
+    // Linkers take what follows an `@` for a version. The label alone tells names apart.
+    Some(format!("{}.{l:016x}", c.names.str(c.vars[v.0 as usize].name).replace('@', "_")))
 }
 
 /// The definitions that keep cycles going.
