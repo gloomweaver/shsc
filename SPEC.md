@@ -112,6 +112,10 @@ optimised, lowered and compiled to an object file by itself, on all cores, and k
     and x86-64, whose object files have one section for all code).
   - Definitions in the same object file are addressed directly, and programs on Linux are
     linked for a fixed address, so they need no table of addresses.
+- **In both kinds of build** objects that are made one after the other are allocated at once
+  (`group` in `back::stg`), with one look at how much memory is left. Such a look has its
+  own way to the collector, so one for each object made optimized programs 11% larger and
+  7% slower.
 - `SHSC_LINT=1` checks the types between all passes, and `SHSC_TIME=1` shows how many
   parts were made.
 

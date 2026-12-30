@@ -247,7 +247,65 @@ enum Bind {
     Eval(V, Stg),
 }
 
+/// Objects that are made one after the other become one group, which takes a single
+/// look at how much memory is left. More than this would need too many registers.
+fn group(e: &mut Stg, p: &mut Program) {
+    let most = 12;
+    let mut e = e;
+    loop {
+        match e {
+            Stg::Let(bs, b) => {
+                let mut n: usize = bs.iter().map(|b| b.1.words()).sum();
+                loop {
+                    match &mut **b {
+                        Stg::Let(more, rest) => {
+                            let m: usize = more.iter().map(|b| b.1.words()).sum();
+                            if bs.len() + more.len() > most || n + m > crate::clif::MOST {
+                                break;
+                            }
+                            n += m;
+                            bs.append(more);
+                            let rest = std::mem::replace(&mut **rest, Stg::Atom(Atom::Int(0)));
+                            **b = rest;
+                        }
+                        Stg::Con(k, l) if !l.is_empty() && bs.len() < most && n + l.len() < crate::clif::MOST => {
+                            let v = V(p.raw.len() as u32);
+                            p.raw.push(false);
+                            p.double.push(false);
+                            p.names.push("con".to_string());
+                            bs.push((v, Alloc::Con(*k, std::mem::take(l))));
+                            **b = Stg::Atom(Atom::Var(v));
+                            break;
+                        }
+                        _ => break,
+                    }
+                }
+                e = b;
+            }
+            Stg::Case(s, _, alts, d) => {
+                group(s, p);
+                alts.iter_mut().for_each(|a| group(&mut a.body, p));
+                let Some(d) = d else { return };
+                e = d;
+            }
+            Stg::Join(_, _, r, b, _) => {
+                group(r, p);
+                e = b;
+            }
+            _ => return,
+        }
+    }
+}
+
 pub fn lower(c: &mut Core) -> Program {
+    let mut p = lower_all(c);
+    let mut codes = std::mem::take(&mut p.codes);
+    codes.iter_mut().for_each(|c| group(&mut c.body, &mut p));
+    p.codes = codes;
+    p
+}
+
+fn lower_all(c: &mut Core) -> Program {
     let n = c.vars.len();
     let tops = c.tops.clone();
     let main = c.main;

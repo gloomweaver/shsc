@@ -1,4 +1,5 @@
 //! Builds the runtime once and links programs against it.
+use crate::c::File;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -130,19 +131,65 @@ const NEED: &str = if cfg!(target_os = "macos") {
 } else {
     "optimized builds need clang 20 or later. Install it, or set SHSC_CC to its path"
 };
-/// Object code from C that `c::compile` made.
-pub fn assemble(files: &[String], out: &Path) -> Result<Vec<Vec<u8>>, String> {
+/// Object code from C that `c::compile` made. Runs as many clangs at a time as there are
+/// processors, and as the memory allows.
+pub fn assemble(files: Vec<File>, out: &Path) -> Result<Vec<Vec<u8>>, String> {
     let clang = clang()?;
+    let place = |i: usize| out.with_extension(format!("{}.{i}.c", std::process::id()));
+    let mut waiting = Vec::new();
+    let mut written = Ok(());
+    for (i, f) in files.into_iter().enumerate() {
+        written = written.and_then(|()| std::fs::write(place(i), f.text).map_err(|e| format!("{}: {e}", place(i).display())));
+        waiting.push((i, f.memory));
+    }
+    crate::memory::give_back();
+    let count = waiting.len();
+    // The largest first, so that none of them is left for the end.
+    waiting.sort_by_key(|w| w.1);
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let budget = if waiting.iter().map(|w| w.1).sum::<usize>() < SLIGHT { usize::MAX } else { crate::memory::available() / 10 * 9 };
+    let mut made: Vec<Vec<u8>> = vec![Vec::new(); count];
+    let mut result = written;
     std::thread::scope(|s| {
-        let clang = &clang;
-        let all: Vec<_> = files.iter().enumerate().map(|(i, f)| s.spawn(move || assemble_one(clang, i, f, out))).collect();
-        all.into_iter().map(|t| t.join().unwrap()).collect()
-    })
+        let (tell, done) = std::sync::mpsc::channel();
+        let (mut running, mut taken) = (0, 0);
+        loop {
+            while result.is_ok() && running < cores {
+                // One at least, whatever it takes.
+                let Some(k) = waiting.iter().rposition(|w| running == 0 || w.1 <= budget.saturating_sub(taken)) else { break };
+                let (i, memory) = waiting.remove(k);
+                running += 1;
+                taken += memory;
+                let (tell, clang) = (tell.clone(), &clang);
+                s.spawn(move || {
+                    let r = std::panic::catch_unwind(|| assemble_one(clang, i, &place(i), out));
+                    let _ = tell.send((i, memory, r.unwrap_or_else(|_| Err("a thread that ran clang broke off".into()))));
+                });
+            }
+            if running == 0 {
+                break;
+            }
+            let (i, memory, r) = done.recv().unwrap();
+            running -= 1;
+            taken -= memory;
+            match r {
+                Ok(code) => made[i] = code,
+                Err(e) if result.is_ok() => result = Err(e),
+                Err(_) => {}
+            }
+        }
+    });
+    if std::env::var_os("SHSC_KEEP_C").is_none() {
+        (0..count).for_each(|i| drop(std::fs::remove_file(place(i))));
+    }
+    result.map(|()| made)
 }
-fn assemble_one(clang: &Path, i: usize, text: &str, out: &Path) -> Result<Vec<u8>, String> {
+/// With less than this for all clangs together nobody looks at how much is free.
+const SLIGHT: usize = 1 << 30;
+
+fn assemble_one(clang: &Path, i: usize, src: &Path, out: &Path) -> Result<Vec<u8>, String> {
     let file = |ext: &str| out.with_extension(format!("{}.{i}.{ext}", std::process::id()));
-    let (src, obj) = (file("c"), file("c.o"));
-    std::fs::write(&src, text).map_err(|e| format!("{}: {e}", src.display()))?;
+    let obj = file("c.o");
     let flags = ["-O2", "-w", "-std=gnu11", "-fwrapv", "-fno-strict-aliasing", "-ffp-contract=off", "-fno-math-errno"];
     let more = ["-fbracket-depth=1000000", "-fno-omit-frame-pointer", "-mno-omit-leaf-frame-pointer", "-fno-stack-protector", "-fno-asynchronous-unwind-tables", "-fno-crash-diagnostics"];
     // Arguments without a value are fine (`ANY`). Fields of an object are often
@@ -154,7 +201,7 @@ fn assemble_one(clang: &Path, i: usize, text: &str, out: &Path) -> Result<Vec<u8
         &["-Xclang", "-no-enable-noundef-analysis", "-fno-slp-vectorize"]
     };
     let mut c = Command::new(clang);
-    c.args(flags).args(more).args(args_and_pairs).arg(&src);
+    c.args(flags).args(more).args(args_and_pairs).arg(src);
     let made = if cfg!(target_arch = "aarch64") {
         let asm = file("s");
         let made = run(c.arg("-S").arg("-o").arg(&asm)).and_then(|()| {
@@ -169,9 +216,6 @@ fn assemble_one(clang: &Path, i: usize, text: &str, out: &Path) -> Result<Vec<u8
     } else {
         run(c.arg("-c").arg("-o").arg(&obj))
     };
-    if std::env::var_os("SHSC_KEEP_C").is_none() {
-        let _ = std::fs::remove_file(&src);
-    }
     // Apple's clang of Xcode 16 knows `preserve_none`, but breaks off at its tail calls.
     let old = |e: &str| e.contains("needs a newer clang") || e.contains("failed to perform tail call elimination");
     made.map_err(|e| if old(&e) { format!("{NEED}\n{}", e.lines().find(|l| old(l)).unwrap_or("")) } else { e })?;

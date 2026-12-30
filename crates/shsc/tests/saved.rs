@@ -331,6 +331,17 @@ fn instances_that_splices_see() {
 /// The programs that run splices are made again only if something went into them that
 /// is not as it was.
 #[test]
+fn splices_of_a_file_without_a_project() {
+    let w = World::new("alone");
+    w.write("Main.hs", "{-# LANGUAGE TemplateHaskell #-}\nmodule Main where\nmain :: IO ()\nmain = print $([| 1 + 2 |])\n");
+    let kept = || w.files().iter().filter(|f| f.extension().is_some_and(|e| e == "prog")).count();
+    assert_eq!(w.build(), (false, "3\n".into()));
+    assert_eq!(kept(), 1);
+    assert_eq!(w.build(), (true, "3\n".into()));
+    assert_eq!(kept(), 1);
+}
+
+#[test]
 fn programs_for_splices() {
     let w = World::new("splices");
     w.write("shsc.toml", "name = \"p\"\n");

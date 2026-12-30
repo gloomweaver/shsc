@@ -133,6 +133,11 @@ program that converts Markdown to HTML with the library.
 `-O` starts several clangs at a time, whose memory is not counted here. For pandoc they
 need more than 9 GB together, with 0.3.2 as with 0.3.3, so that build was not finished.
 
+After 0.3.6 the C is in files of at most 6 MB, and only as many clangs run at once as fit
+into the memory that is free, also within a container's limit. A program with all of
+`ghc-lib`, 220 MB of C, then builds with `-O` within 6 GB (4.1 GB at the peak, 6 minutes on a
+busy machine). Before, it would have needed about 25 GB.
+
 nofib, run times relative to `ghc -O1`: 1.43 for `shsc build` and 1.16 for `shsc build -O`,
 about the same as in 0.3.1. With 0.3.4 they are 1.27 and 1.08 (30 December 2026, best of 3
 runs, with other work in the VM). Side by side with 0.3.4 (`tools/speed.py`, CPU time, 70

@@ -108,7 +108,7 @@ static inline W take(W words) {
 "#;
 
 /// Files to be compiled at the same time.
-pub fn compile(p: &Program) -> Vec<String> {
+pub fn compile(p: &Program) -> Vec<File> {
     let mut o = String::from(START);
     let regs = vec!["W"; REGS].join(", ");
     writeln!(o, "typedef CC W F({regs});").unwrap();
@@ -240,9 +240,13 @@ pub fn compile(p: &Program) -> Vec<String> {
     // Functions next to each other stay together: they often call each other.
     let total: usize = functions.iter().map(|f| f.len()).sum();
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let count = (total / PART + 1).min(cores).min(16);
+    // Very large programs have more files than are compiled at a time, as clang's memory
+    // grows with the size of a file.
+    let count = (total / PART + 1).min(cores).min(16).max(total / LARGE + 1);
     let mut parts: Vec<Vec<usize>> = vec![Vec::new(); count];
-    let mut at = 0;
+    // The data in the first file counts for as many functions as take clang the same memory.
+    let mut at = data.iter().map(|d| d.decl.len() + d.value.len()).sum::<usize>() * DATA_MEMORY / CODE_MEMORY;
+    let total = total + at;
     for (i, f) in functions.iter().enumerate() {
         parts[at * count / total.max(1)].push(i);
         at += f.len();
@@ -308,11 +312,22 @@ pub fn compile(p: &Program) -> Vec<String> {
                 writeln!(o, "{how}{} = {{{}}};", d.decl, d.value).unwrap();
             }
         }
+        let data = if n == 0 { o.len() } else { 0 };
         o.push_str(body);
-        files.push(o);
+        files.push(File { memory: BASE_MEMORY + data * DATA_MEMORY + (o.len() - data) * CODE_MEMORY, text: o });
     }
     files
 }
+
+/// C code, and about how many bytes of memory clang needs for it.
+pub struct File {
+    pub text: String,
+    pub memory: usize,
+}
+/// Measured with clang 20 at -O2: bytes for each byte of functions and of data.
+const CODE_MEMORY: usize = 105;
+const DATA_MEMORY: usize = 23;
+const BASE_MEMORY: usize = 100 << 20;
 
 /// Nothing is in a register that a call may change, so all of them are free here.
 /// Those that C functions keep may hold old pointers, which the runtime would
@@ -333,6 +348,8 @@ CC W hs_fill(W words) {
 
 /// Bytes of C in a file, about. The declarations come on top.
 const PART: usize = 20_000;
+/// At most this many, however many processors there are.
+const LARGE: usize = 6_000_000;
 /// Bytes of a function that is worth copying into other files.
 const SMALL: usize = 1500;
 
