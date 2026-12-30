@@ -673,7 +673,16 @@ impl Ds<'_> {
         let op = if let Some(c) = entity.strip_prefix("c:") {
             self.cfun(c)
         } else {
-            Op::named(entity).unwrap_or_else(|| panic!("unknown primitive `{entity}'"))
+            match Op::named(entity) {
+                Some(op) => op,
+                None => {
+                    // The code is in a `.cmm' file, which is for the runtime system of ghc. A
+                    // program may have such a function and never call it.
+                    let msg = format!("the primitive `{entity}' is Cmm code, which shsc cannot compile");
+                    let e = self.error_call(self.h.known.no_method, &msg, ty);
+                    return self.top(w, e);
+                }
+            }
         };
         self.c.prims.push(Prim { op, name: self.h.var(v).name, ty });
         let p = PrimId(self.c.prims.len() as u32 - 1);

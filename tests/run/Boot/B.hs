@@ -1,4 +1,6 @@
-module Boot.B (Forest (..), Box (..), Named (..), sizeB, limit, shown) where
+{-# LANGUAGE TypeFamilies #-}
+
+module Boot.B (Elem, Forest (..), Box (..), Named (..), sizeB, limit, shown) where
 
 import Boot.A
 
@@ -6,6 +8,10 @@ newtype Forest = Forest [Tree]
 
 instance Show Forest where
   show (Forest l) = "forest of " ++ show (length l)
+
+type family Elem a
+
+type instance Elem Box = Int
 
 newtype Box = Box {inner :: Int} deriving (Eq)
 

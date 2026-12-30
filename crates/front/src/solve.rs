@@ -224,7 +224,9 @@ impl Checker<'_> {
         for s in around.into_iter().rev() {
             let (mark, fam_mark) = (self.active.len(), self.fam_is.len());
             let late = std::mem::take(&mut self.scopes[s.0 as usize].late);
+            let level = std::mem::replace(&mut self.level, self.scopes[s.0 as usize].closed_to);
             late.into_iter().for_each(|(a, b)| self.assume(a, b));
+            self.level = level;
             let eqs: Vec<(TvId, Ty)> = self.active[mark..].iter().map(|v| (*v, self.tv_is[v.0 as usize].unwrap())).collect();
             eqs.iter().for_each(|(v, _)| self.t.tys.loose[v.0 as usize] = true);
             let late = std::mem::take(&mut self.late);
@@ -241,6 +243,8 @@ impl Checker<'_> {
             return;
         }
         match (na, nb) {
+            // Nothing says that an unknown type from outside is what it equals only here.
+            (TyNode::Meta(m), _) | (_, TyNode::Meta(m)) if !self.guessing && self.t.metas[m as usize].level < self.level => self.late.push((a, b)),
             (TyNode::Meta(_), _) | (_, TyNode::Meta(_)) => {
                 let old = std::mem::replace(&mut self.guessing, true);
                 if !self.unify(a, b) {
@@ -268,7 +272,8 @@ impl Checker<'_> {
                 } else if self.t.tys.has_fam(t) {
                     // `a ~ [F a]` is `a ~ [b], F [b] ~ b`.
                     let mut out = Vec::new();
-                    let t = self.name_fams(t, v, &mut out);
+                    let own = self.t.tys.var(v);
+                    let t = self.name_fams(t, own, &mut out);
                     free.clear();
                     self.t.tys.free_vars(t, &mut free);
                     if !free.contains(&v) {
@@ -290,8 +295,8 @@ impl Checker<'_> {
                     }
                 }
             }
-            (TyNode::Fam(c, _), _) if !self.t.tys.is_data_fam(c) => self.fam_is.push((a, b)),
-            (_, TyNode::Fam(c, _)) if !self.t.tys.is_data_fam(c) => self.fam_is.push((b, a)),
+            (TyNode::Fam(c, _), _) if !self.t.tys.is_data_fam(c) => self.assume_fam(a, b),
+            (_, TyNode::Fam(c, _)) if !self.t.tys.is_data_fam(c) => self.assume_fam(b, a),
             (TyNode::Con(c, xs), TyNode::Con(d, ys)) if c == d && xs.len == ys.len => {
                 let (xs, ys) = (self.t.tys.vec(xs), self.t.tys.vec(ys));
                 xs.into_iter().zip(ys).for_each(|(x, y)| self.assume(x, y));
@@ -304,18 +309,41 @@ impl Checker<'_> {
             _ => {}
         }
     }
-    /// Replaces families that mention `v` by new variables.
-    fn name_fams(&mut self, t: Ty, v: TvId, out: &mut Vec<(Ty, Ty)>) -> Ty {
-        let mut free = Vec::new();
-        self.t.tys.free_vars(t, &mut free);
-        if !free.contains(&v) || !self.t.tys.has_fam(t) {
+    /// Takes `F a ~ t` as given.
+    fn assume_fam(&mut self, fam: Ty, t: Ty) {
+        let t = self.norm_vars(t);
+        if !self.t.tys.mentions(t, fam) {
+            return self.fam_is.push((fam, t));
+        }
+        if let TyNode::Fam(..) = self.t.tys.node(t) {
+            return self.fam_is.push((t, fam));
+        }
+        // `F a ~ [G (F a)]' is `F a ~ [b], G (F a) ~ b'.
+        let mut out = Vec::new();
+        let t = self.name_fams(t, fam, &mut out);
+        if !self.t.tys.mentions(t, fam) {
+            self.fam_is.push((fam, t));
+            self.fam_is.extend(out);
+        }
+    }
+    /// Replaces the families around `inner', a variable or another family, by new variables.
+    fn name_fams(&mut self, t: Ty, inner: Ty, out: &mut Vec<(Ty, Ty)>) -> Ty {
+        if t == inner || !self.t.tys.has_fam(t) || !self.t.tys.mentions(t, inner) {
             return t;
         }
         if let TyNode::Fam(..) = self.t.tys.node(t) {
             if let Some(x) = out.iter().find(|x| x.0 == t) {
                 return x.1;
             }
-            let w = self.copy_tv(v);
+            let mut free = Vec::new();
+            self.t.tys.free_vars(inner, &mut free);
+            let w = match free.first() {
+                Some(v) => self.copy_tv(*v),
+                None => {
+                    let t = self.names.intern("t");
+                    self.new_tv(t)
+                }
+            };
             self.t.tys.loose[w.0 as usize] = true;
             let w = self.t.tys.var(w);
             out.push((t, w));
@@ -323,11 +351,11 @@ impl Checker<'_> {
         }
         match self.t.tys.node(t) {
             TyNode::Con(c, l) => {
-                let l: Vec<Ty> = self.t.tys.vec(l).into_iter().map(|x| self.name_fams(x, v, out)).collect();
+                let l: Vec<Ty> = self.t.tys.vec(l).into_iter().map(|x| self.name_fams(x, inner, out)).collect();
                 self.t.tys.con(c, &l)
             }
             TyNode::App(f, x) => {
-                let (f, x) = (self.name_fams(f, v, out), self.name_fams(x, v, out));
+                let (f, x) = (self.name_fams(f, inner, out), self.name_fams(x, inner, out));
                 self.t.tys.app(f, x)
             }
             _ => t,

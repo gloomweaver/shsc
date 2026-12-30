@@ -7,3 +7,4 @@ main = do
   print (sizeB f)
   putStrLn (describe f)
   print (inner (Box 2), Box 1 == Box 1)
+  print (firstOf [] inner (Box 5) + 1)

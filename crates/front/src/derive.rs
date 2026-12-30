@@ -364,7 +364,7 @@ fn emit(
             });
             let own = own.collect();
             let fields: Vec<Vec<TypeId>> = b.list(d.cons).map(|c| b.list(b[c].args).collect()).collect();
-            let mut w = Walk { a: b, v, own, next: 0 };
+            let mut w = Walk { a: b, v, own, next: 0, frames: vec![], at: 0 };
             let bad = match cname {
                 "Functor" => w.functor(out, &cons, &fields),
                 "Foldable" => w.foldable(out, &cons, &fields),
@@ -424,16 +424,62 @@ struct Walk<'a> {
     v: Sym,
     own: Vec<Sym>,
     next: u32,
+    /// Type synonyms that the walk is in: what their parameters are, and the place where
+    /// that was said.
+    frames: Vec<(Vec<(Sym, TypeId)>, usize)>,
+    at: usize,
 }
 impl Walk<'_> {
+    /// What a type of this module's synonyms stands for, or a parameter of one. The caller
+    /// goes back to the old place.
+    fn step(&mut self, t: TypeId) -> Option<TypeId> {
+        let a = self.a;
+        let (n, args): (Name, Vec<TypeId>) = match a[t] {
+            Type::Var(v) if self.at > 0 => {
+                let (l, outer) = &self.frames[self.at - 1];
+                let t = l.iter().find(|x| x.0 == v)?.1;
+                self.at = *outer;
+                return Some(t);
+            }
+            Type::App(f, l) => match a[f] {
+                Type::Con(n) => (n, a.list(l).collect()),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let (vars, to) = a.decls.iter().find_map(|d| match a[*d] {
+            Decl::TypeSyn(s, vars, to) if n.q == Sym(0) && s == n.n && vars.len as usize == args.len() => Some((vars, to)),
+            _ => None,
+        })?;
+        let vars = a.list(vars).map(|v| match a[v] {
+            Type::Var(v) => v,
+            Type::Kinded(v, _) => if let Type::Var(v) = a[v] { v } else { Sym(0) },
+            _ => Sym(0),
+        });
+        self.frames.push((vars.zip(args).collect(), self.at));
+        self.at = self.frames.len();
+        Some(to)
+    }
+    /// `f` in what `t` stands for.
+    fn through<T>(&mut self, t: TypeId, f: impl FnOnce(&mut Self, TypeId) -> T) -> Option<T> {
+        let old = (self.at, self.frames.len());
+        let u = self.step(t)?;
+        let r = f(self, u);
+        self.frames.truncate(old.1);
+        self.at = old.0;
+        Some(r)
+    }
     fn fresh(&mut self) -> String {
         self.next += 1;
         format!("x'{}", self.next)
     }
-    fn has(&self, t: TypeId) -> bool {
+    fn has(&mut self, t: TypeId) -> bool {
+        if let Some(r) = self.through(t, |w, t| w.has(t)) {
+            return r;
+        }
         let a = self.a;
         match a[t] {
-            Type::Var(s) => s == self.v,
+            Type::Var(s) => self.at == 0 && s == self.v,
             Type::App(f, l) => self.has(f) || a.list(l).any(|t| self.has(t)),
             Type::Fun(x, y) => self.has(x) || self.has(y),
             Type::List(x) | Type::Kinded(x, _) | Type::Bang(x) | Type::Forall(_, x) | Type::Qual(_, x) => self.has(x),
@@ -448,6 +494,9 @@ impl Walk<'_> {
     fn map(&mut self, t: TypeId, e: &str, contra: bool) -> Option<String> {
         if !self.has(t) {
             return Some(e.to_string());
+        }
+        if let Some(r) = self.through(t, |w, t| w.map(t, e, contra)) {
+            return r;
         }
         let a = self.a;
         Some(match a[t] {
@@ -478,7 +527,7 @@ impl Walk<'_> {
         })
     }
     /// Last argument of a type application, the only one with the parameter.
-    fn inner(&self, t: TypeId) -> Option<TypeId> {
+    fn inner(&mut self, t: TypeId) -> Option<TypeId> {
         match self.a[t] {
             Type::List(x) => Some(x),
             Type::App(f, l) => {
@@ -492,6 +541,9 @@ impl Walk<'_> {
     fn fold(&mut self, t: TypeId, e: &str, z: &str) -> Option<String> {
         if !self.has(t) {
             return Some(z.to_string());
+        }
+        if let Some(r) = self.through(t, |w, t| w.fold(t, e, z)) {
+            return r;
         }
         Some(match self.a[t] {
             Type::Var(_) => format!("(f {e} {z})"),
@@ -514,6 +566,9 @@ impl Walk<'_> {
         })
     }
     fn traverse(&mut self, t: TypeId, e: &str) -> Option<String> {
+        if let Some(r) = self.through(t, |w, t| w.traverse(t, e)) {
+            return r;
+        }
         Some(match self.a[t] {
             Type::Var(_) => format!("(f {e})"),
             Type::Tuple(l) => {
@@ -845,7 +900,7 @@ struct Field {
 
 type Subst<'a> = &'a [(Sym, String)];
 
-fn field(w: &Walk, names: &Interner, t: TypeId, v: Option<Sym>, x: &str, sub: Subst, functors: &mut Vec<String>) -> Option<Field> {
+fn field(w: &mut Walk, names: &Interner, t: TypeId, v: Option<Sym>, x: &str, sub: Subst, functors: &mut Vec<String>) -> Option<Field> {
     let a = w.a;
     let new = |ty: String, con: &str| Field { ty, from: format!("(G'.{con} {x})"), to: x.to_string() };
     if let Type::Kinded(t, _) | Type::Bang(t) = a[t] {
@@ -897,8 +952,8 @@ fn field(w: &Walk, names: &Interner, t: TypeId, v: Option<Sym>, x: &str, sub: Su
                     inner = Some(x);
                 }
             }
-            let w = Walk { a, v: inner?, own: vec![], next: 0 };
-            return field(&w, names, to, inner, x, &more, functors);
+            let mut w = Walk { a, v: inner?, own: vec![], next: 0, frames: vec![], at: 0 };
+            return field(&mut w, names, to, inner, x, &more, functors);
         }
     }
     // The last argument has the parameter.
@@ -940,7 +995,7 @@ fn field(w: &Walk, names: &Interner, t: TypeId, v: Option<Sym>, x: &str, sub: Su
 /// `v` is the last parameter for `Generic1`.
 #[allow(clippy::too_many_arguments)]
 fn generic(o: &mut String, a: &Ast, names: &Interner, d: &DataDecl, cons: &[C], module: &str, t: &str, v: Option<Sym>, sub: Subst, functors: &mut Vec<String>) -> Option<()> {
-    let w = Walk { a, v: v.unwrap_or(Sym(0)), own: vec![], next: 0 };
+    let mut w = Walk { a, v: v.unwrap_or(Sym(0)), own: vec![], next: 0, frames: vec![], at: 0 };
     let one = if v.is_some() { "1" } else { "" };
     let mut sums = Vec::new();
     let (mut from, mut to) = (String::new(), String::new());
@@ -948,7 +1003,7 @@ fn generic(o: &mut String, a: &Ast, names: &Interner, d: &DataDecl, cons: &[C], 
         let k = a[k];
         let (mut tys, mut fs, mut ps, mut ts) = (vec![], vec![], vec![], vec![]);
         for (j, t) in a.list(k.args).enumerate() {
-            let f = field(&w, names, t, v, &format!("a{j}"), sub, functors)?;
+            let f = field(&mut w, names, t, v, &format!("a{j}"), sub, functors)?;
             let bang = matches!(a[t], Type::Bang(_));
             let (s, dec) = if bang { ("SourceStrict", "DecidedStrict") } else { ("NoSourceStrictness", "DecidedLazy") };
             let name = match c.labels.get(j) {

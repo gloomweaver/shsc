@@ -554,6 +554,19 @@ impl Types {
         self.map_children(t, &mut |ts, c| ts.subst(c, s))
     }
 
+    /// Whether `part` is somewhere in `t`.
+    pub fn mentions(&self, t: Ty, part: Ty) -> bool {
+        if t == part {
+            return true;
+        }
+        match self.node(t) {
+            TyNode::Con(_, l) | TyNode::Dict(_, l) | TyNode::Fam(_, l) => self.vec(l).into_iter().any(|x| self.mentions(x, part)),
+            TyNode::App(a, b) | TyNode::Eq(a, b) => self.mentions(a, part) || self.mentions(b, part),
+            TyNode::Forall(_, ps, b) => self.vec(ps).into_iter().any(|p: Ty| self.mentions(p, part)) || self.mentions(b, part),
+            TyNode::Var(_) | TyNode::Meta(_) | TyNode::Lit(_) => false,
+        }
+    }
+
     /// Free type variables in order of first appearance.
     pub fn free_vars(&self, t: Ty, out: &mut Vec<TvId>) {
         if !self.has_var(t) {

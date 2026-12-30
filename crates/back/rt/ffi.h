@@ -28,6 +28,18 @@ void hs_free_stable_ptr(void *p) {
   stable[i].next = stable_free, stable_free = i;
 }
 
+// The places for `sharedCAF' that ghc's own code names.
+#define STORE(name) \
+  void *getOrSet##name(void *p) { \
+    static void *it; \
+    return it ? it : (it = p); \
+  }
+STORE(LibHSghcFastStringTable)
+STORE(LibHSghcGlobalHasPprDebug)
+STORE(LibHSghcGlobalHasNoDebugOutput)
+STORE(LibHSghcGlobalHasNoStateHack)
+#undef STORE
+
 // ----- functions for C to call -----
 
 // Each has a small piece of code of its own, which finds its `Slot` one chunk

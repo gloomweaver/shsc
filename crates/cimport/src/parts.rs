@@ -159,6 +159,9 @@ typedef float StgFloat;
 typedef uint32_t StgHalfWord;
 typedef int32_t StgHalfInt;
 typedef void (*StgFunPtr)(void);
+typedef StgWord8 StgBool;
+typedef int64_t StgInt64;
+typedef StgWord *StgPtr;
 typedef struct StgInfoTable_ {
     StgFunPtr entry;
 #ifdef PROFILING
@@ -172,6 +175,88 @@ typedef struct StgInfoTable_ {
     StgHalfInt srt;
     StgWord8 code[];
 } StgInfoTable;
+/* What modules that look into the heap of ghc read. Nothing here has this form. */
+typedef struct CostCentre_ {
+    StgInt ccID;
+    char *label, *module, *srcloc;
+    StgWord64 mem_alloc;
+    StgWord time_ticks;
+    StgBool is_caf;
+    struct CostCentre_ *link;
+} CostCentre;
+typedef struct CostCentreStack_ {
+    StgInt ccsID;
+    CostCentre *cc;
+    struct CostCentreStack_ *prevStack;
+    struct IndexTable_ *indexTable;
+    struct CostCentreStack_ *root;
+    StgWord depth;
+    StgWord64 scc_count;
+    StgWord selected, time_ticks;
+    StgWord64 mem_alloc, inherited_alloc;
+    StgWord inherited_ticks;
+} CostCentreStack;
+typedef struct IndexTable_ {
+    CostCentre *cc;
+    CostCentreStack *ccs;
+    struct IndexTable_ *next;
+    bool back_edge;
+} IndexTable;
+typedef struct {
+    const StgInfoTable *info;
+#ifdef PROFILING
+    struct { CostCentreStack *ccs; StgWord hp; } prof;
+#endif
+} StgHeader;
+typedef struct StgStack_ {
+    StgHeader header;
+    StgWord32 stack_size;
+    StgWord8 dirty, marking;
+    StgPtr sp;
+    StgWord stack[];
+} StgStack;
+typedef struct StgTSO_ {
+    StgHeader header;
+    struct StgTSO_ *_link, *global_link;
+    struct StgStack_ *stackobj;
+    StgWord16 what_next;
+    StgWord32 flags, why_blocked;
+    StgWord block_info;
+    StgWord64 id;
+    StgWord32 saved_errno, dirty;
+    void *bound, *cap, *trec, *label, *blocked_exceptions, *bq;
+    StgInt64 alloc_limit;
+    StgWord32 tot_stack_size;
+#ifdef PROFILING
+    struct { CostCentreStack *cccs; } prof;
+#endif
+} StgTSO;
+#define ThreadRunGHC 1
+#define ThreadInterpret 2
+#define ThreadKilled 3
+#define ThreadComplete 4
+#define NotBlocked 0
+#define BlockedOnMVar 1
+#define BlockedOnBlackHole 2
+#define BlockedOnRead 3
+#define BlockedOnWrite 4
+#define BlockedOnDelay 5
+#define BlockedOnSTM 6
+#define BlockedOnDoProc 7
+#define BlockedOnCCall 10
+#define BlockedOnCCall_Interruptible 11
+#define BlockedOnMsgThrowTo 12
+#define ThreadMigrating 13
+#define BlockedOnMVarRead 14
+#define TSO_LOCKED 2
+#define TSO_BLOCKEX 4
+#define TSO_INTERRUPTIBLE 8
+#define TSO_STOPPED_ON_BREAKPOINT 16
+#define TSO_MARKED 64
+#define TSO_SQUEEZED 128
+#define TSO_ALLOC_LIMIT 256
+#define TSO_STOP_NEXT_BREAKPOINT 512
+#define TSO_STOP_AFTER_RETURN 1024
 #ifdef __cplusplus
 extern \"C\" {
 #endif
@@ -187,6 +272,7 @@ void errorBelch(const char *s, ...);
 }
 #endif
 ";
+const DERIVED: &str = "#include \"MachDeps.h\"\n#define OFFSET_StgTSO_cccs (offsetof(struct StgTSO_, prof.cccs) - sizeof(StgHeader))\n";
 const SIGNALS: &str = "\
 #define STG_SIG_DFL (-1)
 #define STG_SIG_IGN (-2)
@@ -261,7 +347,7 @@ fn write(p: &Path, text: &[u8]) -> Res<()> {
 pub fn own_headers() -> Res<PathBuf> {
     let dir = cache().join("include").join(hash(&[include_str!("parts.rs")]));
     if !dir.join("done").is_file() {
-        for (n, t) in [("HsFFI.h", FFI), ("Rts.h", RTS), ("rts/Signals.h", SIGNALS), ("rts/Types.h", ""), ("MachDeps.h", MACH), ("ghcautoconf.h", MACH), ("ghcplatform.h", ""), ("ghcconfig.h", MACH), ("ghcversion.h", ""), ("HsBaseConfig.h", BASE), ("done", "")] {
+        for (n, t) in [("HsFFI.h", FFI), ("Rts.h", RTS), ("rts/Signals.h", SIGNALS), ("rts/Types.h", ""), ("MachDeps.h", MACH), ("ghcautoconf.h", MACH), ("DerivedConstants.h", DERIVED), ("ghcplatform.h", ""), ("ghcconfig.h", MACH), ("ghcversion.h", ""), ("HsBaseConfig.h", BASE), ("done", "")] {
             write(&dir.join(n), t.as_bytes())?;
         }
     }

@@ -723,7 +723,11 @@ impl<'a> Renamer<'a> {
             self.note(span, Ref::Ty(r));
             return Some(r);
         }
-        let found = self.find_ty(n);
+        let mut found = self.find_ty(n);
+        if found.len() > 1 && self.in_derived {
+            let own = self.scopes[self.m].tops.types.get(&n.n).copied();
+            found = own.filter(|t| found.contains(t)).map_or(found, |t| vec![t]);
+        }
         if found.len() > 1 {
             self.err(span, format!("ambiguous occurrence `{}'", self.show_name(n)));
         } else if found.is_empty() && !self.excused(n) {
@@ -1308,7 +1312,7 @@ impl<'a> Renamer<'a> {
         let f = self.a.family[i as usize];
         let vars = self.binder_syms(f.vars);
         let inj = self.a.list(f.inj).filter_map(|n| vars.iter().position(|v| *v == n)).fold(0, |b, i| b | 1u64.checked_shl(i as u32).unwrap_or(0));
-        self.h.tycons.push(TyCon {
+        let id = self.put_tycon(TyCon {
             name: f.name,
             module: self.mid(),
             vars,
@@ -1322,7 +1326,7 @@ impl<'a> Renamer<'a> {
             kind: Kind::Unknown,
             span,
         });
-        let t = Ty::Con(TyConId(self.h.tycons.len() as u32 - 1));
+        let t = Ty::Con(id);
         self.add_type(f.name, t, span);
         if class != ClassId::NONE {
             self.assoc.push((Ty::Class(class), f.name, t));

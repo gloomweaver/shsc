@@ -482,8 +482,26 @@ impl<'a> Loader<'a> {
         }
         match self.find(&self.lib.clone(), &rel) {
             Some(p) => self.within(LIB, |l| l.file(&p, Some(name))),
-            None => Err(self.missing(name, from)),
+            None => match self.internal(&rel) {
+                Some((public, _)) => {
+                    let me = self.names.str(name);
+                    let text = format!("{{-# LANGUAGE NoImplicitPrelude #-}}\nmodule {me} (module {public}) where\nimport {public}\n");
+                    let file = format!("{me} (as {public})");
+                    self.within(LIB, |l| l.text(file, text, Some(name), None))
+                }
+                None => Err(self.missing(name, from)),
+            },
         }
+    }
+
+    /// The modules of ghc-internal, which the ones of base have their contents from, are the
+    /// other way round here: `GHC.Internal.X' is `X' or `GHC.X'.
+    fn internal(&self, rel: &str) -> Option<(String, PathBuf)> {
+        let x = rel.strip_prefix("GHC/Internal/")?;
+        [x.to_string(), format!("GHC/{x}")].into_iter().find_map(|r| {
+            let p = self.lib.join(format!("{r}.hs"));
+            p.is_file().then(|| (r.replace('/', "."), p))
+        })
     }
 
     fn within<T>(&mut self, unit: u32, f: impl FnOnce(&mut Self) -> T) -> T {
@@ -689,7 +707,8 @@ impl<'a> Loader<'a> {
                 _ => return None,
             }
         }
-        there(&self.lib).map(|p| (LIB, name.into(), Some(p)))
+        let p = there(&self.lib).or_else(|| Some(self.internal(&rel)?.1))?;
+        Some((LIB, name.into(), Some(p)))
     }
     /// Loads modules by the names that they have in their units, after `Shsc.Base`.
     pub fn all(&mut self, which: &BTreeSet<(u32, String)>) -> Result<(), String> {

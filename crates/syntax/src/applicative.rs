@@ -16,7 +16,7 @@ impl Parser<'_> {
     fn is_return(&self, e: ExprId) -> bool {
         matches!(self.a[e], Expr::Var(n) if matches!(self.names.str(n.n), "pure" | "return"))
     }
-    fn body(&self, e: ExprId) -> Body {
+    fn body(&mut self, e: ExprId) -> Body {
         match self.a[e] {
             Expr::Paren(x) => match self.body(x) {
                 Body::Any(_) => Body::Any(e),
@@ -25,10 +25,19 @@ impl Parser<'_> {
             Expr::App(f, l) if l.len == 1 && self.is_return(f) => Body::Pure(self.a.list(l).next().unwrap()),
             Expr::Ops(l) => {
                 let v: Vec<ExprId> = self.a.list(l).collect();
-                match v[..] {
-                    [f, op, x] if self.is_return(f) && matches!(self.a[op], Expr::Var(n) if self.names.str(n.n) == "$") => Body::Pure(x),
-                    _ => Body::Any(e),
+                let [f, op, x, ref more @ ..] = v[..] else { return Body::Any(e) };
+                if !self.is_return(f) || !matches!(self.a[op], Expr::Var(n) if self.names.str(n.n) == "$") {
+                    return Body::Any(e);
                 }
+                if more.is_empty() {
+                    return Body::Pure(x);
+                }
+                // Everything after `$' is its argument.
+                let span = self.a.expr_span(e);
+                let m = self.mark();
+                v[2..].iter().for_each(|x| self.save(*x));
+                let l = self.list(m);
+                Body::Pure(self.expr(Expr::Ops(l), span))
             }
             _ => Body::Any(e),
         }
@@ -68,7 +77,22 @@ impl Parser<'_> {
         let (last, ss) = ss.split_last()?;
         let Stmt::Expr(e) = self.a[*last] else { return None };
         let b = self.body(e);
-        self.joined(ss, b, span)
+        // Definitions that need nothing from the statements before them come first.
+        let mut order: Vec<StmtId> = Vec::new();
+        let mut lets = 0;
+        for (i, s) in ss.iter().enumerate() {
+            if let Stmt::Let(_) = self.a[*s] {
+                let before: Vec<Sym> = ss[..i].iter().filter(|s| !order[..lets].contains(s)).flat_map(|s| self.stmt_vars(*s)).collect();
+                let own = self.stmt_vars(*s);
+                if !self.mentions(*s, &before) && !ss[..i].iter().any(|s| self.mentions(*s, &own)) {
+                    order.insert(lets, *s);
+                    lets += 1;
+                    continue;
+                }
+            }
+            order.push(*s);
+        }
+        self.joined(&order, b, span)
     }
     fn joined(&mut self, ss: &[StmtId], body: Body, span: Span) -> Option<ExprId> {
         let (first, rest) = ss.split_first()?;

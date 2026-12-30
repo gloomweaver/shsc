@@ -745,6 +745,8 @@ module GHC.Prim
     traceMarker#,
     traceBinaryEvent#,
     getCCSOf#,
+    unpackClosure#,
+    closureSize#,
     getCurrentCCS#,
     clearCCS#,
     prefetchAddr0#,
@@ -2800,6 +2802,13 @@ traceMarker# _ s = s
 
 traceBinaryEvent# :: Addr# -> Int# -> State# s -> State# s
 traceBinaryEvent# _ _ s = s
+
+-- Objects have another form here than in ghc, so there is nothing to look at.
+unpackClosure# :: a -> (# Addr#, ByteArray#, Array# b #)
+unpackClosure# _ = errorWithoutStackTrace "unpackClosure#: shsc does not have the heap objects of ghc"
+
+closureSize# :: a -> Int#
+closureSize# _ = errorWithoutStackTrace "closureSize#: shsc does not have the heap objects of ghc"
 
 getCCSOf# :: a -> State# s -> (# State# s, Addr# #)
 getCCSOf# _ s = (# s, nullAddr# #)
