@@ -70,6 +70,7 @@ pub fn desugar_part<'a>(h: &'a Hir, t: Typed, names: &'a mut Interner, main: Var
     while let Some(i) = d.queue.pop() {
         d.item(i);
     }
+    d.worlds();
     let named = |i: &usize| {
         let v = &h.vars[*i];
         d.vmap[*i] != V::NONE && d.c.names.str(v.name) == "assert" && d.c.names.str(h.modules[v.module.0 as usize].name) == "Control.Exception"
@@ -160,6 +161,25 @@ enum Head {
 }
 
 impl Ds<'_> {
+    /// `world#` and other names for it become the primitive itself. Passes know by that
+    /// that an effect happens where it is used, also in code that does not see what the
+    /// name stands for: `newIORef 0 world#` is no constant.
+    fn worlds(&mut self) {
+        let world = self.c.tys.con(self.h.known.world, &[]);
+        let is = |c: &Core, v: V| c.vars[v.0 as usize].global && c.vars[v.0 as usize].ty == world;
+        let at: Vec<usize> = (0..self.c.exprs.len()).filter(|i| matches!(self.c.exprs[*i], CE::Var(v) if is(&self.c, v))).collect();
+        if at.is_empty() {
+            return;
+        }
+        let name = self.c.names.intern("world#");
+        self.c.prims.push(Prim { op: Op::World, name, ty: world });
+        let p = PrimId(self.c.prims.len() as u32 - 1);
+        let (tys, args) = (self.c.mk_tys(&[]), self.c.mk(&[]));
+        for i in at {
+            self.c.exprs[i] = CE::Prim(p, tys, args);
+        }
+    }
+
     // ----- types -----
 
     /// The Core form of an inferred type: solved, with constraints as
