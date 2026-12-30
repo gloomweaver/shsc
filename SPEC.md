@@ -11,7 +11,7 @@ Goal: beat GHC's compile times while growing from Haskell 2010 to `GHC2024`.
 | Measuring compile speed | always with an optimized (`--release`) build of shsc | chosen |
 | Haskell dev builds | Cranelift library, first backend to be built | chosen |
 | Haskell optimized builds | `shsc build -O`: generated C (`back::c`) compiled with clang 20 or later; direct LLVM only if nofib shows the C route holds runtime speed back | done, being tuned |
-| Compilation unit | whole program: check every module, drop unreachable code, then generate code. What is known of the library and packages after checking is kept between builds | chosen for Stage 1 |
+| Compilation unit | `--release`: whole program: check every module, drop unreachable code, then generate code. Development builds: optimised code and machine code of one module at a time, kept between builds. What is known of the library and packages after checking is kept for both | used |
 | Garbage collector | our own: two generations, mostly copying, in `crates/back/rt/gc.h`. It took the place of bdwgc, which served the early stages | done |
 | Dependencies | none in the compiler apart from a codegen library | rule |
 | Dependencies of the toolchain manager (Stage 3) | exception to the rule: `ureq`, `flate2`, `tar` and `sha2`. HTTP, TLS, tar, gzip and SHA-256 are never hand-written | chosen |
@@ -59,15 +59,41 @@ instead: 10 to 15 ms rather than 100 to 250 with packages.
   packages, the library files and the text of all own modules that they can reach
   (`Loader::program_key`). If one of these changed, the module is desugared, and the
   program is only made if the definitions that it really uses are other ones
-  (`mid::digest`). They still run in each build, since a splice may read files.
+  (`Parts::digest`). They still run in each build, since a splice may read files.
   With C headers or C libraries built from source in play, they are made each time.
-- **Own modules** are all checked in each build. This takes less than a millisecond for
+- **Own modules** are all parsed, checked and desugared in each build. This takes less than a millisecond for
   small programs.
 - `rename::resume` and `typecheck::resume` go on after any module; the prompt and the
   language server use them on what they keep in memory. `syntax::save` writes structures.
   Its macros name every field, so a new one that is forgotten does not compile.
 - **Still done each time:** everything after checking. For a program with packages the
   optimizer now takes the most.
+
+### Development builds: one part per module
+
+`--release` optimises the program as a whole. Other builds split it after desugaring
+(`mid::parts`), into one part per module, or per cycle of modules. A part has the
+definitions that the program can reach, also those of the library and packages. Each is
+optimised, lowered and compiled to an object file by itself, on all cores, and kept in
+`~/.shsc/checked` as `<hash>.part` and `<hash>.o`.
+
+- **A kept part cannot change the result.** All that a part needs is written down as bytes
+  first: its definitions, the types, classes and instances they mention, and what is known
+  of the definitions of other parts that they use. The hash of these bytes is the name of
+  the files, and the part is made from nothing but the bytes. So equal names mean equal
+  code. Tests compare programs byte by byte with those of clean builds.
+- **Across parts** small functions are still put in place, and strictness and arity are
+  known. For that a part comes after the parts that it uses, and says about each of its
+  definitions what others may know (`Fact`, and the body if it is small). If an edit
+  leaves that as it was, the parts that use the module are not made again.
+- **Names** of definitions in object files are hashes of the package, the module and the
+  definition, never of file paths, as generated modules are in folders with varying names.
+- **What it costs:** nofib's programs run 4% slower on average than when they are compiled
+  as a whole, the worst 1.75 times, as large functions are not specialised for other
+  modules. Their code is larger, as functions stay that others only might use.
+  `--release` is not affected.
+- `SHSC_LINT=1` checks the types between all passes, and `SHSC_TIME=1` shows how many
+  parts were made.
 
 ### Layout and `parse-error(t)`
 

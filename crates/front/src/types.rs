@@ -444,6 +444,38 @@ impl Types {
         let all = self.nodes.iter().zip(0..).filter(|(n, _)| matches!(n, TyNode::Fam(..)));
         self.fams.doubt = all.map(|(_, i)| Ty(i)).collect();
     }
+    /// Without types and variables, but with what is known about certain constructors by
+    /// number. Families and other kinds than of literals have to be added.
+    pub fn afresh(&self) -> Types {
+        let mut fams = crate::families::Families::default();
+        fams.builtin = self.fams.builtin.clone();
+        let mut t = Types {
+            fun: self.fun,
+            world: self.world,
+            ret: self.ret,
+            pair: self.pair,
+            ev: self.ev,
+            tuples: self.tuples,
+            cunit: self.cunit,
+            cpair: self.cpair,
+            fams,
+            ..Types::default()
+        };
+        let any = t.any();
+        t.con_kinds = vec![(vec![], any); self.con_kinds.len()];
+        t.class_kinds = vec![(vec![], any); self.class_kinds.len()];
+        let mut plain = |k: Ty| match self.node(k) {
+            TyNode::Con(c, _) => t.con(c, &[]),
+            _ => any,
+        };
+        let (lits, star) = (self.lit_kinds.map(|k| (plain(k.0), plain(k.1))), self.type_kind.map(plain));
+        t.lit_kinds = lits;
+        t.type_kind = star;
+        t
+    }
+    pub fn is_any(&self, t: Ty) -> bool {
+        self.any == Some(t)
+    }
     pub(crate) fn stuck_fam(&mut self, c: TyConId, args: &[Ty]) -> Ty {
         self.fam_key(c, args);
         let n = self.key.len();

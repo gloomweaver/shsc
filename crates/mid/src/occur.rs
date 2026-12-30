@@ -72,10 +72,13 @@ pub fn analyse(c: &Core, t: &mut Tables) -> Analysis {
     }
     let mut g = Go { c, t, local: false, lam: 0, next: 1, seen: vec![] };
     let mut pos = vec![u32::MAX; c.tops.len()];
-    let mut live = vec![top_of[c.main.0 as usize]];
+    let mut live = Vec::new();
     let mut refs = Vec::new();
-    pos[live[0] as usize] = 0;
-    g.t.occ[c.main.0 as usize].n = 1;
+    if c.main != V::NONE {
+        live.push(top_of[c.main.0 as usize]);
+        pos[live[0] as usize] = 0;
+        g.t.occ[c.main.0 as usize].n = 1;
+    }
     for v in &c.keep {
         pos[top_of[v.0 as usize] as usize] = live.len() as u32;
         live.push(top_of[v.0 as usize]);

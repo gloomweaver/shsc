@@ -54,6 +54,10 @@ pub struct Sym(pub u32);
 pub struct Interner {
     map: FxMap<&'static str, Sym>,
     strs: Vec<&'static str>,
+    /// Names from before, which other interners share.
+    base: Option<std::sync::Arc<Interner>>,
+    /// How many these are.
+    from: u32,
 }
 
 impl Default for Interner {
@@ -64,16 +68,21 @@ impl Default for Interner {
 
 impl Interner {
     pub fn new() -> Interner {
-        let mut i = Interner { map: FxMap::default(), strs: Vec::new() };
+        let mut i = Interner { map: FxMap::default(), strs: Vec::new(), base: None, from: 0 };
         i.intern("");
         i
     }
+    /// Has all names of `base`, and room for more.
+    pub fn over(base: std::sync::Arc<Interner>) -> Interner {
+        let from = base.from + base.strs.len() as u32;
+        Interner { map: FxMap::default(), strs: Vec::new(), base: Some(base), from }
+    }
     /// Names live as long as the compiler process, so the text is leaked once.
     pub fn intern(&mut self, s: &str) -> Sym {
-        if let Some(&y) = self.map.get(s) {
+        if let Some(y) = self.known(s) {
             return y;
         }
-        let y = Sym(self.strs.len() as u32);
+        let y = Sym(self.from + self.strs.len() as u32);
         let owned: &'static str = Box::leak(s.to_owned().into_boxed_str());
         self.strs.push(owned);
         self.map.insert(owned, y);
@@ -81,11 +90,14 @@ impl Interner {
     }
     /// If the text is a name already.
     pub fn known(&self, s: &str) -> Option<Sym> {
-        self.map.get(s).copied()
+        self.map.get(s).copied().or_else(|| self.base.as_ref()?.known(s))
     }
     #[inline]
     pub fn str(&self, s: Sym) -> &'static str {
-        self.strs[s.0 as usize]
+        match &self.base {
+            Some(b) if s.0 < self.from => b.str(s),
+            _ => self.strs[(s.0 - self.from) as usize],
+        }
     }
 }
 
@@ -102,7 +114,7 @@ impl crate::save::Save for Interner {
         let strs: Vec<&'static str> = ends.iter().map(|e| &all[std::mem::replace(&mut from, *e as usize)..*e as usize]).collect();
         let mut map = FxMap::with_capacity_and_hasher(strs.len() * 5 / 4, Default::default());
         map.extend(strs.iter().zip(0..).map(|(s, i)| (*s, Sym(i))));
-        Interner { map, strs }
+        Interner { map, strs, base: None, from: 0 }
     }
 }
 
@@ -114,4 +126,10 @@ fn interning_is_stable() {
     assert_ne!(a, b);
     assert_eq!(a, i.intern("foo"));
     assert_eq!(i.str(b), "bar");
+    let i = std::sync::Arc::new(i);
+    let mut j = Interner::over(i.clone());
+    assert_eq!(j.intern("bar"), b);
+    let c = j.intern("baz");
+    assert!(c != a && c != b && i.known("baz").is_none());
+    assert_eq!((j.str(a), j.str(c)), ("foo", "baz"));
 }

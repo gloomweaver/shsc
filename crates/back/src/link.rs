@@ -51,9 +51,9 @@ fn cached(name: &str, ext: &str, text: &str, opts: &[&str], libs: &[&str]) -> Re
 }
 
 ///
-/// `helpers` are objects with C functions of which the program may use a few,
+/// `parts` are more of its object files, `helpers` are objects with C functions of which the program may use a few,
 /// `libs` are flags for its C libraries.
-pub fn link(code: &[Vec<u8>], out: &Path, helpers: &[PathBuf], libs: &[String]) -> Result<(), String> {
+pub fn link(code: &[Vec<u8>], parts: &[PathBuf], out: &Path, helpers: &[PathBuf], libs: &[String]) -> Result<(), String> {
     let rt = runtime()?;
     let objs: Vec<PathBuf> = (0..code.len()).map(|i| out.with_extension(format!("{}.{i}.o", std::process::id()))).collect();
     let mut done = Ok(());
@@ -61,7 +61,7 @@ pub fn link(code: &[Vec<u8>], out: &Path, helpers: &[PathBuf], libs: &[String]) 
         done = done.and(std::fs::write(o, code).map_err(|e| format!("{}: {e}", o.display())));
     }
     let mut cc = Command::new("cc");
-    cc.arg("-o").arg(out).args(&objs).args(helpers).arg(rt).args(libs);
+    cc.arg("-o").arg(out).args(&objs).args(parts).args(helpers).arg(rt).args(libs);
     if !helpers.is_empty() {
         // Helpers that are not used may need libraries that are not there.
         cc.arg(if cfg!(target_os = "macos") { "-Wl,-dead_strip" } else { "-Wl,--gc-sections" });

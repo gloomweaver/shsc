@@ -96,6 +96,7 @@ pub struct Var {
     pub inline: u8,
 }
 
+#[derive(Clone)]
 pub struct Con {
     pub name: Sym,
     pub tag: u32,
@@ -113,6 +114,57 @@ pub struct Con {
     pub dict: bool,
     /// Has type equalities in its context.
     pub gadt: bool,
+}
+
+/// Where a definition comes from: its module, and a number for variables, instances
+/// after them.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub struct Home(pub u32, pub u32);
+
+/// What a definition is once it is compiled.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Form {
+    /// A function with this many parameters.
+    Fun(u32),
+    /// An object that is there from the start.
+    Value,
+    /// Is computed when it is first used.
+    Late,
+    /// The bits of the number.
+    Int(u64),
+    Double(u64),
+    Str(Vec<u8>),
+    /// A constructor without fields, see `parts::Tags`.
+    Nullary(u64),
+}
+syntax::save_enum! { Form { 0 Fun(a), 1 Value, 2 Late, 3 Int(a), 4 Double(a), 5 Str(a), 6 Nullary(a) } }
+
+/// What the rest of a program needs to know about a definition besides its body.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Fact {
+    /// Value parameters before a type parameter in between, and all of them.
+    pub arity: u32,
+    pub full: u32,
+    /// Calls with this many arguments never return.
+    pub bottom: u32,
+    /// Keeps a cycle going, so it is never put in place of its name.
+    pub breaker: bool,
+    /// Parameters that a call evaluates for sure, and whether it never returns.
+    pub strict: Vec<bool>,
+    pub never: bool,
+    pub form: Form,
+}
+syntax::save_struct! { Fact { arity, full, bottom, breaker, strict, never, form } }
+
+/// A definition of another part of the program, which is done.
+#[derive(Clone)]
+pub struct Ext {
+    pub v: V,
+    /// If it may be put in place of the name.
+    pub body: Option<E>,
+    pub fact: std::sync::Arc<Fact>,
+    /// The constructor of `Form::Nullary`.
+    pub con: Option<ConId>,
 }
 
 pub struct Prim {
@@ -149,7 +201,14 @@ pub struct Core<'a> {
     pub cfuns: Vec<String>,
     pub strs: Vec<Vec<u8>>,
     pub tops: Vec<(V, E)>,
+    /// `NONE` in a part of a program.
     pub main: V,
+    /// Definitions of other parts that `tops` may use.
+    pub ext: Vec<Ext>,
+    /// Names of definitions that are the same in every build, see `parts`.
+    pub labels: FxMap<V, u64>,
+    /// Of what the source defines.
+    pub homes: FxMap<V, Home>,
     /// Definitions that stay even when `main` does not need them.
     pub keep: Vec<V>,
     /// `assert`, if the program uses it.
@@ -161,7 +220,7 @@ pub struct Core<'a> {
     /// module of the import and the header.
     pub capi: Vec<(front::hir::ModId, String, String)>,
     /// Representation of types headed by each type constructor.
-    tc_rep: Vec<Rep>,
+    pub(crate) tc_rep: Vec<Rep>,
     pub ret_con: ConId,
     str_map: FxMap<Vec<u8>, u32>,
     /// How many expressions there were when none of them was waste.
@@ -200,6 +259,53 @@ impl<'a> Core<'a> {
             strs: Vec::new(),
             tops: Vec::new(),
             main: V::NONE,
+            ext: Vec::new(),
+            labels: FxMap::default(),
+            homes: FxMap::default(),
+            keep: Vec::new(),
+            assert: None,
+            exports: Vec::new(),
+            capi: Vec::new(),
+            tc_rep,
+            ret_con,
+            str_map: FxMap::default(),
+            dense: 0,
+        }
+    }
+
+    /// Without definitions, and without anything about types and constructors.
+    pub fn empty<'b>(h: &'b Hir, names: &'b mut Interner, tys: Types, cons: usize, tc_rep: Vec<Rep>, ret_con: ConId) -> Core<'b> {
+        let none = Con {
+            name: Sym(0),
+            tag: 0,
+            family: 0,
+            univ: vec![],
+            ex: vec![],
+            fields: vec![],
+            strict: vec![],
+            unpack: vec![],
+            result: Ty(NONE),
+            newtype: false,
+            dict: false,
+            gadt: false,
+        };
+        Core {
+            h,
+            names,
+            tys,
+            vars: Vec::new(),
+            exprs: Vec::new(),
+            alts: Vec::new(),
+            extra: Vec::new(),
+            cons: vec![none; cons],
+            prims: Vec::new(),
+            cfuns: Vec::new(),
+            strs: Vec::new(),
+            tops: Vec::new(),
+            main: V::NONE,
+            ext: Vec::new(),
+            labels: FxMap::default(),
+            homes: FxMap::default(),
             keep: Vec::new(),
             assert: None,
             exports: Vec::new(),

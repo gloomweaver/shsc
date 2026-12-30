@@ -133,6 +133,9 @@ pub fn fuse(c: &mut Core) -> bool {
     for (v, e) in &tops {
         s.learn(*v, *e);
     }
+    for (v, e) in s.c.ext.iter().filter_map(|x| Some((x.v, x.body?))).collect::<Vec<_>>() {
+        s.learn(v, e);
+    }
     for (v, e) in &mut tops {
         s.again = *v != s.c.main;
         let n = s.walk(*e);

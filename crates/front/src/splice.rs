@@ -33,6 +33,8 @@ pub struct Program<'a> {
     pub typed: Typed,
     pub names: &'a mut Interner,
     pub main: VarId,
+    /// Where its parts may be kept.
+    pub place: Option<crate::saved::Place>,
 }
 /// Makes an executable. The compiler proper sets this; without it there are no splices.
 /// It first says what the program is made of, and if the answer is that the executable
@@ -595,7 +597,7 @@ impl Loader<'_> {
         let types = c.fixed.iter().filter_map(|(at, t)| Some((*at, asked.source(&c.t, *t)?))).collect();
         let main = out.main.expect("the program for splices has `main'");
         let (units, archives) = (&self.units, crate::load::archives(&self.units, &self.mods).ok());
-        let p = Program { units: &self.units, mods: &self.mods, hir: out.hir, typed: c.t, names: self.names, main };
+        let p = Program { units: &self.units, mods: &self.mods, hir: out.hir, typed: c.t, names: self.names, main, place: place.clone() };
         // Most changes to a module make no difference to what its splices use.
         let mut code = None;
         let kept = key.as_ref().and(place.as_ref());

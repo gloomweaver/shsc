@@ -54,6 +54,8 @@ pub fn hoist(c: &mut Core) {
         now: 0,
         bottom: FxSet::default(),
     };
+    let others = h.c.ext.iter().filter(|x| x.fact.never).map(|x| x.v);
+    h.bottom.extend(others);
     for i in 0..h.c.tops.len() {
         let (v, e) = h.c.tops[i];
         if h.fails(e) {

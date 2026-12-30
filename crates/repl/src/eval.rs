@@ -7,7 +7,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use back::clif::Use;
+use back::clif::{Use, SHARED};
 use back::live::{Linker, ENTRIES};
 use back::stg::Program;
 
@@ -109,7 +109,7 @@ impl Evaluator {
     /// all later ones share. Gives the addresses of `main` and of `keep`.
     pub fn load(&mut self, p: &Program) -> Result<(u64, Vec<Option<u64>>), String> {
         let first = self.linker.address(ENTRIES[0]) == 0;
-        let how = if first { Use::Helpers } else { Use::Part };
+        let how = if first { Use::Helpers(SHARED) } else { Use::Part };
         let link = &mut self.link;
         let mut find = |names: &[String]| -> Result<Vec<u64>, String> {
             let mut b = Vec::new();

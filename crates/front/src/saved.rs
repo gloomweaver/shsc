@@ -24,6 +24,8 @@ use syntax::save_struct;
 #[derive(Clone)]
 pub struct Place {
     pub dir: PathBuf,
+    /// Which compiler this is.
+    pub maker: String,
     pub key: String,
     pub hash: fn(&[u8]) -> String,
 }
@@ -39,8 +41,8 @@ const HEAD: usize = 88;
 const DAYS: u64 = 30;
 
 /// Results of the first phase, better guesses, which program runs the splices of a module,
-/// these programs, and how many bytes to keep of each. With many packages a result takes more than 100 MB.
-const KINDS: [(&str, u64); 4] = [("mods", 1 << 30), ("set", 16 << 20), ("run", 16 << 20), ("prog", 400 << 20)];
+/// these programs, parts of programs and their object files, and how many bytes to keep of each. With many packages a result takes more than 100 MB.
+const KINDS: [(&str, u64); 6] = [("mods", 1 << 30), ("set", 16 << 20), ("run", 16 << 20), ("prog", 400 << 20), ("part", 100 << 20), ("o", 400 << 20)];
 
 /// Files are written while the compiler goes on.
 static WRITING: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec::new());
@@ -128,6 +130,41 @@ impl Place {
         code.to_string().put(&mut o);
         self.put(&self.dir.join(key).with_extension("run"), &o.bytes);
         trim(&self.dir);
+    }
+
+    fn part_file(&self, key: u128) -> PathBuf {
+        self.dir.join((self.hash)(format!("{}\n{key:032x}", self.maker).as_bytes()))
+    }
+    /// What was kept about a part of a program, and its object file.
+    pub fn part(&self, key: u128) -> Option<(Vec<u8>, PathBuf)> {
+        let file = self.part_file(key);
+        let mut b = self.get(&file.with_extension("part"))?;
+        let sum = b.split_off(b.len().checked_sub(8)?);
+        let o = file.with_extension("o");
+        if checksum(&std::fs::read(&o).ok()?).to_le_bytes()[..] != sum {
+            return None;
+        }
+        let _ = std::fs::File::options().append(true).open(&o).and_then(|f| f.set_modified(SystemTime::now()));
+        Some((b, o))
+    }
+    /// Keeps what `part` tells. Without a file, the object could not be written.
+    pub fn keep_part(&self, key: u128, about: &[u8], object: &[u8]) -> Option<PathBuf> {
+        let file = self.part_file(key);
+        let o = file.with_extension("o");
+        // Threads write different parts, so the process is enough to tell files apart.
+        let part = file.with_extension(format!("part{}o", std::process::id()));
+        let ok = std::fs::create_dir_all(&self.dir).and_then(|()| std::fs::write(&part, object)).and_then(|()| std::fs::rename(&part, &o));
+        if ok.is_err() {
+            let _ = std::fs::remove_file(&part);
+            return None;
+        }
+        self.put(&file.with_extension("part"), &[about, &checksum(object).to_le_bytes()].concat());
+        Some(o)
+    }
+    /// Removes what is old, on a thread that `finish` waits for.
+    pub fn tidy(&self) {
+        let dir = self.dir.clone();
+        WRITING.lock().unwrap().push(std::thread::spawn(move || trim(&dir)));
     }
 
     /// Writes a file with a checksum in front. A full disk is no reason for a build to fail.

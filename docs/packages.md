@@ -323,8 +323,8 @@ still allowed stay; `shsc install --update` chooses all of them again.
 
 ## What is compiled when
 
-shsc compiles whole programs, so there is no compiled form of a single package to
-share. Two things are.
+With `--release`, shsc compiles whole programs, so there is no compiled form of a single
+package to share. Three things are.
 
 `checked/` has what shsc knows of the library and packages once they are parsed and
 type-checked. After a change to your program only your own modules are checked again.
@@ -332,6 +332,9 @@ It is made anew when the compiler, a package, its flags or the modules that you 
 from packages change; each such set takes up to about 50 MB. Those not used for a month
 are removed, and the oldest when there is more than 1 GB, or 400 MB of programs that run
 splices. `SHSC_SAVED=0` does without.
+
+Development builds also keep the machine code of each module there, up to 500 MB. After a
+change, only modules whose code can come out differently are compiled again.
 
 `build/` has the finished program, keyed by the compiler, the
 options, the packages with their flags, and the contents of every file that was read

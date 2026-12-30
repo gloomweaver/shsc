@@ -13,9 +13,16 @@ fn programs_behave_like_ghc() {
         .collect();
     files.sort();
     assert!(!files.is_empty());
+    // Not all at once, that takes many GB.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let some = || {
+        let mine = std::iter::from_fn(|| files.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        mine.filter_map(|f| check(f)).collect::<Vec<_>>()
+    };
     let bad: Vec<String> = std::thread::scope(|s| {
-        let hs: Vec<_> = files.iter().map(|f| s.spawn(move || check(f))).collect();
-        hs.into_iter().filter_map(|h| h.join().unwrap()).collect()
+        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let hs: Vec<_> = (0..cores).map(|_| s.spawn(some)).collect();
+        hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
     });
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

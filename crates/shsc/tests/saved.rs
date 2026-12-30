@@ -64,8 +64,29 @@ impl World {
         assert!(x == y, "the program differs from that of a clean build");
         (used, String::from_utf8(Command::new(self.dir.join("with/program")).output().unwrap().stdout).unwrap())
     }
-    fn files(&self) -> Vec<PathBuf> {
+    fn all_files(&self) -> Vec<PathBuf> {
         std::fs::read_dir(self.dir.join("home/checked")).into_iter().flatten().flatten().map(|e| e.path()).collect()
+    }
+    fn of_kind(&self, kind: &str) -> Vec<PathBuf> {
+        self.all_files().into_iter().filter(|p| p.extension().is_some_and(|e| e == kind)).collect()
+    }
+    /// Without the parts of programs.
+    fn files(&self) -> Vec<PathBuf> {
+        self.all_files().into_iter().filter(|p| p.extension().is_none_or(|e| e != "part" && e != "o")).collect()
+    }
+    /// How many parts were made and how many there are, and what the program prints. Without
+    /// saved results, the same program has to come out.
+    fn parts(&self) -> (usize, usize, String) {
+        let o = self.shsc(true, "with/program");
+        let e = String::from_utf8_lossy(&o.stderr).to_string();
+        assert!(o.status.success(), "{e}");
+        let l = e.lines().find(|l| l.contains(" of ")).expect("times of passes");
+        let n: Vec<usize> = l.split_whitespace().filter_map(|w| w.parse().ok()).collect();
+        assert!(self.shsc(false, "without/program").status.success());
+        let bytes = |f: &str| std::fs::read(self.dir.join(f)).unwrap();
+        assert!(bytes("with/program") == bytes("without/program"), "not what a clean build gives");
+        let r = Command::new(self.dir.join("with/program")).output().unwrap();
+        (n[0], n[1], String::from_utf8(r.stdout).unwrap())
     }
 }
 impl Drop for World {
@@ -326,6 +347,62 @@ fn damaged_files() {
         std::fs::write(file, &good[..len]).unwrap();
         assert_eq!(w.build(), (false, "1\n".into()), "{len} bytes");
     }
+}
+
+/// An edit only makes the parts again that can see it.
+#[test]
+fn parts_of_programs() {
+    let w = World::new("parts");
+    let a = |n: u32, more: &str| {
+        let big = (0..60).map(|i| format!("  putStrLn (s ++ show (n + {i}))\n")).collect::<String>();
+        w.write("A.hs", &format!("module A where\nsmall :: Int -> Int\nsmall x = x + {n}\nbig :: String -> Int -> IO ()\nbig s n = do\n{big}{more}"));
+    };
+    a(1, "");
+    w.write("B.hs", "module B where\nimport A\nb :: Int -> Int\nb x = small x * 2\n");
+    w.write("Main.hs", "module Main where\nimport A\nimport B\nmain :: IO ()\nmain = big \"x\" (b 3)\n");
+    let (new, all, out) = w.parts();
+    assert!(new == all && out.starts_with("x8\n"), "{new} of {all}: {out}");
+    assert_eq!((w.parts().0, w.of_kind("o").len(), w.of_kind("part").len()), (0, all, all));
+    // Inside of a large function: nobody else can see it.
+    a(1, "  putStrLn \"end\"\n");
+    let (new, _, out) = w.parts();
+    assert!(new == 1 && out.ends_with("end\n"), "{new}: {out}");
+    // The body of a small one is copied to where it is used.
+    a(2, "  putStrLn \"end\"\n");
+    let (new, _, out) = w.parts();
+    assert!((2..=3).contains(&new) && out.starts_with("x10\n"), "{new}: {out}");
+    // As before.
+    a(1, "");
+    assert_eq!(w.parts().0, 0);
+    // What is not used is not in the program.
+    a(1, "\nunused :: Int\nunused = 5\n");
+    assert_eq!(w.parts().0, 0);
+    // Modules that import each other's types only by way of others stay apart; a comment
+    // that moves everything changes nothing.
+    w.write("B.hs", "module B where\n-- moved\n\nimport A\nb :: Int -> Int\nb x = small x * 2\n");
+    assert_eq!(w.parts().0, 0);
+}
+
+#[test]
+fn damaged_parts() {
+    let w = World::new("part");
+    w.write("Main.hs", "module Main where\nmain = print 1\n");
+    let (_, all, _) = w.parts();
+    for kind in ["part", "o"] {
+        for (i, f) in w.of_kind(kind).iter().enumerate() {
+            let good = std::fs::read(f).unwrap();
+            let mut bad = good.clone();
+            bad[good.len() * i / all] ^= 4;
+            std::fs::write(f, bad).unwrap();
+            assert_eq!(w.parts(), (1, all, "1\n".into()), "{f:?}");
+            assert!(std::fs::read(f).unwrap() == good);
+            std::fs::write(f, &good[..good.len() / 2]).unwrap();
+            assert_eq!(w.parts(), (1, all, "1\n".into()), "{f:?}");
+            std::fs::remove_file(f).unwrap();
+            assert_eq!(w.parts(), (1, all, "1\n".into()), "{f:?}");
+        }
+    }
+    assert_eq!(w.all_files().len(), 2 * all + w.files().len());
 }
 
 #[test]

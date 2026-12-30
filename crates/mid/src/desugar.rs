@@ -489,6 +489,9 @@ impl Ds<'_> {
         let w = self.c.new_var(self.h.var(v).name, t);
         self.c.vars[w.0 as usize].global = global;
         self.c.vars[w.0 as usize].own = global && self.is_own(self.h.var(v).module);
+        if global {
+            self.c.homes.insert(w, Home(self.h.var(v).module.0, v.0));
+        }
         self.vmap[v.0 as usize] = w;
         w
     }
@@ -738,6 +741,7 @@ impl Ds<'_> {
         let v = self.c.fresh(&n, t);
         self.c.vars[v.0 as usize].global = true;
         self.c.vars[v.0 as usize].own = self.is_own(inst.module);
+        self.c.homes.insert(v, Home(inst.module.0, 1 << 31 | i.0));
         self.insts[i.0 as usize] = v;
         self.queue.push(Item::Inst(i));
         v

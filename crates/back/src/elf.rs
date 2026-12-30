@@ -27,7 +27,7 @@ type Place = (u32, u64, u64);
 pub struct Module {
     isa: Arc<dyn TargetIsa>,
     decls: ModuleDeclarations,
-    /// Constants, constants with addresses, data, and then code.
+    /// Constants, constants with addresses, data, strings, and then code.
     parts: Vec<Section>,
     funcs: Vec<Option<Place>>,
     datas: Vec<Option<Place>>,
@@ -36,10 +36,14 @@ pub struct Module {
 impl Module {
     pub fn new(isa: Arc<dyn TargetIsa>) -> Module {
         let part = |name, kind| Section { bytes: vec![], align: 16, kind, name, fixes: vec![] };
+        // Linkers keep one of equal strings, also from different files. Programs that compare
+        // addresses of literals can tell.
+        let strings = Section { align: 1, ..part(".rodata.str1.1", SectionKind::ReadOnlyString) };
         let parts = vec![
             part(".rodata", SectionKind::ReadOnlyData),
             part(".data.rel.ro", SectionKind::ReadOnlyDataWithRel),
             part(".data", SectionKind::Data),
+            strings,
             part(".text", SectionKind::Text),
         ];
         Module { isa, decls: ModuleDeclarations::default(), parts, funcs: vec![], datas: vec![] }
@@ -56,7 +60,16 @@ impl Module {
 
     pub fn finish(self) -> Result<Vec<u8>, String> {
         let mut o = Object::new(BinaryFormat::Elf, Architecture::Aarch64, Endianness::Little);
-        o.add_file_symbol(b"hs".to_vec());
+        // Also stands for what is declared and not used.
+        let none = o.add_file_symbol(b"hs".to_vec());
+        let mut used: std::collections::HashSet<(u32, u32)> = Default::default();
+        for f in self.parts.iter().flat_map(|p| &p.fixes) {
+            match f.1.name {
+                ModuleRelocTarget::User { namespace, index } => used.insert((namespace, index)),
+                ModuleRelocTarget::FunctionOffset(id, _) => used.insert((0, id.as_u32())),
+                _ => false,
+            };
+        }
         let mut ids: Vec<SectionId> = Vec::new();
         let mut fixes = Vec::new();
         for p in self.parts {
@@ -86,12 +99,14 @@ impl Module {
         let mut funcs: Vec<SymbolId> = Vec::new();
         for (id, d) in self.decls.get_functions() {
             let at = self.funcs.get(id.as_u32() as usize).copied().flatten();
-            funcs.push(symbol(&mut o, &d.linkage_name(id), d.linkage, SymbolKind::Text, at));
+            let unused = at.is_none() && !used.contains(&(0, id.as_u32()));
+            funcs.push(if unused { none } else { symbol(&mut o, &d.linkage_name(id), d.linkage, SymbolKind::Text, at) });
         }
         let mut datas: Vec<SymbolId> = Vec::new();
         for (id, d) in self.decls.get_data_objects() {
             let at = self.datas.get(id.as_u32() as usize).copied().flatten();
-            datas.push(symbol(&mut o, &d.linkage_name(id), d.linkage, SymbolKind::Data, at));
+            let unused = at.is_none() && !used.contains(&(1, id.as_u32()));
+            datas.push(if unused { none } else { symbol(&mut o, &d.linkage_name(id), d.linkage, SymbolKind::Data, at) });
         }
         let lib = default_libcall_names();
         let mut calls: std::collections::HashMap<String, SymbolId> = Default::default();
@@ -182,7 +197,13 @@ impl cranelift_module::Module for Module {
             }
         };
         let relocs: Vec<ModuleReloc> = d.all_relocs(Reloc::Abs8).collect();
-        let part = if self.decls.get_data_decl(id).writable { 2 } else { !relocs.is_empty() as usize };
+        let decl = self.decls.get_data_decl(id);
+        let string = || decl.name.as_ref().is_some_and(|n| n.starts_with(crate::clif::STRING)) && bytes.iter().position(|b| *b == 0) == Some(bytes.len() - 1);
+        let part = match decl.writable {
+            true => 2,
+            false if relocs.is_empty() => if string() { 3 } else { 0 },
+            false => 1,
+        };
         let p = self.put(part, d.align.unwrap_or(1).max(1), bytes, relocs.into_iter());
         set(&mut self.datas, id.as_u32(), p);
         Ok(())

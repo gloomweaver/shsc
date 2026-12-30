@@ -6,6 +6,12 @@ macro_rules! prims {
                 comes first, `&name` gives the address of something. */ C(u32),
             /** Address of an object that a session made earlier. */ Live(u64) }
         impl Op {
+            /// Those without a parameter.
+            pub const ALL: &'static [Op] = &[$(Op::$v,)*];
+            /// The position in `ALL`.
+            pub fn number(self) -> u8 {
+                Op::ALL.iter().position(|o| *o == self).expect("not for code of a session") as u8
+            }
             pub fn named(s: &str) -> Option<Op> {
                 Some(match s { $($s => Op::$v,)* _ => return None })
             }

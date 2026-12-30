@@ -24,6 +24,9 @@ pub fn lint(c: &mut Core) -> Vec<String> {
         }
         l.scope[v.0 as usize] = 1;
     }
+    for x in &l.c.ext {
+        l.scope[x.v.0 as usize] = 1;
+    }
     for (v, e) in tops {
         l.top = v;
         let t = l.expr(e, &[]);

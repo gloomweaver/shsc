@@ -170,7 +170,8 @@ fn saved_for_the_right_version() {
             let _ = fs::remove_dir_all(w.dir.join("home/build"));
             assert_eq!(w.run(), want, "round {i}");
         }
-        assert_eq!(fs::read_dir(w.dir.join("home/checked")).unwrap().count(), 2);
+        let files = fs::read_dir(w.dir.join("home/checked")).unwrap().map(|e| e.unwrap().path());
+        assert_eq!(files.filter(|p| p.extension().is_some_and(|e| e == "mods")).count(), 2);
     }
 }
 
@@ -285,11 +286,13 @@ fn old_files_are_converted() {
 /// What pkg-config says decides; the lockfile only remembers it.
 #[test]
 fn c_libraries() {
-    use std::os::unix::fs::PermissionsExt;
     let w = World::new();
     let pc = |version: &str| {
-        w.write("bin/pkg-config", &format!("#!/bin/sh\n[ \"$2\" = demo ] || exit 1\ncase $1 in --modversion) echo {version};; --libs) echo -lm;; esac\n"));
-        fs::set_permissions(w.dir.join("bin/pkg-config"), fs::Permissions::from_mode(0o755)).unwrap();
+        w.write("bin/text", &format!("#!/bin/sh\n[ \"$2\" = demo ] || exit 1\ncase $1 in --modversion) echo {version};; --libs) echo -lm;; esac\n"));
+        // A program that this process has written itself may still be open in what
+        // another test starts, and does not run then.
+        let made = Command::new("sh").args(["-c", "cat bin/text > bin/pkg-config && chmod 755 bin/pkg-config"]).current_dir(&w.dir).status();
+        assert!(made.unwrap().success());
     };
     let sh = |args: &[&str], ok: bool| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_shsc"));

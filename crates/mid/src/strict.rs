@@ -84,6 +84,7 @@ pub fn strictness(c: &mut Core) {
         used: vec![false; n],
         plans: vec![None; n],
     };
+    s.others();
     let tops = s.c.tops.clone();
     for (v, e) in &tops {
         s.function(*v, *e);
@@ -110,7 +111,27 @@ pub fn strictness(c: &mut Core) {
     s.c.tops = out;
 }
 
+/// For each definition, the parameters that a call evaluates for sure, and whether it
+/// never returns.
+pub fn signatures(c: &mut Core) -> Vec<(Vec<bool>, bool)> {
+    let n = c.vars.len();
+    let mut s = Strict { c, sigs: vec![None; n], early: vec![false; n], cased: vec![false; n], used: vec![false; n], plans: vec![None; n] };
+    s.others();
+    let tops = s.c.tops.clone();
+    for (v, e) in &tops {
+        s.function(*v, *e);
+    }
+    tops.iter().map(|(v, _)| s.sigs[v.0 as usize].take().map_or((vec![], false), |s| (s.strict, s.free.is_none()))).collect()
+}
+
 impl Strict<'_, '_> {
+    /// What is known about definitions of other parts.
+    fn others(&mut self) {
+        for x in self.c.ext.iter().filter(|x| !x.fact.strict.is_empty()) {
+            let free = if x.fact.never { None } else { Some(vec![]) };
+            self.sigs[x.v.0 as usize] = Some(Sig { arity: x.fact.arity, strict: x.fact.strict.clone(), free });
+        }
+    }
     fn split(&self, e: E) -> (List<TvId>, List<V>, E) {
         let (mut tvs, mut b) = (List::new(0, 0), e);
         if let CE::TyLam(vs, x) = self.c.at(b) {

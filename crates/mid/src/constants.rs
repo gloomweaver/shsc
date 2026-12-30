@@ -20,6 +20,10 @@ pub fn constants(c: &mut Core) {
     for (v, e) in &c.tops {
         arity[v.0 as usize] = params(c, *e);
     }
+    for x in &c.ext {
+        level[x.v.0 as usize] = u32::MAX;
+        arity[x.v.0 as usize] = x.fact.arity;
+    }
     let world = c.tys.con(c.h.known.world, &[]);
     let mut s = Go { level, arity, start: vec![0; n], low: vec![0; n], now: 1, world, lifted: vec![], new: vec![], c };
     let tops = s.c.tops.clone();

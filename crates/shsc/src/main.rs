@@ -3,6 +3,7 @@ mod import;
 mod init;
 mod lint;
 mod packages;
+mod parts;
 mod remote;
 mod single;
 
@@ -295,41 +296,38 @@ thread_local! {
 /// Makes the program that runs the splices of a module.
 fn splices(p: front::splice::Program, out: &Path, there: &mut dyn FnMut(&[u8]) -> bool) -> Result<(), String> {
     let mut c = mid::desugar::desugar(&p.hir, p.typed, p.names, p.main);
-    if there(&mid::digest::digest(&c)) {
-        return Ok(());
-    }
     let l: Vec<_> = c.capi.iter().map(|(m, h, t)| (p.mods[m.0 as usize].unit, h.clone(), t.clone())).collect();
-    let mut libs = if l.is_empty() { vec![] } else { load::capi(p.units, &l)? };
-    libs.extend(load::archives(p.units, p.mods)?);
     let check = cfg!(debug_assertions);
-    let mut errors = if check { mid::lint::lint(&mut c) } else { vec![] };
-    if errors.is_empty() {
-        errors = mid::optimise(&mut c, false, check);
-    }
+    let errors = if check { mid::lint::lint(&mut c) } else { vec![] };
     if !errors.is_empty() {
         return Err(errors.join("\n"));
     }
-    let code = vec![back::clif::compile(&back::stg::lower(&mut c))];
+    let mut there = |parts: &[u8]| there(&[parts, format!("{l:?}").as_bytes()].concat());
+    let Some(code) = parts::compile(c, p.units, p.mods, p.place.as_ref(), check, &mut there)? else { return Ok(()) };
+    let mut libs = if l.is_empty() { vec![] } else { load::capi(p.units, &l)? };
+    libs.extend(load::archives(p.units, p.mods)?);
     let mut more = Vec::new();
     for h in p.mods.iter().filter_map(|m| m.c.as_ref()) {
         more.extend(h.object(false)?);
     }
     LIBS.with(|l| libs.extend(l.borrow().iter().cloned()));
     load::remotes(p.mods).iter().for_each(|r| libs.extend(r.libs.iter().cloned()));
-    back::link::link(&code, out, &more, &libs)
+    parts::link(&code, out, &more, &libs)
 }
 
 fn compile(file: &str, out: &Path, project: &Option<packages::Project>, o: &Options, optimize: bool, inputs: &Inputs) -> Result<(), String> {
     let (p, headers, remotes, own) = program("", optimize, file, project, &o.dirs, inputs)?.unwrap();
     let mut time = Timer::new();
-    let code = if optimize {
-        let text = back::c::compile(&p);
-        time.lap("C");
-        back::link::assemble(&text, out)?
-    } else {
-        vec![back::clif::compile(&p)]
+    let code = match p {
+        Compiled::Whole(p) => {
+            let text = back::c::compile(&p);
+            time.lap("C");
+            let code = back::link::assemble(&text, out)?;
+            time.lap("codegen");
+            parts::Objects { code, files: vec![], parts: 1, new: 1 }
+        }
+        Compiled::Parts(o) => o,
     };
-    time.lap("codegen");
     let mut more = Vec::new();
     for h in &headers {
         more.extend(h.object(false)?);
@@ -338,7 +336,7 @@ fn compile(file: &str, out: &Path, project: &Option<packages::Project>, o: &Opti
     let mut libs = own;
     libs.extend(project.as_ref().map_or(Ok(Vec::new()), |p| p.c_libs().map(|f| f.libs.clone()))?);
     remotes.iter().for_each(|r| libs.extend(r.libs.iter().cloned()));
-    back::link::link(&code, out, &more, &libs).map_err(|e| missing_library(e, &headers, project))?;
+    parts::link(&code, out, &more, &libs).map_err(|e| missing_library(e, &headers, project))?;
     time.lap("link");
     Ok(())
 }
@@ -378,9 +376,13 @@ fn run_program(file: &str, args: &[&str], project: &Option<packages::Project>, o
     Ok(ExitCode::from(r?.code().unwrap_or(134) as u8))
 }
 
+enum Compiled {
+    Whole(back::stg::Program),
+    Parts(parts::Objects),
+}
 /// A program, the C headers it imports, the libraries that these imports name, and
 /// the C code of its packages.
-type Built = (back::stg::Program, Vec<Arc<CModule>>, Vec<Arc<load::Remote>>, Vec<String>);
+type Built = (Compiled, Vec<Arc<CModule>>, Vec<Arc<load::Remote>>, Vec<String>);
 
 /// Runs the passes up to the dump asked for, or all of them for `""`.
 /// `release` is for programs that clang compiles, and for what is dumped.
@@ -405,6 +407,7 @@ fn program(what: &str, release: bool, file: &str, project: &Option<packages::Pro
     let mut saved = packages::saved(&units, inputs.is_some());
     // Programs that run splices are linked with these.
     LIBS.with(|l| saved.iter_mut().for_each(|s| s.key.push_str(&format!("\n{:?}", l.borrow()))));
+    let place = saved.clone();
     let front::phases::Done { mut names, mods, out: r, checked, reads } = front::phases::Job {
         file: path,
         units: units.clone(),
@@ -440,11 +443,19 @@ fn program(what: &str, release: bool, file: &str, project: &Option<packages::Pro
         time.lap("capi");
     }
     // Checking between passes costs time, so only while developing.
-    let check = !what.is_empty() || cfg!(debug_assertions);
+    let check = !what.is_empty() || cfg!(debug_assertions) || std::env::var_os("SHSC_LINT").is_some();
     let mut errors = vec![];
     if check {
         errors = mid::lint::lint(&mut c);
         time.lap("lint");
+    }
+    if what.is_empty() && !release {
+        if !errors.is_empty() {
+            return Err(errors.join("\n"));
+        }
+        let o = parts::compile(c, &units, &mods, place.as_ref(), check, &mut |_| false)?.unwrap();
+        time.lap(&format!("{} of {}", o.new, o.parts));
+        return Ok(Some((Compiled::Parts(o), headers, remotes, c_code)));
     }
     if what != "core" && errors.is_empty() {
         errors = mid::optimise(&mut c, release, check);
@@ -467,7 +478,7 @@ fn program(what: &str, release: bool, file: &str, project: &Option<packages::Pro
         print!("{}", back::stg::dump(&p, |v| all || own.get(v.0 as usize) == Some(&true)));
         return Ok(None);
     }
-    Ok(Some((p, headers, remotes, c_code)))
+    Ok(Some((Compiled::Whole(p), headers, remotes, c_code)))
 }
 
 /// Pass timings on stderr when `SHSC_TIME` is set.

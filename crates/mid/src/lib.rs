@@ -3,13 +3,13 @@ pub mod compact;
 pub mod constants;
 pub mod core;
 pub mod desugar;
-pub mod digest;
 pub mod dump;
 pub mod fusion;
 pub mod hoist;
 pub mod lambdas;
 pub mod lint;
 pub mod occur;
+pub mod parts;
 pub mod patterns;
 pub mod prim;
 pub mod simplify;
@@ -19,25 +19,28 @@ pub mod unpack;
 
 use crate::core::Core;
 
+/// Passes for programs and for parts of them.
+pub(crate) const PASSES: [(&str, fn(&mut Core)); 7] = [
+    ("simplify", |c| simplify::simplify(c, 3)),
+    ("fusion", |c| {
+        fusion::fuse(c);
+    }),
+    ("hoisting", hoist::hoist),
+    ("sinking", sink::sink),
+    ("strictness", strict::strictness),
+    ("simplify again", |c| simplify::simplify(c, 2)),
+    ("sinking again", |c| {
+        sink::sink(c);
+        simplify::simplify(c, 1)
+    }),
+];
+
 /// The optimisation pipeline. With `check`, Core is checked between passes and
 /// the first problems found are returned. `release` adds what takes longer than
 /// it saves in a program that is built often.
 pub fn optimise(c: &mut Core, release: bool, check: bool) -> Vec<String> {
-    let mut passes: Vec<(&str, fn(&mut Core))> = vec![
-        ("unpack", unpack::unpack),
-        ("simplify", |c| simplify::simplify(c, 3)),
-        ("fusion", |c| {
-            fusion::fuse(c);
-        }),
-        ("hoisting", hoist::hoist),
-        ("sinking", sink::sink),
-        ("strictness", strict::strictness),
-        ("simplify again", |c| simplify::simplify(c, 2)),
-        ("sinking again", |c| {
-            sink::sink(c);
-            simplify::simplify(c, 1)
-        }),
-    ];
+    let mut passes: Vec<(&str, fn(&mut Core))> = vec![("unpack", unpack::unpack)];
+    passes.extend(PASSES);
     if release {
         no_assertions(c);
         passes.push(("lambda sets", |c| {

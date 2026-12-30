@@ -11,7 +11,7 @@ use crate::occur::{self, Tables};
 use crate::prim::{Effect, Op};
 use front::hir::Hir;
 use front::types::*;
-use syntax::ast::List;
+use syntax::ast::{List, NONE};
 use syntax::intern::{FxMap, FxSet};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -155,26 +155,7 @@ const ITEMS: u32 = 16;
 const WRITTEN: u32 = 160;
 
 pub fn simplify(c: &mut Core, rounds: u32) {
-    let mut s = Simp {
-        c,
-        t: Tables::default(),
-        ks: vec![K::Stop],
-        sub: vec![],
-        def: vec![],
-        unf: vec![],
-        tvs: FxMap::default(),
-        escaped: FxSet::default(),
-        ren: vec![],
-        epoch: 0,
-        depth: 0,
-        specs: FxMap::default(),
-        pending: vec![],
-        left: vec![],
-        last: false,
-        large: 0,
-        walks: FxMap::default(),
-        written: 0,
-    };
+    let mut s = Simp::new(c);
     s.start();
     // What an INLINE pragma brings in takes a few rounds to come apart.
     let (mut left, mut extra) = (rounds, EXTRA);
@@ -190,7 +171,56 @@ pub fn simplify(c: &mut Core, rounds: u32) {
     }
 }
 
-impl Simp<'_, '_> {
+/// What `parts` tells about a definition: whether its body goes along, and `Fact` without
+/// what other passes know.
+pub struct Summary {
+    pub body: bool,
+    pub arity: u32,
+    pub full: u32,
+    pub bottom: u32,
+}
+/// The largest body that goes along, unless it is made for certain types or dictionaries.
+const SHOWN: u32 = 100;
+
+pub fn summaries(c: &mut Core, breakers: &FxSet<V>) -> Vec<Summary> {
+    let mut s = Simp::new(c);
+    s.sizes();
+    s.others();
+    let mut out = Vec::new();
+    for (v, e) in s.c.tops.clone() {
+        s.learn(v, e, breakers.contains(&v));
+        let u = s.unf[v.0 as usize].unwrap();
+        let (_, ps, b) = s.peel(e);
+        let overloaded = s.c.list(ps).next().is_some_and(|p| s.c.var_rep(p) == Rep::Dict);
+        let body = u.size < SHOWN || overloaded || s.is_dict(b);
+        out.push(Summary { body, arity: u.arity, full: u.full, bottom: u.bottom });
+    }
+    out
+}
+
+impl<'a, 'b> Simp<'a, 'b> {
+    fn new(c: &'a mut Core<'b>) -> Simp<'a, 'b> {
+        Simp {
+            c,
+            t: Tables::default(),
+            ks: vec![K::Stop],
+            sub: vec![],
+            def: vec![],
+            unf: vec![],
+            tvs: FxMap::default(),
+            escaped: FxSet::default(),
+            ren: vec![],
+            epoch: 0,
+            depth: 0,
+            specs: FxMap::default(),
+            pending: vec![],
+            left: vec![],
+            last: false,
+            large: 0,
+            walks: FxMap::default(),
+            written: 0,
+        }
+    }
     fn h(&self) -> &Hir {
         self.c.h
     }
@@ -253,6 +283,7 @@ impl Simp<'_, '_> {
         let live: FxSet<V> = tops.iter().map(|t| t.0).collect();
         self.specs.retain(|_, v| live.contains(&v.0));
         self.unf.fill(None);
+        self.others();
         let costs: Vec<u32> = tops
             .iter()
             .map(|(_, e)| {
@@ -386,6 +417,33 @@ impl Simp<'_, '_> {
             self.def[v.0 as usize] = Def::Value(e);
         }
         self.c.tops.push((v, e));
+        self.learn(v, e, breaker);
+    }
+    /// What is known about definitions of other parts.
+    fn others(&mut self) {
+        for x in self.c.ext.clone() {
+            let i = x.v.0 as usize;
+            let Some(e) = x.body else {
+                let f = &x.fact;
+                self.unf[i] = Some(Unf { rhs: E(NONE), size: 200, arity: f.arity, full: f.full, breaker: true, dict_fun: false, keen: 0, bottom: f.bottom, builds: false });
+                continue;
+            };
+            let value = match self.c.at(e) {
+                CE::Con(_, _, l) => self.c.list(l).all(|a| self.trivial(a)),
+                CE::Lit(..) => true,
+                _ => false,
+            };
+            if value {
+                self.def[i] = Def::Value(e);
+            }
+            self.learn(x.v, e, x.fact.breaker);
+            if x.fact.breaker {
+                self.walk(x.v, e);
+            }
+            self.unf[i].as_mut().unwrap().bottom = x.fact.bottom;
+        }
+    }
+    fn learn(&mut self, v: V, e: E, breaker: bool) {
         let size = self.size(e, 200);
         let (tys, vs, b) = self.peel(e);
         let mut unf = Unf {
@@ -2390,7 +2448,7 @@ impl Simp<'_, '_> {
     /// `f @t dict` with closed types and known dictionaries becomes a copy of
     /// `f` made for them.
     fn specialise(&mut self, v: V, u: &Unf, k: KId) -> Option<(V, KId)> {
-        if self.last {
+        if self.last || u.rhs.0 == NONE {
             return None;
         }
         let (tvs, ps, _) = self.peel(u.rhs);

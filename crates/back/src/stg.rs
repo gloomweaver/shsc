@@ -5,7 +5,7 @@
 //! A pointer of lifted type may lead to a thunk; one that is known to be
 //! evaluated points directly at the value.
 use front::types::{Ty, TyNode};
-use mid::core::{AltCon, ConId, Core, Lit, Rep, CE, E, V};
+use mid::core::{Form, AltCon, ConId, Core, Lit, Rep, CE, E, V};
 use mid::prim::Op;
 use std::fmt::Write;
 use syntax::ast::List;
@@ -105,6 +105,10 @@ pub struct Code {
     pub captures: Vec<V>,
     pub thunk: bool,
     pub body: Stg,
+    /// Its name for the linker, if other parts of the program use it.
+    pub symbol: Option<String>,
+    /// Another part has it, and only the number of parameters is known.
+    pub outside: bool,
 }
 #[derive(Debug)]
 pub enum Static {
@@ -152,6 +156,38 @@ pub struct Program {
     pub raw: Vec<bool>,
     pub cons: Vec<ConInfo>,
     pub names: Vec<String>,
+    /// Constructors without fields that are used.
+    pub bare: Vec<bool>,
+    /// Names for the linker of what other parts use.
+    pub symbols: FxMap<V, String>,
+    /// Objects of other parts.
+    pub outside: Vec<(V, String)>,
+    /// For each of `keep`: the number of parameters if it is a function, and whether it
+    /// is evaluated from the start.
+    pub forms: Vec<(Option<u32>, bool)>,
+}
+impl Program {
+    /// Without any code.
+    pub fn empty() -> Program {
+        Program {
+            unit: ConId(0),
+            codes: vec![],
+            statics: vec![],
+            main: V::NONE,
+            keep: vec![],
+            exports: vec![],
+            strs: vec![],
+            cfuns: vec![],
+            double: vec![],
+            raw: vec![],
+            cons: vec![],
+            names: vec![],
+            bare: vec![],
+            symbols: FxMap::default(),
+            outside: vec![],
+            forms: vec![],
+        }
+    }
 }
 pub struct ConInfo {
     pub name: String,
@@ -175,6 +211,7 @@ struct Lower<'a, 'b> {
     evald: Vec<bool>,
     used: Vec<bool>,
     cafs: Vec<bool>,
+    bare: Vec<bool>,
 }
 
 /// Bindings that have to surround an expression.
@@ -187,6 +224,10 @@ pub fn lower(c: &mut Core) -> Program {
     let n = c.vars.len();
     let tops = c.tops.clone();
     let main = c.main;
+    let cons = c.cons.len();
+    // Only parts of programs have labels.
+    let symbols: FxMap<V, String> = c.keep.iter().filter_map(|v| Some((*v, mid::parts::symbol(c, *v)?))).collect();
+    let others = std::mem::take(&mut c.ext);
     let mut l = Lower {
         c,
         codes: vec![],
@@ -197,7 +238,33 @@ pub fn lower(c: &mut Core) -> Program {
         evald: vec![false; n],
         used: vec![false; n],
         cafs: vec![false; n],
+        bare: vec![false; cons],
     };
+    let mut outside = Vec::new();
+    for x in &others {
+        let v = x.v;
+        let a = match &x.fact.form {
+            Form::Int(n) => Atom::Int(*n as i64),
+            Form::Double(n) => Atom::Double(*n),
+            Form::Str(s) => Atom::Str(l.c.str_lit(s)),
+            Form::Nullary(_) => l.bare(x.con.unwrap()),
+            form => {
+                let symbol = mid::parts::symbol(l.c, v).unwrap();
+                if let Form::Fun(n) = form {
+                    let name = l.c.names.str(l.c.vars[v.0 as usize].name).to_string();
+                    l.known.insert(v, (l.codes.len() as u32, *n));
+                    let params = vec![v; *n as usize];
+                    let symbol = Some(format!("{symbol}.c"));
+                    l.codes.push(Some(Code { name, me: v, params, captures: vec![], thunk: false, body: Stg::Atom(Atom::Int(0)), symbol, outside: true }));
+                }
+                l.evald[v.0 as usize] = *form != Form::Late;
+                outside.push((v, symbol));
+                continue;
+            }
+        };
+        l.evald[v.0 as usize] = true;
+        l.alias.insert(v, a);
+    }
     // What each top-level name is, before looking at any code.
     let mut work = Vec::new();
     for (v, e) in tops {
@@ -216,7 +283,8 @@ pub fn lower(c: &mut Core) -> Program {
                 l.evald[i] = true;
             }
             CE::Con(k, _, args) if args.len == 0 => {
-                l.alias.insert(v, Atom::Nullary(k));
+                let a = l.bare(k);
+                l.alias.insert(v, a);
                 l.evald[i] = true;
             }
             CE::Con(_, _, args) if l.c.vec(args).into_iter().all(|a| l.is_static(a)) => l.evald[i] = true,
@@ -246,6 +314,12 @@ pub fn lower(c: &mut Core) -> Program {
             }
         }
     }
+    for (v, s) in &symbols {
+        if let Some((id, _)) = l.known.get(v) {
+            l.codes[*id as usize].as_mut().unwrap().symbol = Some(format!("{s}.c"));
+        }
+    }
+    let forms = l.c.keep.iter().map(|v| (l.known.get(v).map(|k| k.1), l.evald[v.0 as usize])).collect();
     let double = l.c.vars.iter().map(|v| l.c.rep(v.ty) == Rep::Double).collect();
     let raw = l.c.vars.iter().map(|v| matches!(l.c.rep(v.ty), Rep::Int | Rep::Double)).collect();
     let keep = l.c.keep.clone().into_iter().map(|v| l.atom(v)).collect();
@@ -269,8 +343,14 @@ pub fn lower(c: &mut Core) -> Program {
         });
     }
     let unit = ConId(cons.iter().position(|c| c.name == "()").unwrap() as u32);
+    let mut bare = l.bare;
+    bare[unit.0 as usize] = true;
     Program {
         unit,
+        bare,
+        symbols,
+        outside,
+        forms,
         codes: l.codes.into_iter().map(|c| c.unwrap()).collect(),
         statics: l.statics,
         main,
@@ -316,6 +396,10 @@ impl Lower<'_, '_> {
         let args: Vec<E> = parts.iter().rev().flat_map(|l| self.c.vec(*l)).collect();
         (!args.is_empty()).then_some((e, args))
     }
+    fn bare(&mut self, k: ConId) -> Atom {
+        self.bare[k.0 as usize] = true;
+        Atom::Nullary(k)
+    }
     fn lit(&self, l: Lit) -> Atom {
         match l {
             Lit::Int(n) => Atom::Int(n),
@@ -335,7 +419,7 @@ impl Lower<'_, '_> {
         match self.c.at(self.strip(e)) {
             CE::Var(v) => self.atom(v),
             CE::Lit(l, _) => self.lit(l),
-            CE::Con(k, ..) => Atom::Nullary(k),
+            CE::Con(k, ..) => self.bare(k),
             _ => unreachable!(),
         }
     }
@@ -383,7 +467,7 @@ impl Lower<'_, '_> {
         captures.sort_by_key(|v| matches!(self.c.var_rep(*v), Rep::Int | Rep::Double));
         let name = self.c.names.str(self.c.vars[me.0 as usize].name).to_string();
         self.codes[id as usize] =
-            Some(Code { name, me, params, captures: captures.clone(), thunk, body });
+            Some(Code { name, me, params, captures: captures.clone(), thunk, body, symbol: None, outside: false });
         captures
     }
     fn new_code(&mut self) -> u32 {
@@ -417,7 +501,7 @@ impl Lower<'_, '_> {
                 a
             }
             CE::Lit(l, _) => self.lit(l),
-            CE::Con(k, _, l) if l.len == 0 => Atom::Nullary(k),
+            CE::Con(k, _, l) if l.len == 0 => self.bare(k),
             _ => {
                 let t = self.c.type_of(e);
                 if self.c.strict_ty(t) && !matches!(self.c.at(e), CE::Con(k, ..) if k != self.c.ret_con) {
@@ -503,7 +587,8 @@ impl Lower<'_, '_> {
             }
             CE::Con(k, _, l) => {
                 if l.len == 0 {
-                    self.alias.insert(v, Atom::Nullary(k));
+                    let a = self.bare(k);
+                    self.alias.insert(v, a);
                     return;
                 }
                 let args = self.con_args(k, l, bs);
@@ -570,7 +655,7 @@ impl Lower<'_, '_> {
                     return self.wrap(bs, Stg::Atom(a));
                 }
                 if l.len == 0 {
-                    return Stg::Atom(Atom::Nullary(k));
+                    return Stg::Atom(self.bare(k));
                 }
                 let args = self.con_args(k, l, &mut bs);
                 if args.iter().all(|a| self.fixed(*a)) {

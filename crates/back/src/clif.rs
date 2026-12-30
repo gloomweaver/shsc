@@ -106,13 +106,15 @@ enum CFun {
 pub enum Use {
     /// A program of its own.
     Program,
-    /// Only the helpers, once for every later `Part`.
-    Helpers,
-    /// Code that joins a running session, which has the helpers already.
+    /// The helpers, once for every later `Part`, up to an arity.
+    Helpers(u32),
+    /// Code that joins other code, which has the helpers already.
     Part,
 }
-/// Arities up to which a session's helpers go.
-const SHARED: u32 = 40;
+/// Names of string literals start with it.
+pub const STRING: &str = "shsc.str.";
+/// Arities up to which helpers go at least.
+pub const SHARED: u32 = 40;
 
 pub fn target() -> std::sync::Arc<dyn TargetIsa> {
     let mut flags = settings::builder();
@@ -134,29 +136,63 @@ pub fn target() -> std::sync::Arc<dyn TargetIsa> {
 }
 
 pub fn compile(p: &Program) -> Vec<u8> {
+    object(|m, isa| {
+        let (statics, _) = emit(p, m, isa, Use::Program);
+        let exports = p.exports.iter().map(|(at, name, kinds)| {
+            let Atom::Static(g) = p.keep[*at] else { panic!("an exported function is not at top level") };
+            (statics[&g], &**name, &**kinds)
+        });
+        start(m, statics[&p.main], exports.collect());
+    })
+}
+/// One part of a program, and the most parameters that it has to do with.
+pub fn part(p: &Program) -> (Vec<u8>, u32) {
+    let mut most = p.codes.iter().map(|c| c.params.len() as u32).max().unwrap_or(0);
+    for c in &p.codes {
+        c.body.visit(&mut |s| {
+            if let Stg::Let(bs, _) = s {
+                bs.iter().for_each(|b| if let Alloc::Pap(_, n, _) = b.1 { most = most.max(n) });
+            }
+        });
+    }
+    (object(|m, isa| drop(emit(p, m, isa, Use::Part))), most)
+}
+/// What a program of parts needs once: `main` by its symbol, functions for C with symbol,
+/// name and types, and helpers for up to `most` parameters.
+pub fn glue(main: &str, exported: &[(String, String, String)], most: u32) -> Vec<u8> {
+    object(|m, isa| {
+        emit(&Program::empty(), m, isa, Use::Helpers(most.max(SHARED)));
+        let mut data = |s: &str| m.declare_data(s, Linkage::Import, true, false).unwrap();
+        let main = data(main);
+        let exported = exported.iter().map(|(s, name, kinds)| (data(s), &**name, &**kinds)).collect();
+        start(m, main, exported);
+    })
+}
+
+/// Gives a module of whichever kind the system needs to `f`.
+fn object(f: impl FnOnce(&mut dyn Module, &dyn TargetIsa)) -> Vec<u8> {
     let isa = target();
     if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
         let mut m = crate::elf::Module::new(isa.clone());
-        whole(p, &mut m, &*isa);
+        f(&mut m, &*isa);
         return m.finish().unwrap();
     }
     let builder = ObjectBuilder::new(isa.clone(), "hs", cranelift_module::default_libcall_names()).unwrap();
     let mut m = ObjectModule::new(builder);
-    whole(p, &mut m, &*isa);
+    f(&mut m, &*isa);
     m.finish().emit().unwrap()
 }
 
-fn whole<M: Module>(p: &Program, m: &mut M, isa: &dyn TargetIsa) {
-    let ids = emit(p, m, isa, Use::Program);
-    // What the runtime starts with.
+/// What the runtime starts with, and what C calls.
+fn start(m: &mut dyn Module, main_is: DataId, exported: Vec<(DataId, &str, &str)>) {
     let main = m.declare_data("hs_main", Linkage::Export, true, false).unwrap();
     let mut d = DataDescription::new();
     d.set_align(8);
     d.define(vec![0; 8].into_boxed_slice());
-    let r = m.declare_data_in_data(ids.0[&p.main], &mut d);
+    let r = m.declare_data_in_data(main_is, &mut d);
     d.write_data_addr(0, r, 0);
     m.define_data(main, &d).unwrap();
-    exports(p, m, &ids.0);
+    exports(m, exported);
 }
 
 fn export_sig(kinds: &str) -> Signature {
@@ -175,11 +211,11 @@ fn export_sig(kinds: &str) -> Signature {
 
 /// The functions that C finds by name. Each puts its arguments into an array
 /// with room for the result behind them, and lets the runtime call Haskell.
-fn exports<M: Module>(p: &Program, m: &mut M, statics: &HashMap<V, DataId>) {
+fn exports(m: &mut dyn Module, all: Vec<(DataId, &str, &str)>) {
     let run = c_sig(&[false, false], false);
     let run = m.declare_function("hs_exported", Linkage::Import, &run).unwrap();
     let mut fctx = FunctionBuilderContext::new();
-    for (at, name, kinds) in &p.exports {
+    for (g, name, kinds) in all {
         let (args, ret) = kinds.split_at(kinds.len() - 1);
         let mut ctx = Context::new();
         ctx.func.signature = export_sig(kinds);
@@ -201,8 +237,7 @@ fn exports<M: Module>(p: &Program, m: &mut M, statics: &HashMap<V, DataId>) {
             }
             b.ins().stack_store(I64, v, slot, i as i32 * 8);
         }
-        let Atom::Static(g) = p.keep[*at] else { panic!("an exported function is not at top level") };
-        let g = m.declare_data_in_func(statics[&g], b.func);
+        let g = m.declare_data_in_func(g, b.func);
         let g = b.ins().symbol_value(I64, g);
         let a = b.ins().stack_addr(I64, slot, 0);
         let run = m.declare_func_in_func(run, b.func);
@@ -220,7 +255,7 @@ fn exports<M: Module>(p: &Program, m: &mut M, statics: &HashMap<V, DataId>) {
 
 /// Generates code and data for `p` into `m`. Returns where the top-level
 /// objects and the constructors without fields are.
-pub fn emit<M: Module>(
+pub fn emit<M: Module + ?Sized>(
     p: &Program,
     m: &mut M,
     isa: &dyn TargetIsa,
@@ -231,7 +266,11 @@ pub fn emit<M: Module>(
     let mut codes = Vec::new();
     for (i, c) in p.codes.iter().enumerate() {
         let n = c.params.len() + 1;
-        codes.push(m.declare_function(&format!("{}.{i}", c.name), Linkage::Local, &sig(n)).unwrap());
+        let f = match &c.symbol {
+            None => m.declare_function(&format!("{}.{i}", c.name), Linkage::Local, &sig(n)),
+            Some(s) => m.declare_function(s, if c.outside { Linkage::Import } else { Linkage::Hidden }, &sig(n)),
+        };
+        codes.push(f.unwrap());
     }
     let import = |m: &mut M, name: &str, s: &Signature| m.declare_function(name, Linkage::Import, s).unwrap();
     let rt = RT.iter().map(|(n, k)| import(m, n, &c_sig(&vec![false; *k], false))).collect();
@@ -273,7 +312,7 @@ pub fn emit<M: Module>(
         .collect();
     let shared = match how {
         Use::Program => Linkage::Local,
-        Use::Helpers => Linkage::Export,
+        Use::Helpers(_) => Linkage::Export,
         Use::Part => Linkage::Import,
     };
     let eval = m.declare_function("hs_eval", shared, &sig(1)).unwrap();
@@ -294,8 +333,12 @@ pub fn emit<M: Module>(
             }
         });
     }
-    let most = if how == Use::Program { arities.last().copied().unwrap_or(1) } else { SHARED };
-    for given in 1..=WIDE as u32 {
+    let most = match how {
+        Use::Program => arities.last().copied().unwrap_or(1),
+        Use::Helpers(n) => n,
+        Use::Part => SHARED,
+    };
+    for given in (1..=WIDE as u32).filter(|_| how != Use::Part) {
         for missing in 1..most {
             // Some arity of at least this size gets us here.
             if given + missing <= most {
@@ -312,18 +355,22 @@ pub fn emit<M: Module>(
         })
         .collect();
     let data = |m: &mut M, n: &str, w: bool| m.declare_data(n, Linkage::Local, w, false).unwrap();
-    let statics: HashMap<V, DataId> = p
+    let mut statics: HashMap<V, DataId> = p
         .statics
         .iter()
         .enumerate()
-        .map(|(i, (v, _))| (*v, data(m, &format!("{}.d{i}", p.names[v.0 as usize]), true)))
+        .map(|(i, (v, _))| match p.symbols.get(v) {
+            None => (*v, data(m, &format!("{}.d{i}", p.names[v.0 as usize]), true)),
+            Some(s) => (*v, m.declare_data(s, Linkage::Hidden, true, false).unwrap()),
+        })
         .collect();
-    let strs = (0..p.strs.len()).map(|i| data(m, &format!("shsc.str.{i}"), false)).collect();
+    statics.extend(p.outside.iter().map(|(v, s)| (*v, m.declare_data(s, Linkage::Import, true, false).unwrap())));
+    let strs = (0..p.strs.len()).map(|i| data(m, &format!("{STRING}{i}"), false)).collect();
     let nullary: Vec<Option<DataId>> = p
         .cons
         .iter()
         .enumerate()
-        .map(|(i, k)| (k.fields == 0).then(|| data(m, &format!("{}.k{i}", k.name), false)))
+        .map(|(i, k)| (k.fields == 0 && p.bare[i]).then(|| data(m, &format!("{}.k{i}", k.name), false)))
         .collect();
     let heap = m.declare_data("hs_heap", Linkage::Import, true, false).unwrap();
     let tick = m.declare_data("hs_tick", Linkage::Import, true, false).unwrap();
@@ -331,7 +378,7 @@ pub fn emit<M: Module>(
 
     // Code, on several threads.
     let mut jobs: Vec<(FuncId, Job)> = Vec::new();
-    jobs.extend(ids.codes.iter().enumerate().map(|(i, f)| (*f, Job::Code(i))));
+    jobs.extend(ids.codes.iter().enumerate().filter(|(i, _)| !p.codes[*i].outside).map(|(i, f)| (*f, Job::Code(i))));
     let ours = |f: &FuncId| m.declarations().get_function_decl(*f).linkage != Linkage::Import;
     jobs.extend(ids.paps.iter().filter(|(_, f)| ours(f)).map(|((g, k), f)| (*f, Job::Pap(*g as usize, *k as usize))));
     if how != Use::Part {

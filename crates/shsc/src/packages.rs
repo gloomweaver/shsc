@@ -687,8 +687,9 @@ pub fn saved(units: &[load::Unit], hashed: bool) -> Option<front::saved::Place> 
     let fixed: Vec<(usize, &load::Unit)> = units.iter().enumerate().filter(|u| u.1.fixed).collect();
     // Packages with C or `.hsc` files are compiled for these flags.
     let c = if fixed.is_empty() { None } else { Some((cimport::compiler(), units.first().map(|u| &u.cflags))) };
-    let key = format!("{} {exe:?} {me:?} {hashed}\n{:?}\n{c:?}\n{fixed:?}", env!("CARGO_PKG_VERSION"), crate::lib_dir());
-    Some(front::saved::Place { dir: Home::find().ok()?.dir.join("checked"), key, hash })
+    let maker = format!("{} {exe:?} {me:?}", env!("CARGO_PKG_VERSION"));
+    let key = format!("{maker} {hashed}\n{:?}\n{c:?}\n{fixed:?}", crate::lib_dir());
+    Some(front::saved::Place { dir: Home::find().ok()?.dir.join("checked"), maker, key, hash })
 }
 
 /// Files that went into a build with their hashes, and those that were missing.

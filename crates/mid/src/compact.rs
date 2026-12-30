@@ -38,18 +38,34 @@ pub fn compact(c: &mut Core) -> Option<Moved> {
     for (i, t) in c.tops.iter().enumerate() {
         top_of[t.0.0 as usize] = i as u32;
     }
+    for (i, x) in c.ext.iter().enumerate() {
+        top_of[x.v.0 as usize] = (c.tops.len() + i) as u32;
+    }
     let to = Moved { vars: vec![NONE; c.vars.len()], exprs: vec![NONE; c.exprs.len()] };
     let mut g = Go { vars: vec![], exprs: vec![], alts: vec![], extra: vec![], to, top_of, need: vec![] };
-    c.main = g.var(c, c.main);
+    if c.main != V::NONE {
+        c.main = g.var(c, c.main);
+    }
     for i in 0..c.keep.len() {
         c.keep[i] = g.var(c, c.keep[i]);
     }
     let mut new = vec![E(NONE); c.tops.len()];
+    let mut ext = vec![];
     while let Some(i) = g.need.pop() {
+        if let Some(i) = (i as usize).checked_sub(c.tops.len()) {
+            let x = &c.ext[i];
+            let body = x.body.map(|e| g.expr(c, e));
+            ext.push((i, Ext { v: V(g.to.vars[x.v.0 as usize]), body, fact: x.fact.clone(), con: x.con }));
+            continue;
+        }
         new[i as usize] = g.expr(c, c.tops[i as usize].1);
     }
     let tops = c.tops.iter().zip(new).filter(|(_, e)| e.0 != NONE);
     c.tops = tops.map(|((v, _), e)| (V(g.to.vars[v.0 as usize]), e)).collect();
+    ext.sort_by_key(|x| x.0);
+    c.ext = ext.into_iter().map(|x| x.1).collect();
+    c.labels = c.labels.iter().filter_map(|(v, l)| Some((g.to.var(*v)?, *l))).collect();
+    c.homes.clear();
     c.assert = c.assert.and_then(|v| g.to.var(v));
     (c.vars, c.exprs, c.alts, c.extra) = (g.vars, g.exprs, g.alts, g.extra);
     c.dense = c.exprs.len();
