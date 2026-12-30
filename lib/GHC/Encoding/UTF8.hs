@@ -2,8 +2,8 @@
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE UnboxedTuples #-}
 
--- | Text in UTF-8 in memory. The bytes are taken to be right. The null character
--- is written as two bytes, so that C code does not stop at it.
+-- | Text in UTF-8 in memory. The null character is written as two bytes, so that C
+-- code does not stop at it, and it also stands for bytes that are no character.
 module GHC.Encoding.UTF8
   ( utf8DecodeCharAddr#,
     utf8DecodeCharPtr,
@@ -28,19 +28,46 @@ import GHC.ST (ST (..), runST)
 import GHC.Word (Word8 (..))
 import System.IO.Unsafe (unsafeDupablePerformIO)
 
--- | The character at the start of what the function gives, and its length.
+-- | The character at the start of what the function gives, and its length. Where
+-- the bytes are no character, it is the null character, and the length is the
+-- number of bytes before the first wrong one. No byte after that one is read.
 decode# :: (Int# -> Word8#) -> (# Char#, Int# #)
 decode# at
   | isTrue# (x <# 0x80#) = (# chr# x, 1# #)
-  | isTrue# (x <# 0xC0#) = (# '\0'#, 1# #)
-  | isTrue# (x <# 0xE0#) = (# chr# (((x -# 0xC0#) *# 64#) +# rest 1#), 2# #)
-  | isTrue# (x <# 0xF0#) = (# chr# (((x -# 0xE0#) *# 4096#) +# (rest 1# *# 64#) +# rest 2#), 3# #)
-  | isTrue# (x <# 0xF8#) = (# chr# (((x -# 0xF0#) *# 262144#) +# (rest 1# *# 4096#) +# (rest 2# *# 64#) +# rest 3#), 4# #)
-  | otherwise = (# '\0'#, 1# #)
+  | isTrue# (x <# 0xC0#) = wrong 1#
+  | isTrue# (x <# 0xE0#) =
+      let !a = rest 1#
+       in if bad a then wrong 1# else (# chr# (((x -# 0xC0#) *# 64#) +# a), 2# #)
+  | isTrue# (x <# 0xF0#) =
+      let !a = rest 1#
+       in if bad a
+            then wrong 1#
+            else
+              let !b = rest 2#
+               in if bad b then wrong 2# else (# chr# (((x -# 0xE0#) *# 4096#) +# (a *# 64#) +# b), 3# #)
+  | isTrue# (x <# 0xF8#) =
+      let !a = rest 1#
+       in if bad a
+            then wrong 1#
+            else
+              let !b = rest 2#
+               in if bad b
+                    then wrong 2#
+                    else
+                      let !c = rest 3#
+                       in if bad c
+                            then wrong 3#
+                            else (# chr# (((x -# 0xF0#) *# 262144#) +# (a *# 4096#) +# (b *# 64#) +# c), 4# #)
+  | otherwise = wrong 1#
   where
-    !x = byte 0#
-    byte i = word2Int# (word8ToWord# (at i))
-    rest i = byte i -# 0x80#
+    !x = word2Int# (word8ToWord# (at 0#))
+    -- The six bits of a later byte, or something of 64 or more.
+    rest :: Int# -> Int#
+    rest i = word2Int# (xor# (word8ToWord# (at i)) 0x80##)
+    bad :: Int# -> Bool
+    bad r = isTrue# (r >=# 64#)
+    wrong :: Int# -> (# Char#, Int# #)
+    wrong n = (# '\0'#, n #)
 
 -- | The character at an offset from an address, and how many bytes it takes.
 utf8DecodeCharAddr# :: Addr# -> Int# -> (# Char#, Int# #)

@@ -4,3 +4,4 @@
 [True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True]
 (15,7,-3,5,6,65535)
 (9,(False,False,'\NUL',False))
+[('a',1),('\NUL',1),('\NUL',1),('A',1),('\NUL',2),('\NUL',1),('\n',1),('\NUL',3),('\NUL',1),('\NUL',1),('A',1),('\NUL',1),('\NUL',2),('\NUL',1),('\NUL',1)]
