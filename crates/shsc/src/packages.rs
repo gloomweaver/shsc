@@ -1,5 +1,5 @@
 //! The commands for packages, and what they change about compiling: with a
-//! `shsc.yaml` around, a program sees the packages that it lists.
+//! `shsc.toml` around, a program sees the packages that it lists.
 use crate::{init, single};
 use front::load;
 use pkg::cbuild;
@@ -15,12 +15,12 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 pub const USAGE: &str = "
-projects (shsc.yaml says what a project is and needs, shsc.lock the exact versions):
+projects (shsc.toml says what a project is and needs, shsc.lock the exact versions):
        shsc init [FOLDER]               start a project here, or in a new folder
        shsc install                     fetch the packages in shsc.lock; without one, or if it
-                                        does not fit shsc.yaml, choose versions and write it
+                                        does not fit shsc.toml, choose versions and write it
        shsc install --locked            only what is in shsc.lock, or fail
-       shsc install --update            ignore shsc.lock and take the newest that shsc.yaml allows
+       shsc install --update            ignore shsc.lock and take the newest that shsc.toml allows
        shsc install PACKAGE[@VERSION]...   add or change packages from Hackage or GitHub
        shsc install PACKAGE@none        remove one
        shsc link LIB[@RANGE]...         use a C library, for `import C \"x.h\" as X'

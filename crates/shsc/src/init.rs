@@ -1,7 +1,7 @@
 //! `shsc init`: a project that builds and runs at once. Around Haskell files that are
-//! there already, only `shsc.yaml` and `.gitignore` are new. Nothing is overwritten.
+//! there already, only `shsc.toml` and `.gitignore` are new. Nothing is overwritten.
 use pkg::project::{self, Bin, Manifest};
-use pkg::{import, store::io, yaml::quote};
+use pkg::{import, store::io, toml::{self, key, quote}};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -49,15 +49,16 @@ pub struct Made {
     bins: Vec<(String, String)>,
 }
 
-/// Is there no `shsc.yaml` yet? One of the old files has to become it first.
+/// Is there no `shsc.toml` yet? One of the old files has to become it first.
 fn vacant(dir: &Path) -> Res<bool> {
-    if dir.join(pkg::old::FILE).exists() {
-        return Err(format!("there is a {} here; `shsc install' makes a {} from it", pkg::old::FILE, project::FILE));
+    let none = dir.join(project::FILE).symlink_metadata().is_err();
+    if let Some(f) = [pkg::old::YAML, pkg::old::MOD].iter().find(|f| none && dir.join(f).exists()) {
+        return Err(format!("there is a {f} here; `shsc install' makes a {} from it", project::FILE));
     }
-    Ok(dir.join(project::FILE).symlink_metadata().is_err())
+    Ok(none)
 }
 
-/// Writes the files of a project. Without `whole`, only `shsc.yaml`.
+/// Writes the files of a project. Without `whole`, only `shsc.toml`.
 pub fn make(dir: &Path, whole: bool) -> Res<Made> {
     let dir = &std::fs::canonicalize(dir).map_err(|e| io(dir, e))?;
     let has = |f: &str| dir.join(f).symlink_metadata().is_ok();
@@ -119,7 +120,7 @@ fn package(folder: &str) -> String {
     if project::package_name(&out) { out } else { "main".into() }
 }
 
-/// `shsc build` writes a program next to `shsc.yaml`, so no folder can have its name.
+/// `shsc build` writes a program next to `shsc.toml`, so no folder can have its name.
 pub fn free(dir: &Path, bins: &[(String, String)], name: String) -> String {
     let mut n = name.trim_start_matches(['-', '_']).to_string();
     if n.is_empty() {
@@ -163,94 +164,95 @@ fn has_modules(dir: &Path, depth: u32) -> bool {
         || depth < 3 && std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).any(|p| upper(&p) && p.is_dir() && has_modules(&p, depth + 1))
 }
 
-/// Words as a list in YAML, over several lines if it is long.
-fn list(key: &str, l: &[String]) -> String {
-    let l: Vec<String> = l.iter().map(|w| quote(w)).collect();
-    let one = format!("{key}: [{}]", l.join(", "));
-    if one.len() < 100 && !l.iter().any(|w| w.contains([',', '[', ']', '{', '}'])) {
-        return one + "\n";
+/// Words as a list, over several lines if it is long.
+fn list(name: &str, l: &[String]) -> String {
+    let one = format!("{name} = [{}]\n", l.iter().map(|w| quote(w)).collect::<Vec<_>>().join(", "));
+    if one.len() <= 100 {
+        return one;
     }
-    let ind = " ".repeat(key.len() - key.trim_start().len());
-    format!("{key}:\n{}", l.iter().map(|w| format!("{ind}  - {w}\n")).collect::<String>())
+    format!("{name} = [\n{}]\n", l.iter().map(|w| format!("  {},\n", quote(w))).collect::<String>())
 }
 
-/// The text of `shsc.yaml`. What is commented out would be right without the `#`.
+/// The text of `shsc.toml`. What is commented out would be right without the `#`.
 pub fn manifest(m: &Manifest) -> String {
     let source = match &m.sources[..] {
-        [] => "source: src".into(),
-        [one] => format!("source: {}", quote(one)),
+        [] => "source = \"src\"".into(),
+        [one] => format!("source = {}", quote(one)),
         l => list("source", l).trim_end().to_string(),
     };
     let mut out = format!(
-        "# All settings: https://github.com/gloomweaver/shsc/blob/main/docs/packages.md\nname: {}\nversion: {}\n{source:<28} # the folder with modules, or a list\n",
+        "# All settings: https://github.com/gloomweaver/shsc/blob/main/docs/packages.md\nname = {}\nversion = {}\n{source:<28} # the folder with modules, or a list\n",
         quote(&m.name),
-        m.version
+        quote(&m.version)
     );
     match &m.extensions[..] {
-        [] => out += "# extensions: [LambdaCase]   # on in every module\n",
+        [] => out += "# extensions = [\"LambdaCase\"] # on in every module\n",
         l => out += &list("extensions", l),
     }
-    for (key, l) in [("cpp-options", &m.cpp_options), ("include-dirs", &m.include_dirs)] {
+    for (name, l) in [("cpp-options", &m.cpp_options), ("include-dirs", &m.include_dirs)] {
         if !l.is_empty() {
-            out += &list(key, l);
+            out += &list(name, l);
         }
     }
     if !m.data_dir.is_empty() {
-        out += &format!("data-dir: {}\n", quote(&m.data_dir));
+        out += &format!("data-dir = {}\n", quote(&m.data_dir));
     }
-    match &m.bins[..] {
-        [] => out += &format!("\n# bins:                      # the programs\n#   - name: {}\n#     main: src/Main.hs\n", quote(&m.name)),
-        l => {
-            out += "\nbins:                        # the programs; with several, `shsc run --bin NAME`\n";
-            for b in l {
-                out += &format!("  - name: {}\n    main: {}\n", quote(&b.name), quote(&b.main.to_string_lossy()));
-                if !b.sources.is_empty() {
-                    out += &list("    source", &b.sources);
-                }
-                if let Some(e) = &b.extensions {
-                    out += &list("    extensions", e);
-                }
-            }
-            out += "  # - name: tool\n  #   main: app/Tool.hs\n";
-        }
-    }
-    out += "\ndependencies:                # `shsc install split` adds a package\n";
-    for r in &m.requires {
-        let (k, v) = r.entry();
-        out += &format!("  {}: {v}\n", quote(&k));
-    }
-    if m.requires.is_empty() {
-        out += "  # split: ^>=0.2.5\n  # github.com/user/repo: v1.2\n";
-    }
+    // Before the first table, or they would belong to that.
     if !m.newer.0.is_empty() {
         out += &format!("\n# Packages whose upper bounds do not count, or PACKAGE:DEPENDENCY\n{}", list("allow-newer", &m.newer.0));
     }
     if let Some(s) = &m.state {
-        out += &format!("\nindex-state: {s}      # only versions that were on Hackage then; without it, the newest\n");
+        out += &format!("\nindex-state = {}     # only versions that were on Hackage then; without it, the newest\n", toml::date(&s.to_string()));
     }
-    if m.flags.is_empty() {
-        out += "\n# flags:                     # cabal flags of packages\n#   hashable: {random-initial-seed: true}\n";
-    } else {
-        out += "\nflags:                       # cabal flags of packages\n";
-        for (p, fs) in &m.flags {
-            let l: Vec<String> = fs.iter().map(|(f, on)| format!("{}: {on}", quote(f))).collect();
-            out += &format!("  {}: {{{}}}\n", quote(p), l.join(", "));
+    let program = |b: &Bin| format!("name = {}\nmain = {}\n", quote(&b.name), quote(&b.main.to_string_lossy()));
+    let example = |name: &str, main: &str| program(&Bin { name: name.into(), main: main.into(), ..Bin::default() }).lines().map(|l| format!("# {l}\n")).collect::<String>();
+    match &m.bins[..] {
+        [] => out += &format!("\n# [[bins]]                   # a program\n{}", example(&m.name, "src/Main.hs")),
+        l => {
+            for (i, b) in l.iter().enumerate() {
+                out += if i == 0 { "\n[[bins]]                     # a program; with several, `shsc run --bin NAME`\n" } else { "\n[[bins]]\n" };
+                out += &program(b);
+                if !b.sources.is_empty() {
+                    out += &list("source", &b.sources);
+                }
+                if let Some(e) = &b.extensions {
+                    out += &list("extensions", e);
+                }
+            }
+            out += &format!("\n# [[bins]]\n{}", example("tool", "app/Tool.hs"));
         }
     }
-    out += "\nc-libs:                      # `shsc link sqlite3` adds a C library\n";
+    out += "\n[dependencies]               # `shsc install split` adds a package\n";
+    for r in &m.requires {
+        let (k, v) = r.entry();
+        out += &format!("{} = {v}\n", key(&k));
+    }
+    if m.requires.is_empty() {
+        out += "# split = \"^>=0.2.5\"\n# \"github.com/user/repo\" = \"v1.2\"\n";
+    }
+    if m.flags.is_empty() {
+        out += "\n# [flags]                    # cabal flags of packages\n# hashable = {random-initial-seed = true}\n";
+    } else {
+        out += "\n[flags]                      # cabal flags of packages\n";
+        for (p, fs) in &m.flags {
+            let l: Vec<String> = fs.iter().map(|(f, on)| format!("{} = {on}", key(f))).collect();
+            out += &format!("{} = {{{}}}\n", key(p), l.join(", "));
+        }
+    }
+    out += "\n[c-libs]                     # `shsc link sqlite3` adds a C library\n";
     for l in &m.links {
         let (k, v) = project::library_entry(l);
-        out += &format!("  {}: {v}\n", quote(&k));
+        out += &format!("{} = {v}\n", key(&k));
     }
     if m.links.is_empty() {
-        out += "  # sqlite3: \">=3.40\"\n";
+        out += "# sqlite3 = \">=3.40\"\n";
     }
     out + "
-profiles:
-  dev:                       # quick to compile
-    optimize: false
-  release:                   # with --release; needs clang
-    optimize: true
+[profiles.dev]               # quick to compile
+optimize = false
+
+[profiles.release]           # with --release; needs clang
+optimize = true
 "
 }
 
@@ -277,7 +279,7 @@ mod tests {
                 assert_eq!(m.sources, if sources.is_empty() { vec!["src".to_string()] } else { sources.to_vec() });
                 // The examples in comments are right.
                 // Those start their line; what is behind a setting explains it.
-                let bare = |l: &str| if l.trim_start().starts_with("# ") { l.replacen("# ", "", 1) } else { l.to_string() };
+                let bare = |l: &str| l.strip_prefix("# ").unwrap_or(l).to_string();
                 let all: String = t.lines().skip(1).map(|l| bare(l) + "\n").collect();
                 let m = Manifest::parse(Path::new("/p"), all.clone()).unwrap_or_else(|e| panic!("{e}\n{all}"));
                 assert_eq!((m.requires.len(), m.links.len(), m.extensions.len(), m.flags.len()), (2, 1, 1, 1));
@@ -305,7 +307,7 @@ mod tests {
         let with = text(&mut m);
         let new: Vec<&str> = with.lines().filter(|l| !t.lines().any(|x| x == *l)).collect();
         assert_eq!((new.len(), with.lines().count()), (2, t.lines().count() + 2), "{with}");
-        assert!(with.contains("adds a package\n  split: ") && with.contains("adds a C library\n  m: "), "{with}");
+        assert!(with.contains("adds a package\nsplit = ") && with.contains("adds a C library\nm = "), "{with}");
         m.set(&split, None).unwrap();
         m.set_link("m", None).unwrap();
         assert_eq!(text(&mut m), t);

@@ -518,7 +518,7 @@ fn auto_import() {
     let main = "module App where\n\nimport Data.Char (toUpper)\nimport Data.Map qualified as M (Map)\nimport System.IO\n\nx = HERE\n";
     let mut e = Editor::new("autoimport", &[
         ("App.hs", main), ("Tools/Few.hs", tools), ("Tools/User.hs", "module Tools.User where\n\nimport App\n\nfewer :: Int\nfewer = 1\n"),
-        ("Main.hs", "import App\n\nmain = pure ()\n"), ("shsc.yaml", "name: a\nversion: 0.1.0\n"),
+        ("Main.hs", "import App\n\nmain = pure ()\n"), ("shsc.toml", "name = \"a\"\nversion = \"0.1.0\"\n"),
     ]);
     e.open("App.hs");
     let mut now = "HERE".to_string();
@@ -580,7 +580,7 @@ fn auto_import() {
 #[test]
 fn auto_import_c() {
     let mut e = Editor::new("autoc", &[
-        ("Main.hs", "main :: IO ()\nmain = V.twice 2 >>= print\n"), ("shsc.yaml", "name: vecs\nc-libs:\n  vec: {sources: [c/vec.c]}\n"),
+        ("Main.hs", "main :: IO ()\nmain = V.twice 2 >>= print\n"), ("shsc.toml", "name = \"vecs\"\n\n[c-libs]\nvec = {sources = [\"c/vec.c\"]}\n"),
         ("c/vec.h", "int twice(int);\n"), ("c/vec.c", "int twice(int n) { return 2 * n; }\n"),
     ]);
     assert_eq!(e.problems("Main.hs").len(), 1);
@@ -592,9 +592,9 @@ fn auto_import_c() {
 /// A program's own settings count for its files and not for the others.
 #[test]
 fn programs_apart() {
-    let yaml = "name: a\nsource: src\nextensions: [NoImplicitPrelude]\nbins:\n  - {name: a, main: app/Main.hs, extensions: []}\n";
+    let toml = "name = \"a\"\nsource = \"src\"\nextensions = [\"NoImplicitPrelude\"]\n\n[[bins]]\nname = \"a\"\nmain = \"app/Main.hs\"\nextensions = []\n";
     let mut e = Editor::new("apart", &[
-        ("shsc.yaml", yaml), ("app/Main.hs", "import Near\nimport Lib ()\nmain = print near\n"),
+        ("shsc.toml", toml), ("app/Main.hs", "import Near\nimport Lib ()\nmain = print near\n"),
         ("app/Near.hs", "module Near where\nnear = length \"ab\"\n"), ("src/Lib.hs", "module Lib where\nlib = length \"ab\"\n"),
     ]);
     e.open("app/Near.hs");
@@ -619,7 +619,7 @@ fn fetch_c() {
     let tree = pkg::store::tree_hash(&dir).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     let commit = "c".repeat(40);
-    let pin = format!("version: 1\nc-libs:\n  - name: geo\n    source: github.com/a/geo\n    ref: v1\n    commit: {commit}\n    checksum: {tree}\n");
+    let pin = format!("version = 1\n\n[[c-libs]]\nname = \"geo\"\nsource = \"github.com/a/geo\"\nref = \"v1\"\ncommit = \"{commit}\"\nchecksum = \"{tree}\"\n");
     let files = [
         ("Main.hs", main), ("home/store/geo/geo.h", h), ("home/store/geo/geo.c", c), ("home/store/geo/Makefile", make), ("home/refs/a+geo@v1", &pin),
         (&format!("home/archives/github+a+geo+{commit}"), &format!("geo {tree}\n")),
@@ -658,7 +658,7 @@ fn fetch_packages() {
     let files = [
         ("Main.hs", main), ("home/store/abc/Abc.hs", code), ("home/store/abc/abc.cabal", cabal), (&format!("home/cabal/{hash}.cabal"), cabal),
         (&format!("home/archives/{archive}"), &format!("abc {tree}\n")),
-        ("shsc.yaml.off", "name: p\n"),
+        ("shsc.toml.off", "name = \"p\"\n"),
     ];
     let mut e = Editor::at_home("fetchp", &files, Some("home"));
     let p = e.problems("Main.hs");
@@ -669,17 +669,17 @@ fn fetch_packages() {
     let file = std::fs::canonicalize(e.dir.join("Main.hs")).unwrap();
     let memory = e.dir.join(format!("home/files/Main-{}", &pkg::fetch::sha256(file.to_string_lossy().as_bytes())[..16]));
     std::fs::create_dir_all(&memory).unwrap();
-    std::fs::write(memory.join("shsc.lock"), format!("version: 1\ndependencies: [abc]\npackages:\n- {{name: abc, version: \"1.0\", source: hackage, checksum: {archive}, cabal-checksum: {hash}, revision: 0}}\n")).unwrap();
+    std::fs::write(memory.join("shsc.lock"), format!("version = 1\ndependencies = [\"abc\"]\n[[packages]]\nname = \"abc\"\nversion = \"1.0\"\nsource = \"hackage\"\nchecksum = \"{archive}\"\ncabal-checksum = \"{hash}\"\nrevision = 0\n")).unwrap();
     e.edit("Main.hs", "abc + ", "abc * ");
     assert_eq!(e.problems("Main.hs"), [""; 0]);
     assert!(e.hover("abc *", 1).contains("Int"));
     e.edit("Main.hs", "\"abc\" Abc", "\"abc@2\" Abc");
     assert!(e.problems("Main.hs")[0].contains("a program has one version of each package"));
     // In a project it is added there.
-    std::fs::rename(e.dir.join("shsc.yaml.off"), e.dir.join("shsc.yaml")).unwrap();
+    std::fs::rename(e.dir.join("shsc.toml.off"), e.dir.join("shsc.toml")).unwrap();
     e.edit("Main.hs", "\"abc@2\" Abc", "\"abc@1.0\" Abc");
     while !e.problems("Main.hs").iter().all(|p| p.contains("`shsc install abc@1.0' adds it")) {}
-    assert_eq!(titles(&e.actions("import \"abc@")), ["Add abc@1.0 to shsc.yaml"]);
+    assert_eq!(titles(&e.actions("import \"abc@")), ["Add abc@1.0 to shsc.toml"]);
     let bad = |a: &str| obj! { "command": "shsc.getLibrary", "arguments": vec!["install", a, ""] };
     for a in ["--update", "../x", "abc --update", "a/b"] {
         assert!(!e.reply("workspace/executeCommand", bad(a))["error"].is_null(), "{a}");
@@ -690,9 +690,9 @@ fn fetch_packages() {
 #[test]
 fn projects() {
     let mut e = Editor::new("projects", &[
-        ("one/shsc.yaml", "name: one\nversion: 0.1.0\nexecutables: {one: {source-dirs: app}}\n"), ("one/app/Main.hs", "import Lib\nmain = print lib\n"),
+        ("one/shsc.toml", "name = \"one\"\nversion = \"0.1.0\"\nexecutables = {one = {source-dirs = \"app\"}}\n"), ("one/app/Main.hs", "import Lib\nmain = print lib\n"),
         ("one/src/Lib.hs", "module Lib where\n\nlib :: Int\nlib = 1\n"), ("one/src/Use.hs", "module Use where\n\nimport Lib\n\nuse :: Int\nuse = lib\n"),
-        ("two/shsc.yaml", "name: two\nversion: 0.1.0\n"), ("two/src/Lib.hs", "module Lib where\n\nlib :: Char\nlib = 'c'\n"),
+        ("two/shsc.toml", "name = \"two\"\nversion = \"0.1.0\"\n"), ("two/src/Lib.hs", "module Lib where\n\nlib :: Char\nlib = 'c'\n"),
         ("two/src/Main.hs", "module Main where\n\nimport Lib\nimport New\n\nmain :: IO ()\nmain = print (lib, new)\n"),
     ]);
     // Each file is part of the project around it.
@@ -785,14 +785,14 @@ fn packages_of_a_project() {
     std::env::set_var("SHSC_HOME", &home);
 
     let main = "import Data.Nice\n\nmain = print (nice 'c')\n";
-    let mut e = Editor::new("packages", &[("Main.hs", main), ("shsc.yaml", "name: p\nversion: 0.1\n\ndependencies:\n  nice: ==1.0\n")]);
+    let mut e = Editor::new("packages", &[("Main.hs", main), ("shsc.toml", "name = \"p\"\nversion = \"0.1\"\n\n[dependencies]\nnice = \"==1.0\"\n")]);
     // Nothing has been fetched for it yet, and the editor does not do that.
     let p = e.problems("Main.hs");
     assert!(p.len() == 1 && p[0].contains("Data.Nice"), "{p:?}");
     assert!(e.asked.iter().any(|m| m["params"]["message"].str().is_some_and(|m| m.contains("shsc install"))));
     assert!(!e.dir.join("shsc.lock").exists());
 
-    let l = pkg::project::Lock::parse(&format!("version: 1\ndependencies: [nice]\npackages:\n- {{name: nice, version: \"1.0\", source: hackage, checksum: {archive}, cabal-checksum: {hash}, revision: 0}}\n")).unwrap();
+    let l = pkg::project::Lock::parse(&format!("version = 1\ndependencies = [\"nice\"]\n[[packages]]\nname = \"nice\"\nversion = \"1.0\"\nsource = \"hackage\"\nchecksum = \"{archive}\"\ncabal-checksum = \"{hash}\"\nrevision = 0\n")).unwrap();
     l.save(&e.dir).unwrap();
     e.edit("Main.hs", "'c'", "'d'");
     assert_eq!(e.problems("Main.hs"), [""; 0]);
@@ -828,10 +828,10 @@ fn packages_with_splices() {
     let tree = pkg::store::tree_hash(&tmp).unwrap();
     let entry = format!("made-1.0-{}", &tree[..16]);
     let (archive, hash) = (pkg::fetch::sha256(b"made"), pkg::fetch::sha256(cabal.as_bytes()));
-    let lock = format!("version: 1\ndependencies: [made]\npackages:\n- {{name: made, version: \"1.0\", source: hackage, checksum: {archive}, cabal-checksum: {hash}, revision: 0}}\n");
+    let lock = format!("version = 1\ndependencies = [\"made\"]\n[[packages]]\nname = \"made\"\nversion = \"1.0\"\nsource = \"hackage\"\nchecksum = \"{archive}\"\ncabal-checksum = \"{hash}\"\nrevision = 0\n");
     let files = [
         ("Main.hs".to_string(), "import Data.Made\n\nmain :: IO ()\nmain = print (made + 1)\n".to_string()),
-        ("shsc.yaml".into(), "name: p\nversion: 0.1\n\ndependencies:\n  made: ==1.0\n".into()),
+        ("shsc.toml".into(), "name = \"p\"\nversion = \"0.1\"\n\n[dependencies]\nmade = \"==1.0\"\n".into()),
         ("shsc.lock".into(), lock),
         (format!("home/store/{entry}/made.cabal"), cabal.into()),
         (format!("home/store/{entry}/Data/Made.hs"), made),
@@ -901,7 +901,7 @@ main = do
 
 #[test]
 fn c_headers() {
-    let mut e = Editor::new("c", &[("Main.hs", LAMPS), ("lamp.h", LAMP), ("shsc.yaml", "name: lamps\nversion: 0.1.0\n")]);
+    let mut e = Editor::new("c", &[("Main.hs", LAMPS), ("lamp.h", LAMP), ("shsc.toml", "name = \"lamps\"\nversion = \"0.1.0\"\n")]);
     assert_eq!(e.problems("Main.hs"), [""; 0]);
     let h = e.hover("lampTurn", 2);
     assert!(h.contains("\n\nChanges how bright it is.\n\n"), "{h}");
@@ -941,7 +941,7 @@ fn c_headers() {
     e.edit("Main.hs", "\"lamb.h\" as", "\"lamp.h\" as");
     assert_eq!(e.problems("Main.hs"), [""; 0]);
     // What `shsc link` writes counts without an edit.
-    std::fs::write(e.dir.join("shsc.yaml"), "name: lamps\nversion: 0.1.0\n\nc-libs: {nosuchlamp: '*'}\n").unwrap();
+    std::fs::write(e.dir.join("shsc.toml"), "name = \"lamps\"\nversion = \"0.1.0\"\n\n[c-libs]\nnosuchlamp = \"*\"\n").unwrap();
     assert_eq!(e.problems("Main.hs"), ["3:Could not find C library 'nosuchlamp' via pkg-config or -lnosuchlamp"]);
 }
 
@@ -1053,7 +1053,7 @@ fn c_comments() {
         #define LIMIT 40            // The most there can be\n#define PLAIN 1\ntypedef enum {\n    MODE_ON = (1 << 2),    // Set to be on\n    MODE_OFF        // Set to be off\n} Mode;\n\
         static inline void BeginAll(void) {}   // Starts everything\n/* Ends everything,\n * at once. */\nstatic inline void EndAll(Spot at) {}\nvoid Bare(void);\nextern void BeginNow(void);    // Starts, see \"now\"\n";
     let main = "import C \"spot.h\" as S\n\nmain :: IO ()\nmain = do\n  S.beginAll\n  S.endAll (S.Spot 1 2)\n  print (S.LIMIT, S.MODE_ON, S.spot_x (S.Spot 1 2))\n";
-    let mut e = Editor::new("ccomments", &[("Main.hs", main), ("spot.h", h), ("shsc.yaml", "name: spots\n")]);
+    let mut e = Editor::new("ccomments", &[("Main.hs", main), ("spot.h", h), ("shsc.toml", "name = \"spots\"\n")]);
     assert_eq!(e.problems("Main.hs"), [""; 0]);
     for (n, want) in [("beginAll", "Starts everything"), ("endAll", "Ends everything,\nat once."), ("LIMIT", "The most there can be"), ("MODE_ON", "Set to be on"), ("spot_x", "How far right"), ("Spot", "A point on the screen")] {
         let t = e.hover(n, 1);
@@ -1085,9 +1085,9 @@ fn c_comments() {
 #[test]
 fn c_files() {
     let main = "import C \"cbits/vec.h\" as V\nimport C \"own.c\" as O\n\nmain :: IO ()\nmain = do\n  V.twice 2 >>= print\n  O.triple 2 >>= print\n";
-    let yaml = "name: vecs\nc-libs:\n  vec: {sources: [cbits/vec.c]}\n";
+    let toml = "name = \"vecs\"\n\n[c-libs]\nvec = {sources = [\"cbits/vec.c\"]}\n";
     let mut e = Editor::new("cfiles", &[
-        ("Main.hs", main), ("shsc.yaml", yaml), ("cbits/vec.h", "int twice(int);\n"), ("cbits/vec.c", "int twice(int n) { return 2 * n; }\n"),
+        ("Main.hs", main), ("shsc.toml", toml), ("cbits/vec.h", "int twice(int);\n"), ("cbits/vec.c", "int twice(int n) { return 2 * n; }\n"),
         ("own.c", "static int hidden(int n) { return n; }\n// Three times.\nint triple(int n) { return 3 * hidden(n); }\nint gone(int);\n"),
     ]);
     assert_eq!(e.problems("Main.hs"), [""; 0]);
@@ -1109,12 +1109,12 @@ fn c_files() {
 #[test]
 fn c_bodies() {
     let main = "import C \"vec.h\" as V\n\nmain :: IO ()\nmain = do\n  V.twice 2 >>= print\n  V.vec_len 2 >>= print\n  V.where_am_i\n  V.inside 2 >>= print\n  print V.LIMIT\n  V.gone\n";
-    let yaml = "name: vecs\nc-libs:\n  vec: {sources: [c/vec.c, c/other.c], cflags: -DGOOD}\n";
+    let toml = "name = \"vecs\"\n\n[c-libs]\nvec = {sources = [\"c/vec.c\", \"c/other.c\"], cflags = \"-DGOOD\"}\n";
     let header = "#define LIMIT 3\nint twice(int);\nint vec_len(int);\nvoid where_am_i(void);\nstatic inline int inside(int n) { return n; }\nvoid gone(void);\n";
     let other = "static int twice(int n) { return n; }\nint other(void) { return twice(1); }\n";
     let vec = "#include \"vec.h\"\n#define FN(name) int vec_##name(int n)\n#ifdef GOOD\n#include \"good.c\"\n#else\n#include \"bad.c\"\n#endif\n/* twice() */\nint\ntwice(int n)\n{\n  return 2 * n;\n}\n  FN(len) { return n; }\n";
     let mut e = Editor::new("cbodies", &[
-        ("Main.hs", main), ("shsc.yaml", yaml), ("c/vec.h", header), ("c/other.c", other), ("c/vec.c", vec),
+        ("Main.hs", main), ("shsc.toml", toml), ("c/vec.h", header), ("c/other.c", other), ("c/vec.c", vec),
         ("c/good.c", "\nvoid where_am_i(void) {}\n"), ("c/bad.c", "void where_am_i(void) {}\n"),
     ]);
     e.problems("Main.hs");
@@ -1148,7 +1148,7 @@ fn c_bodies() {
 /// Definition goes to the Haskell side of `import C` first.
 #[test]
 fn c_bindings() {
-    let mut e = Editor::new("cview", &[("Main.hs", LAMPS), ("lamp.h", LAMP), ("shsc.yaml", "name: lamps\nversion: 0.1.0\n")]);
+    let mut e = Editor::new("cview", &[("Main.hs", LAMPS), ("lamp.h", LAMP), ("shsc.toml", "name = \"lamps\"\nversion = \"0.1.0\"\n")]);
     assert_eq!(e.problems("Main.hs"), [""; 0]);
     let (at, view) = e.jump("definition", "Main.hs", "lampTurn", 1);
     let text = std::fs::read_to_string(&view).unwrap();
@@ -1190,7 +1190,7 @@ fn c_bindings() {
 fn c_foreign() {
     let main = "import Foreign.C\n\nforeign import ccall \"twice\" two :: CInt -> IO CInt\nforeign import ccall \"vec.h three\" three :: CInt -> IO CInt\nforeign import ccall \"sin\" sine :: Double -> Double\n\nmain :: IO ()\nmain = two 2 >>= three >> print (sine 1)\n";
     let mut e = Editor::new("cforeign", &[
-        ("Main.hs", main), ("shsc.yaml", "name: vecs\nc-libs:\n  vec: {sources: [vec.c]}\n"),
+        ("Main.hs", main), ("shsc.toml", "name = \"vecs\"\n\n[c-libs]\nvec = {sources = [\"vec.c\"]}\n"),
         ("vec.h", "int twice(int);\nint three(int);\n"), ("vec.c", "int twice(int n) { return 2 * n; }\n"),
     ]);
     e.problems("Main.hs");

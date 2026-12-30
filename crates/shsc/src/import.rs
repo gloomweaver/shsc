@@ -1,4 +1,4 @@
-//! `shsc init` in a project of Cabal, Stack or hpack: writes a `shsc.yaml` for each of its
+//! `shsc init` in a project of Cabal, Stack or hpack: writes a `shsc.toml` for each of its
 //! packages, chooses versions, and says what was left out and what does not compile yet.
 use crate::{init, packages};
 use front::load::{Loader, Unit};
@@ -34,7 +34,7 @@ pub fn finish(root: &Path, shown: &Path, mut p: Project) -> Res<()> {
             b.name = name;
         }
         let file = dir.join(FILE);
-        let kept = file.symlink_metadata().is_ok();
+        let kept = file.symlink_metadata().is_ok() || project::is_project(&dir);
         k.kept = kept;
         if !kept {
             init::write(&file, &init::manifest(&k.m))?;

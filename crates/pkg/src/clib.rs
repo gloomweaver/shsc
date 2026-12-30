@@ -1,4 +1,4 @@
-//! C libraries that a project links with: `c-libs` in `shsc.yaml`, and what
+//! C libraries that a project links with: `c-libs` in `shsc.toml`, and what
 //! they mean to the C compiler on this machine.
 //!
 //! Only the project's own file counts. A package can say which libraries it needs,

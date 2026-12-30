@@ -23,11 +23,11 @@ pub enum Tool {
     Meson,
     Autotools,
     Make,
-    /// Those that the project's `shsc.yaml` gives.
+    /// Those that the project's `shsc.toml` gives.
     Commands,
 }
 
-/// What `build` in `shsc.yaml` can be. The last one is no tool: shsc compiles the files.
+/// What `build` in `shsc.toml` can be. The last one is no tool: shsc compiles the files.
 pub const NAMES: [&str; 5] = ["cmake", "meson", "autotools", "make", "files"];
 
 const AUTOGEN: [&str; 4] = ["autogen.sh", "bootstrap", "bootstrap.sh", "buildconf"];

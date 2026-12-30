@@ -144,7 +144,7 @@ fn errors_are_the_same() {
 #[test]
 fn what_splices_use() {
     let w = World::new("used");
-    w.write("shsc.yaml", "name: p\n");
+    w.write("shsc.toml", "name = \"p\"\n");
     let gen = "{-# LANGUAGE TemplateHaskell #-}\nmodule Gen where\nimport Language.Haskell.TH\nimport Deep\ngen :: Q Exp\ngen = stringE (show (total (P 1 2)) ++ show C)\n";
     let deep = |more: &str, p: &str, total: &str, shown: &str| {
         format!("module Deep where\n{more}\ndata P = P {p}\ndata C = B | C\ninstance Show C where show _ = {shown}\ntotal :: P -> Int\ntotal (P x y) = {total}\n")
@@ -232,7 +232,7 @@ fn more_than_the_limit() {
 #[test]
 fn what_splices_read() {
     let w = World::new("read");
-    w.write("shsc.yaml", "name: p\n");
+    w.write("shsc.toml", "name = \"p\"\n");
     let gen = |io: &str| {
         let head = "{-# LANGUAGE TemplateHaskell, ForeignFunctionInterface #-}\nmodule Gen where\nimport Control.Exception\nimport Language.Haskell.TH\nimport System.CPUTime\nimport System.Environment\nimport System.IO\nforeign import ccall \"getppid\" parent :: IO Int\n";
         w.write("Gen.hs", &format!("{head}gen :: Q Exp\ngen = runIO ({io}) >>= stringE\n"));
@@ -282,7 +282,7 @@ fn what_splices_read() {
 #[test]
 fn instances_that_splices_see() {
     let w = World::new("near");
-    w.write("shsc.yaml", "name: p\n");
+    w.write("shsc.toml", "name = \"p\"\n");
     w.write("C.hs", "module C where\nclass C a where c :: a -> Int\ninstance C Int where c = id\n");
     let far = |n: &str| w.write("Far.hs", &format!("module Far where\nimport C\ninstance C {n} where c _ = 1\n"));
     far("Bool");
@@ -301,7 +301,7 @@ fn instances_that_splices_see() {
 #[test]
 fn programs_for_splices() {
     let w = World::new("splices");
-    w.write("shsc.yaml", "name: p\n");
+    w.write("shsc.toml", "name = \"p\"\n");
     let th = |n: u32| format!("{{-# LANGUAGE TemplateHaskell #-}}\nmodule Gen where\nimport Language.Haskell.TH\nimport Deep\ntyped :: (Show a, Bounded a) => Code Q a -> Code Q String\ntyped x = [|| show (maxBound `asTypeOf` $$x) ||]\ngen :: Q Exp\ngen = litE (integerL (deep + {n}))\n");
     w.write("Deep.hs", "module Deep where\ndeep :: Integer\ndeep = 100\n");
     w.write("Gen.hs", &th(1));

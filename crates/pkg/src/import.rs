@@ -1,5 +1,5 @@
 //! Takes over projects of Cabal, Stack and hpack: reads what they say and makes the
-//! same as a `shsc.yaml`. Their files stay as they are, and nothing of them is run.
+//! same as a `shsc.toml`. Their files stay as they are, and nothing of them is run.
 //!
 //! What has no counterpart becomes a note, so that nothing is lost in silence.
 use crate::cabal::{self, Newer, split_commas, words, Cabal, Component, Env, Node};
@@ -26,10 +26,10 @@ pub struct Package {
     pub path: String,
     /// The file that it was read from.
     pub file: String,
-    /// What `shsc.yaml` should say. The files of programs are relative.
+    /// What `shsc.toml` should say. The files of programs are relative.
     pub m: Manifest,
     pub notes: Vec<Note>,
-    /// Whether there was a `shsc.yaml` already, which stays.
+    /// Whether there was a `shsc.toml` already, which stays.
     pub kept: bool,
 }
 

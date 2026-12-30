@@ -576,7 +576,7 @@ impl<'a> Loader<'a> {
         if let Some(have) = deps.first().and_then(|d| is(&self.units[*d as usize])) {
             // A range was looked at when the versions were chosen.
             if let Some(at) = at.filter(|a| *a != have && !(a.contains(['<', '>', '=', '|', '&', '*', '^']))) {
-                return Err(format!("{from}: error: this import asks for {who} {at}, but {have} is what is used here{}", if project { "; shsc.yaml decides, so change one of them" } else { "" }));
+                return Err(format!("{from}: error: this import asks for {who} {at}, but {have} is what is used here{}", if project { "; shsc.toml decides, so change one of them" } else { "" }));
             }
             return self.among(&deps, name, from)?.ok_or_else(|| format!("{from}: error: the package `{who}' has no module `{}'", self.names.str(name)));
         }

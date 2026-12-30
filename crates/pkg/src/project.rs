@@ -1,4 +1,4 @@
-//! A project: `shsc.yaml`, which people write, and `shsc.lock`, which shsc writes.
+//! A project: `shsc.toml`, which people write, and `shsc.lock`, which shsc writes.
 //! Here the versions of its packages are chosen, and what to compile is put together.
 use crate::cabal::{self, Cabal, Component, Dep, Newer};
 use crate::date::Moment;
@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 pub use crate::lock::{From, Lock, Locked, LockedC, Pin, LOCK};
 use crate::clib::{CLib, How, Origin};
-pub use crate::manifest::{library_entry, repo_name, package_name, Bin, Manifest, Require, FILE};
+pub use crate::manifest::{library_entry, repo_name, is_project, package_name, Bin, Manifest, Require, FILE};
 
 /// Packages that come with the compiler, with the versions GHC 9.10.3 has.
 /// Hackage's copies of those marked `true` cannot replace them. The others are used
@@ -180,7 +180,7 @@ pub fn name_in(dir: &Path, label: &str) -> Result<String, String> {
 }
 /// `label` is what to call the folder, and what the ones in it are shown with.
 fn describe_in(dir: &Path, label: &str) -> Result<(Cabal, Option<Manifest>), String> {
-    if dir.join(FILE).is_file() {
+    if is_project(dir) {
         let m = Manifest::read(dir)?;
         return Ok((Cabal::parse(&m.as_cabal()?)?, Some(m)));
     }
@@ -196,7 +196,7 @@ fn describe_in(dir: &Path, label: &str) -> Result<(Cabal, Option<Manifest>), Str
         [] => {
             let mut dirs = Vec::new();
             for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-                if !cabal_files(&e.path()).is_empty() || e.path().join(FILE).is_file() {
+                if !cabal_files(&e.path()).is_empty() || is_project(&e.path()) {
                     dirs.push(format!("{label}/{}", e.file_name().to_string_lossy()));
                 }
             }
@@ -968,7 +968,7 @@ mod tests {
         }
         let of = From::Github { repo: Repo { path: "a/b".into(), dir: "core".into() }, at: "v1".into(), commit: String::new(), tree: String::new() };
         let r = |p: &str| from_here(&Require::Path { name: "x".into(), path: p.into() }, &of);
-        assert_eq!(r("../util").unwrap().entry(), ("github.com/a/b/util".into(), "v1".into()));
+        assert_eq!(r("../util").unwrap().entry(), ("github.com/a/b/util".into(), "\"v1\"".into()));
         assert!(r("../../x").is_err());
     }
 }

@@ -1,4 +1,4 @@
-//! Programs of a single file, without a `shsc.yaml`, that name packages in their imports:
+//! Programs of a single file, without a `shsc.toml`, that name packages in their imports:
 //! `import "split@0.2.5" Data.List.Split`. Nothing is written next to the file. The
 //! versions that were chosen are kept in `~/.shsc/files`, in the form of a lockfile, so
 //! that a program stays the same on this machine until `shsc fetch --update`.

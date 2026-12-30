@@ -1,6 +1,6 @@
 //! Imports that name their library, as in
 //! `import C "github.com/raysan5/raylib@6.2/raylib.h" as R`, for programs of a
-//! single file. In a project, `shsc.yaml` says what is linked.
+//! single file. In a project, `shsc.toml` says what is linked.
 use crate::packages::Project;
 use crate::single::{self, How};
 use front::load::{self, Remote};

@@ -12,7 +12,7 @@ S = os.environ.get("SHSC", ROOT + "/target/release/shsc")
 R = tempfile.mkdtemp(prefix="shsc-packages-")
 def one(n):
     d=f"{R}/{n}"; shutil.rmtree(d,ignore_errors=True); os.makedirs(d)
-    open(d+"/shsc.yaml","w").write("name: main\n")
+    open(d+"/shsc.toml","w").write('name = "main"\n')
     try: g=sp.run([S,"install",n],cwd=d,capture_output=True,text=True,timeout=90)
     except sp.TimeoutExpired: return n,"install","timeout"
     if g.returncode: return n,"install",g.stderr.strip()

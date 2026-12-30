@@ -13,7 +13,7 @@ impl World {
     fn new() -> World {
         let dir = store::temp(&std::env::temp_dir(), "packages");
         fs::create_dir_all(dir.join("p")).unwrap();
-        World { dir, lock: "version: 1\ndependencies: [two]\npackages:\n".into() }
+        World { dir, lock: "version = 1\ndependencies = [\"two\"]\n".into() }
     }
     fn write(&self, file: &str, text: &str) {
         let p = self.dir.join(file);
@@ -32,8 +32,8 @@ impl World {
         let (archive, hash) = (sha256(format!("{name}{version}").as_bytes()), sha256(cabal.as_bytes()));
         self.write(&format!("home/archives/{archive}"), &format!("{entry} {tree}\n"));
         self.write(&format!("home/cabal/{hash}.cabal"), &cabal);
-        let deps = if name == "two" { "[one]" } else { "[]" };
-        self.lock += &format!("  - name: {name}\n    version: {version}\n    source: hackage\n    checksum: {archive}\n    revision: 0\n    cabal-checksum: {hash}\n    dependencies: {deps}\n");
+        let deps = if name == "two" { "[\"one\"]" } else { "[]" };
+        self.lock += &format!("[[packages]]\nname = \"{name}\"\nversion = \"{version}\"\nsource = \"hackage\"\nchecksum = \"{archive}\"\nrevision = 0\ncabal-checksum = \"{hash}\"\ndependencies = {deps}\n");
     }
     /// An index of Hackage with these packages, `(name, version)`, newest first.
     fn index(&self, all: &[(&str, &str)]) {
@@ -114,7 +114,7 @@ fn world() -> World {
             ("src/Util.hs", "module Util where\nutil :: String\nutil = \"util of two\"\n"),
         ],
     );
-    w.write("p/shsc.yaml", "name: demo\ndependencies:\n  two: ==2.0\n");
+    w.write("p/shsc.toml", "name = \"demo\"\n\n[dependencies]\ntwo = \"==2.0\"\n");
     w.write("p/Main.hs", "import Two\nimport Again (file, version)\nimport Data.Version (showVersion)\nimport Util\nmain :: IO ()\nmain = file >>= putStr >> mapM_ putStrLn (mine : showVersion version : two)\n");
     w.write("p/src/Util.hs", "module Util where\nmine :: String\nmine = \"my own\"\n");
     w.lock();
@@ -151,8 +151,8 @@ fn saved_for_the_right_version() {
     let old = "a file of one\nmy own\n1.2.3\nutil of two\none util of one\ncpp\nright version\n";
     let new = "my own\n1.2.4\nutil of two\nother util of one\ncpp\n";
     let first = w.lock.clone();
-    let two = first[first.find("  - name: two").unwrap()..].to_string();
-    w.lock = first[..first.find("  - name: one").unwrap()].into();
+    let two = first[first.find("[[packages]]\nname = \"two\"").unwrap()..].to_string();
+    w.lock = first[..first.find("[[packages]]\nname = \"one\"").unwrap()].into();
     w.package(
         "one",
         "1.2.4",
@@ -218,13 +218,13 @@ fn installs_what_is_locked() {
     }
     assert_eq!(read("shsc.lock"), before);
     // A range that the locked version is in needs no new lockfile.
-    w.write("p/shsc.yaml", "name: demo\ndependencies:\n  two: \">=1\"\n");
+    w.write("p/shsc.toml", "name = \"demo\"\n\n[dependencies]\ntwo = \">=1\"\n");
     assert!(w.shsc(&["build", "--locked"]).status.success());
     // With another one it has to change.
-    w.write("p/shsc.yaml", "name: demo\ndependencies:\n  two: \">=3\"\n");
+    w.write("p/shsc.toml", "name = \"demo\"\n\n[dependencies]\ntwo = \">=3\"\n");
     for args in [&["install", "--locked"][..], &["build", "--locked"], &["run", "--locked"]] {
         let e = text(&w.shsc(args));
-        assert!(e.contains("--locked forbids: shsc.yaml asks for two >=3, but the lockfile has 2.0"), "{e}");
+        assert!(e.contains("--locked forbids: shsc.toml asks for two >=3, but the lockfile has 2.0"), "{e}");
     }
     fs::remove_file(w.dir.join("p/shsc.lock")).unwrap();
     let e = text(&w.shsc(&["install", "--locked"]));
@@ -238,7 +238,7 @@ fn installs_what_is_locked() {
 #[test]
 fn several_programs() {
     let w = World::new();
-    w.write("p/shsc.yaml", "name: demo\nbins:\n  - name: a\n    main: app/A.hs\n  - name: b\n    main: app/B.hs\n");
+    w.write("p/shsc.toml", "name = \"demo\"\n\n[[bins]]\nname = \"a\"\nmain = \"app/A.hs\"\n\n[[bins]]\nname = \"b\"\nmain = \"app/B.hs\"\n");
     w.write("p/app/A.hs", "import Shared\nmain = greet \"a\"\n");
     w.write("p/app/B.hs", "import System.Environment\nimport Shared\nmain = getArgs >>= greet . unwords\n");
     w.write("p/src/Shared.hs", "module Shared where\ngreet :: String -> IO ()\ngreet = putStrLn\n");
@@ -267,20 +267,65 @@ fn profiles() {
         c.args(args).current_dir(w.dir.join("p")).env("SHSC_HOME", w.dir.join("home")).env("SHSC_CC", "/nowhere/clang");
         !c.output().unwrap().status.success()
     };
-    w.write("p/shsc.yaml", "name: demo\n");
+    w.write("p/shsc.toml", "name = \"demo\"\n");
     assert_eq!((clang(&["build"]), clang(&["build", "--release"]), clang(&["build", "-O"])), (false, true, true));
-    w.write("p/shsc.yaml", "name: demo\nprofiles:\n  dev: {optimize: true}\n  release: {optimize: false}\n");
+    w.write("p/shsc.toml", "name = \"demo\"\n\n[profiles.dev]\noptimize = true\n\n[profiles.release]\noptimize = false\n");
     assert_eq!((clang(&["build"]), clang(&["build", "--release"])), (true, false));
 }
 
 #[test]
 fn old_files_are_converted() {
     let w = world();
-    fs::remove_file(w.dir.join("p/shsc.yaml")).unwrap();
+    fs::remove_file(w.dir.join("p/shsc.toml")).unwrap();
     w.write("p/shsc.mod", "-- mine\nname demo\nrequire two ==2.0\n");
     let o = w.shsc(&["install"]);
     assert!(o.status.success() && text(&o).contains("you can delete that"), "{}", text(&o));
-    assert_eq!(fs::read_to_string(w.dir.join("p/shsc.yaml")).unwrap(), "# mine\nname: demo\n\ndependencies:\n  two: ==2.0\n");
+    assert_eq!(fs::read_to_string(w.dir.join("p/shsc.toml")).unwrap(), "# mine\nname = \"demo\"\n\n[dependencies]\ntwo = \"==2.0\"\n");
+}
+
+/// A project from when its file was YAML, with that lockfile.
+#[test]
+fn yaml_becomes_toml() {
+    let w = world();
+    let file = |f: &str| w.dir.join("p").join(f);
+    let toml = fs::read_to_string(file("shsc.toml")).unwrap();
+    let old = "# mine\nname: demo\n\ndependencies:\n  two: ==2.0   # why\n";
+    let entry = |p: &str| p.replace(" = ", ": ").lines().enumerate().map(|(i, l)| format!("  {} {l}\n", if i == 0 { "-" } else { " " })).collect::<String>();
+    let lock = format!("# Generated by shsc.\nversion: 1\n\ndependencies:\n  - two\n\npackages:\n{}", w.lock.split("[[packages]]\n").skip(1).map(entry).collect::<String>());
+    fs::remove_file(file("shsc.toml")).unwrap();
+    w.write("p/shsc.yaml", old);
+    w.write("p/shsc.lock", &lock);
+    // It is not made anew over the old one.
+    assert!(text(&w.shsc(&["init"])).contains("there is a shsc.yaml here; `shsc install' makes a shsc.toml from it"));
+    let o = text(&w.shsc(&["install", "--locked"]));
+    assert!(o.contains("shsc.toml from shsc.yaml, which is not used any more; you can delete that"), "{o}");
+    assert_eq!(fs::read_to_string(file("shsc.toml")).unwrap(), "# mine\nname = \"demo\"\n\n[dependencies]\ntwo = \"==2.0\" # why\n");
+    let new = fs::read_to_string(file("shsc.lock")).unwrap();
+    assert!(new.contains("\nversion = 1\n") && new.contains("[[packages]]\nname = \"one\"\nversion = \"1.2.3\"\n"), "{new}");
+    // The old one stays, and is not passed over in silence.
+    assert_eq!(fs::read_to_string(file("shsc.yaml")).unwrap(), old);
+    let o = text(&w.shsc(&["install"]));
+    assert_eq!(o.matches("shsc.yaml is not used, because there is a shsc.toml; you can delete it").count(), 1, "{o}");
+    assert_eq!(fs::read_to_string(file("shsc.lock")).unwrap(), new);
+    fs::remove_file(file("shsc.yaml")).unwrap();
+    assert!(w.run().ends_with("right version\n"));
+
+    // Errors are at the lines of the file that is there, and nothing is written.
+    fs::remove_file(file("shsc.toml")).unwrap();
+    w.write("p/shsc.yaml", "name: demo\n\nversion: x\n");
+    let o = text(&w.shsc(&["install"]));
+    assert!(o.contains("shsc.yaml:3: `x' is not a version") && !file("shsc.toml").exists(), "{o}");
+    fs::remove_file(file("shsc.yaml")).unwrap();
+
+    // A package in a folder is read as it is.
+    w.write("core/shsc.yaml", "name: core\nversion: 0.1\n");
+    w.write("core/Core.hs", "module Core where\ncore = 5\n");
+    w.write("p/shsc.toml", &toml.replace("two = \"==2.0\"", "core = {path = \"../core\"}"));
+    w.write("p/Main.hs", "import Core\nmain = print core\n");
+    fs::remove_dir_all(w.dir.join("p/src")).unwrap();
+    assert!(w.shsc(&["install"]).status.success());
+    assert_eq!(w.run(), "5\n");
+    assert!(!w.dir.join("core/shsc.toml").exists());
 }
 
 /// What pkg-config says decides; the lockfile only remembers it.
@@ -304,12 +349,12 @@ fn c_libraries() {
     };
     let file = |f: &str| fs::read_to_string(w.dir.join("p").join(f)).unwrap();
     pc("3.45.1");
-    w.write("p/shsc.yaml", "name: demo\n");
+    w.write("p/shsc.toml", "name = \"demo\"\n");
     w.write("p/Main.hs", "import C \"math.h\" as M\nmain = M.floor 2.5 >>= print\n");
     assert!(sh(&["link", "demo@>=3.40"], true).contains("Linked demo 3.45.1 with -lm (pkg-config)"));
-    assert_eq!(file("shsc.yaml"), "name: demo\n\nc-libs:\n  demo: \">=3.40\"\n");
+    assert_eq!(file("shsc.toml"), "name = \"demo\"\n\n[c-libs]\ndemo = \">=3.40\"\n");
     let lock = file("shsc.lock");
-    assert!(lock.ends_with("c-libs:\n  - name: demo\n    version: 3.45.1\n    source: pkg-config\n"), "{lock}");
+    assert!(lock.ends_with("[[c-libs]]\nname = \"demo\"\nversion = \"3.45.1\"\nsource = \"pkg-config\"\n"), "{lock}");
     assert_eq!(sh(&["run", "--locked"], true), "2.0\n");
     // Another machine: a note, and the lockfile stays.
     pc("3.50");
@@ -320,7 +365,7 @@ fn c_libraries() {
     assert_eq!((e.matches("3.0\n").count(), e.matches("this machine has 3.50").count()), (1, 1), "{e}");
     assert_eq!(file("shsc.lock"), lock);
     sh(&["install", "--update"], true);
-    assert!(file("shsc.lock").contains("version: \"3.50\"\n"));
+    assert!(file("shsc.lock").contains("version = \"3.50\"\n"));
     // The range is not only a note.
     pc("3.39");
     for c in ["install", "link"] {
@@ -333,10 +378,10 @@ fn c_libraries() {
     assert!(e.contains("Could not find C library 'nosuchlamp' via pkg-config or -lnosuchlamp"), "{e}");
     // Written by hand, it is new to the lockfile.
     pc("3.41");
-    w.write("p/shsc.yaml", "name: demo\nc-libs:\n  demo: '*'\n  own: {libs: -lm}\n");
-    assert!(sh(&["install", "--locked"], false).contains("the C library own is new in shsc.yaml"));
+    w.write("p/shsc.toml", "name = \"demo\"\n\n[c-libs]\ndemo = \"*\"\nown = {libs = \"-lm\"}\n");
+    assert!(sh(&["install", "--locked"], false).contains("the C library own is new in shsc.toml"));
     assert!(sh(&["install"], true).contains("+ C library own unknown"));
-    assert!(file("shsc.lock").contains("version: \"3.50\"\n") && file("shsc.lock").contains("    version: unknown\n    source: flags\n"));
+    assert!(file("shsc.lock").contains("version = \"3.50\"\n") && file("shsc.lock").contains("version = \"unknown\"\nsource = \"flags\"\n"));
     sh(&["unlink", "demo", "own"], true);
     assert!(!file("shsc.lock").contains("c-libs"));
 }
@@ -344,7 +389,7 @@ fn c_libraries() {
 #[test]
 fn c_files() {
     let w = World::new();
-    w.write("p/shsc.yaml", "name: demo\n");
+    w.write("p/shsc.toml", "name = \"demo\"\n");
     w.write("p/cbits/vec.h", "typedef struct { double x, y; } Vec;\nVec vec_add(Vec a, Vec b);\n");
     w.write("p/cbits/vec.c", "#include \"vec.h\"\n#include \"by.h\"\nVec vec_add(Vec a, Vec b) { return (Vec){ a.x + b.x BY, a.y + b.y }; }\n");
     w.write("p/cbits/by.h", "#define BY\n");
@@ -352,7 +397,7 @@ fn c_files() {
     let e = w.run();
     assert!(e.contains("declares `vec_add', but nothing that is linked has it; add the C file next to it with `shsc link ./cbits/vec.c'"), "{e}");
     assert_eq!(text(&w.shsc(&["link", "./cbits/vec.c"])), "Linked vec, built from cbits/vec.c\n");
-    assert_eq!(fs::read_to_string(w.dir.join("p/shsc.yaml")).unwrap(), "name: demo\n\nc-libs:\n  vec: {sources: [cbits/vec.c]}\n");
+    assert_eq!(fs::read_to_string(w.dir.join("p/shsc.toml")).unwrap(), "name = \"demo\"\n\n[c-libs]\nvec = {sources = [\"cbits/vec.c\"]}\n");
     // The files are in the project, so there is nothing to lock.
     assert!(!w.dir.join("p/shsc.lock").exists());
     assert_eq!(w.run(), "4.0\n");
@@ -402,13 +447,13 @@ fn c_builds() {
         assert!(!o.status.success(), "{args:?}: {}", text(&o));
         text(&o)
     };
-    let yaml = || fs::read_to_string(w.dir.join("p/shsc.yaml")).unwrap();
+    let toml = || fs::read_to_string(w.dir.join("p/shsc.toml")).unwrap();
     let source = |d: &str| {
         w.write(&format!("p/{d}/{d}.h"), &format!("double {d}_f(double x);\n"));
         w.write(&format!("p/{d}/{d}.c"), &format!("#include <math.h>\n#include \"{d}.h\"\n#ifndef BY\n#define BY 1\n#endif\ndouble {d}_f(double x) {{ return BY * sqrt(x); }}\n"));
     };
     let main = |d: &str| w.write("p/Main.hs", &format!("import C \"{d}.h\" as X\nmain = X.{d}_f 9 >>= print\n"));
-    w.write("p/shsc.yaml", "name: demo\n");
+    w.write("p/shsc.toml", "name = \"demo\"\n");
 
     // The default goal needs what is not here, and nothing says how to install.
     source("mk");
@@ -423,7 +468,7 @@ fn c_builds() {
     assert!(w.run().starts_with("10.0\n"));
     source("mk");
     link(&["./mk", "--make", "libmk.a CFLAGS=-DBY=5"]);
-    assert!(yaml().contains("mk: {path: \"mk\", make: \"libmk.a CFLAGS=-DBY=5\"}"), "{}", yaml());
+    assert!(toml().contains("mk = {path = \"mk\", make = \"libmk.a CFLAGS=-DBY=5\"}"), "{}", toml());
     assert_eq!(w.run(), "15.0\n");
 
     // With an install, to where it is told. One that goes to the system is not run.
@@ -460,7 +505,7 @@ fn c_builds() {
     let e = bad(&["./own"]);
     assert!(e.contains("own is built with SConstruct, which shsc does not know") && e.contains("--command \"scons\""), "{e}");
     link(&["./own", "--command", "mkdir -p o && cc -DBY=3 -c own.c -o o/own.o", "--command", "ar rcs o/libown.a o/own.o", "--library", "o/libown.a", "--include", "."]);
-    assert!(yaml().contains("library: [o/libown.a]"), "{}", yaml());
+    assert!(toml().contains("library = [\"o/libown.a\"]"), "{}", toml());
     main("own");
     assert_eq!(w.run(), "9.0\n");
     let e = bad(&["./own", "--command", "true", "--library", "o/libx.a"]);
@@ -488,7 +533,7 @@ fn c_builds() {
         w.write("p/mes/meson.build", "project('mes', 'c', version: '1.2')\nif get_option('tests')\n  error('no tests')\nendif\nm = meson.get_compiler('c').find_library('m', required: false)\nl = library('mes', 'mes.c', c_args: '-DBY=' + get_option('by'), dependencies: m, install: true)\ninstall_headers('mes.h')\n");
         w.write("p/mes/meson_options.txt", "option('tests', type: 'boolean', value: true)\noption('by', type: 'string', value: '1')\n");
         link(&["./mes", "-Dby=4"]);
-        assert!(yaml().contains("meson: {by: \"4\"}"), "{}", yaml());
+        assert!(toml().contains("meson = {by = \"4\"}"), "{}", toml());
         main("mes");
         assert_eq!(w.run(), "12.0\n");
     }
@@ -522,9 +567,9 @@ fn c_submodules() {
     store::copy_all(&known[0], &all).unwrap();
     store::copy_all(&known[1], &all.join("deps/in")).unwrap();
     let tree = store::tree_hash(&all).unwrap();
-    w.write("p/shsc.yaml", "name: demo\nc-libs:\n  github.com/a/top: v1\n");
+    w.write("p/shsc.toml", "name = \"demo\"\n\n[c-libs]\n\"github.com/a/top\" = \"v1\"\n");
     w.write("p/Main.hs", "import C \"top.h\" as T\nmain = T.top >>= print\n");
-    let lock = format!("version: 1\n\nc-libs:\n  - name: top\n    source: github.com/a/top\n    ref: v1\n    commit: {}\n    checksum: {tree}\n    submodules:\n      deps/in: github.com/a/in@{}\n", commits[0], commits[1]);
+    let lock = format!("version = 1\n\n[[c-libs]]\nname = \"top\"\nsource = \"github.com/a/top\"\nref = \"v1\"\ncommit = \"{}\"\nchecksum = \"{tree}\"\n[c-libs.submodules]\n\"deps/in\" = \"github.com/a/in@{}\"\n", commits[0], commits[1]);
     w.write("p/shsc.lock", &lock);
     assert_eq!(text(&w.shsc(&["run", "--locked"])), "42\n");
     w.write("p/shsc.lock", &lock.replace(&tree, &trees[0]));
@@ -545,11 +590,11 @@ fn c_projects() {
     let tree = store::tree_hash(&store).unwrap();
     let commit = "c".repeat(40);
     w.write(&format!("home/archives/github+a+geo+{commit}"), &format!("{} {tree}\n", store.file_name().unwrap().to_str().unwrap()));
-    let yaml = "name: demo\nc-libs:\n  github.com/a/geo: {ref: v1, cmake: {BY: 2}}\n";
+    let toml = "name = \"demo\"\n\n[c-libs]\n\"github.com/a/geo\" = {ref = \"v1\", cmake = {BY = \"2\"}}\n";
     let main = "import C \"geo.h\" as G\nmain = G.geo_len 9 >>= print\n";
-    let lock = format!("version: 1\n\nc-libs:\n  - name: geo\n    source: github.com/a/geo\n    ref: v1\n    commit: {commit}\n    checksum: {tree}\n");
+    let lock = format!("version = 1\n\n[[c-libs]]\nname = \"geo\"\nsource = \"github.com/a/geo\"\nref = \"v1\"\ncommit = \"{commit}\"\nchecksum = \"{tree}\"\n");
     for p in ["p", "q"] {
-        w.write(&format!("{p}/shsc.yaml"), yaml);
+        w.write(&format!("{p}/shsc.toml"), toml);
         w.write(&format!("{p}/shsc.lock"), &lock);
         w.write(&format!("{p}/Main.hs"), main);
     }
@@ -572,16 +617,16 @@ fn c_projects() {
     let l = text(&w.shsc(&["link"]));
     assert_eq!(l, "geo, built from github.com/a/geo v1\n");
     // Another option is another build, and other files than the lockfile says are refused.
-    w.write("p/shsc.yaml", &yaml.replace("BY: 2", "BY: oops"));
+    w.write("p/shsc.toml", &toml.replace("BY = \"2\"", "BY = \"oops\""));
     let e = w.run();
     assert!(e.contains("cannot build geo with cmake:") && e.contains("oops") && e.contains("Everything it said is in"), "{e}");
-    w.write("p/shsc.yaml", yaml);
+    w.write("p/shsc.toml", toml);
     w.write("p/shsc.lock", &lock.replace(&tree, &"0".repeat(64)));
     assert!(w.run().contains("but shsc.lock says 000"));
     w.write("p/shsc.lock", &lock);
-    w.write("p/shsc.yaml", "name: demo\n");
+    w.write("p/shsc.toml", "name = \"demo\"\n");
     let e = text(&w.shsc(&["run", "--locked"]));
-    assert!(e.contains("the C library geo is not in shsc.yaml any more"), "{e}");
+    assert!(e.contains("the C library geo is not in shsc.toml any more"), "{e}");
 }
 
 #[test]
@@ -593,12 +638,12 @@ fn new_projects() {
         text(&o)
     };
     // In a new folder, here, and somewhere else; the folder's own name counts.
-    assert_eq!(ok(&["init", "my_app"]), "Made my_app/shsc.yaml\nMade my_app/src/Main.hs\nMade my_app/.gitignore\nNext: cd my_app && shsc run\n");
-    assert_eq!(ok(&["init", "."]), "Made shsc.yaml\nMade src/Main.hs\nMade .gitignore\nNext: shsc run\n");
+    assert_eq!(ok(&["init", "my_app"]), "Made my_app/shsc.toml\nMade my_app/src/Main.hs\nMade my_app/.gitignore\nNext: cd my_app && shsc run\n");
+    assert_eq!(ok(&["init", "."]), "Made shsc.toml\nMade src/Main.hs\nMade .gitignore\nNext: shsc run\n");
     ok(&["init", "../other"]);
     let read = |f: &str| fs::read_to_string(w.dir.join(f)).unwrap();
     for (f, name) in [("p/my_app", "my-app"), ("p", "p"), ("other", "other")] {
-        assert!(read(&format!("{f}/shsc.yaml")).contains(&format!("\nname: {name}\n")));
+        assert!(read(&format!("{f}/shsc.toml")).contains(&format!("\nname = \"{name}\"\n")));
         assert!(read(&format!("{f}/.gitignore")).ends_with(&format!("\n/{name}\n")));
     }
     assert_eq!(w.run(), "Hello, world!\n");
@@ -626,7 +671,7 @@ fn projects_with_code() {
     // A program cannot be written where a folder is.
     w.write("p/tool/x", "");
     let o = text(&w.shsc(&["init"]));
-    assert_eq!(o, "Made shsc.yaml\nNext: shsc run --bin p\n");
+    assert_eq!(o, "Made shsc.toml\nNext: shsc run --bin p\n");
     let read = |f: &str| fs::read_to_string(w.dir.join(f)).unwrap();
     assert_eq!((read("p/.gitignore").as_str(), read("p/app/Main.hs").as_str(), w.dir.join("p/src/Main.hs").exists()), ("mine\n", main, false));
     assert_eq!(text(&w.shsc(&["run", "--bin", "p"])), "3\n");
@@ -682,11 +727,11 @@ fn single_files() {
     fails("import \"a b\" Data.List", "`a b' is not the name of a package");
     fails("import Abc", "could not find module `Abc'");
 
-    // `shsc.yaml` decides where there is one.
-    w.write("p/shsc.yaml", "name: demo\ndependencies:\n  abc: ==1.1\n");
+    // `shsc.toml` decides where there is one.
+    w.write("p/shsc.toml", "name = \"demo\"\n\n[dependencies]\nabc = \"==1.1\"\n");
     w.write("p/c.hs", "import \"abc@1.1\" Abc\nmain = putStrLn abc\n");
     assert!(text(&w.shsc(&["run", "c.hs"])).contains("abc 1.1\n"));
-    fails("import \"abc@1.0\" Abc", "this import asks for abc 1.0, but 1.1 is what is used here; shsc.yaml decides");
+    fails("import \"abc@1.0\" Abc", "this import asks for abc 1.0, but 1.1 is what is used here; shsc.toml decides");
     fails("import \"def@2\" Def", "`def' is not among the dependencies here; `shsc install def@2' adds it");
 }
 
@@ -694,31 +739,31 @@ fn single_files() {
 #[test]
 fn as_of_a_date() {
     let w = old_and_new();
-    let yaml = |state: &str| w.write("p/shsc.yaml", &format!("name: demo\ndependencies:\n  abc: \"*\"\n{state}"));
+    let toml = |state: &str| w.write("p/shsc.toml", &format!("name = \"demo\"\n{state}[dependencies]\nabc = \"*\"\n"));
     w.write("p/Main.hs", "import Abc\nmain = putStrLn abc\n");
     let run = || text(&w.shsc(&["run"]));
-    yaml("index-state: 2018-05-01\n");
+    toml("index-state = 2018-05-01\n");
     assert!(run().contains("abc 1.0\n"));
-    assert!(fs::read_to_string(w.dir.join("p/shsc.lock")).unwrap().contains("\nindex-state: 2018-05-01\n"));
+    assert!(fs::read_to_string(w.dir.join("p/shsc.lock")).unwrap().contains("\nindex-state = 2018-05-01\n"));
     assert_eq!(run(), "abc 1.0\n");
     // Another date is a reason to choose again, but not for more than has to change.
-    yaml("index-state: 2024-01-01T00:00:00Z\n");
-    assert!(text(&w.shsc(&["build", "--locked"])).contains("`index-state' in shsc.yaml has changed"));
+    toml("index-state = 2024-01-01T00:00:00Z\n");
+    assert!(text(&w.shsc(&["build", "--locked"])).contains("`index-state' in shsc.toml has changed"));
     assert!(run().contains("abc 1.0\n"));
     assert!(w.shsc(&["install", "--update"]).status.success());
     assert!(run().contains("abc 2.0\n"));
-    yaml("index-state: 2018-05-01\n");
+    toml("index-state = 2018-05-01\n");
     assert!(run().contains("abc 1.0\n"));
 
     let o = text(&w.shsc(&["install", "abc@2.0"]));
-    assert!(o.contains("abc exists as 1.0") && o.contains("only versions up to 2018-05-01 and those of GHC 9.10.3 count, because of `index-state' in shsc.yaml"), "{o}");
-    yaml("index-state: 2009-01-01\n");
+    assert!(o.contains("abc exists as 1.0") && o.contains("only versions up to 2018-05-01 and those of GHC 9.10.3 count, because of `index-state' in shsc.toml"), "{o}");
+    toml("index-state = 2009-01-01\n");
     let o = text(&w.shsc(&["install"]));
     assert!(o.contains("abc exists as nothing that may be used") && o.contains("up to 2009-01-01"), "{o}");
-    yaml("index-state: 2018-02-30\n");
-    assert!(run().contains("shsc.yaml:4: write a date such as 2018-05-01"), "{}", run());
+    toml("index-state = 2018-02-30\n");
+    assert!(run().contains("shsc.toml:2:  such as 2018-05-01"), "{}", run());
     // An index that an older shsc has fetched.
-    yaml("index-state: 2018-05-02\n");
+    toml("index-state = 2018-05-02\n");
     w.index(&[("abc", "2.0"), ("abc", "1.0")]);
     assert!(run().contains("has no dates, which `index-state' needs; `shsc pkg update'"), "{}", run());
 }
@@ -760,33 +805,33 @@ fn imports_with_a_date() {
     };
     let init = || {
         let o = text(&w.shsc(&["init"]));
-        (o, fs::read_to_string(w.dir.join("p/shsc.yaml")).unwrap(), text(&w.shsc(&["run"])))
+        (o, fs::read_to_string(w.dir.join("p/shsc.toml")).unwrap(), text(&w.shsc(&["run"])))
     };
     // 2018-05-01.
     let then = 1_525_170_000;
     start("abc", "abc1", Some(then));
-    let (o, yaml, ran) = init();
-    assert!(o.contains("the newest of 2018-05-01, the day of the last commit") && yaml.contains("\nindex-state: 2018-05-01 "), "{o}{yaml}");
+    let (o, toml, ran) = init();
+    assert!(o.contains("the newest of 2018-05-01, the day of the last commit") && toml.contains("\nindex-state = 2018-05-01 "), "{o}{toml}");
     assert_eq!(ran, "abc 1.0\n");
     // Without git, or where people still work on it, the newest.
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     for time in [None, Some(now - 86400)] {
         start("abc", "abc2", time);
-        let (o, yaml, ran) = init();
-        assert!(!yaml.contains("index-state") && ran == "abc 2.0\n", "{o}{yaml}{ran}");
+        let (o, toml, ran) = init();
+        assert!(!toml.contains("index-state") && ran == "abc 2.0\n", "{o}{toml}{ran}");
     }
     // What the project says itself.
     start("abc", "abc1", None);
     w.write("p/cabal.project", "packages: .\nindex-state: hackage.haskell.org 2018-05-01T10:20:30Z\n");
-    let (o, yaml, ran) = init();
-    assert!(yaml.contains("\nindex-state: 2018-05-01T10:20:30Z ") && ran == "abc 1.0\n", "{o}{yaml}{ran}");
+    let (o, toml, ran) = init();
+    assert!(toml.contains("\nindex-state = 2018-05-01T10:20:30Z ") && ran == "abc 1.0\n", "{o}{toml}{ran}");
     // Versions of then that are not for this `base`: only if the newer ones do not do.
     start("strict", "abc2", Some(then));
-    let (o, yaml, ran) = init();
-    assert!(o.contains("do not fit shsc, so newer ones were chosen") && !yaml.contains("index-state") && ran == "abc 2.0\n", "{o}{yaml}{ran}");
+    let (o, toml, ran) = init();
+    assert!(o.contains("do not fit shsc, so newer ones were chosen") && !toml.contains("index-state") && ran == "abc 2.0\n", "{o}{toml}{ran}");
     start("strict", "abc1", Some(then));
-    let (o, yaml, ran) = init();
-    assert!(yaml.contains("\nindex-state: 2018-05-01 ") && yaml.contains("allow-newer: [base") && ran == "abc 1.0\n", "{o}{yaml}{ran}");
+    let (o, toml, ran) = init();
+    assert!(toml.contains("\nindex-state = 2018-05-01 ") && toml.contains("allow-newer = [\"base") && ran == "abc 1.0\n", "{o}{toml}{ran}");
 }
 
 /// `shsc init` where there is a project of Cabal, hpack or Stack.
@@ -800,19 +845,19 @@ fn imports() {
     w.write("p/app/Main.hs", "import Lib\nimport Paths_p (getDataFileName, version)\nimport Data.Version\nmain = print (lib 1) >> putStrLn (showVersion version) >> getDataFileName \"a.txt\" >>= readFile >>= putStr\n");
     w.write("p/files/a.txt", "from a file\n");
     let o = text(&w.shsc(&["init"]));
-    assert_eq!(o, "From p.cabal:\nMade shsc.yaml (1 program, 0 dependencies)\nNot taken over:\n  test suite spec\nSettled for this system and written down that way:\n  flag loud (taken as on)\nNext: shsc run\n");
-    assert_eq!((read("p/p.cabal").as_str(), w.run().as_str()), (cabal, "10\n1.2.3\nfrom a file\n"), "{}", read("p/shsc.yaml"));
-    assert!(text(&w.shsc(&["init"])).contains("shsc.yaml"));
+    assert_eq!(o, "From p.cabal:\nMade shsc.toml (1 program, 0 dependencies)\nNot taken over:\n  test suite spec\nSettled for this system and written down that way:\n  flag loud (taken as on)\nNext: shsc run\n");
+    assert_eq!((read("p/p.cabal").as_str(), w.run().as_str()), (cabal, "10\n1.2.3\nfrom a file\n"), "{}", read("p/shsc.toml"));
+    assert!(text(&w.shsc(&["init"])).contains("shsc.toml"));
 
     // Several packages, one of them with hpack, which need each other.
     w.write("p/many/cabal.project", "packages: */*.cabal\n  three/\n");
     w.write("p/many/one/one.cabal", "name: one\nversion: 1\nlibrary\n  exposed-modules: One\n  build-depends: base\n");
     w.write("p/many/one/One.hs", "module One where\none :: Int\none = 1\n");
-    w.write("p/many/three/package.yaml", "name: three\nversion: 0.3\ndependencies: [base, one]\nexecutables:\n  run-three:\n    main: Main.hs\n    source-dirs: src\n");
+    w.write("p/many/three/package.toml", "name: three\nversion: 0.3\ndependencies: [base, one]\nexecutables:\n  run-three:\n    main: Main.hs\n    source-dirs: src\n");
     w.write("p/many/three/src/Main.hs", "import One\nmain = print (one + 2)\n");
     let o = text(&w.shsc(&["init", "many"]));
-    assert!(o.contains("Made many/one/shsc.yaml (0 programs, 0 dependencies)\nMade many/three/shsc.yaml (1 program, 1 dependency)\n") && o.ends_with("Next: cd many/three && shsc run\n"), "{o}");
-    assert!(read("p/many/three/shsc.yaml").contains("  one: {path: ../one}\n"));
+    assert!(o.contains("Made many/one/shsc.toml (0 programs, 0 dependencies)\nMade many/three/shsc.toml (1 program, 1 dependency)\n") && o.ends_with("Next: cd many/three && shsc run\n"), "{o}");
+    assert!(read("p/many/three/shsc.toml").contains("\none = {path = \"../one\"}\n"));
     assert_eq!(text(&w.shsc_in("p/many/three", &["run"])), "3\n");
 
     // What does not work is said, by package, and the project is there all the same.
@@ -820,7 +865,7 @@ fn imports() {
     w.write("p/bad/Main.hs", "import Not.There\nmain = pure ()\n");
     let o = text(&w.shsc(&["init", "bad"]));
     assert!(o.contains("These C libraries have to be installed:\n") && o.contains("'nor-this'") && o.contains("bad: bad/Main.hs:1:1: error: could not find module `Not.There'") && !o.contains("Next"), "{o}");
-    assert!(read("p/bad/shsc.yaml").contains("no-such-library: \">= 2\"\n  nor-this: \"*\""));
+    assert!(read("p/bad/shsc.toml").contains("no-such-library = \">= 2\"\nnor-this = \"*\""));
 
     // Not in the middle of a larger project, and not without any package.
     let o = w.shsc(&["init", "many/one/"]);
@@ -833,9 +878,9 @@ fn imports() {
 #[test]
 fn folders() {
     let w = World::new();
-    w.write("p/shsc.yaml", "name: demo\nversion: 1.2\ncpp-options: [-DWHO=\"all\"]\ndependencies:\n  core: {path: ../core}\n");
+    w.write("p/shsc.toml", "name = \"demo\"\nversion = \"1.2\"\ncpp-options = ['-DWHO=\"all\"']\n\n[dependencies]\ncore = {path = \"../core\"}\n");
     w.write("p/Main.hs", "{-# LANGUAGE CPP #-}\nimport Core\nimport Data.Version\nimport Paths_demo (version)\nmain = putStrLn (core WHO) >> putStrLn (showVersion version) >> print (twice 4)\n");
-    w.write("core/shsc.yaml", "name: core\nversion: 0.1\nsource: lib\nextensions: [LambdaCase]\ndependencies:\n  util: {path: ../util}\nc-libs:\n  vec: {sources: [vec.c]}\n");
+    w.write("core/shsc.toml", "name = \"core\"\nversion = \"0.1\"\nsource = \"lib\"\nextensions = [\"LambdaCase\"]\n\n[dependencies]\nutil = {path = \"../util\"}\n\n[c-libs]\nvec = {sources = [\"vec.c\"]}\n");
     w.write("core/lib/Core.hs", "module Core where\nimport Util\nforeign import ccall \"twice\" twice :: Int -> Int\ncore :: String -> String\ncore = \\case\n  \"\" -> \"\"\n  s -> util s\n");
     w.write("core/vec.c", "long twice(long x) { return 2 * x; }\n");
     w.write("util/util.cabal", "name: util\nversion: 3\nlibrary\n  exposed-modules: Util\n  other-modules: Hidden\n  build-depends: base\n  cpp-options: -DMARK='!'\n  default-extensions: CPP\n");
@@ -846,18 +891,18 @@ fn folders() {
     assert!(w.shsc(&["install"]).status.success());
     assert_eq!(w.run(), "hello all!\n1.2\n8\n");
     let lock = fs::read_to_string(w.dir.join("p/shsc.lock")).unwrap();
-    assert!(lock.contains("- name: util\n    version: \"3\"\n    source: path\n    path: ../util\n"), "{lock}");
+    assert!(lock.contains("name = \"util\"\nversion = \"3\"\nsource = \"path\"\npath = \"../util\"\n"), "{lock}");
     // Files in the folders count, and so does what they need.
     w.write("util/Hidden.hs", "module Hidden where\nhello :: String\nhello = \"bye \"\n");
     assert_eq!(w.run(), "bye all!\n1.2\n8\n");
-    w.write("core/shsc.yaml", "name: core\nversion: 0.2\nsource: lib\nextensions: [LambdaCase]\ndependencies:\n  util: {path: ../util}\nc-libs:\n  vec: {sources: [vec.c]}\n");
+    w.write("core/shsc.toml", "name = \"core\"\nversion = \"0.2\"\nsource = \"lib\"\nextensions = [\"LambdaCase\"]\n\n[dependencies]\nutil = {path = \"../util\"}\n\n[c-libs]\nvec = {sources = [\"vec.c\"]}\n");
     let o = text(&w.shsc(&["run"]));
     assert!(o.contains("~ core 0.1 -> 0.2") && o.contains("bye all!\n1.2\n8\n"), "{o}");
     // By command, and with the wrong name.
-    w.write("p/shsc.yaml", "name: demo\nversion: 1.2\ncpp-options: [-DWHO=\"all\"]\n");
+    w.write("p/shsc.toml", "name = \"demo\"\nversion = \"1.2\"\ncpp-options = ['-DWHO=\"all\"']\n");
     assert!(text(&w.shsc(&["install", "../core"])).contains("1 package") || w.run().starts_with("bye"));
-    assert!(fs::read_to_string(w.dir.join("p/shsc.yaml")).unwrap().ends_with("dependencies:\n  core: {path: ../core}\n"));
-    w.write("p/shsc.yaml", "name: demo\ndependencies:\n  cor: {path: ../core}\n");
+    assert!(fs::read_to_string(w.dir.join("p/shsc.toml")).unwrap().ends_with("[dependencies]\ncore = {path = \"../core\"}\n"));
+    w.write("p/shsc.toml", "name = \"demo\"\n\n[dependencies]\ncor = {path = \"../core\"}\n");
     assert!(text(&w.shsc(&["install"])).contains("the package in ../core is called core, not cor"));
 }
 
@@ -865,7 +910,7 @@ fn folders() {
 #[test]
 fn programs_apart() {
     let w = World::new();
-    w.write("p/shsc.yaml", "name: demo\nsource: src\nextensions: [NoImplicitPrelude]\nbins:\n  - name: demo\n    main: app/Main.hs\n    extensions: []\n  - name: other\n    main: app/Other.hs\n    source: more\n    extensions: [LambdaCase]\n");
+    w.write("p/shsc.toml", "name = \"demo\"\nsource = \"src\"\nextensions = [\"NoImplicitPrelude\"]\n\n[[bins]]\nname = \"demo\"\nmain = \"app/Main.hs\"\nextensions = []\n\n[[bins]]\nname = \"other\"\nmain = \"app/Other.hs\"\nsource = \"more\"\nextensions = [\"LambdaCase\"]\n");
     w.write("p/src/Lib.hs", "module Lib where\nimport Data.Maybe (Maybe(..))\nlength :: Maybe a -> Maybe a\nlength x = x\n");
     w.write("p/app/Main.hs", "import qualified Lib\nimport Near\nmain = print (Lib.length (Just 3)) >> near\n");
     w.write("p/app/Near.hs", "module Near where\nnear = print (length \"abcd\")\n");
@@ -884,7 +929,7 @@ fn programs_apart() {
 fn c_addresses() {
     let mut w = World::new();
     let commits = ["c".repeat(40), "d".repeat(40)];
-    let pin = |at: &str, commit: &str, tree: &str| format!("version: 1\nc-libs:\n  - name: geo\n    source: github.com/a/geo\n    ref: {at}\n    commit: {commit}\n    checksum: {tree}\n");
+    let pin = |at: &str, commit: &str, tree: &str| format!("version = 1\n\n[[c-libs]]\nname = \"geo\"\nsource = \"github.com/a/geo\"\nref = \"{at}\"\ncommit = \"{commit}\"\nchecksum = \"{tree}\"\n");
     let mut old = Vec::new();
     for (i, by) in ["2", "3"].iter().enumerate() {
         let c = format!("#include \"geo.h\"\nint geo_by(int x) {{ return {by} * x; }}\n");
@@ -930,16 +975,16 @@ fn c_addresses() {
     assert_eq!(names, [""; 0]);
 
     // In a project, its file decides.
-    w.write("p/shsc.yaml", "name: demo\n");
+    w.write("p/shsc.toml", "name = \"demo\"\n");
     let e = go("a.hs", &(one("@v1", "geo.h") + "G.geo_by 5 >>= print\n"));
-    assert!(e.contains("shsc.yaml does not link github.com/a/geo; `shsc link github.com/a/geo@v1' adds it"), "{e}");
-    w.write("p/shsc.yaml", "name: demo\nc-libs:\n  github.com/a/geo: v1\n");
+    assert!(e.contains("shsc.toml does not link github.com/a/geo; `shsc link github.com/a/geo@v1' adds it"), "{e}");
+    w.write("p/shsc.toml", "name = \"demo\"\n\n[c-libs]\n\"github.com/a/geo\" = \"v1\"\n");
     let tree = store::tree_hash(&old[0]).unwrap();
     w.write("p/shsc.lock", &pin("v1", &commits[0], &tree));
     assert_eq!(go("a.hs", &(one("@v1", "geo.h") + "G.geo_by 5 >>= print\n")), "10\n");
     assert_eq!(go("n.hs", &(one("", "geo.h") + "G.geo_by 5 >>= print\n")), "10\n");
     let e = go("b.hs", &(one("@v2", "geo.h") + "G.geo_by 5 >>= print\n"));
-    assert!(e.contains("shsc.yaml links github.com/a/geo at v1, but this import asks for v2"), "{e}");
+    assert!(e.contains("shsc.toml links github.com/a/geo at v1, but this import asks for v2"), "{e}");
 }
 
 /// A package cannot have something fetched and built by importing its address.
@@ -948,7 +993,7 @@ fn c_addresses_in_packages() {
     let mut w = World::new();
     w.package("one", "1", &format!("{LIB}  exposed-modules: One\n  build-depends: base\n"), &[("src/One.hs", "module One where\nimport C \"github.com/a/geo@v1/geo.h\" as G\none = 1\n")]);
     w.package("two", "2", &format!("{LIB}  exposed-modules: Two\n  build-depends: base, one\n"), &[("src/Two.hs", "module Two where\nimport One\ntwo = one + 1\n")]);
-    w.write("p/shsc.yaml", "name: demo\ndependencies:\n  two: \"*\"\n");
+    w.write("p/shsc.toml", "name = \"demo\"\n\n[dependencies]\ntwo = \"*\"\n");
     w.write("p/Main.hs", "import Two\nmain = print two\n");
     w.lock();
     let e = w.run();

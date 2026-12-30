@@ -25,7 +25,7 @@ const ALEX: Tool = Tool {
     name: "alex",
     version: "3.5.4.0",
     archive: "a9ea70f2c4900e685312cf330d1fe955a3e8f00acd1328d463ae150481d28ade",
-    manifest: include_str!("generators/alex.yaml"),
+    manifest: include_str!("generators/alex.toml"),
     lock: include_str!("generators/alex.lock"),
     templates: ("alex", "3.5.4.0", "a9ea70f2c4900e685312cf330d1fe955a3e8f00acd1328d463ae150481d28ade"),
     args: ("-g", "--template="),
@@ -34,7 +34,7 @@ const HAPPY: Tool = Tool {
     name: "happy",
     version: "2.1.7",
     archive: "9e390f0ab082d11d46598f6215b2f6e8253059721860f81082409091532d7e2a",
-    manifest: include_str!("generators/happy.yaml"),
+    manifest: include_str!("generators/happy.toml"),
     lock: include_str!("generators/happy.lock"),
     templates: ("happy-lib", "2.1.7", "f625b2c4a3f2b5fafa3c560fa8757502cc8de83d9a84c2692fc943380900f269"),
     args: ("-agc", "-t"),
@@ -69,7 +69,7 @@ impl Tool {
         let (n, v) = (self.name, self.version);
         let src = dir.join("src");
         copy_all(&from_hackage(home, n, v, self.archive)?, &src)?;
-        write_file(&src.join("shsc.yaml"), self.manifest.as_bytes())?;
+        write_file(&src.join(crate::manifest::FILE), self.manifest.as_bytes())?;
         write_file(&src.join("shsc.lock"), self.lock.as_bytes())?;
         let (tn, tv, ta) = self.templates;
         copy_all(&from_hackage(home, tn, tv, ta)?.join("data"), &dir.join("done/data"))?;

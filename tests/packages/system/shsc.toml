@@ -1,0 +1,9 @@
+name = "main"
+
+[dependencies]
+unix = "^>=2.8.8.0"
+process = "^>=1.6.30.0"
+directory = "^>=1.3.10.1"
+network = "^>=4.0.3.0"
+time = "^>=1.15"
+bytestring = "^>=0.12.2.0"

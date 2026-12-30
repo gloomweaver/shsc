@@ -157,7 +157,7 @@ fn deps(n: &Yaml) -> Res<Vec<String>> {
     Ok(match &n.v {
         Val::Word(w) => vec![w.clone()],
         Val::Map(l) => l.iter().map(|(k, v)| one(k, v)).collect::<Res<_>>()?,
-        Val::Empty => vec![],
+        Val::Empty | Val::Bool(_) | Val::Other(_) => vec![],
         Val::List(l) => {
             let mut out = Vec::new();
             for d in l {

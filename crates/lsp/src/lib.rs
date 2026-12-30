@@ -177,7 +177,7 @@ fn notify(method: &str, params: Json) {
     send(obj! { "jsonrpc": "2.0", "method": method, "params": params });
 }
 
-/// `units` says what the project in a folder with a `shsc.yaml` is made of.
+/// `units` says what the project in a folder with a `shsc.toml` is made of.
 pub fn main(lib: PathBuf, dirs: Vec<PathBuf>, units: FindUnits) -> ExitCode {
     let lib = lib.canonicalize().unwrap_or(lib);
     let dirs = dirs.into_iter().map(|d| d.canonicalize().unwrap_or(d)).collect();
@@ -413,7 +413,7 @@ impl Server {
     fn folders(&self) -> Vec<PathBuf> {
         let mut out = self.roots.clone();
         for f in self.e.open.keys().filter(|f| !f.starts_with(&self.e.lib) && !f.iter().any(|p| p == ".shsc")) {
-            out.extend(f.ancestors().skip(1).find(|d| d.join("shsc.yaml").is_file()).map(Path::to_path_buf));
+            out.extend(f.ancestors().skip(1).find(|d| crate::analysis::is_project(d)).map(Path::to_path_buf));
         }
         out.sort();
         out.dedup();
@@ -819,7 +819,7 @@ impl Server {
             .collect();
         for d in near {
             if let Some((verb, address)) = library_command(&d.msg) {
-                let title = if verb == "fetch" { format!("Fetch {address}") } else { format!("Add {address} to shsc.yaml") };
+                let title = if verb == "fetch" { format!("Fetch {address}") } else { format!("Add {address} to shsc.toml") };
                 let args: Vec<Json> = [verb.to_string(), address.to_string(), to_uri(f)].map(Json::from).into();
                 out.push(obj! {
                     "title": title.clone(), "kind": "quickfix", "isPreferred": true, "diagnostics": vec![problem(&src, &d, units)],

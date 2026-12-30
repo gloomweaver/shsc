@@ -35,7 +35,7 @@ pub struct Engine {
     pub lib: PathBuf,
     /// Extra source folders, from `-i`.
     pub dirs: Vec<PathBuf>,
-    /// Reads a project with a `shsc.yaml`.
+    /// Reads a project with a `shsc.toml`.
     /// For a file outside of one, the packages that it names.
     pub units: FindUnits,
     projects: HashMap<PathBuf, Project>,
@@ -83,11 +83,11 @@ impl Known {
 /// How many of them to keep.
 const FIRSTS: usize = 3;
 
-/// A project with a `shsc.yaml`, and when that and the lockfile were changed.
+/// A project with a `shsc.toml`, and when that and the lockfile were changed.
 struct Project {
     stamp: Stamps,
     units: Vec<Unit>,
-    /// Without a `shsc.yaml`: what the imports of a file name.
+    /// Without a `shsc.toml`: what the imports of a file name.
     named: Vec<Named>,
 }
 type Stamps = Vec<Option<std::time::SystemTime>>;
@@ -179,7 +179,7 @@ impl Engine {
         if file.starts_with(&self.lib) {
             return (vec![Unit::default()], front::load::LIB);
         }
-        let dir = file.ancestors().skip(1).find(|d| d.join("shsc.yaml").is_file()).map(Path::to_path_buf);
+        let dir = file.ancestors().skip(1).find(|d| is_project(d)).map(Path::to_path_buf);
         let Some(dir) = dir else {
             for p in self.projects.values() {
                 let k = p.units.iter().skip(1).position(|u| u.dirs.iter().any(|d| file.starts_with(d)));
@@ -266,7 +266,7 @@ impl Engine {
         out.push(dir.clone());
         out.extend(self.dirs.iter().cloned());
         // A project of shsc says itself where its modules are.
-        for a in dir.ancestors().take_while(|a| !a.join("shsc.yaml").is_file()) {
+        for a in dir.ancestors().take_while(|a| !is_project(a)) {
             let cabal = std::fs::read_dir(a).ok().and_then(|d| {
                 d.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "cabal") && p.is_file())
             });
@@ -651,7 +651,7 @@ impl Engine {
     /// Where the Haskell side of a name of `import C` can be read.
     pub fn binding(&mut self, file: &Path, out: &rename::Output, r: Ref) -> Option<Def> {
         let (c, i) = header(out, r, &self.names)?;
-        let project = file.ancestors().skip(1).find(|d| d.join("shsc.yaml").is_file());
+        let project = file.ancestors().skip(1).find(|d| is_project(d));
         let (p, v) = c.write_view(project)?;
         let (lo, hi) = match i {
             Some(i) => v.find(&i.name, i.is_type)?,
@@ -703,8 +703,13 @@ fn there(address: &str, file: &Path) -> bool {
     front::load::REMOTE.get().is_some_and(|get| get(address, file).is_ok())
 }
 
+/// The second file is from when that was YAML. It is still read.
+pub fn is_project(dir: &Path) -> bool {
+    ["shsc.toml", "shsc.yaml"].iter().any(|f| dir.join(f).is_file())
+}
+
 fn stamps(dir: &Path, more: &[PathBuf]) -> Stamps {
-    let files = ["shsc.yaml", "shsc.lock"].iter().map(|f| dir.join(f)).chain(more.iter().cloned());
+    let files = ["shsc.toml", "shsc.yaml", "shsc.lock"].iter().map(|f| dir.join(f)).chain(more.iter().cloned());
     files.map(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok()).collect()
 }
 

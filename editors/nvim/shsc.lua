@@ -43,7 +43,7 @@ vim.lsp.config("shsc", {
       if from then return done(from.root_dir) end
     end
     local cabal = function(name) return name:match("%.cabal$") ~= nil end
-    done(vim.fs.root(buf, "shsc.yaml") or vim.fs.root(buf, cabal) or vim.fs.root(buf, { "cabal.project", "stack.yaml", ".git" }) or vim.fs.dirname(file))
+    done(vim.fs.root(buf, { "shsc.toml", "shsc.yaml" }) or vim.fs.root(buf, cabal) or vim.fs.root(buf, { "cabal.project", "stack.yaml", ".git" }) or vim.fs.dirname(file))
   end,
 })
 vim.lsp.enable("shsc")

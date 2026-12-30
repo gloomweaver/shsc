@@ -1,32 +1,31 @@
-//! `shsc.yaml`, which people write.
+//! `shsc.toml`, which people write.
 //!
-//! ```yaml
-//! name: hello
-//! version: 0.1.0
-//! source: src
-//! extensions: [LambdaCase]
+//! ```toml
+//! name = "hello"
+//! version = "0.1.0"
+//! source = "src"
+//! extensions = ["LambdaCase"]
 //!
-//! bins:
-//!   - name: server
-//!     main: app/Server.hs
+//! [[bins]]
+//! name = "server"
+//! main = "app/Server.hs"
 //!
-//! dependencies:
-//!   split: ^>=0.2.5
-//!   github.com/user/repo: v1.2
+//! [dependencies]
+//! split = "^>=0.2.5"
+//! "github.com/user/repo" = "v1.2"
 //!
-//! flags:
-//!   split: {fast: true}
+//! [flags]
+//! split = {fast = true}
 //!
-//! c-libs:
-//!   sqlite3: ">=3.40"
-//!   mine: {cflags: -I/opt/mine/include, libs: -L/opt/mine/lib -lmine}
-//!   vec: {sources: [cbits/vec.c]}
-//!   github.com/raysan5/raylib: "5.5"
-//!   github.com/lua/lua: {ref: v5.4.7, make: a, library: [liblua.a]}
+//! [c-libs]
+//! sqlite3 = ">=3.40"
+//! mine = {cflags = "-I/opt/mine/include", libs = "-L/opt/mine/lib -lmine"}
+//! vec = {sources = ["cbits/vec.c"]}
+//! "github.com/raysan5/raylib" = "5.5"
+//! "github.com/lua/lua" = {ref = "v5.4.7", make = "a", library = ["liblua.a"]}
 //!
-//! profiles:
-//!   release:
-//!     optimize: true
+//! [profiles.release]
+//! optimize = true
 //! ```
 use crate::cabal::{self, Newer};
 use crate::clib::{self, CLib, Origin};
@@ -35,11 +34,17 @@ use crate::github::Repo;
 use crate::solve::Flags;
 use crate::store::{io, write_file};
 use crate::version::{Range, Version};
-use crate::yaml::{self, at, Node};
+use crate::node::{at, Node, Val};
+use crate::{old, toml};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub const FILE: &str = "shsc.yaml";
+pub const FILE: &str = "shsc.toml";
+
+/// Whether a folder is a project. The file can be one of before.
+pub fn is_project(dir: &Path) -> bool {
+    [FILE, old::YAML].iter().any(|f| dir.join(f).is_file())
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Require {
@@ -114,22 +119,21 @@ impl Require {
             Require::Hackage { name, .. } | Require::Path { name, .. } => name.clone(),
         }
     }
-    /// Key and value under `dependencies`.
+    /// Name and value under `dependencies`, the value as TOML.
     pub fn entry(&self) -> (String, String) {
-        use yaml::quote;
-        let quote = |s: &str| quote(if s == Range::Any.to_string() { "*" } else { s });
+        let quote = |s: &str| toml::quote(if s == Range::Any.to_string() { "*" } else { s });
         match self {
             Require::Hackage { name, libs, range } if *libs == [""] => (name.clone(), quote(&range.to_string())),
             Require::Hackage { name, libs, range } => (format!("{name}:{{{}}}", libs.join(",")), quote(&range.to_string())),
             Require::Github { repo, at } => (repo.url(), quote(at)),
-            Require::Path { name, path } => (name.clone(), format!("{{path: {}}}", if path.contains([',', '}', ']']) { format!("\"{}\"", path.replace('\\', "\\\\").replace('"', "\\\"")) } else { quote(path) })),
+            Require::Path { name, path } => (name.clone(), format!("{{path = {}}}", toml::quote(path))),
         }
     }
     fn read(k: &Node, v: &Node) -> Result<Require, String> {
         let key = k.word()?;
         if key.starts_with("github.com/") {
             let (repo, None) = Repo::parse(key).or_else(|e| at(k.line, e))? else {
-                return at(k.line, "write the tag, branch or commit behind the colon");
+                return at(k.line, "write the tag, branch or commit as the value");
             };
             return match v.word() {
                 Ok(r) if !r.is_empty() && !r.contains(char::is_whitespace) => Ok(Require::Github { repo, at: r.into() }),
@@ -160,31 +164,56 @@ impl Manifest {
     pub fn find(dir: &Path) -> Result<Option<Manifest>, String> {
         let dir = std::fs::canonicalize(dir).map_err(|e| io(dir, e))?;
         for d in dir.ancestors() {
-            if d.join(FILE).is_file() {
-                return Manifest::read(d).map(Some);
+            let Some(old) = [old::YAML, old::MOD].into_iter().find(|f| d.join(f).is_file()) else {
+                if d.join(FILE).is_file() {
+                    return Manifest::read(d).map(Some);
+                }
+                continue;
+            };
+            let file = d.join(FILE);
+            let new = !file.exists();
+            let m = Manifest::read(d)?;
+            if new {
+                // It is read as it is where nothing can be written.
+                if let Err(e) = m.save().and_then(|()| old::update_lock(d)) {
+                    eprintln!("note: {old} should become {FILE}, but {e}");
+                    return Ok(Some(m));
+                }
+                eprintln!("note: wrote {} from {old}, which is not used any more; you can delete that", file.display());
+            } else {
+                static ONCE: std::sync::Once = std::sync::Once::new();
+                ONCE.call_once(|| eprintln!("note: {} is not used, because there is a {FILE}; you can delete it", d.join(old).display()));
             }
-            let old = d.join(crate::old::FILE);
-            if old.is_file() {
-                let text = std::fs::read_to_string(&old).map_err(|e| io(&old, e))?;
-                let text = crate::old::manifest(&text).map_err(|e| format!("{}:{e}", old.display()))?;
-                let m = Manifest::parse(d, text).map_err(|e| format!("{}, as {FILE}:{e}", old.display()))?;
-                m.save()?;
-                eprintln!("note: wrote {} from {}, which is not used any more; you can delete that", d.join(FILE).display(), crate::old::FILE);
-                return Ok(Some(m));
-            }
+            return Ok(Some(m));
         }
         Ok(None)
     }
 
+    /// Reads the file of a project, or one of before as if it were that. Writes nothing.
     pub fn read(dir: &Path) -> Result<Manifest, String> {
-        let p = dir.join(FILE);
+        let old = [old::YAML, old::MOD].into_iter().map(|f| dir.join(f)).find(|p| p.is_file());
+        let p = old.filter(|_| !dir.join(FILE).exists()).unwrap_or(dir.join(FILE));
         let text = std::fs::read_to_string(&p).map_err(|e| io(&p, e))?;
-        Manifest::parse(dir, text).map_err(|e| format!("{}:{e}", p.display()))
+        let bad = |e: String| format!("{}:{e}", p.display());
+        let text = match p.file_name().and_then(|n| n.to_str()) {
+            Some(old::YAML) => {
+                // For errors with lines of that file.
+                Manifest::of(dir, &crate::yaml::parse(&text).map_err(bad)?).map_err(bad)?;
+                old::yaml(&text)
+            }
+            Some(old::MOD) => old::manifest(&text).and_then(|t| old::yaml(&t)),
+            _ => Ok(text),
+        };
+        Manifest::parse(dir, text.map_err(bad)?).map_err(bad)
     }
 
     pub fn parse(dir: &Path, text: String) -> Result<Manifest, String> {
+        let m = Manifest::of(dir, &toml::parse(&text)?)?;
+        Ok(Manifest { text, ..m })
+    }
+
+    pub(crate) fn of(dir: &Path, root: &Node) -> Result<Manifest, String> {
         let mut m = Manifest { dir: dir.to_path_buf(), version: "0".into(), ..Manifest::default() };
-        let root = yaml::parse(&text)?;
         for (k, v) in root.only(&["name", "version", "source", "extensions", "cpp-options", "include-dirs", "data-dir", "bins", "dependencies", "allow-newer", "index-state", "flags", "c-libs", "profiles"])? {
             match k.word()? {
                 "name" => m.name = named(v, package_name, "a package")?,
@@ -237,9 +266,11 @@ impl Manifest {
                         m.requires.push(r);
                     }
                 }
-                "allow-newer" => match v.word() {
-                    Ok("true") => m.newer = Newer(vec!["*".into()]),
-                    Ok("false") => {}
+                "allow-newer" => match &v.v {
+                    Val::Bool(true) => m.newer = Newer(vec!["*".into()]),
+                    Val::Bool(false) => {}
+                    Val::Word(w) if w == "true" => m.newer = Newer(vec!["*".into()]),
+                    Val::Word(w) if w == "false" => {}
                     _ => {
                         for w in v.words()? {
                             let ok = |n: &str| n == "*" || package_name(n);
@@ -250,7 +281,7 @@ impl Manifest {
                         }
                     }
                 },
-                "index-state" => match v.word().ok().and_then(Moment::parse) {
+                "index-state" => match v.text().ok().and_then(Moment::parse) {
                     None => return at(v.line, "write a date such as 2018-05-01, or a time such as 2018-05-01T12:00:00Z"),
                     m2 => m.state = m2,
                 },
@@ -284,8 +315,13 @@ impl Manifest {
         if m.name.is_empty() {
             return at(1, "the project has no `name'");
         }
-        m.text = text;
         Ok(m)
+    }
+
+    /// Whether this would be right as (part of) a `shsc.yaml`.
+    pub(crate) fn reads_yaml(text: &str) -> bool {
+        let named = if text.lines().any(|l| l.starts_with("name:")) { text.to_string() } else { format!("name: x\n{text}") };
+        crate::yaml::parse(&named).and_then(|n| Manifest::of(Path::new(""), &n)).is_ok()
     }
 
     /// Whether to go through C and clang in this profile.
@@ -302,20 +338,22 @@ impl Manifest {
             (None, None) => return Ok(false),
             (Some(i), None) => {
                 want.remove(i);
-                yaml::change(&self.text, "dependencies", i, None)?
+                toml::change(&self.text, "dependencies", i, None)?
             }
             (Some(i), Some(n)) => {
-                let text = yaml::change(&self.text, "dependencies", i, Some(&n.entry().1))?;
+                let text = toml::change(&self.text, "dependencies", i, Some(&n.entry().1))?;
                 want[i] = n;
                 text
             }
             (None, Some(n)) => {
                 let (k, v) = n.entry();
                 want.push(n);
-                yaml::add(&self.text, "dependencies", &format!("{}: {v}", yaml::quote(&k)), false)?
+                toml::add(&self.text, "dependencies", &k, &v)?
             }
         };
-        let m = Manifest::parse(&self.dir, text).ok().filter(|m| m.requires.iter().map(Require::entry).eq(want.iter().map(Require::entry)));
+        // An entry can get another place when it is written in another way.
+        let entries = |l: &[Require]| l.iter().map(Require::entry).collect::<BTreeMap<_, _>>();
+        let m = Manifest::parse(&self.dir, text).ok().filter(|m| entries(&m.requires) == entries(&want));
         let m = m.ok_or_else(|| format!("cannot change the dependencies in {FILE} the way they are written there; please do it by hand"))?;
         *self = Manifest { assume: std::mem::take(&mut self.assume), prefer: std::mem::take(&mut self.prefer), tries: self.tries, ..m };
         Ok(i.is_some())
@@ -329,22 +367,22 @@ impl Manifest {
         match (i, new) {
             (None, None) => return Ok(false),
             (Some(i), Some(l)) if library_entry(&l).0 == library_entry(&want[i]).0 => {
-                text = yaml::change(&text, "c-libs", i, Some(&library_entry(&l).1))?;
+                text = toml::change(&text, "c-libs", i, Some(&library_entry(&l).1))?;
                 want[i] = l;
             }
             (i, new) => {
                 if let Some(i) = i {
                     want.remove(i);
-                    text = yaml::change(&text, "c-libs", i, None)?;
+                    text = toml::change(&text, "c-libs", i, None)?;
                 }
                 if let Some(l) = new {
                     let (k, v) = library_entry(&l);
-                    text = yaml::add(&text, "c-libs", &format!("{}: {v}", yaml::quote(&k)), false)?;
+                    text = toml::add(&text, "c-libs", &k, &v)?;
                     want.push(l);
                 }
             }
         }
-        let m = Manifest::parse(&self.dir, text).ok().filter(|m| m.links == want);
+        let m = Manifest::parse(&self.dir, text).ok().filter(|m| m.links.len() == want.len() && want.iter().all(|l| m.links.contains(l)));
         let m = m.ok_or_else(|| format!("cannot change the c-libs in {FILE} the way they are written there; please do it by hand"))?;
         *self = Manifest { assume: std::mem::take(&mut self.assume), prefer: std::mem::take(&mut self.prefer), tries: self.tries, ..m };
         Ok(i.is_some())
@@ -419,7 +457,7 @@ impl Manifest {
     }
 }
 
-/// `NAME: RANGE`, `github.com/USER/REPO: REF`, or a map with more to say.
+/// `NAME = RANGE`, `"github.com/USER/REPO" = REF`, or a table with more to say.
 fn library(k: &Node, v: &Node) -> Result<CLib, String> {
     let mut l = CLib { name: k.word()?.into(), ..CLib::default() };
     let range = |v: &Node| clib::range(v.word()?).or_else(|e| at(v.line, e));
@@ -481,7 +519,7 @@ fn library(k: &Node, v: &Node) -> Result<CLib, String> {
     }
     if github {
         let (repo, None) = Repo::parse(&l.name).or_else(|e| at(k.line, e))? else {
-            return at(k.line, "write the tag, branch or commit behind the colon");
+            return at(k.line, "write the tag, branch or commit as the value");
         };
         let r = match r.map(Node::word) {
             Some(Ok(w)) if !w.is_empty() && !w.contains(char::is_whitespace) => w.to_string(),
@@ -501,27 +539,26 @@ fn library(k: &Node, v: &Node) -> Result<CLib, String> {
 pub fn repo_name(r: &Repo) -> String {
     r.dir.rsplit('/').next().filter(|d| !d.is_empty()).or(r.path.split('/').nth(1)).unwrap_or("").into()
 }
-/// Key and value under `c-libs`.
+/// Name and value under `c-libs`, the value as TOML.
 pub fn library_entry(l: &CLib) -> (String, String) {
-    // In a flow map a comma would end a value, so most have quotes.
-    let text = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
+    let text = toml::quote;
     let mut s = Vec::new();
     let (key, short) = match &l.origin {
         Origin::Github { repo, at } => {
-            s.push(format!("ref: {}", text(at)));
-            (repo.url(), yaml::quote(at))
+            s.push(format!("ref = {}", text(at)));
+            (repo.url(), text(at))
         }
         Origin::Path(p) => {
             if !p.is_empty() {
-                s.push(format!("path: {}", text(p)));
+                s.push(format!("path = {}", text(p)));
             }
             (l.name.clone(), String::new())
         }
         Origin::System => {
             if !l.range.is_empty() {
-                s.push(format!("version: {}", yaml::quote(&l.range)));
+                s.push(format!("version = {}", text(&l.range)));
             }
-            (l.name.clone(), yaml::quote(if l.range.is_empty() { "*" } else { &l.range }))
+            (l.name.clone(), text(if l.range.is_empty() { "*" } else { &l.range }))
         }
     };
     if !short.is_empty() && l.plain() {
@@ -529,16 +566,16 @@ pub fn library_entry(l: &CLib) -> (String, String) {
     }
     let list = |s: &mut Vec<String>, k: &str, l: &[String]| {
         if !l.is_empty() {
-            s.push(format!("{k}: [{}]", l.iter().map(|w| if w.contains([',', ' ']) { text(w) } else { yaml::quote(w) }).collect::<Vec<_>>().join(", ")));
+            s.push(format!("{k} = [{}]", l.iter().map(|w| text(w)).collect::<Vec<_>>().join(", ")));
         }
     };
     list(&mut s, "sources", &l.sources);
     if !l.build.is_empty() {
-        s.push(format!("build: {}", l.build));
+        s.push(format!("build = {}", text(&l.build)));
     }
     for (k, l) in [("cmake", &l.cmake), ("meson", &l.meson)] {
         if !l.is_empty() {
-            s.push(format!("{k}: {{{}}}", l.iter().map(|(k, v)| format!("{}: {}", yaml::quote(k), text(v))).collect::<Vec<_>>().join(", ")));
+            s.push(format!("{k} = {{{}}}", l.iter().map(|(k, v)| format!("{} = {}", toml::key(k), text(v))).collect::<Vec<_>>().join(", ")));
         }
     }
     list(&mut s, "commands", &l.commands);
@@ -546,7 +583,7 @@ pub fn library_entry(l: &CLib) -> (String, String) {
     list(&mut s, "include", &l.include);
     for (k, f) in [("configure", &l.configure), ("make", &l.make), ("cflags", &l.cflags), ("libs", &l.libs)] {
         if !f.is_empty() {
-            s.push(format!("{k}: {}", text(&clib::join(f))));
+            s.push(format!("{k} = {}", text(&clib::join(f))));
         }
     }
     (key, format!("{{{}}}", s.join(", ")))
@@ -599,12 +636,12 @@ mod tests {
 
     #[test]
     fn manifest() {
-        let src = "# my project\nname: demo\nversion: 1.10\nsource: src\ndependencies:\n  split: ^>=0.2 # why\n  github.com/a/b/c: v1\nflags:\n  split: {x: true, y: false}\nprofiles:\n  dev: {optimize: true}\n";
+        let src = "# my project\nname = \"demo\"\nversion = \"1.10\"\nsource = \"src\"\n[dependencies]\nsplit = \"^>=0.2\" # why\n\"github.com/a/b/c\" = \"v1\"\n\n[flags]\nsplit = {x = true, y = false}\n[profiles]\ndev = {optimize = true}\n";
         let mut m = Manifest::parse(Path::new("/p"), src.into()).unwrap();
         assert_eq!((m.version.as_str(), m.requires.len(), m.flags["split"]["x"], m.flags["split"]["y"]), ("1.10", 2, true, false));
         assert_eq!((m.optimize(false), m.optimize(true)), (true, true));
         let new = |k: &str, v: &str| {
-            let n = yaml::parse(&format!("{k}: {}", yaml::quote(v))).unwrap();
+            let n = toml::parse(&format!("{} = {}", toml::key(k), toml::quote(v))).unwrap();
             let (k, v) = &n.map().unwrap()[0];
             Require::read(k, v).unwrap()
         };
@@ -613,21 +650,22 @@ mod tests {
         assert_eq!(m.set(&new("github.com/a/b/c", "x"), None), Ok(true));
         let any = Require::Hackage { name: "open".into(), libs: vec![String::new()], range: Range::Any };
         assert_eq!((m.set(&any, Some(any.clone())), m.set(&any, None)), (Ok(false), Ok(true)));
-        assert_eq!(m.text, src.replace("^>=0.2", "==0.2.3").replace("  github.com/a/b/c: v1\n", "  mtl: \">=2.3 && <3\"\n"));
+        assert_eq!(m.text, src.replace("^>=0.2", "==0.2.3").replace("\"github.com/a/b/c\" = \"v1\"\n", "mtl = \">=2.3 && <3\"\n"));
         for (bad, why) in [
-            ("name: a\nbins:\n  - name: x\n    main: ../x.hs", "4: `../x.hs' is not a path"),
-            ("name: a\nbins:\n  - name: x", "3: this program has no `main'"),
-            ("name: a\nbins:\n  - {name: x, main: a.hs}\n  - {name: x, main: b.hs}", "4: there are two programs"),
-            ("name: a\nfoo: b", "2: unknown key `foo'; there are name, version"),
-            ("name: a\nversion: one", "2: `one' is not a version"),
-            ("version: 1", "1: the project has no `name'"),
-            ("name: 1-2", "1: `1-2' cannot be"),
-            ("name: a\ndependencies:\n  x: >=", "3: "),
-            ("name: a\ndependencies:\n  x: 1.2", "3: write `^>=1.2'"),
-            ("name: a\ndependencies: [x]", "2: `name: value' is expected"),
-            ("name: a\ndependencies:\n  github.com/a/b:\n", "3: write one tag"),
-            ("name: a\nprofiles:\n  release:\n    optimize: 3", "4: write `true' or `false', not `3'"),
-            ("name: a\nprofiles:\n  test: {}", "3: unknown key `test'; there are dev, release"),
+            ("name = \"a\"\n[[bins]]\nname = \"x\"\nmain = \"../x.hs\"", "4: `../x.hs' is not a path"),
+            ("name = \"a\"\n[[bins]]\nname = \"x\"", "2: this program has no `main'"),
+            ("name = \"a\"\n[[bins]]\nname = \"x\"\nmain = \"a.hs\"\n[[bins]]\nname = \"x\"\nmain = \"b.hs\"", "6: there are two programs"),
+            ("name = \"a\"\nfoo = \"b\"", "2: unknown key `foo'; there are name, version"),
+            ("name = \"a\"\nversion = \"one\"", "2: `one' is not a version"),
+            ("name = \"a\"\nversion = 1.10", "2: write quotes around it: \"1.10\""),
+            ("version = \"1\"", "1: the project has no `name'"),
+            ("name = \"1-2\"", "1: `1-2' cannot be"),
+            ("name = \"a\"\n[dependencies]\nx = \">=\"", "3: "),
+            ("name = \"a\"\n[dependencies]\nx = \"1.2\"", "3: write `^>=1.2'"),
+            ("name = \"a\"\ndependencies = [\"x\"]", "2: a table of names and values is expected"),
+            ("name = \"a\"\n[dependencies]\n\"github.com/a/b\" = \"\"", "3: write one tag"),
+            ("name = \"a\"\n[profiles.release]\noptimize = 3", "3: write `true' or `false', not `3'"),
+            ("name = \"a\"\n[profiles.test]", "2: unknown key `test'; there are dev, release"),
         ] {
             let e = Manifest::parse(Path::new("/p"), bad.into()).unwrap_err();
             assert!(e.starts_with(why), "{bad}: {e}");
@@ -636,14 +674,15 @@ mod tests {
 
     #[test]
     fn libraries() {
-        let src = "name: a\nc-libs:\n  sqlite3: \">=3.40\" # the database\n  mine:\n    libs: -L/l -lmine\n";
+        let src = "name = \"a\"\n[c-libs]\nsqlite3 = \">=3.40\" # the database\n[c-libs.mine]\nlibs = \"-L/l -lmine\"\n";
         let mut m = Manifest::parse(Path::new("/p"), src.into()).unwrap();
         assert_eq!((m.links[0].range.as_str(), &m.links[1].libs[..]), (">=3.40", &["-L/l".to_string(), "-lmine".into()][..]));
         let odd = CLib { name: "odd".into(), cflags: vec!["-I/a b, \"c\"".into(), "-DX={1}".into()], libs: vec!["-lodd".into()], ..CLib::default() };
         let any = CLib { name: "any".into(), ..CLib::default() };
         assert_eq!((m.set_link("odd", Some(odd.clone())), m.set_link("any", Some(any.clone()))), (Ok(false), Ok(false)));
-        assert_eq!(m.links[2..], [odd, any]);
-        assert!(m.text.ends_with("  any: \"*\"\n"), "{}", m.text);
+        assert_eq!(m.links.len(), 4);
+        assert!(m.links.contains(&odd) && m.links.contains(&any));
+        assert!(m.text.contains("\nany = \"*\"\n"), "{}", m.text);
         let new = CLib { name: "sqlite3".into(), range: "<4".into(), ..CLib::default() };
         assert_eq!(m.set_link("sqlite3", Some(new)), Ok(true));
         for n in ["mine", "odd", "any"] {
@@ -652,29 +691,28 @@ mod tests {
         assert_eq!(Manifest::parse(Path::new("/p"), m.text.clone()).unwrap().links[0].range, "<4");
         assert!(m.text.ends_with(" # the database\n"), "{}", m.text);
         for (bad, why) in [
-            ("{a: '*', a: '*'}", "2: "),
-            ("{-x: '*'}", "2: `-x' cannot be the name"),
-            ("{x: 3.4}", "2: write `>=3.4'"),
-            ("{x: {cflags: -fplugin=e.so}}", "2: the flag `-fplugin=e.so' is not accepted"),
-            ("{x: {libs: '-Wl,-plugin,e.so'}}", "2: the flag"),
-            ("{x: {flags: y}}", "2: unknown key `flags'"),
-            ("{x: {cmake: {A: 1}}}", "2: say with `path'"),
-            ("{x: {sources: [-o.c]}}", "2: `-o.c' is not a C file"),
-            ("{x: {sources: [a.c], version: '>1'}}", "2: `version' is for"),
-            ("{x: {path: a, cmake: {'A B': 1}}}", "2: `A B' is not the name"),
-            ("{github.com/a/b: }", "2: write one tag"),
-            ("{github.com/a: v1}", "2: `github.com/a' is not"),
-            ("{github.com/a/b: v1, b: '*'}", "2: `b' is there twice"),
-            ("[x]", "2: `name: value' is expected"),
+            ("a = \"*\"\na = \"*\"", "4: "),
+            ("-x = \"*\"", "3: `-x' cannot be the name"),
+            ("x = \"3.4\"", "3: write `>=3.4'"),
+            ("x = {cflags = \"-fplugin=e.so\"}", "3: the flag `-fplugin=e.so' is not accepted"),
+            ("x = {libs = \"-Wl,-plugin,e.so\"}", "3: the flag"),
+            ("x = {flags = \"y\"}", "3: unknown key `flags'"),
+            ("x = {cmake = {A = \"1\"}}", "3: say with `path'"),
+            ("x = {sources = [\"-o.c\"]}", "3: `-o.c' is not a C file"),
+            ("x = {sources = [\"a.c\"], version = \">1\"}", "3: `version' is for"),
+            ("x = {path = \"a\", cmake = {\"A B\" = \"1\"}}", "3: `A B' is not the name"),
+            ("\"github.com/a/b\" = \"\"", "3: write one tag"),
+            ("\"github.com/a\" = \"v1\"", "3: `github.com/a' is not"),
+            ("\"github.com/a/b\" = \"v1\"\nb = \"*\"", "4: `b' is there twice"),
         ] {
-            let e = Manifest::parse(Path::new("/p"), format!("name: a\nc-libs: {bad}")).unwrap_err();
+            let e = Manifest::parse(Path::new("/p"), format!("name = \"a\"\n[c-libs]\n{bad}")).unwrap_err();
             assert!(e.starts_with(why), "{bad}: {e}");
         }
     }
 
     #[test]
     fn libraries_from_source() {
-        let mut m = Manifest::parse(Path::new("/p"), "name: a\n".into()).unwrap();
+        let mut m = Manifest::parse(Path::new("/p"), "name = \"a\"\n".into()).unwrap();
         let repo = Repo::parse("github.com/raysan5/raylib").unwrap().0;
         let git = |at: &str| CLib { name: "raylib".into(), origin: Origin::Github { repo: repo.clone(), at: at.into() }, ..CLib::default() };
         let vec = CLib { name: "vec".into(), origin: Origin::Path(String::new()), sources: vec!["cbits/vec.c".into(), "a b.c".into()], ..CLib::default() };
@@ -686,10 +724,10 @@ mod tests {
             m.set_link(&l.name, Some(l.clone())).unwrap();
         }
         assert_eq!(m.links, [git("5.5"), vec, dir, odd, auto]);
-        assert!(m.text.contains("\nc-libs:\n  github.com/raysan5/raylib: \"5.5\"\n  vec: {sources: [cbits/vec.c, \"a b.c\"]}\n"), "{}", m.text);
+        assert!(m.text.contains("\n[c-libs]\n\"github.com/raysan5/raylib\" = \"5.5\"\nvec = {sources = [\"cbits/vec.c\", \"a b.c\"]}\n"), "{}", m.text);
         assert_eq!((m.set_link("odd", None), m.set_link("auto", None)), (Ok(true), Ok(true)));
-        for (bad, why) in [("build: ninja", "no build system that shsc knows"), ("build: make, cmake: {A: b}", "built with make, so `cmake' has no use"), ("sources: [a.c], commands: [x]", "keep one"), ("library: [../a.a]", "not a path inside"), ("library: [a.o]", "not the file of a library")] {
-            let e = Manifest::parse(Path::new("/p"), format!("name: a\nc-libs:\n  x: {{path: x, {bad}}}\n")).unwrap_err();
+        for (bad, why) in [("build = \"ninja\"", "no build system that shsc knows"), ("build = \"make\", cmake = {A = \"b\"}", "built with make, so `cmake' has no use"), ("sources = [\"a.c\"], commands = [\"x\"]", "keep one"), ("library = [\"../a.a\"]", "not a path inside"), ("library = [\"a.o\"]", "not the file of a library")] {
+            let e = Manifest::parse(Path::new("/p"), format!("name = \"a\"\n[c-libs]\nx = {{path = \"x\", {bad}}}\n")).unwrap_err();
             assert!(e.contains(why), "{bad}: {e}");
         }
         assert_eq!((m.set_link("vec", None), m.set_link("raylib", None), m.set_link("dir", None)), (Ok(true), Ok(true), Ok(true)));
@@ -698,7 +736,7 @@ mod tests {
 
     #[test]
     fn programs() {
-        let m = Manifest::parse(Path::new("/p"), "name: a\nbins:\n- name: x\n  main: X.hs\n- name: y\n  main: Y.hs\n".into()).unwrap();
+        let m = Manifest::parse(Path::new("/p"), "name = \"a\"\n[[bins]]\nname = \"x\"\nmain = \"X.hs\"\n[[bins]]\nname = \"y\"\nmain = \"Y.hs\"\n".into()).unwrap();
         assert_eq!(m.bin(Some("y")).unwrap().main, Path::new("/p/Y.hs"));
         assert!(m.bin(None).unwrap_err().ends_with("--bin NAME: x, y"));
         assert!(m.bin(Some("z")).unwrap_err().ends_with("there are: x, y"));
