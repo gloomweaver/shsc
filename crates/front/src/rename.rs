@@ -262,6 +262,12 @@ pub struct Renamer<'a> {
     lists: Option<[VarId; 3]>,
     /// With `RebindableSyntax`, syntax means the names in scope.
     rebind: bool,
+    /// Types may be arguments: RequiredTypeArguments.
+    pub required: bool,
+    /// NamedWildCards: `_a` in a type is anything.
+    named_wild: bool,
+    /// Inside of a kind, where `forall k ->` asks for nothing.
+    in_kind: bool,
     /// The module whose functions the `do` around here uses, if it names one.
     do_from: Sym,
     /// Selectors of fields whose type has a hidden type variable: only for patterns.
@@ -349,6 +355,9 @@ pub fn resume(
         quals,
         lists: None,
         rebind: false,
+        required: false,
+        named_wild: false,
+        in_kind: false,
         do_from: Sym(0),
         hidden,
         q: Default::default(),
@@ -752,6 +761,10 @@ impl<'a> Renamer<'a> {
         self.m = i;
         self.a = &src.ast;
         self.in_derived = false;
+        self.required = src.ast.exts.iter().any(|e| self.names.str(*e) == "RequiredTypeArguments");
+        self.h.uses_required |= self.required;
+        self.in_kind = false;
+        self.named_wild = src.ast.exts.iter().any(|e| self.names.str(*e) == "NamedWildCards");
         self.val_cache.clear();
         self.ty_cache.clear();
         self.uses.clear();
@@ -830,6 +843,9 @@ impl<'a> Renamer<'a> {
         }
         self.instance_bodies();
         self.typed_defaults();
+        if self.required {
+            self.term_types(before[0], before[1]);
+        }
         self.inline_pragmas(&src.ast.inline, before[2]);
         let after = count(&self.h);
         let [exprs, pats, vars] = [0, 1, 2].map(|k| before[k]..after[k]);
@@ -941,6 +957,7 @@ impl<'a> Renamer<'a> {
         let args = self.mk([vars[0]]);
         let tail = self.t(HTy::App(list, args), sp);
         add(self, "[]", 1, &[("[]", vec![]), (":", vec![vars[0], tail])]);
+        add(self, REQUIRED, 1, &[(REQUIRED, vec![])]);
     }
 
     fn fill_known(&mut self) {
@@ -1987,7 +2004,9 @@ impl<'a> Renamer<'a> {
             }
         }
         let n = self.errors.len();
+        let outer = std::mem::replace(&mut self.in_kind, true);
         let k = self.ty(t);
+        self.in_kind = outer;
         if self.errors.len() > n {
             self.errors.truncate(n);
             return Kind::Unknown;
@@ -2008,6 +2027,7 @@ impl<'a> Renamer<'a> {
                     braced.extend(self.braced(vs));
                     k = r;
                 }
+                Type::Fun(a, r) if self.a.is_required(a, self.names) => k = r,
                 Type::Fun(a, r) if l.len() < n => {
                     l.push(self.kind(a));
                     k = r;
@@ -2115,6 +2135,14 @@ impl<'a> Renamer<'a> {
         });
         TyConId(self.h.tycons.len() as u32 - 1)
     }
+    fn type_lit(&mut self, lit: &Lit) -> TyConId {
+        if let Some(x) = self.ty_lits.iter().find(|x| x.0 == *lit) {
+            return x.1;
+        }
+        let c = self.type_atom(&syntax::dump::lit_text(lit, self.names), Some(lit.clone()));
+        self.ty_lits.push((lit.clone(), c));
+        c
+    }
     fn known_con(&mut self, name: &str) -> Option<DConId> {
         let s = self.names.intern(name);
         match self.scopes[0].tops.vals.get(&s) {
@@ -2193,7 +2221,14 @@ impl<'a> Renamer<'a> {
         let span = self.a.type_span(t);
         let node = match self.a[t] {
             Type::Var(s) if self.kinds.contains(&s) => HTy::Con(self.h.known.any),
+            Type::Var(s) if self.named_wild && self.names.str(s).starts_with('_') => HTy::Hole,
             Type::Var(s) => HTy::Var(s),
+            Type::Con(n) if self.names.str(n.n) == REQUIRED => {
+                if !self.required && !self.in_derived {
+                    self.err(span, "`forall ... ->' in the type of a term needs RequiredTypeArguments");
+                }
+                HTy::Con(self.h.known.t_required)
+            }
             // Without a tick a constructor is meant when there is no such type.
             Type::Con(n) if self.find_ty(n).is_empty() && (matches!(self.find_val(n)[..], [Val::Con(_)]) || self.builtin_con(n.n).is_some()) => self.promoted_name(n, span),
             Type::Con(n) => match self.tyname(n, span) {
@@ -2206,6 +2241,7 @@ impl<'a> Renamer<'a> {
                 let l = self.tys(l);
                 HTy::App(f, self.mk(l))
             }
+            Type::Fun(a, b) if self.in_kind && self.a.is_required(a, self.names) => return self.ty(b),
             Type::Fun(a, b) => {
                 let a = self.ty(a);
                 HTy::Fun(a, self.ty(b))
@@ -2295,14 +2331,7 @@ impl<'a> Renamer<'a> {
             }
             Type::Lit(l) => {
                 let lit = &self.a.lits[l.0 as usize];
-                HTy::Con(match self.ty_lits.iter().find(|x| x.0 == *lit) {
-                    Some(x) => x.1,
-                    None => {
-                        let c = self.type_atom(&syntax::dump::lit_text(lit, self.names), Some(lit.clone()));
-                        self.ty_lits.push((lit.clone(), c));
-                        c
-                    }
-                })
+                HTy::Con(self.type_lit(lit))
             }
             Type::Wild => HTy::Hole,
             Type::Splice(e) => {
@@ -3368,6 +3397,18 @@ impl<'a> Renamer<'a> {
         for p in &ps {
             self.pat_vars(*p, &mut vs);
         }
+        if self.required {
+            // `(type a)` binds a type only.
+            let mut types = Vec::new();
+            for p in &ps {
+                let Pat::Paren(q) = self.a[*p] else { continue };
+                let Pat::TyArg(t) = self.a[q] else { continue };
+                let mut own = Vec::new();
+                self.type_vars(t, &mut own);
+                types.extend(own.into_iter().map(|s| (s, self.a.pat_span(q))));
+            }
+            self.check_distinct(&types);
+        }
         if vs.len() > 1 {
             self.check_distinct(&vs);
         }
@@ -3430,6 +3471,21 @@ impl<'a> Renamer<'a> {
             Pat::Var(s) => HPat::Var(self.binder(s)),
             Pat::Lit(l) => self.literal_pat(l, false, span),
             Pat::NegLit(l) => self.literal_pat(l, true, span),
+            Pat::Con(n, _) if self.only_type(n) => {
+                let t = self.pat_as_type(p);
+                let p = self.p(HPat::Wild, span);
+                self.h.pat_types.insert(p, t);
+                return p;
+            }
+            Pat::Paren(q) if self.required && matches!(self.a[q], Pat::TyArg(_)) => {
+                let Pat::TyArg(t) = self.a[q] else { unreachable!() };
+                let (t, kind) = if let Type::Kinded(t, k) = self.a[t] { (t, Some(k)) } else { (t, None) };
+                let t = self.ty(t);
+                let p = self.p(HPat::Wild, span);
+                self.h.pat_types.insert(p, t);
+                let Some(k) = kind else { return p };
+                HPat::Sig(p, self.ty(k))
+            }
             Pat::Con(n, l) => {
                 let (types, l): (Vec<PatId>, Vec<PatId>) = self.a.list(l).partition(|p| matches!(self.a[*p], Pat::TyArg(_)));
                 let args: Vec<PId> = l.into_iter().map(|p| self.pat(p)).collect();
@@ -3597,6 +3653,10 @@ impl<'a> Renamer<'a> {
     // ----- operators -----
 
     fn op_fixity(&self, op: EId) -> (Assoc, u32) {
+        if let Some(t) = self.h.expr_types.get(&op) {
+            let f = if let HTy::Con(c) = self.h.tys[t.0 as usize] { self.h.tycon(c).fixity } else { None };
+            return f.unwrap_or(DEFAULT_FIXITY);
+        }
         match self.h.exprs[op.0 as usize] {
             HExpr::Var(v) if v != VarId::NONE => self.h.var(v).fixity,
             HExpr::Con(c) => self.h.con(c).fixity,
@@ -3720,12 +3780,108 @@ impl<'a> Renamer<'a> {
         }
     }
 
+    /// Whether only a type has this name, and may be an argument.
+    fn only_type(&self, n: Name) -> bool {
+        self.required
+            && !(n.q == Sym(0) && self.local.contains_key(&n.n))
+            && self.find_val(n).is_empty()
+            && self.builtin_con(n.n).is_none()
+            && !self.find_ty(n).is_empty()
+    }
+    fn type_as_expr(&mut self, t: TId, span: Span) -> EId {
+        let e = self.e(HExpr::Var(VarId::NONE), span);
+        self.h.expr_types.insert(e, t);
+        e
+    }
+    /// What constructors and literals of a module are as types.
+    fn term_types(&mut self, exprs: u32, pats: u32) {
+        let exprs = self.h.exprs[exprs as usize..].iter().filter_map(|e| match e {
+            HExpr::Con(c) => Some(Ok(*c)),
+            HExpr::Lit(l) => Some(Err(*l)),
+            _ => None,
+        });
+        let pats = self.h.pats[pats as usize..].iter().filter_map(|p| match p {
+            HPat::Con(c, _) => Some(Ok(*c)),
+            HPat::Lit(l, false) => Some(Err(*l)),
+            _ => None,
+        });
+        for x in exprs.chain(pats).collect::<Vec<_>>() {
+            match x {
+                Ok(c) if self.syn_of_con(c).is_none() => {
+                    let t = self.promote(c, Span::default());
+                    self.h.con_types.insert(c, t);
+                }
+                Ok(_) => {}
+                Err(l) => {
+                    let lit = self.h.lits[l as usize].clone();
+                    let t = self.type_lit(&lit);
+                    let t = self.t(HTy::Con(t), Span::default());
+                    self.h.lit_types.insert(l, t);
+                }
+            }
+        }
+    }
+    /// A pattern that is a type, with a type constructor in front.
+    fn pat_as_type(&mut self, p: PatId) -> TId {
+        let span = self.a.pat_span(p);
+        let node = match self.a[p] {
+            Pat::Var(s) => HTy::Var(s),
+            Pat::Paren(p) | Pat::Sig(p, _) => return self.pat_as_type(p),
+            Pat::TyArg(t) => return self.ty(t),
+            Pat::Con(n, l) => {
+                let f = self.only_type(n);
+                let c = if f { self.tyname(n, span) } else { None };
+                let f = match c {
+                    Some(Ty::Con(c)) => HTy::Con(c),
+                    Some(Ty::Class(c)) => HTy::Class(c),
+                    None => self.promoted_name(n, span),
+                };
+                let l: Vec<PatId> = self.a.list(l).collect();
+                if l.is_empty() {
+                    f
+                } else {
+                    let f = self.t(f, span);
+                    let l: Vec<TId> = l.into_iter().map(|p| self.pat_as_type(p)).collect();
+                    HTy::App(f, self.mk(l))
+                }
+            }
+            Pat::Wild => HTy::Hole,
+            _ => {
+                self.err(span, "this pattern cannot be part of a type");
+                HTy::Hole
+            }
+        };
+        self.t(node, span)
+    }
+
     pub fn expr(&mut self, e: ExprId) -> EId {
         let span = self.a.expr_span(e);
         self.look(span);
         let node = match self.a[e] {
             Expr::Bad => HExpr::Var(VarId::NONE),
-            Expr::Var(n) => self.var(n, span),
+            Expr::Var(n) | Expr::Con(n) if self.only_type(n) => {
+                let t = match self.tyname(n, span) {
+                    Some(Ty::Con(c)) => HTy::Con(c),
+                    Some(Ty::Class(c)) => HTy::Class(c),
+                    None => HTy::Hole,
+                };
+                let t = self.t(t, span);
+                return self.type_as_expr(t, span);
+            }
+            Expr::Paren(x) if self.required && matches!(self.a[x], Expr::TyArg(_)) => {
+                let Expr::TyArg(t) = self.a[x] else { unreachable!() };
+                let t = self.ty(t);
+                return self.type_as_expr(t, span);
+            }
+            Expr::Paren(x) if self.required && matches!(self.a[x], Expr::View(..)) && self.a.view_types.iter().any(|v| v.0 == e.0) => {
+                let t = self.a.view_types.iter().find(|v| v.0 == e.0).unwrap().1;
+                let t = self.ty(TypeId(t));
+                return self.type_as_expr(t, span);
+            }
+            Expr::Wild if self.required => {
+                let t = self.t(HTy::Hole, span);
+                return self.type_as_expr(t, span);
+            }
             Expr::Con(n) => match self.global(n, span, "data constructor") {
                 Some(Val::Con(_)) => self.dcon(n, span).map_or(HExpr::Var(VarId::NONE), HExpr::Con),
                 // A pattern synonym or a constant of a C header.
@@ -3741,6 +3897,12 @@ impl<'a> Renamer<'a> {
                 }
                 None => HExpr::Var(VarId::NONE),
             },
+            // A type variable, if the type checker knows it.
+            Expr::Var(n) if self.required && n.q == Sym(0) && !self.local.contains_key(&n.n) && self.find_val(n).is_empty() && !self.excused(n) => {
+                let t = self.t(HTy::Var(n.n), span);
+                return self.type_as_expr(t, span);
+            }
+            Expr::Var(n) => self.var(n, span),
             Expr::Lit(l) => return self.lit_expr(l, span),
             Expr::Paren(e) => return self.expr(e),
             Expr::App(f, args) => {

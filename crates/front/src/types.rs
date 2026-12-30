@@ -739,6 +739,13 @@ impl<'a> TyPrinter<'a> {
     pub fn new(tys: &'a Types, hir: &'a Hir, names: &'a Interner) -> TyPrinter<'a> {
         TyPrinter { tys, hir, names, seen: Vec::new(), sub: Vec::new(), plain: false }
     }
+    /// What the argument that `forall a ->` asks for stands for.
+    fn required(&self, t: Ty) -> Option<Ty> {
+        match self.tys.node(t) {
+            TyNode::Con(c, l) if c == self.hir.known.t_required && l.len == 1 => Some(self.tys.vec(l)[0]),
+            _ => None,
+        }
+    }
     pub fn show(&mut self, t: Ty) -> String {
         self.go(t, 0)
     }
@@ -788,6 +795,11 @@ impl<'a> TyPrinter<'a> {
                 let args: Vec<Ty> = self.tys.vec(l);
                 let name = self.names.str(self.hir.tycon(c).name);
                 match (name, &args[..]) {
+                    ("->", [a, b]) if self.required(*a).is_some() => {
+                        let v = self.required(*a).unwrap();
+                        let s = format!("forall {} -> {}", self.go(v, 2), self.go(*b, 0));
+                        par(s, 0)
+                    }
                     ("->", [a, b]) => {
                         let s = format!("{} -> {}", self.go(*a, 1), self.go(*b, 0));
                         par(s, 0)
@@ -829,8 +841,16 @@ impl<'a> TyPrinter<'a> {
                         _ => format!("({}) => {b}", ps.join(", ")),
                     };
                 }
+                // `forall a -> ..` binds its variable itself.
+                let (mut own, mut r) = (Vec::new(), b);
+                while let Some((a, next)) = self.tys.as_fun(r) {
+                    own.extend(self.required(a));
+                    r = next;
+                }
+                let own: Vec<TvId> = own.into_iter().filter_map(|t| if let TyNode::Var(v) = self.tys.node(t) { Some(v) } else { None }).collect();
+                let vs: Vec<TvId> = self.tys.vec(vs).into_iter().filter(|v| !own.contains(v)).collect();
                 if !vs.is_empty() {
-                    let vs: Vec<String> = self.tys.vec(vs).into_iter().map(|v| self.tv(v)).collect();
+                    let vs: Vec<String> = vs.into_iter().map(|v| self.tv(v)).collect();
                     s = format!("forall {}. ", vs.join(" "));
                 }
                 for p in self.tys.vec(ps) {

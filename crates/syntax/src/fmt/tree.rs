@@ -22,7 +22,10 @@ pub enum K {
     Atom,
     // Expressions, patterns and types.
     App, TyApp, Ops, Neg, Lam, LamCase, LamCases, Let, If, MultiIf, Case, Do, Tuple, Hole, List, Seq, SeqBy, Comp,
-    SectL, SectR, Rec, Field, Sig, Paren, As, Prefix, View, Fun, Forall, Qual,
+    SectL, SectR, Rec, Field, Sig, Paren, As, Prefix, View,
+    /// `(type t)` and `(forall a. t)` as an argument, without the parentheses.
+    TypeArg, TypeOnly,
+    Fun, Forall, Qual,
     /// `(# a, b #)`, `'[a, b]`, `f @k` in a type, `@k`, `{k}`.
     Unboxed, Sum, Tick, KindApp, KindArg, Inferred,
     // Parts of them.
@@ -571,7 +574,7 @@ impl<'a> Tree<'a> {
         let t0 = self.i;
         self.next();
         let mut l = Vec::new();
-        while !self.sym(".") {
+        while !self.sym(".") && !self.at(Tok::RArrow) {
             if self.at(Tok::Eof) {
                 return None;
             }
@@ -1226,6 +1229,13 @@ impl<'a> Tree<'a> {
             return Some(self.node(K::Atom, t0, vec![]));
         }
         let i0 = self.i;
+        if self.at(Tok::Type) || self.word("forall") {
+            let k = if self.eat(Tok::Type) { K::TypeArg } else { K::TypeOnly };
+            let t = self.ty()?;
+            let t = self.node(k, i0, vec![t]);
+            self.need(Tok::RParen)?;
+            return Some(self.node(K::Paren, t0, vec![t]));
+        }
         if self.at_operator() && !self.sym("-") && !(self.sym("!") && self.tight_after()) {
             let op = self.operator()?;
             let e = self.ops()?;

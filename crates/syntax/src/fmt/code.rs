@@ -246,7 +246,12 @@ impl Printer<'_> {
             p.soft();
             p.inci(|p| {
                 p.here(|p| p.sep(&b.c, |p| p.soft(), |p, v| p.here(|p| p.binder(v))));
-                p.txt(".");
+                if p.toks[b.t1 as usize].k == Some(Tok::RArrow) {
+                    p.space();
+                    p.txt("->");
+                } else {
+                    p.txt(".");
+                }
             });
         });
     }
@@ -391,7 +396,7 @@ impl Printer<'_> {
                 p.inci(|p| p.ty(&n.c[1]));
             }),
             // Only patterns have these.
-            K::As | K::Prefix | K::View => self.pat_in(n),
+            K::As | K::Prefix | K::View | K::TypeArg | K::TypeOnly => self.pat_in(n),
             K::Bind | K::LetS => self.stmt_in(n, false),
             _ => self.leaf(n),
         }
@@ -614,6 +619,12 @@ impl Printer<'_> {
                 self.inci(|p| p.enclosed("{", "}", false, |p| p.sep(&n.c[1..], |p| p.comma(), |p, f| p.field(f, true))));
             }
             K::Ops => self.pat_ops(&n.c),
+            K::TypeArg => {
+                self.txt("type");
+                self.space();
+                self.ty(&n.c[0]);
+            }
+            K::TypeOnly => self.ty(&n.c[0]),
             K::View => self.here(|p| {
                 p.exp(&n.c[0]);
                 p.space();

@@ -43,6 +43,8 @@ struct Known {
     /// `*` is an operator.
     no_star: bool,
     synonyms: bool,
+    /// Types may be arguments: RequiredTypeArguments.
+    required: bool,
     quotes: bool,
     export: Sym,
     c: Sym,
@@ -78,6 +80,8 @@ pub struct Parser<'a> {
     params: Vec<(Sym, Token)>,
     /// Inside `proc`.
     in_proc: bool,
+    /// The last `forall` ended with `->`.
+    arrow: bool,
     /// The module in front of the `do` that is being read.
     do_from: Sym,
     /// The qualifier in the last head of a declaration.
@@ -136,6 +140,7 @@ fn run(lexed: &mut Lexed, names: &mut Interner, recover: bool, trace: bool) -> P
         negative: None,
         no_star: false,
         synonyms: false,
+        required: false,
         quotes: false,
         export: i("export"),
         c: i("C"),
@@ -157,6 +162,7 @@ fn run(lexed: &mut Lexed, names: &mut Interner, recover: bool, trace: bool) -> P
             _ => {}
         }
         known.no_star |= names.str(*e) == "NoStarIsType";
+        known.required |= names.str(*e) == "RequiredTypeArguments";
         known.synonyms |= names.str(*e) == "PatternSynonyms";
         known.quotes |= matches!(names.str(*e), "TemplateHaskell" | "TemplateHaskellQuotes" | "QuasiQuotes");
     }
@@ -177,6 +183,7 @@ fn run(lexed: &mut Lexed, names: &mut Interner, recover: bool, trace: bool) -> P
         in_quote: false,
         params: Vec::new(),
         in_proc: false,
+        arrow: false,
         do_from: Sym(0),
         head_qual: Sym(0),
     };
@@ -891,6 +898,7 @@ impl<'a> Parser<'a> {
         let mut n = 0;
         loop {
             match self.a[k] {
+                Type::Fun(a, r) if self.a.is_required(a, self.names) => k = r,
                 Type::Fun(_, r) => (k, n) = (r, n + 1),
                 Type::Forall(_, r) => k = r,
                 _ => return n,
@@ -1443,8 +1451,16 @@ impl<'a> Parser<'a> {
         let mut labels = List::empty();
         let args;
         let result;
-        if self.at_word(self.known.forall) {
-            forall = self.binders()?;
+        let mut first_args = Vec::new();
+        while self.at_word(self.known.forall) {
+            let more = self.binders()?;
+            if self.after_arrow() {
+                first_args.extend(self.required(more));
+            }
+            let m = self.mark();
+            self.scratch.extend_from_slice(self.a.raw(forall));
+            self.scratch.extend_from_slice(self.a.raw(more));
+            forall = self.list(m);
         }
         let record = |p: &mut Self| -> P<_> {
             let (args, labels) = p.record_fields()?;
@@ -1483,6 +1499,7 @@ impl<'a> Parser<'a> {
             self.scratch.extend(all);
             ctx = self.list(m);
             let m = self.mark();
+            self.scratch.extend(first_args.iter().map(|t| t.0));
             while self.eat(Tok::RArrow) {
                 self.save(first);
                 first = self.con_btype()?;
@@ -1806,18 +1823,44 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        // `forall k -> t` is only for kinds, which are not checked.
         if !self.at_sym(Tok::VarSym, self.known.dot) && !self.at(Tok::RArrow) {
             return self.unexpected("`.' after forall");
         }
+        self.arrow = self.at(Tok::RArrow);
         self.next();
         Ok(self.list(m))
+    }
+    /// The types of the arguments that `forall a b ->` asks for, `(type) a` and `(type) b`.
+    fn required(&mut self, l: List<TypeId>) -> Vec<TypeId> {
+        let name = Name { q: self.names.intern("B'"), n: self.names.intern(REQUIRED) };
+        let v: Vec<TypeId> = self.a.list(l).collect();
+        let mut out = Vec::new();
+        for b in v {
+            let span = self.a.type_span(b);
+            let v = if let Type::Kinded(v, _) = self.a[b] { v } else { b };
+            let c = self.mkty(Type::Con(name), span);
+            let m = self.mark();
+            self.save(v);
+            let args = self.list(m);
+            out.push(self.mkty(Type::App(c, args), span));
+        }
+        out
+    }
+    /// Whether the last token was `->`.
+    fn after_arrow(&mut self) -> bool {
+        std::mem::take(&mut self.arrow)
     }
     fn ty(&mut self) -> P<TypeId> {
         let lo = self.lo();
         if self.at_word(self.known.forall) {
             let bs = self.binders()?;
-            let t = self.ty()?;
+            let visible = self.after_arrow();
+            let mut t = self.ty()?;
+            if visible {
+                for a in self.required(bs).into_iter().rev() {
+                    t = self.mkty(Type::Fun(a, t), self.since(lo));
+                }
+            }
             return Ok(self.mkty(Type::Forall(bs, t), self.since(lo)));
         }
         if self.at(Tok::IParam) {
@@ -2999,7 +3042,92 @@ impl<'a> Parser<'a> {
         Expr::Con(Name::unqual(tuple_name(self.names, commas)))
     }
 
+    /// With RequiredTypeArguments also `(type t)`, and types that are no expressions, such as
+    /// `(Int -> Int)` and `(forall a. a)`. These are `Paren(TyArg(t))`.
     fn paren(&mut self) -> P<ExprId> {
+        if !self.known.required {
+            return self.paren_expr();
+        }
+        let (lo, next) = (self.lo(), self.l.peek_raw());
+        let end = self.l.peek_at(1).kind == Tok::RParen;
+        if next.kind == Tok::Type || next.kind == Tok::RArrow && end || next.kind == Tok::VarId && next.val == self.known.forall.0 {
+            if next.kind == Tok::RArrow {
+                let t = self.atype()?;
+                return Ok(self.embedded(t, lo));
+            }
+            self.next();
+            self.eat(Tok::Type);
+            let t = self.ty()?;
+            self.expect(Tok::RParen, "`)'")?;
+            return Ok(self.embedded(t, lo));
+        }
+        if next.kind == Tok::At {
+            self.next();
+            return self.unexpected("an expression");
+        }
+        let state = |p: &Self| (p.l.clone(), p.prev_end, p.brackets, p.scratch.len(), p.errors.len());
+        let start = state(self);
+        let r = self.paren_expr();
+        // `(a -> b)` is a view pattern or a type.
+        let view = |p: &Self, e: ExprId| matches!(p.a[e], Expr::Paren(e) if matches!(p.a[e], Expr::View(..)));
+        match r {
+            Ok(e) if !view(self, e) => return Ok(e),
+            _ => {}
+        }
+        let after = state(self);
+        let set = |p: &mut Self, s: (Layout<'a>, u32, u32, usize, usize)| {
+            (p.l, p.prev_end, p.brackets) = (s.0, s.1, s.2);
+            p.scratch.truncate(s.3);
+            p.errors.truncate(s.4);
+        };
+        set(self, start);
+        self.next();
+        let t = self.ty();
+        match (r, t) {
+            (Ok(e), Ok(t)) if self.at(Tok::RParen) => {
+                set(self, after);
+                self.a.view_types.push((e.0, t.0));
+                Ok(e)
+            }
+            (Err(_), Ok(t)) if self.eat(Tok::RParen) => Ok(self.embedded(t, lo)),
+            (r, _) => {
+                set(self, after);
+                r
+            }
+        }
+    }
+    fn embedded(&mut self, t: TypeId, lo: u32) -> ExprId {
+        let e = self.expr(Expr::TyArg(t), self.since(lo));
+        self.expr(Expr::Paren(e), self.since(lo))
+    }
+    /// What was read as an expression, as a type in a pattern.
+    fn expr_type(&mut self, e: ExprId) -> Option<TypeId> {
+        let span = self.a.expr_span(e);
+        let many = |p: &mut Self, l: List<ExprId>| {
+            let v: Vec<ExprId> = p.a.list(l).collect();
+            let v: Vec<TypeId> = v.into_iter().map(|e| p.expr_type(e)).collect::<Option<_>>()?;
+            let m = p.mark();
+            v.into_iter().for_each(|t| p.save(t));
+            Some(p.list(m))
+        };
+        let t = match self.a[e] {
+            Expr::Var(n) if n.q == Sym(0) => Type::Var(n.n),
+            Expr::Con(n) => Type::Con(n),
+            Expr::Lit(l) => Type::Lit(l),
+            Expr::Wild => Type::Wild,
+            Expr::TyArg(t) => return Some(t),
+            Expr::Paren(e) => return self.expr_type(e),
+            Expr::App(f, l) => {
+                let f = self.expr_type(f)?;
+                Type::App(f, many(self, l)?)
+            }
+            Expr::Tuple(l) => Type::PromotedTuple(many(self, l)?),
+            Expr::List(l) => Type::PromotedList(many(self, l)?),
+            _ => return None,
+        };
+        Some(self.mkty(t, span))
+    }
+    fn paren_expr(&mut self) -> P<ExprId> {
         let lo = self.lo();
         self.next();
         let t = self.cur();
@@ -3265,6 +3393,13 @@ impl<'a> Parser<'a> {
             Expr::Lit(l) => Pat::Lit(l),
             Expr::App(f, args) => match self.a[f] {
                 Expr::Con(n) => Pat::Con(n, self.pats(args)?),
+                Expr::Paren(t) if matches!(self.a[t], Expr::TyArg(_)) => match self.expr_type(e) {
+                    Some(t) => {
+                        let p = self.pat(Pat::TyArg(t), span);
+                        Pat::Paren(p)
+                    }
+                    None => return self.fail(span, "parse error in pattern"),
+                },
                 _ => return self.fail(span, "parse error in pattern"),
             },
             Expr::Ops(items) => {

@@ -328,6 +328,13 @@ pub struct Hir {
     pub syns: Vec<PatSyn>,
     /// Types given to constructors in patterns, `C @t x`.
     pub pat_tys: syntax::intern::FxMap<PId, Vec<TId>>,
+    /// With RequiredTypeArguments: expressions and patterns that are types, what literals and
+    /// constructors are as types.
+    pub uses_required: bool,
+    pub expr_types: syntax::intern::FxMap<EId, TId>,
+    pub pat_types: syntax::intern::FxMap<PId, TId>,
+    pub lit_types: syntax::intern::FxMap<u32, TId>,
+    pub con_types: syntax::intern::FxMap<DConId, TId>,
     /// Builders and fields of pattern synonyms.
     pub syn_of: syntax::intern::FxMap<VarId, u32>,
     /// Local bindings that keep their type variables open, for MonoLocalBinds. Only for the type checker.
@@ -495,11 +502,11 @@ known! {
         tag_to_enum "tagToEnum#", as_integer "asInteger", as_rational "asRational", as_string "asString",
     }
     cons {
-        nil "[]", cons ":", unit "()", true_ "True", false_ "False", i_hash "I#", c_hash "C#",
+        nil "[]", cons ":", required "(type)", unit "()", true_ "True", false_ "False", i_hash "I#", c_hash "C#",
         d_hash "D#", f_hash "F#", w_hash "W#", integer_small "IS",
     }
     types {
-        list "[]", t_unit "()", fun "->", bool "Bool", char "Char", int "Int", integer "Integer",
+        list "[]", t_required "(type)", t_unit "()", fun "->", bool "Bool", char "Char", int "Int", integer "Integer",
         double "Double", float "Float", word "Word", io "IO",
         int_h "Int#", word_h "Word#", char_h "Char#", double_h "Double#", float_h "Float#",
         addr_h "Addr#", bytes_h "ByteArray#", mut_bytes_h "MutByteArray#", world "World#", ret "Ret#", pair_h "(#,#)", ev_h "Ev#",
@@ -529,7 +536,7 @@ save_struct! {
     Foreign { var, entity, prim, ty }
     PatSyn { builder, matcher, con, none, both }
     Hir {
-        marks, syns, pat_tys, syn_of, mono, modules, vars, cons, tycons, classes, insts, eqns, foreigns, sigs, top, defaults, exprs, espans,
+        marks, syns, pat_tys, uses_required, expr_types, pat_types, lit_types, con_types, syn_of, mono, modules, vars, cons, tycons, classes, insts, eqns, foreigns, sigs, top, defaults, exprs, espans,
         pats, pspans, tys, tspans, stmts, matches, mspans, rhss, binds, groups, over_strs, tokens, var_kinds, inferred, loose, lits, extra, known,
     }
 }

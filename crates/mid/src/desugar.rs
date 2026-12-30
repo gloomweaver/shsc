@@ -1571,7 +1571,14 @@ impl Ds<'_> {
         self.c.lam(&params, r)
     }
 
+    /// The type of an argument for `forall a ->`.
+    fn is_required(&self, t: Ty) -> bool {
+        t.0 != u32::MAX && matches!(self.c.tys.node(t), TyNode::Con(c, _) if c == self.h.known.t_required)
+    }
     fn expr(&mut self, e: EId) -> E {
+        if self.h.uses_required && self.is_required(self.t.expr_ty[e.0 as usize]) {
+            return self.con_app(ConId(self.h.known.required.0), e, vec![]);
+        }
         let Some(abs) = self.t.gens.get(&e).cloned() else { return self.expr1(e) };
         self.abstracted(&[abs], |s| s.expr1(e))
     }
@@ -1965,6 +1972,9 @@ impl Ds<'_> {
             if self.t.pat_insts.contains_key(&p) && !self.opened.contains(&p) {
                 return Head::Inst(p);
             }
+            if self.h.uses_required && matches!(self.h.pats[p.0 as usize], HPat::Con(..) | HPat::Lit(..)) && self.is_required(self.t.pat_ty[p.0 as usize]) {
+                return Head::Wild;
+            }
             match self.h.pats[p.0 as usize] {
                 HPat::Wild => return Head::Wild,
                 HPat::Var(x) => {
@@ -2095,6 +2105,9 @@ impl Ds<'_> {
     fn same_kind(&self, h: &Head, p: PId) -> bool {
         if self.t.pat_insts.contains_key(&p) && !self.opened.contains(&p) {
             return false;
+        }
+        if self.h.uses_required && self.is_required(self.t.pat_ty[p.0 as usize]) {
+            return matches!(h, Head::Wild);
         }
         match self.h.pats[p.0 as usize] {
             HPat::Wild | HPat::Var(_) | HPat::Lazy(_) => matches!(h, Head::Wild),

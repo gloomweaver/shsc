@@ -561,6 +561,18 @@ impl Renamer<'_> {
                 let l = self.q_lit(l, false, span);
                 node(self, "LitE", &[l])
             }
+            Expr::Paren(x) if self.required && matches!(self.a[x], Expr::TyArg(_)) => {
+                let Expr::TyArg(t) = self.a[x] else { unreachable!() };
+                let t = self.q_type(t);
+                node(self, "TypeE", &[t])
+            }
+            Expr::Paren(x) if self.required && matches!(self.a[x], Expr::View(..)) => match self.a.view_types.iter().find(|v| v.0 == e.0) {
+                Some(v) => {
+                    let t = self.q_type(TypeId(v.1));
+                    node(self, "TypeE", &[t])
+                }
+                None => self.q_expr(x),
+            },
             Expr::Paren(e) => self.q_expr(e),
             Expr::App(f, args) => {
                 let mut f = self.q_expr(f);
@@ -834,6 +846,11 @@ impl Renamer<'_> {
         let span = self.a.pat_span(p);
         let node = |s: &mut Self, c, args: &[EId]| s.node(c, args, span);
         match self.a[p] {
+            Pat::Paren(q) if self.required && matches!(self.a[q], Pat::TyArg(_)) => {
+                let Pat::TyArg(t) = self.a[q] else { unreachable!() };
+                let t = self.q_type(t);
+                node(self, "TypeP", &[t])
+            }
             Pat::Wild => node(self, "WildP", &[]),
             Pat::Var(s) => {
                 let v = self.evar(self.local[&s], span);
@@ -1085,6 +1102,20 @@ impl Renamer<'_> {
             Type::ListCon => return node(self, "ListT", &[]),
             Type::FunCon => return node(self, "ArrowT", &[]),
             Type::TupleCon(n) => return sized(self, "TupleT", n),
+            Type::Forall(vs, t) if matches!(self.a[t], Type::Fun(a, _) if self.a.is_required(a, self.names)) => {
+                let old = self.q.types.clone();
+                let vs = self.q_binders(vs, Some("()"), span);
+                let mut t = t;
+                while let Type::Fun(a, b) = self.a[t] {
+                    if !self.a.is_required(a, self.names) {
+                        break;
+                    }
+                    t = b;
+                }
+                let t = self.q_type(t);
+                self.q.types = old;
+                return node(self, "ForallVisT", &[vs, t]);
+            }
             Type::Forall(vs, t) => {
                 let old = self.q.types.clone();
                 let vs = self.q_binders(vs, Some("SpecifiedSpec"), span);

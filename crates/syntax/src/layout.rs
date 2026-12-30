@@ -10,6 +10,7 @@ use crate::intern::Interner;
 use crate::lexer::{Lexed, Tok, Token};
 use crate::span::Span;
 
+#[derive(Clone)]
 pub struct Layout<'a> {
     toks: &'a [Token],
     /// Index of the raw token after `cur`.

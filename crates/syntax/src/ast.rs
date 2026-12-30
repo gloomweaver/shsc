@@ -428,6 +428,8 @@ pub struct Ast {
     pub unpack: Vec<u32>,
     /// The binders of `forall {a}`, sorted.
     pub braced: Vec<u32>,
+    /// With RequiredTypeArguments: `(a -> b)` as a view pattern in parentheses, and as a type.
+    pub view_types: Vec<(u32, u32)>,
     /// The kinds in `F @k a`, with the type that they are in.
     pub kind_args: Vec<(TypeId, TypeId)>,
     /// Names in the parts that `parse_recover` left out. That they are not in
@@ -461,6 +463,16 @@ pub struct Ast {
     pub quoted: Quoted,
     pub lits: Vec<Lit>,
     pub extra: Vec<u32>,
+}
+
+/// The type of the argument that `forall a ->` asks for: it stands for `a` and has one value.
+pub const REQUIRED: &str = "(type)";
+
+impl Ast {
+    /// Whether an argument of this type came from `forall a ->`.
+    pub fn is_required(&self, t: TypeId, names: &crate::intern::Interner) -> bool {
+        matches!(self[t], Type::App(f, _) if matches!(self[f], Type::Con(n) if names.str(n.n) == REQUIRED))
+    }
 }
 
 #[derive(Default)]
@@ -567,7 +579,7 @@ crate::save_struct! {
     Import { module, c, package, qualified, alias, hiding, items, span }
     Quoted { data, class, inst, family, patsyn }
     Ast {
-        name, exports, imports, decls, exts, inline, unpack, braced, kind_args, lost, do_from, unrun, loose, expr, pat, ty, decl, stmt, alt, rhs, field, con, data, class, inst, family, patsyn,
+        name, exports, imports, decls, exts, inline, unpack, braced, view_types, kind_args, lost, do_from, unrun, loose, expr, pat, ty, decl, stmt, alt, rhs, field, con, data, class, inst, family, patsyn,
         kind_sigs, quoted, lits, extra,
     }
 }

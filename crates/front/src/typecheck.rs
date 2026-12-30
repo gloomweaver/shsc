@@ -2492,6 +2492,14 @@ impl<'a> Checker<'a> {
     fn pat(&mut self, p: PId, mut t: Ty) {
         self.t.pat_ty[p.0 as usize] = t;
         let (whole, span) = (p, self.h.pspans[p.0 as usize]);
+        if let Some(a) = self.asked(t) {
+            self.t.pat_ty[p.0 as usize] = self.t.tys.con(self.h.known.t_required, &[a]);
+            let have = self.type_pat(p, a);
+            return self.expect(have, a, span);
+        }
+        if self.h.pat_types.contains_key(&p) {
+            return self.err(span, "a type is matched here, but the argument is a value");
+        }
         if matches!(self.h.pats[p.0 as usize], HPat::Con(..) | HPat::Lit(..)) {
             let h = self.head(t);
             if let TyNode::Forall(..) = self.t.tys.node(h) {
@@ -2590,6 +2598,140 @@ impl<'a> Checker<'a> {
         }
     }
     /// Unknown type variables in a pattern name whatever they match.
+    /// The type that an argument for `forall a ->` stands for.
+    fn asked(&mut self, t: Ty) -> Option<Ty> {
+        if !self.h.uses_required {
+            return None;
+        }
+        let t = self.head(t);
+        match self.t.tys.node(t) {
+            TyNode::Con(c, l) if c == self.h.known.t_required && l.len == 1 => Some(self.t.tys.vec(l)[0]),
+            _ => None,
+        }
+    }
+    /// A name in a type pattern, which hides others of that name.
+    fn bind_type(&mut self, s: Sym) -> Ty {
+        let v = self.new_tv(s);
+        self.tv_level[v.0 as usize] = 0;
+        let t = self.fresh();
+        self.tvs.push((s, v));
+        self.tv_alias.push((v, t));
+        t
+    }
+    /// The type that is a pattern for an argument of `forall a ->`.
+    fn type_pat(&mut self, p: PId, a: Ty) -> Ty {
+        let span = self.h.pspans[p.0 as usize];
+        if let Some(t) = self.h.pat_types.get(&p).copied() {
+            let outer = std::mem::take(&mut self.tvs);
+            let mut names = Vec::new();
+            self.free_names(t, &mut Vec::new(), &mut names);
+            self.tvs = outer;
+            for s in names {
+                self.bind_type(s);
+            }
+            return self.ty(t);
+        }
+        match self.h.pats[p.0 as usize] {
+            HPat::Wild => self.fresh(),
+            HPat::Var(v) => {
+                let t = self.bind_type(self.h.var(v).name);
+                self.t.var_ty[v.0 as usize] = self.t.tys.con(self.h.known.t_required, &[t]);
+                t
+            }
+            HPat::Sig(p, k) => {
+                self.bind_types(k);
+                let k = self.ty(k);
+                let a = self.zonk(a);
+                let have = self.t.tys.kind_of(a);
+                self.unify(have, k);
+                self.type_pat(p, a)
+            }
+            HPat::Con(c, l) if self.h.con_types.contains_key(&c) => {
+                let l: Vec<PId> = self.h.list(l).collect();
+                let l: Vec<Ty> = l
+                    .into_iter()
+                    .map(|p| {
+                        let a = self.fresh();
+                        self.type_pat(p, a)
+                    })
+                    .collect();
+                self.applied_type(self.h.con_types[&c], l, span)
+            }
+            HPat::Lit(l, false) if self.h.lit_types.contains_key(&l) => self.ty(self.h.lit_types[&l]),
+            _ => {
+                self.err(span, "this pattern cannot match a type");
+                self.fresh()
+            }
+        }
+    }
+    fn applied_type(&mut self, f: TId, args: Vec<Ty>, span: Span) -> Ty {
+        match self.h.tys[f.0 as usize] {
+            HTy::Con(c) => self.con_ty(c, args, span),
+            HTy::Class(c) => self.dict_ty(c, args, span),
+            _ => {
+                let f = self.ty(f);
+                self.t.tys.apps(f, &args)
+            }
+        }
+    }
+    /// An expression that is a type, as an argument for `forall a ->`.
+    fn term_type(&mut self, e: EId) -> Ty {
+        let span = self.h.espans[e.0 as usize];
+        if let Some(t) = self.h.expr_types.get(&e) {
+            return self.ty(*t);
+        }
+        match self.h.exprs[e.0 as usize] {
+            HExpr::Var(VarId::NONE) => self.fresh(),
+            HExpr::Var(v) => {
+                let (t, name) = (self.t.var_ty[v.0 as usize], self.h.var(v).name);
+                if t.0 != NO_TY {
+                    if let Some(t) = self.asked(t) {
+                        return t;
+                    }
+                } else if let Some(v) = self.tv_named(name) {
+                    let v = self.t.tys.var(v);
+                    return self.tv_alias.iter().rev().find(|a| self.t.tys.var(a.0) == v).map_or(v, |a| a.1);
+                }
+                self.err(span, format!("`{}' is a value, but a type is needed here", self.names.str(name)));
+                self.fresh()
+            }
+            HExpr::Con(c) if self.h.con_types.contains_key(&c) => self.ty(self.h.con_types[&c]),
+            HExpr::Lit(l) if self.h.lit_types.contains_key(&l) => self.ty(self.h.lit_types[&l]),
+            HExpr::App(f, l) => {
+                let l: Vec<EId> = self.h.list(l).collect();
+                // OverloadedLists put a function around the list.
+                if matches!(self.h.exprs[f.0 as usize], HExpr::Var(v) if v != VarId::NONE && self.names.str(self.h.var(v).name) == "fromListN") {
+                    return self.term_type(*l.last().unwrap());
+                }
+                let l: Vec<Ty> = l.into_iter().map(|e| self.term_type(e)).collect();
+                let f_ty = match self.h.exprs[f.0 as usize] {
+                    HExpr::Con(c) => self.h.con_types.get(&c),
+                    _ => self.h.expr_types.get(&f),
+                };
+                match f_ty {
+                    Some(t) => self.applied_type(*t, l, span),
+                    None => {
+                        let f = self.term_type(f);
+                        self.t.tys.apps(f, &l)
+                    }
+                }
+            }
+            // Kinds are not checked here.
+            HExpr::Sig(x, k) => {
+                let mut free = Vec::new();
+                self.free_names(k, &mut Vec::new(), &mut free);
+                for s in free {
+                    self.err(span, format!("type variable not in scope: `{}'", self.names.str(s)));
+                }
+                self.term_type(x)
+            }
+            HExpr::TyApp(x, _) => self.term_type(x),
+            _ => {
+                self.err(span, "this expression cannot be used as a type");
+                self.fresh()
+            }
+        }
+    }
     fn bind_types(&mut self, t: TId) {
         let mut free = Vec::new();
         self.free_names(t, &mut Vec::new(), &mut free);
@@ -2731,6 +2873,22 @@ impl<'a> Checker<'a> {
     /// Infers, or checks when `want` is given. The result is never a `forall`.
     fn expr(&mut self, e: EId, want: Option<Ty>) -> Ty {
         let span = self.h.espans[e.0 as usize];
+        if let Some(a) = want.and_then(|w| self.asked(w)) {
+            let have = self.term_type(e);
+            self.expect(have, a, span);
+            self.t.insts.insert(e, vec![Step { tys: vec![a], evs: vec![] }]);
+            let t = self.t.tys.con(self.h.known.t_required, &[a]);
+            self.t.expr_ty[e.0 as usize] = t;
+            return t;
+        }
+        if let Some(t) = self.h.expr_types.get(&e) {
+            if let HTy::Var(s) = self.h.tys[t.0 as usize] {
+                self.err(span, format!("variable not in scope: `{}'", self.names.str(s)));
+                return want.unwrap_or_else(|| self.fresh());
+            }
+            self.err(span, "a type is not a value; only an argument for `forall a ->' can be one");
+            return want.unwrap_or_else(|| self.fresh());
+        }
         let t = match self.h.exprs[e.0 as usize] {
             // Not in scope, or did not parse: reported before, and fits anywhere.
             HExpr::Var(VarId::NONE) => want.unwrap_or_else(|| self.fresh()),
@@ -2795,6 +2953,13 @@ impl<'a> Checker<'a> {
                             }
                             return want.unwrap_or_else(|| self.fresh());
                         }
+                    }
+                }
+                // Types that are arguments say what others are.
+                let mut args = args;
+                for i in (0..args.len()).rev() {
+                    if self.asked(tys[i]).is_some() {
+                        self.expr(args.remove(i), Some(tys.remove(i)));
                     }
                 }
                 let mut r = self.instantiate(e, ft, span);
