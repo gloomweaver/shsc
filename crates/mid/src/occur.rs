@@ -240,67 +240,85 @@ impl Go<'_, '_> {
 
 /// Strongly connected components of a graph, callees first.
 pub fn sccs(refs: &[Vec<u32>], keep: &[bool]) -> Vec<Vec<u32>> {
-    let n = refs.len();
-    let mut index = vec![0u32; n];
-    let mut low = vec![0u32; n];
-    let mut on = vec![false; n];
-    let (mut stack, mut out, mut next) = (Vec::new(), Vec::new(), 1);
-    let mut work: Vec<(u32, usize)> = Vec::new();
-    for s in 0..n {
-        if index[s] != 0 || !keep[s] {
-            continue;
-        }
-        work.push((s as u32, 0));
-        while let Some((v, i)) = work.pop() {
-            let v0 = v as usize;
-            if i == 0 {
-                index[v0] = next;
-                low[v0] = next;
-                next += 1;
-                stack.push(v);
-                on[v0] = true;
-            } else {
-                let w = refs[v0][i - 1] as usize;
-                if keep[w] {
-                    low[v0] = low[v0].min(low[w]);
-                }
-            }
-            let mut j = i;
-            let mut down = false;
-            while j < refs[v0].len() {
-                let w = refs[v0][j] as usize;
-                j += 1;
-                if !keep[w] {
-                    continue;
-                }
-                if index[w] == 0 {
-                    work.push((v, j));
-                    work.push((w as u32, 0));
-                    down = true;
-                    break;
-                }
-                if on[w] {
-                    low[v0] = low[v0].min(index[w]);
-                }
-            }
-            if down {
+    let all: Vec<u32> = (0..refs.len() as u32).collect();
+    Search::new(refs.len()).sccs(refs, keep, &all)
+}
+
+/// The search for components, which can go on within one of them.
+struct Search {
+    /// When a node was found; 0 is not yet.
+    index: Vec<u32>,
+    low: Vec<u32>,
+    on: Vec<bool>,
+    next: u32,
+}
+impl Search {
+    fn new(n: usize) -> Search {
+        Search { index: vec![0; n], low: vec![0; n], on: vec![false; n], next: 1 }
+    }
+    /// Components among `nodes`. Either these are all there are, or they are a
+    /// component that an earlier search found: the others count as done then.
+    fn sccs(&mut self, refs: &[Vec<u32>], keep: &[bool], nodes: &[u32]) -> Vec<Vec<u32>> {
+        nodes.iter().for_each(|v| self.index[*v as usize] = 0);
+        let Search { index, low, on, next } = self;
+        let (mut stack, mut out) = (Vec::new(), Vec::new());
+        let mut work: Vec<(u32, usize)> = Vec::new();
+        for s in nodes {
+            if index[*s as usize] != 0 || !keep[*s as usize] {
                 continue;
             }
-            if low[v0] == index[v0] {
-                let mut c = Vec::new();
-                loop {
-                    let w = stack.pop().unwrap();
-                    on[w as usize] = false;
-                    c.push(w);
-                    if w == v {
-                        break;
+            work.push((*s, 0));
+            while let Some((v, i)) = work.pop() {
+                let v0 = v as usize;
+                if i == 0 {
+                    index[v0] = *next;
+                    low[v0] = *next;
+                    *next += 1;
+                    stack.push(v);
+                    on[v0] = true;
+                } else {
+                    let w = refs[v0][i - 1] as usize;
+                    if keep[w] {
+                        low[v0] = low[v0].min(low[w]);
                     }
                 }
-                out.push(c);
+                let mut j = i;
+                let mut down = false;
+                while j < refs[v0].len() {
+                    let w = refs[v0][j] as usize;
+                    j += 1;
+                    if !keep[w] {
+                        continue;
+                    }
+                    if index[w] == 0 {
+                        work.push((v, j));
+                        work.push((w as u32, 0));
+                        down = true;
+                        break;
+                    }
+                    if on[w] {
+                        low[v0] = low[v0].min(index[w]);
+                    }
+                }
+                if down {
+                    continue;
+                }
+                if low[v0] == index[v0] {
+                    let mut c = Vec::new();
+                    loop {
+                        let w = stack.pop().unwrap();
+                        on[w as usize] = false;
+                        c.push(w);
+                        if w == v {
+                            break;
+                        }
+                    }
+                    out.push(c);
+                }
             }
         }
+        out
     }
-    out
 }
 
 /// A processing order with callees first, and the definitions that must not be
@@ -309,27 +327,25 @@ pub fn order(refs: &[Vec<u32>], cost: impl Fn(u32) -> u32) -> (Vec<u32>, Vec<boo
     let n = refs.len();
     let mut breaker = vec![false; n];
     let mut keep = vec![true; n];
-    loop {
-        let comps = sccs(refs, &keep);
-        let mut again = false;
-        for c in comps {
-            if c.len() == 1 && !refs[c[0] as usize].contains(&c[0]) {
-                continue;
-            }
-            let b = c.into_iter().max_by_key(|v| (cost(*v), *v)).unwrap();
-            breaker[b as usize] = true;
-            keep[b as usize] = false;
-            again = true;
+    let mut search = Search::new(n);
+    let groups = search.sccs(refs, &keep, &(0..n as u32).collect::<Vec<_>>());
+    // Without its breaker a cycle may still hold smaller ones.
+    let mut cycles = groups.clone();
+    while let Some(c) = cycles.pop() {
+        if c.len() == 1 && !refs[c[0] as usize].contains(&c[0]) {
+            continue;
         }
-        if !again {
-            break;
-        }
+        let b = c.iter().copied().max_by_key(|v| (cost(*v), *v)).unwrap();
+        breaker[b as usize] = true;
+        keep[b as usize] = false;
+        let rest: Vec<u32> = c.into_iter().filter(|v| *v != b).collect();
+        cycles.extend(search.sccs(refs, &keep, &rest));
     }
     let mut order: Vec<u32> = sccs(refs, &keep).into_iter().flatten().collect();
     order.extend((0..n as u32).filter(|i| breaker[*i as usize]));
     // Only within its cycle does a definition come before what it uses.
     let mut group = vec![0; n];
-    for (i, c) in sccs(refs, &vec![true; n]).into_iter().enumerate() {
+    for (i, c) in groups.into_iter().enumerate() {
         c.into_iter().for_each(|v| group[v as usize] = i);
     }
     order.sort_by_key(|v| group[*v as usize]);
