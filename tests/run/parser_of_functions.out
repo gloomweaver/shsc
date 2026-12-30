@@ -1,0 +1,10 @@
+Right (7,"",[])
+Right (5,"",["wide 2"])
+Left 6
+Left 0
+Right (7,"7",[])
+Right (5,"",["wide 2"])
+[56,57,58]
+[(T 3 4,4),(T 4 3,3)]
+(Left 3,[Right 'y',Right 'n'])
+(Just '1',Nothing,Nothing)
