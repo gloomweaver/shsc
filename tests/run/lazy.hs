@@ -1,3 +1,4 @@
+-- Also with -O.
 -- Laziness, knots, sharing and exceptions in thunks.
 import Control.Exception
 import System.IO

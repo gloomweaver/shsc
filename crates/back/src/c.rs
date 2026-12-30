@@ -631,9 +631,20 @@ impl Gen<'_> {
         let name = self.codes[i].clone();
         // clang turns `return k + f(..)` in `f` into a loop, and then the other tail
         // calls of `f` are not in tail position any more, which breaks off compilation.
-        if body.contains("TAIL ") && body.contains(&format!("= {name}(")) {
-            put!(self, "__attribute__((disable_tail_calls))");
-        }
+        // It does not if it cannot tell what becomes of the result.
+        let own = format!(" = {name}(");
+        let body = if body.contains("TAIL ") && body.contains(&own) {
+            let mut o = String::with_capacity(body.len() + 64);
+            for l in body.split_inclusive('\n') {
+                o.push_str(l);
+                if let Some((t, _)) = l.split_once(&own) {
+                    writeln!(o, "HIDE({});", t.trim()).unwrap();
+                }
+            }
+            o
+        } else {
+            body
+        };
         self.head(&name, &params);
         for v in &c.params {
             self.vars.remove(&v.0);
