@@ -1124,6 +1124,8 @@ impl<'a, 'b> Simp<'a, 'b> {
                 }
                 let args: Vec<E> = self.c.vec(l).into_iter().map(|a| self.arg(a)).collect();
                 if let Some(v) = self.taken_apart(c, tys, &args) {
+                    // A use that was not there before: the binder has to stay.
+                    self.t.occ[v.0 as usize] = occur::Occ { n: 2, in_lam: true, tail: u32::MAX };
                     return self.c.var(v);
                 }
                 let l = self.c.mk(&args);
@@ -1864,6 +1866,10 @@ impl<'a, 'b> Simp<'a, 'b> {
                         self.boxes.remove(u);
                     }
                     let body = self.simp(a.body, n);
+                    if let Some(u) = vs.first() {
+                        // It has another name for `b`, should it be looked at again.
+                        self.boxes.remove(u);
+                    }
                     if self.size(body, 6) <= 3 && !bocc {
                         out.push(Alt { body, ..a });
                         continue;
@@ -1999,6 +2005,10 @@ impl<'a, 'b> Simp<'a, 'b> {
         // The fields as variables, then the constructor itself if it is used.
         let mut wraps = Vec::new();
         let mut fields = self.c.vec(a.vars);
+        if let Some(u) = fields.first() {
+            // The case may have been looked at before, when it had a box to offer.
+            self.boxes.remove(u);
+        }
         if a.con == AltCon::Default {
             if self.occ(b).n == 0 {
                 return self.simp(a.body, k);
