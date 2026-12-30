@@ -1156,15 +1156,17 @@ impl<'a> Loader<'a> {
             (self.state, self.boots, self.open) = (before.1, before.2, before.3);
         }
     }
-    /// Loads modules that were only imported by their `.hs-boot` files.
+    /// Loads modules that were only imported by their `.hs-boot` files. They may
+    /// import others in the same way.
     fn booted(&mut self) -> Result<(), String> {
-        let mut left: Vec<(usize, u32, Sym)> = self.boots.iter().filter(|b| !self.state.contains_key(b.0)).map(|(k, i)| (*i, k.0, k.1)).collect();
-        left.sort_unstable();
-        for (b, u, n) in left {
+        let mut tried = Vec::new();
+        loop {
+            let left = self.boots.iter().filter(|b| !self.state.contains_key(b.0) && !tried.contains(b.1)).map(|(k, i)| (*i, k.0, k.1)).min();
+            let Some((b, u, n)) = left else { return Ok(()) };
+            tried.push(b);
             let from = self.mods[b].file.clone();
             self.within(u, |l| l.module(n, &from))?;
         }
-        Ok(())
     }
 
     /// An empty module in place of one that cannot be loaded.

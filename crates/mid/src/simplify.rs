@@ -1989,7 +1989,8 @@ impl<'a, 'b> Simp<'a, 'b> {
                     let args: Vec<E> = vs.iter().map(|v| self.c.var(*v)).collect();
                     let (tys, args) = (self.c.mk_tys(&tys), self.c.mk(&args));
                     let e = self.c.e(CE::Con(k, tys, args));
-                    if let Some(u) = vs.first() {
+                    // The result of an action is no box: at run time it is its only field.
+                    if let (Some(u), true) = (vs.first(), k != self.c.ret_con) {
                         self.boxes.insert(*u, (b, e));
                     }
                     Def::Value(e)
