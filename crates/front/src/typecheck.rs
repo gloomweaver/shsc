@@ -1914,7 +1914,7 @@ impl<'a> Checker<'a> {
     /// have their quantifiers in front, so those that nothing settled are put back.
     fn view_result(&mut self, e: EId, p: PId, scrutinee: Ty, r: Ty) -> Ty {
         let (HExpr::Var(f), HPat::Var(_)) = (self.h.exprs[e.0 as usize], self.h.pats[p.0 as usize]) else { return r };
-        let TyNode::Forall(vs, ..) = self.t.tys.node(self.t.var_ty.get(f.0 as usize).copied().unwrap_or(r)) else { return r };
+        let TyNode::Forall(vs, ..) = self.t.tys.node(self.t.var_ty.get(f.0 as usize).copied().filter(|t| t.0 != NO_TY).unwrap_or(r)) else { return r };
         let vs = self.t.tys.vec(vs);
         let steps = match self.t.insts.get(&e) {
             Some(l) if l.iter().all(|s| s.evs.is_empty()) => l,
