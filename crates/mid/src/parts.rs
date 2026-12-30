@@ -226,6 +226,7 @@ impl<'a, 'b> Write<'a, 'b> {
             if let Some(k) = k {
                 self.ty(k);
             }
+            self.tag(self.c.tys.fams.telling.contains(&v) as u8);
         }
     }
     /// The kinds of parameters and of the whole.
@@ -341,6 +342,7 @@ impl<'a, 'b> Write<'a, 'b> {
                     self.tag(f.closed as u8);
                     self.n(f.arity as u32);
                     self.word(f.inj);
+                    self.tag(fams.kinded.contains(&t) as u8);
                     self.n(f.eqs.len() as u32);
                     for e in &f.eqs {
                         self.tvs(e.tvs.iter().copied());
@@ -348,6 +350,8 @@ impl<'a, 'b> Write<'a, 'b> {
                         self.ty(e.rhs);
                         self.n(e.after.len() as u32);
                         e.after.iter().for_each(|i| self.n(*i));
+                        self.tvs(e.kvars.iter().copied());
+                        self.types(e.more.iter().copied());
                     }
                 }
                 let r = fams.reps.get(&t);
@@ -626,6 +630,9 @@ impl<'c> Read<'_, '_, 'c> {
                 let k = self.ty();
                 self.c.tys.tv_kinds.insert(v, k);
             }
+            if self.flag() {
+                self.c.tys.fams.telling.insert(v);
+            }
         }
         self.tvs[n]
     }
@@ -718,7 +725,17 @@ impl<'c> Read<'_, '_, 'c> {
         }
         if self.flag() {
             let (data, closed, arity, inj) = (self.flag(), self.flag(), self.n() as usize, self.word());
-            let eqs = self.many(|s| Equation { tvs: s.many(|s| s.tv()), lhs: s.types(), rhs: s.ty(), after: s.many(|s| s.n()) });
+            if self.flag() {
+                self.c.tys.fams.kinded.insert(t);
+            }
+            let eqs = self.many(|s| Equation {
+                tvs: s.many(|s| s.tv()),
+                lhs: s.types(),
+                rhs: s.ty(),
+                after: s.many(|s| s.n()),
+                kvars: s.many(|s| s.tv()),
+                more: s.types(),
+            });
             self.c.tys.fams.map.insert(t, Family { data, arity, closed, inj, eqs });
         }
         if self.flag() {

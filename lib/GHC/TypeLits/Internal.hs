@@ -24,11 +24,11 @@ import Unsafe.Coerce (unsafeCoerce)
 
 type Nat = Natural
 
-type CmpNat a b = Compare a b
+type CmpNat (a :: Nat) (b :: Nat) = Compare a b
 
-type CmpSymbol a b = Compare a b
+type CmpSymbol (a :: Symbol) (b :: Symbol) = Compare a b
 
-type CmpChar a b = Compare a b
+type CmpChar (a :: Char) (b :: Char) = Compare a b
 
 type family UnconsSymbol s where
   UnconsSymbol "" = 'Nothing

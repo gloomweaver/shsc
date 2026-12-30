@@ -124,7 +124,7 @@ parser with bracket and keyword matching, so the pass can be tested alone.
   and takes types on trust below a match on a GADT.
 - A type variable can be `loose`, which means equal to every type. Copies of
   functions that are specialised to a type that does not matter have those.
-- There is no kind inference. Pattern signatures cannot bind type variables.
+- Kinds are inferred to choose instances and equations, not checked: a program with wrong kinds may be accepted. Pattern signatures cannot bind type variables.
 - `constants` moves constant expressions, closed local functions and join points
   to the top level. Cheap arithmetic on evaluated numbers is never delayed.
 - Dictionaries are passed evaluated.

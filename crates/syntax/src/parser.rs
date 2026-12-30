@@ -1788,6 +1788,8 @@ impl<'a> Parser<'a> {
                     t
                 };
                 self.expect(Tok::RBrace, "`}'")?;
+                // Trying a type a second time makes a new one.
+                self.a.braced.push(t.0);
                 self.save(t);
             } else {
                 break;
@@ -2043,6 +2045,18 @@ impl<'a> Parser<'a> {
                         let t = self.next();
                         self.expect(Tok::RParen, "`)'")?;
                         Type::Promoted(self.qual(t))
+                    }
+                    Tok::LParen if self.l.peek_raw().kind == Tok::Comma => {
+                        // The constructor itself: `'(,)`.
+                        self.next();
+                        let mut name = String::from("(");
+                        while self.cur().kind == Tok::Comma {
+                            self.next();
+                            name.push(',');
+                        }
+                        self.expect(Tok::RParen, "`)'")?;
+                        name.push(')');
+                        Type::Promoted(Name { q: Sym(0), n: self.names.intern(&name) })
                     }
                     Tok::LParen => {
                         self.next();

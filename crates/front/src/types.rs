@@ -82,6 +82,8 @@ pub struct Types {
     pub tv_kinds: FxMap<TvId, Ty>,
     /// The same of unknown types, for those from signatures with families.
     pub meta_kinds: FxMap<u32, Ty>,
+    /// Those whose kind is not completely known.
+    pub kinds_open: Vec<u32>,
     /// Kind variables that somebody wrote, by the quantified variable that they are
     /// arguments in front of, as in `f @k @a`.
     pub kind_args: FxMap<TvId, Vec<TvId>>,
@@ -89,6 +91,8 @@ pub struct Types {
     pub tokens: syntax::intern::FxSet<TvId>,
     /// How many arguments a quantifier stood behind before it moved to the front.
     pub behind: syntax::intern::FxMap<TvId, u32>,
+    /// Those written as `forall {a}`.
+    pub inferred: syntax::intern::FxSet<TvId>,
     /// By type constructor and by class: the kinds of the parameters and of the
     /// whole. What is not known is `any`.
     pub con_kinds: Vec<(Vec<Ty>, Ty)>,
@@ -201,12 +205,27 @@ impl Types {
         match self.node(t) {
             TyNode::Var(v) => self.tv_kinds.get(&v).copied().unwrap_or(any),
             TyNode::Meta(m) => self.meta_kinds.get(&m).copied().unwrap_or(any),
+            TyNode::Con(c, _) if self.fams.reps.contains_key(&c) => match self.data_fam(t) {
+                Some((d, l)) => match self.con_kinds.get(d.0 as usize).cloned() {
+                    Some((ps, r)) => {
+                        self.kind_with(ps, r, l)
+                    }
+                    None => any,
+                },
+                None => any,
+            },
             TyNode::Con(c, l) | TyNode::Fam(c, l) => match self.con_kinds.get(c.0 as usize).cloned() {
-                Some((ps, r)) => self.kind_with(ps, r, l),
+                Some((ps, r)) => {
+                    let l = self.vec(l);
+                    self.kind_with(ps, r, l)
+                }
                 None => any,
             },
             TyNode::Dict(c, l) => match self.class_kinds.get(c.0 as usize).cloned() {
-                Some((ps, r)) => self.kind_with(ps, r, l),
+                Some((ps, r)) => {
+                    let l = self.vec(l);
+                    self.kind_with(ps, r, l)
+                }
                 None => any,
             },
             TyNode::App(f, _) => {
@@ -222,8 +241,7 @@ impl Types {
         }
     }
     /// What is left of a kind after the arguments.
-    fn kind_with(&mut self, ps: Vec<Ty>, r: Ty, args: List<Ty>) -> Ty {
-        let args = self.vec(args);
+    fn kind_with(&mut self, ps: Vec<Ty>, r: Ty, args: Vec<Ty>) -> Ty {
         let n = args.len().min(ps.len());
         let mut k = self.funcs(&ps[n..], r);
         if self.has_var(k) {
@@ -234,13 +252,19 @@ impl Types {
                     self.unifiable(*p, a, &mut s);
                 }
             }
-            k = self.resolve(k, &s, &mut 1000);
-            // The other variables may be anything at every use.
+            // The other variables of the declaration may be anything at every use, but
+            // those from the arguments are what they are.
             let mut free = Vec::new();
             self.free_vars(k, &mut free);
+            ps.iter().for_each(|p| self.free_vars(*p, &mut free));
             let any = self.any();
-            let s: Vec<(TvId, Ty)> = free.into_iter().map(|v| (v, any)).collect();
-            k = self.subst(k, &s);
+            for v in free {
+                let v = self.var(v);
+                if v != any && self.resolve(v, &s, &mut 1000) == v {
+                    s.push((v, any));
+                }
+            }
+            k = self.resolve(k, &s, &mut 1000);
         }
         for _ in n..args.len() {
             match self.as_fun(k) {
@@ -476,6 +500,16 @@ impl Types {
     pub fn is_any(&self, t: Ty) -> bool {
         self.any == Some(t)
     }
+    /// Tries the families in `t` once more.
+    pub fn fams_again(&mut self, t: Ty) -> Ty {
+        if !self.has_fam(t) {
+            return t;
+        }
+        if matches!(self.node(t), TyNode::Fam(..)) {
+            self.fams.doubt.insert(t);
+        }
+        self.map_children(t, &mut |me, c| me.fams_again(c))
+    }
     pub(crate) fn stuck_fam(&mut self, c: TyConId, args: &[Ty]) -> Ty {
         self.fam_key(c, args);
         let n = self.key.len();
@@ -498,6 +532,11 @@ impl Types {
                 let mut v = self.vec(l);
                 v.push(a);
                 return self.fam(c, &v);
+            }
+            TyNode::Fam(..) | TyNode::App(..) if !self.fams.kinded.is_empty() => {
+                if let Some(t) = self.fam_by_kinds(f, a) {
+                    return t;
+                }
             }
             _ => {}
         }
@@ -820,5 +859,5 @@ fn hash(key: &[u32]) -> usize {
 syntax::save_plain!(Ty, TvId, TyNode);
 syntax::save_enum! { TyLit { 0 Num(a), 1 Str(a), 2 Char(a) } }
 syntax::save_struct! {
-    Types { nodes, flags, args, table, reduced, key, tv_names, loose, tv_kinds, meta_kinds, kind_args, tokens, behind, con_kinds, class_kinds, type_kind, lit_kinds, any, fun, world, ret, pair, ev, tuples, cunit, cpair, fams, lits, lit_ids }
+    Types { nodes, flags, args, table, reduced, key, tv_names, loose, tv_kinds, meta_kinds, kinds_open, kind_args, tokens, behind, inferred, con_kinds, class_kinds, type_kind, lit_kinds, any, fun, world, ret, pair, ev, tuples, cunit, cpair, fams, lits, lit_ids }
 }

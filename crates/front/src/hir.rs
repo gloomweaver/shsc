@@ -55,6 +55,8 @@ pub struct DCon {
     /// One selector per argument for records.
     pub fields: Vec<VarId>,
     pub ex_vars: Vec<Sym>,
+    /// Of variables that its `forall` gives one.
+    pub kinds: Vec<(Sym, Kind)>,
     pub ctx: Vec<TId>,
     /// Explicit GADT result.
     pub result: Option<TId>,
@@ -358,6 +360,9 @@ pub struct Hir {
     /// Kinds that are written in a type: of a variable there, or of one that a
     /// `forall` there binds.
     pub var_kinds: syntax::intern::FxMap<(u32, Sym), Kind>,
+    /// Variables in braces, `forall {a}`, by the type or the kind they belong to: they
+    /// take no type arguments.
+    pub inferred: syntax::intern::FxSet<(u32, Sym)>,
     /// Splices that were not run may have given instances.
     pub loose: bool,
     pub lits: Vec<Lit>,
@@ -510,7 +515,7 @@ save_plain!(
     HPat, HTy, HStmt, Match, HRhs, Bind, Group, Mark, Known,
 );
 save_struct! {
-    DCon { name, module, tycon, tag, args, strict, unpack, fields, ex_vars, ctx, result, infix, fixity, span }
+    DCon { name, module, tycon, tag, args, strict, unpack, fields, ex_vars, kinds, ctx, result, infix, fixity, span }
     TyCon { name, module, vars, cons, newtype, synonym, fixity, lit, family, kinds, kind, span }
     TyEqn { fam, lhs, rhs, inst, default, kinds, module, span }
     Class { name, module, vars, supers, methods, sigs, defaults, default_sigs, deps, kinds, fixity, span }
@@ -519,7 +524,7 @@ save_struct! {
     PatSyn { builder, matcher, con, none, both }
     Hir {
         marks, syns, pat_tys, syn_of, mono, modules, vars, cons, tycons, classes, insts, eqns, foreigns, sigs, top, defaults, exprs, espans,
-        pats, pspans, tys, tspans, stmts, matches, mspans, rhss, binds, groups, over_strs, tokens, var_kinds, loose, lits, extra, known,
+        pats, pspans, tys, tspans, stmts, matches, mspans, rhss, binds, groups, over_strs, tokens, var_kinds, inferred, loose, lits, extra, known,
     }
 }
 /// Without what only modules of the prompt and C headers have; those are never saved.

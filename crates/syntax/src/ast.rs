@@ -426,6 +426,8 @@ pub struct Ast {
     pub inline: Vec<(Sym, u32)>,
     /// Where the types with an UNPACK pragma start.
     pub unpack: Vec<u32>,
+    /// The binders of `forall {a}`, sorted.
+    pub braced: Vec<u32>,
     /// Names in the parts that `parse_recover` left out. That they are not in
     /// scope is no news.
     pub lost: Vec<Sym>,
@@ -563,7 +565,7 @@ crate::save_struct! {
     Import { module, c, package, qualified, alias, hiding, items, span }
     Quoted { data, class, inst, family, patsyn }
     Ast {
-        name, exports, imports, decls, exts, inline, unpack, lost, do_from, unrun, loose, expr, pat, ty, decl, stmt, alt, rhs, field, con, data, class, inst, family, patsyn,
+        name, exports, imports, decls, exts, inline, unpack, braced, lost, do_from, unrun, loose, expr, pat, ty, decl, stmt, alt, rhs, field, con, data, class, inst, family, patsyn,
         kind_sigs, quoted, lits, extra,
     }
 }

@@ -252,6 +252,8 @@ pub struct Renamer<'a> {
     uses: Vec<VarId>,
     /// With MonoLocalBinds.
     mono: bool,
+    /// Kinds of `_` on the left of a family's equation, which get names there.
+    wild_kinds: Option<Vec<(Sym, Kind)>>,
     /// Variables of local bindings that only use what is closed itself.
     closed: syntax::intern::FxSet<VarId>,
     base_qual: Sym,
@@ -341,6 +343,7 @@ pub fn resume(
         undo: Vec::new(),
         uses: Vec::new(),
         mono: false,
+        wild_kinds: None,
         closed: Default::default(),
         base_qual,
         quals,
@@ -884,6 +887,7 @@ impl<'a> Renamer<'a> {
                     args: args.clone(),
                     fields: vec![],
                     ex_vars: vec![],
+                    kinds: vec![],
                     ctx: vec![],
                     result: None,
                     infix: *c == ":",
@@ -1558,6 +1562,7 @@ impl<'a> Renamer<'a> {
                 unpack: self.a.list(c.args).map(|t| self.a.unpack.binary_search(&self.a.type_span(t).lo).is_ok()).collect(),
                 fields,
                 ex_vars,
+                kinds: vec![],
                 ctx: vec![],
                 result: None,
                 infix: c.infix,
@@ -1623,6 +1628,7 @@ impl<'a> Renamer<'a> {
                     unpack: vec![],
                     fields: std::mem::take(&mut fields),
                     ex_vars: vec![],
+                    kinds: vec![],
                     ctx: vec![],
                     result: None,
                     infix: s.infix && tag == 0,
@@ -1986,9 +1992,13 @@ impl<'a> Renamer<'a> {
     /// The first `n` arguments of a kind, as far as there are any, and the rest.
     fn split_kind(&mut self, mut k: TypeId, n: usize) -> (Vec<Kind>, Kind) {
         let mut l = Vec::new();
+        let mut braced = Vec::new();
         loop {
             match self.a[k] {
-                Type::Forall(_, r) => k = r,
+                Type::Forall(vs, r) => {
+                    braced.extend(self.braced(vs));
+                    k = r;
+                }
                 Type::Fun(a, r) if l.len() < n => {
                     l.push(self.kind(a));
                     k = r;
@@ -1996,7 +2006,20 @@ impl<'a> Renamer<'a> {
                 _ => break,
             }
         }
+        for k in &l {
+            if let Kind::Of(t) = k {
+                self.h.inferred.extend(braced.iter().map(|s| (t.0, *s)));
+            }
+        }
         (l, self.kind(k))
+    }
+    /// Those of the binders that are in braces.
+    fn braced(&self, l: List<TypeId>) -> Vec<Sym> {
+        if self.a.braced.is_empty() {
+            return vec![];
+        }
+        let is = self.a.list(l).map(|t| self.a.braced.binary_search(&t.0).is_ok());
+        self.binder_syms(l).into_iter().zip(is).filter(|x| x.1).map(|x| x.0).collect()
     }
     /// Kinds of parameters and of the whole: from `type T :: kind`, or from the
     /// parameters and the kind after them.
@@ -2024,7 +2047,11 @@ impl<'a> Renamer<'a> {
             Type::Kinded(v, k) => match (self.a[v], self.kind(k)) {
                 (_, Kind::Unknown) => self.kinded(v, out),
                 (Type::Var(v), k) => out.push((v, k)),
-                _ => self.kinded(v, out),
+                (_, k) => {
+                    // Of no variable, but the kind may have some itself.
+                    out.push((self.names.intern("_"), k));
+                    self.kinded(v, out);
+                }
             },
             Type::App(f, l) => {
                 self.kinded(f, out);
@@ -2188,11 +2215,13 @@ impl<'a> Renamer<'a> {
             Type::FunCon => return self.known_ty("->", span),
             Type::TupleCon(n) => return self.tuple_ty(n, span),
             Type::Forall(vs, t) => {
+                let bs = vs;
                 let kinds = self.param_kinds(vs);
                 let own = self.binder_syms(vs);
                 let vs = self.mk(own.iter().map(|s| s.0));
                 let b = self.ty(t);
                 let r = self.t(HTy::Forall(vs, b), span);
+                self.h.inferred.extend(self.braced(bs).into_iter().map(|s| (r.0, s)));
                 let known = own.into_iter().zip(kinds).filter(|x| matches!(x.1, Kind::Of(_)));
                 self.h.var_kinds.extend(known.map(|(s, k)| ((r.0, s), k)));
                 return r;
@@ -2203,6 +2232,12 @@ impl<'a> Renamer<'a> {
                 HTy::Qual(c, self.ty(t))
             }
             Type::Kinded(t, k) => {
+                if let (Type::Wild, Some(n)) = (self.a[t], self.wild_kinds.as_ref().map(Vec::len)) {
+                    let s = self.names.intern(&format!("_{n}"));
+                    let k = self.kind(k);
+                    self.wild_kinds.as_mut().unwrap().push((s, k));
+                    return self.t(HTy::Var(s), span);
+                }
                 let r = self.ty(t);
                 match (self.kind(k), self.h.tys[r.0 as usize]) {
                     (Kind::Token, _) => _ = self.h.tokens.insert(r.0),
@@ -2276,8 +2311,10 @@ impl<'a> Renamer<'a> {
             let args = self.tys(c.args);
             let ctx = self.context(c.ctx);
             let result = (c.result != NONE).then(|| self.ty(TypeId(c.result)));
+            let mut kinds = Vec::new();
+            self.a.list(c.forall).collect::<Vec<_>>().into_iter().for_each(|t| self.kinded(t, &mut kinds));
             let con = &mut self.h.cons[id.0 as usize];
-            (con.args, con.ctx, con.result) = (args, ctx, result);
+            (con.args, con.ctx, con.result, con.kinds) = (args, ctx, result, kinds);
             if d.newtype && (con.args.len() != 1 || d.cons.len != 1) {
                 self.err(span, "a newtype needs one constructor with one field");
             }
@@ -2349,7 +2386,9 @@ impl<'a> Renamer<'a> {
         }
         let mut kinds = Vec::new();
         args.iter().for_each(|t| self.kinded(*t, &mut kinds));
+        self.wild_kinds = Some(vec![]);
         let lhs = args.into_iter().map(|t| self.ty(t)).collect();
+        kinds.extend(self.wild_kinds.take().unwrap());
         self.h.eqns.push(TyEqn { fam, lhs, rhs, inst, default, kinds, module: self.mid(), span });
     }
 
@@ -2358,8 +2397,10 @@ impl<'a> Renamer<'a> {
         if let Ty::Con(tc) = self.own_type(f.name) {
             let (kinds, res) = self.decl_kinds(f.name, f.vars, f.more, f.kind);
             let t = &mut self.h.tycons[tc.0 as usize];
-            // Without a word about it the result is a type.
-            (t.kinds, t.kind) = (kinds, res.unwrap_or(Kind::Type));
+            // Without a word about it the result is a type, but in a closed family the
+            // equations say it.
+            let closed = t.family.is_some_and(|f| f.closed);
+            (t.kinds, t.kind) = (kinds, res.unwrap_or(if closed { Kind::Unknown } else { Kind::Type }));
         }
     }
     /// Of a primitive type.
@@ -2411,7 +2452,7 @@ impl<'a> Renamer<'a> {
                     self.kinds.clear();
                     self.h.tycons[tc.0 as usize].synonym = Some(t);
                     let kinds = self.param_kinds(vars);
-                    if kinds.contains(&Kind::Token) {
+                    if kinds.iter().any(|k| *k != Kind::Unknown) {
                         self.h.tycons[tc.0 as usize].kinds = kinds;
                     }
                 }

@@ -16,6 +16,11 @@ pub struct Equation {
     pub rhs: Ty,
     /// Earlier equations of a closed family that have to be ruled out first.
     pub after: Vec<u32>,
+    /// Variables of `rhs` that are only in kinds on the left.
+    pub kvars: Vec<TvId>,
+    /// Kinds of the arguments after the family's own, where instances may differ in
+    /// them: `type instance Sing = SBool`, with `Sing :: k -> Type`.
+    pub more: Vec<Ty>,
 }
 
 #[derive(Clone, Default)]
@@ -51,6 +56,13 @@ pub enum Builtin {
 #[derive(Clone, Default)]
 pub struct Families {
     pub map: FxMap<TyConId, Family>,
+    /// Those with equations that differ in the kinds of further arguments.
+    pub kinded: FxSet<TyConId>,
+    /// Variables of equations whose kinds say more than what the family and the rest
+    /// of the left side ask for.
+    pub telling: FxSet<TvId>,
+    /// Applications that a kind may still decide.
+    pub waiting: Vec<Ty>,
     /// Data types of data family instances: the family and its equation.
     pub reps: FxMap<TyConId, (TyConId, u32)>,
     /// Applications that could not be reduced before there were new equations.
@@ -99,7 +111,13 @@ impl Types {
                 self.remember_fam(c, args, t);
                 t
             }
-            None => self.stuck_fam(c, args),
+            None => {
+                let t = self.stuck_fam(c, args);
+                if self.has_meta(t) && !self.kinds_open.is_empty() {
+                    self.fams.waiting.push(t);
+                }
+                t
+            }
         }
     }
 
@@ -184,6 +202,14 @@ impl Types {
             if !lhs.iter().zip(args).all(|(p, t)| self.match_pat(*p, *t, &mut s)) {
                 continue;
             }
+            let more = self.fams.map[&c].eqs[i].more.clone();
+            match self.match_kinds(&more, &args[n..], &mut s) {
+                // Without all arguments it is fine if no other equation fits.
+                None if n > 0 && args.len() < n + more.len() => self.fams.unsure = true,
+                Some(true) => {}
+                Some(false) => continue,
+                None => return None,
+            }
             if self.fams.unsure && self.other_match(c, i, args) {
                 return None;
             }
@@ -193,19 +219,113 @@ impl Types {
                     return None;
                 }
             }
+            for v in self.fams.map[&c].eqs[i].kvars.clone() {
+                let t = self.from_kinds(v, &s)?;
+                s.push((v, t));
+            }
             let r = self.inst(rhs, &s);
             return Some(self.apps(r, &args[n..]));
         }
         None
     }
 
-    /// Whether another equation than `i` would do as well.
+    /// What the kind variable `v` is, from the kind of something that matched. Unknown
+    /// if no variable is of a kind with `v`; `None` if that may be known later.
+    fn from_kinds(&mut self, v: TvId, s: &[(TvId, Ty)]) -> Option<Ty> {
+        let me = self.var(v);
+        for (w, t) in s {
+            let Some(k) = self.tv_kinds.get(w).copied().filter(|k| self.mentions(*k, me)) else { continue };
+            let j = self.kind_of(*t);
+            let mut b = Vec::new();
+            self.unifiable(k, j, &mut b);
+            let r = self.resolve(me, &b, &mut 1000);
+            return (r != me && Some(r) != self.any).then_some(r);
+        }
+        Some(self.any())
+    }
+
+    /// Whether `t` is such an application.
+    pub(crate) fn by_kind(&self, mut t: Ty) -> bool {
+        while let TyNode::App(f, _) = self.node(t) {
+            t = f;
+        }
+        matches!(self.node(t), TyNode::Fam(c, _) if self.fams.kinded.contains(&c))
+    }
+    /// `f a` where `f` is a family that could not be reduced without the kind of `a`.
+    /// Whether `f` waits for the kind of its argument `x`, which is not known, and is `g`
+    /// with one that fits. `TyCon f` of a data family with a variable as its result kind
+    /// has a kind that only the source says.
+    pub(crate) fn kind_may_tell(&mut self, f: Ty, g: Ty, x: Ty) -> bool {
+        let TyNode::Fam(c, _) = self.node(f) else { return false };
+        let k = self.kind_of(x);
+        if !self.by_kind(f) || !matches!(self.node(k), TyNode::Var(_)) || self.data_fam(x).is_none() && !self.is_data_fam_type(x) {
+            return false;
+        }
+        let Some(fam) = self.fams.map.get(&c) else { return false };
+        let rhs: Vec<Ty> = fam.eqs.iter().map(|e| e.rhs).collect();
+        rhs.into_iter().any(|r| self.unifiable(r, g, &mut Vec::new()))
+    }
+    fn is_data_fam_type(&self, t: Ty) -> bool {
+        matches!(self.node(t), TyNode::Fam(c, _) if self.is_data_fam(c))
+    }
+    pub(crate) fn fam_by_kinds(&mut self, mut f: Ty, a: Ty) -> Option<Ty> {
+        let mut args = vec![a];
+        while let TyNode::App(g, b) = self.node(f) {
+            args.push(b);
+            f = g;
+        }
+        let TyNode::Fam(c, l) = self.node(f) else { return None };
+        if !self.fams.kinded.contains(&c) || !self.fams.ready || self.fams.depth > 400 {
+            return None;
+        }
+        args.reverse();
+        let mut l = self.vec(l);
+        l.extend(args);
+        self.fams.depth += 1;
+        let r = self.reduce(c, &l);
+        self.fams.depth -= 1;
+        r
+    }
+    /// Whether arguments after the family's own are of these kinds, if that is known.
+    fn match_kinds(&mut self, kinds: &[Ty], args: &[Ty], s: &mut Vec<(TvId, Ty)>) -> Option<bool> {
+        let mut known = args.len() >= kinds.len();
+        for (k, a) in kinds.iter().zip(args) {
+            let j = self.kind_of(*a);
+            if Some(j) == self.any {
+                self.fams.unsure = true;
+                continue;
+            }
+            if !self.unifiable(*k, j, &mut Vec::new()) {
+                return Some(false);
+            }
+            if !self.covers(*k, j) || !self.match_pat(*k, j, s) {
+                known = false;
+            }
+        }
+        known.then_some(true)
+    }
+
+    /// Whether another equation than `i` may do as well.
     fn other_match(&mut self, c: TyConId, i: usize, args: &[Ty]) -> bool {
         (0..self.fams.map[&c].eqs.len()).filter(|j| *j != i).any(|j| {
             let lhs = self.fams.map[&c].eqs[j].lhs.clone();
             let mut s = Vec::new();
-            args.len() >= lhs.len() && lhs.iter().zip(args).all(|(p, t)| self.match_pat(*p, *t, &mut s))
+            let more = self.fams.map[&c].eqs[j].more.clone();
+            args.len() >= lhs.len()
+                && self.may_match(&lhs, args)
+                && self.match_kinds(&more, &args[lhs.len()..], &mut s) != Some(false)
         })
+    }
+    /// Whether the kind `j` is an instance of `k` whatever is found out about it.
+    fn covers(&mut self, k: Ty, j: Ty) -> bool {
+        match (self.node(k), self.node(j)) {
+            (TyNode::Var(_), _) => true,
+            (TyNode::Con(c, xs), TyNode::Con(d, ys)) if c == d && xs.len == ys.len => {
+                let (xs, ys) = (self.vec(xs), self.vec(ys));
+                xs.into_iter().zip(ys).all(|(x, y)| self.covers(x, y))
+            }
+            _ => k == j,
+        }
     }
     fn match_pat(&mut self, pat: Ty, t: Ty, s: &mut Vec<(TvId, Ty)>) -> bool {
         match (self.node(pat), self.node(t)) {
@@ -213,9 +333,9 @@ impl Types {
                 Some((_, u)) => *u == t,
                 None if self.unlike(v, t) => false,
                 None => {
-                    if self.has_kind(v) {
-                        let k = self.kind_of(t);
-                        self.fams.unsure |= matches!(self.node(k), TyNode::Var(_) | TyNode::Meta(_));
+                    if let Some(k) = self.tv_kinds.get(&v).copied().filter(|_| self.fams.telling.contains(&v)) {
+                        let j = self.kind_of(t);
+                        self.fams.unsure |= !self.covers(k, j);
                     }
                     s.push((v, t));
                     true
@@ -361,6 +481,11 @@ impl Types {
         if !l[..n].iter().zip(&m).all(|(a, b)| self.unifiable(*a, *b, &mut s)) {
             return true;
         }
+        // Told apart by the kinds of what follows.
+        let (p, q) = (self.fams.map[&c].eqs[i].more.clone(), self.fams.map[&c].eqs[j].more.clone());
+        if !p.iter().zip(&q).all(|(a, b)| self.unifiable(*a, *b, &mut s)) {
+            return true;
+        }
         let mut left = 5000;
         let same = self.resolve(x, &s, &mut left) == self.resolve(y, &s, &mut left);
         same && left > 0
@@ -373,6 +498,10 @@ impl Types {
         let mut ids: Vec<TyConId> = self.fams.map.keys().copied().collect();
         ids.sort_unstable();
         for c in ids {
+            let f = &self.fams.map[&c];
+            if f.eqs.iter().any(|e| !e.more.is_empty()) {
+                self.fams.kinded.insert(c);
+            }
             let f = &self.fams.map[&c];
             let closed = f.closed;
             for i in known.get(&c).copied().unwrap_or(0).max(1)..f.eqs.len() {
@@ -439,7 +568,7 @@ impl Types {
 
 syntax::save_plain!(Builtin);
 syntax::save_struct! {
-    Equation { tvs, lhs, rhs, after }
+    Equation { tvs, lhs, rhs, after, kvars, more }
     Family { data, arity, closed, inj, eqs }
-    Families { map, reps, doubt, ready, too_deep, builtin, depth, steps, unsure }
+    Families { map, kinded, telling, waiting, reps, doubt, ready, too_deep, builtin, depth, steps, unsure }
 }

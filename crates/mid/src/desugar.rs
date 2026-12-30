@@ -2001,7 +2001,10 @@ impl Ds<'_> {
                 let w = s.c.fresh("v", t);
                 let f = s.expr(e);
                 let ve = s.c.var(v);
-                let x = s.c.app(f, &[ve]);
+                let mut x = s.c.app(f, &[ve]);
+                if let Some(tvs) = s.t.view_tvs.get(&p) {
+                    x = s.c.ty_lam(tvs, x);
+                }
                 let mut vs = vec![w];
                 vs.extend(rest);
                 let b = s.matching(&vs, vec![row], res);

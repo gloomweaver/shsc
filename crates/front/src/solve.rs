@@ -236,6 +236,18 @@ impl Checker<'_> {
             sc.late = late;
         }
     }
+    /// `v ~ t` makes their kinds the same, where one is a variable.
+    fn assume_kind(&mut self, v: TvId, t: Ty) {
+        let Some(k) = self.t.tys.tv_kinds.get(&v).copied() else { return };
+        let j = self.t.tys.kind_of(t);
+        let any = self.t.tys.any();
+        if k == j || j == any || k == any || self.t.tys.has_meta(k) || self.t.tys.has_meta(j) {
+            return;
+        }
+        if matches!(self.t.tys.node(k), TyNode::Var(_)) || matches!(self.t.tys.node(j), TyNode::Var(_)) {
+            self.assume(k, j);
+        }
+    }
     /// Takes `a ~ b` as given by solving a skolem.
     fn assume(&mut self, a: Ty, b: Ty) {
         let ((a, na), (b, nb)) = (self.shape(a), self.shape(b));
@@ -260,12 +272,16 @@ impl Checker<'_> {
                         self.t.tys.tv_kinds.insert(y, k);
                     }
                 }
+                self.assume_kind(v, b);
                 // The inner one is defined by the outer one.
                 let (v, t) = if self.tv_level[v.0 as usize] >= self.tv_level[w.0 as usize] { (v, b) } else { (w, a) };
                 self.tv_is[v.0 as usize] = Some(t);
                 self.active.push(v);
             }
             (TyNode::Var(v), _) | (_, TyNode::Var(v)) => {
+                // `T (a :: k) ~ T (b :: Type)` says what `k` is.
+                let u = if matches!(na, TyNode::Var(_)) { b } else { a };
+                self.assume_kind(v, u);
                 let t = if matches!(self.t.tys.node(a), TyNode::Var(_)) { b } else { a };
                 let t = self.norm(t);
                 let mut free = Vec::new();
@@ -312,6 +328,13 @@ impl Checker<'_> {
                 self.assume(f, g);
                 self.assume(x, y);
             }
+            (TyNode::App(f, x), TyNode::Con(..) | TyNode::Dict(..)) | (TyNode::Con(..) | TyNode::Dict(..), TyNode::App(f, x)) => {
+                let t = if matches!(self.t.tys.node(a), TyNode::App(..)) { b } else { a };
+                if let Some((g, y)) = self.t.tys.split_app(t) {
+                    self.assume(f, g);
+                    self.assume(x, y);
+                }
+            }
             // Anything else can never hold: the code is unreachable.
             _ => {}
         }
@@ -352,6 +375,12 @@ impl Checker<'_> {
                 }
             };
             self.t.tys.loose[w.0 as usize] = true;
+            let k = self.t.tys.kind_of(t);
+            if Some(k) == self.t.tys.any {
+                self.t.tys.tv_kinds.remove(&w);
+            } else {
+                self.t.tys.tv_kinds.insert(w, k);
+            }
             let w = self.t.tys.var(w);
             out.push((t, w));
             return w;
@@ -656,6 +685,11 @@ impl Checker<'_> {
                 if self.match_ty(rhs, b, &mut s) != Some(true) {
                     continue;
                 }
+                // `F t x = t x` cannot give a pair of types.
+                let (j, k) = (self.t.tys.kind_of(rhs), self.t.tys.kind_of(b));
+                if !self.t.tys.unifiable(j, k, &mut Vec::new()) || s.iter().any(|(v, t)| self.t.tys.unlike(*v, *t)) {
+                    continue;
+                }
                 for v in tvs {
                     if !s.iter().any(|(w, _)| *w == v) {
                         s.push((v, self.fresh()));
@@ -841,7 +875,22 @@ impl Checker<'_> {
                 let (p, q) = (self.coercible(f, g, last, fuel - 1)?, self.coercible(x, y, last, fuel - 1)?);
                 return Some(p && q);
             }
-            (TyNode::Forall(..), TyNode::Forall(..)) => return self.unify(a, b).then_some(true),
+            (TyNode::Forall(vs, ps, x), TyNode::Forall(ws, qs, y)) => {
+                if vs.len != ws.len || ps.len + qs.len > 0 {
+                    return self.unify(a, b).then_some(true);
+                }
+                // The insides, for the same unknown types.
+                let mut s = Vec::new();
+                let mut r = Vec::new();
+                for (v, w) in self.t.tys.vec(vs).into_iter().zip(self.t.tys.vec(ws)) {
+                    let n = self.copy_tv(v);
+                    let n = self.t.tys.var(n);
+                    s.push((v, n));
+                    r.push((w, n));
+                }
+                let (x, y) = (self.t.tys.subst(x, &s), self.t.tys.subst(y, &r));
+                return self.coercible(x, y, last, fuel - 1);
+            }
             // Data families: an instance may be a newtype.
             _ if [na, nb]
                 .iter()
@@ -1337,6 +1386,17 @@ impl Checker<'_> {
         Outcome::Done
     }
 
+    /// Whether the kind of `t` has variables that its arguments do not settle.
+    fn hidden_kind(&mut self, t: Ty) -> bool {
+        let (TyNode::Con(c, l) | TyNode::Fam(c, l)) = self.t.tys.node(t) else { return false };
+        let Some((ps, r)) = self.t.tys.con_kinds.get(c.0 as usize).cloned() else { return false };
+        let n = ps.len().min(l.len as usize);
+        let mut settled = Vec::new();
+        ps[..n].iter().for_each(|p| self.t.tys.free_vars(*p, &mut settled));
+        let mut rest = Vec::new();
+        ps[n..].iter().chain([&r]).for_each(|p| self.t.tys.free_vars(*p, &mut rest));
+        n > 0 && rest.iter().any(|v| !settled.contains(v) && Some(self.t.tys.var(*v)) != self.t.tys.any)
+    }
     pub fn add_instance(&mut self, i: InstId) {
         let c = self.h.insts[i.0 as usize].class;
         let args = self.t.inst_tys[i.0 as usize].args.clone();
@@ -1358,6 +1418,11 @@ impl Checker<'_> {
             // `a ~ b` and `a ~~ b` are the same here.
             if same && matches!(args[..], [a] if matches!(self.t.tys.node(a), TyNode::Dict(d, _) if d == self.h.known.c_equal)) {
                 return;
+            }
+            // Of different kinds that the arguments do not show, which only GHC can tell
+            // apart: both stay.
+            if same && args.iter().any(|t| self.hidden_kind(*t)) {
+                continue;
             }
             if same {
                 let p = self.t.tys.dict(c, &args);
