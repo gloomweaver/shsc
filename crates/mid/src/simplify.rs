@@ -1253,7 +1253,7 @@ impl<'a, 'b> Simp<'a, 'b> {
         if o.n == 0 {
             return;
         }
-        if o.n == 1 && !self.is_atom(a) && (!o.in_lam || matches!(self.c.at(a), CE::Lam(..))) {
+        if o.n == 1 && !self.is_atom(a) && (!o.in_lam || self.peel(a).1.len > 0) {
             self.sub[v.0 as usize] = Sub::Susp(a);
             return;
         }
@@ -2318,7 +2318,10 @@ impl<'a, 'b> Simp<'a, 'b> {
                 let (_, vs, b) = self.peel(r);
                 // `/\ a -> f @Int @a` is another name of `f`.
                 let alias = vs.len == 0 && self.trivial(b) && matches!(self.ks[k.0 as usize], K::Ty(..));
-                if (vs.len > 0 && self.args_in(k).0 >= vs.len || alias) && self.depth < 12 {
+                let n = self.args_in(k).0;
+                // `/\ a -> f @a x` for an `f` that takes more, as in `define`.
+                let partial = vs.len == 0 && n > 0 && self.partial(b);
+                if (vs.len > 0 && n >= vs.len || alias || partial) && self.depth < 12 {
                     let r = self.copy(r, vec![]);
                     self.depth += 1;
                     let e = self.simp(r, k);
