@@ -171,8 +171,8 @@ current directory; `--bin NAME` builds one, and `-o OUT` says where to. `shsc ru
 arguments, `--` ends them.
 
 There are two profiles, `dev` for a normal build and `release` for `--release` or `-O`,
-with one setting. `optimize: false` makes machine code directly, with Cranelift: fast to
-compile. `optimize: true` goes through C and clang at `-O2`: slower to compile, and
+with one setting. `optimize = false` makes machine code directly, with Cranelift: fast to
+compile. `optimize = true` goes through C and clang at `-O2`: slower to compile, and
 clang has to be installed. There are no levels between, because nothing would differ.
 Passes before code generation are the same in both.
 
