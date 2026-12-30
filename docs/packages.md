@@ -105,7 +105,8 @@ comments and order stay. Only `name` has to be there.
 
 ```toml
 name = "hello"
-version = "0.1.0"
+version = "0.1.0"                # of this project
+shsc-version = "0.3.7"           # the oldest shsc that will do
 source = "src"                   # folder with modules, or a list; if not src and the top one
 extensions = ["LambdaCase", "CPP"]  # on in every module
 cpp-options = ["-DDEBUG=1"]      # only -D
@@ -157,6 +158,10 @@ optimize = true
 
 The file is [TOML](https://toml.io). Settings without a table, such as `extensions`, have to
 come before the first `[table]`. An unknown key or a wrong value is an error with its line.
+
+With `shsc-version`, like `rust-version` of Cargo, an older shsc does nothing with the
+project, or with one that uses it as a package, but says which version is needed and how to
+get it. Versions up to 0.3.6 do not know `shsc.toml` at all.
 
 ## Programs and profiles
 

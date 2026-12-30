@@ -328,6 +328,23 @@ fn yaml_becomes_toml() {
     assert!(!w.dir.join("core/shsc.toml").exists());
 }
 
+#[test]
+fn needs_a_newer_shsc() {
+    let w = World::new();
+    let main = "name = \"demo\"\n[dependencies]\ncore = {path = \"../core\"}\n";
+    w.write("core/shsc.toml", "name = \"core\"\nversion = \"0.1\"\nshsc-version = \"999.0\"\n");
+    w.write("core/Core.hs", "module Core where\ncore = 5\n");
+    w.write("p/Main.hs", "import Core\nmain = print core\n");
+    w.write("p/shsc.toml", main);
+    let o = text(&w.shsc(&["install"]));
+    assert!(o.contains("core/shsc.toml:3: core needs shsc 999.0 or later, but this is "), "{o}");
+    w.write("p/shsc.toml", &format!("shsc-version = \"999.0\"\n{main}"));
+    for c in [&["install"][..], &["build"], &["run"], &["link", "m"]] {
+        let o = w.shsc(c);
+        assert!(!o.status.success() && text(&o).contains("p/shsc.toml:1: demo needs shsc 999.0 or later"), "{}", text(&o));
+    }
+}
+
 /// What pkg-config says decides; the lockfile only remembers it.
 #[test]
 fn c_libraries() {

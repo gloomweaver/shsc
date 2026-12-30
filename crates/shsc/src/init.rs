@@ -197,6 +197,7 @@ pub fn manifest(m: &Manifest) -> String {
     if !m.data_dir.is_empty() {
         out += &format!("data-dir = {}\n", quote(&m.data_dir));
     }
+    out += &format!("{:<28} # the oldest shsc that will do\n", format!("# shsc-version = {}", quote(project::SHSC)));
     // Before the first table, or they would belong to that.
     if !m.newer.0.is_empty() {
         out += &format!("\n# Packages whose upper bounds do not count, or PACKAGE:DEPENDENCY\n{}", list("allow-newer", &m.newer.0));

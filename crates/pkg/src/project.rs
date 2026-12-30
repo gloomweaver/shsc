@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 pub use crate::lock::{From, Lock, Locked, LockedC, Pin, LOCK};
 use crate::clib::{CLib, How, Origin};
-pub use crate::manifest::{library_entry, repo_name, is_project, package_name, Bin, Manifest, Require, FILE};
+pub use crate::manifest::{library_entry, repo_name, is_project, package_name, Bin, Manifest, Require, FILE, SHSC};
 
 /// Packages that come with the compiler, with the versions GHC 9.10.3 has.
 /// Hackage's copies of those marked `true` cannot replace them. The others are used

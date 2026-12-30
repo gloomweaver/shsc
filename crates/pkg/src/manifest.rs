@@ -3,6 +3,7 @@
 //! ```toml
 //! name = "hello"
 //! version = "0.1.0"
+//! shsc-version = "0.3.7"
 //! source = "src"
 //! extensions = ["LambdaCase"]
 //!
@@ -40,6 +41,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub const FILE: &str = "shsc.toml";
+/// The version of this shsc.
+pub const SHSC: &str = env!("CARGO_PKG_VERSION");
 
 /// Whether a folder is a project. The file can be one of before.
 pub fn is_project(dir: &Path) -> bool {
@@ -214,13 +217,23 @@ impl Manifest {
 
     pub(crate) fn of(dir: &Path, root: &Node) -> Result<Manifest, String> {
         let mut m = Manifest { dir: dir.to_path_buf(), version: "0".into(), ..Manifest::default() };
-        for (k, v) in root.only(&["name", "version", "source", "extensions", "cpp-options", "include-dirs", "data-dir", "bins", "dependencies", "allow-newer", "index-state", "flags", "c-libs", "profiles"])? {
+        // First of all, as a newer file can have settings that are not known here.
+        if let Some(v) = root.get("shsc-version") {
+            let w = v.word()?;
+            let Some(need) = Version::parse(w) else { return at(v.line, format!("write the oldest version of shsc that will do, such as {SHSC}, not `{w}'")) };
+            if Version::parse(SHSC).is_some_and(|have| have < need) {
+                let who = root.get("name").and_then(|n| n.word().ok()).unwrap_or("this project");
+                return at(v.line, format!("{who} needs shsc {need} or later, but this is {SHSC}\n  `brew update && brew upgrade shsc' gets the newest one, if it came from Homebrew; otherwise see https://github.com/gloomweaver/shsc/releases/latest"));
+            }
+        }
+        for (k, v) in root.only(&["name", "version", "shsc-version", "source", "extensions", "cpp-options", "include-dirs", "data-dir", "bins", "dependencies", "allow-newer", "index-state", "flags", "c-libs", "profiles"])? {
             match k.word()? {
                 "name" => m.name = named(v, package_name, "a package")?,
                 "version" => match v.word()? {
                     w if Version::parse(w).is_some() => m.version = w.into(),
                     w => return at(v.line, format!("`{w}' is not a version, which is numbers with dots")),
                 },
+                "shsc-version" => {}
                 "source" => {
                     for w in v.words()? {
                         m.sources.push(inside(v, w)?);
@@ -669,6 +682,21 @@ mod tests {
         ] {
             let e = Manifest::parse(Path::new("/p"), bad.into()).unwrap_err();
             assert!(e.starts_with(why), "{bad}: {e}");
+        }
+    }
+
+    #[test]
+    fn needs_a_shsc() {
+        let read = |s: &str| Manifest::parse(Path::new("/p"), format!("name = \"a\"\n{s}\n"));
+        for ok in [SHSC, "0.3", "0.1.0"] {
+            assert!(read(&format!("shsc-version = \"{ok}\"")).is_ok(), "{ok}");
+        }
+        // Whatever else there may be in it.
+        let e = read("new-thing = 1\nshsc-version = \"999.1\"").unwrap_err();
+        assert!(e.starts_with(&format!("3: a needs shsc 999.1 or later, but this is {SHSC}\n")) && e.contains("brew upgrade shsc"), "{e}");
+        for (bad, why) in [("\">=0.3\"", "2: write the oldest version"), ("0.3", "2: write quotes around it: \"0.3\"")] {
+            let e = read(&format!("shsc-version = {bad}")).unwrap_err();
+            assert!(e.starts_with(why), "{e}");
         }
     }
 
