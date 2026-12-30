@@ -380,6 +380,10 @@ impl Parts {
             f.push(format!("-I{}", std::path::absolute(d).unwrap_or(d.clone()).display()));
         }
         f.push(format!("-I{}", own_headers()?.display()));
+        // GHC brings `ffi.h`, so packages expect to find it. Apple has it in a folder of its own.
+        if cfg!(target_os = "macos") {
+            f.push("-iwithsysroot/usr/include/ffi".into());
+        }
         Ok(f)
     }
 
