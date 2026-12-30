@@ -5,4 +5,5 @@ mod elf;
 pub mod frames;
 pub mod link;
 pub mod live;
+pub mod merge;
 pub mod stg;

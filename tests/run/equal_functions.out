@@ -1,0 +1,6 @@
+(3,1)
+(2,0,3,0,4,0)
+(A 1,C 1,E 1,B,D,F)
+[True,False,False,True,True,False,False,True,False,True]
+(True,False)
+one two one two one three

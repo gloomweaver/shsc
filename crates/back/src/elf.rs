@@ -58,7 +58,8 @@ impl Module {
         (part as u32, at, bytes.len() as u64)
     }
 
-    pub fn finish(self) -> Result<Vec<u8>, String> {
+    /// `also` has more names for functions.
+    pub fn finish(self, also: &[(String, FuncId)]) -> Result<Vec<u8>, String> {
         let mut o = Object::new(BinaryFormat::Elf, Architecture::Aarch64, Endianness::Little);
         // Also stands for what is declared and not used.
         let none = o.add_file_symbol(b"hs".to_vec());
@@ -101,6 +102,9 @@ impl Module {
             let at = self.funcs.get(id.as_u32() as usize).copied().flatten();
             let unused = at.is_none() && !used.contains(&(0, id.as_u32()));
             funcs.push(if unused { none } else { symbol(&mut o, &d.linkage_name(id), d.linkage, SymbolKind::Text, at) });
+        }
+        for (name, id) in also {
+            symbol(&mut o, name, Linkage::Hidden, SymbolKind::Text, self.funcs[id.as_u32() as usize]);
         }
         let mut datas: Vec<SymbolId> = Vec::new();
         for (id, d) in self.decls.get_data_objects() {

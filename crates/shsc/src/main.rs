@@ -472,12 +472,14 @@ fn program(what: &str, release: bool, file: &str, project: &Option<packages::Pro
         return Ok(None);
     }
     let own: Vec<bool> = c.vars.iter().map(|v| v.own).collect();
-    let p = back::stg::lower(&mut c);
+    let mut p = back::stg::lower(&mut c);
     time.lap("lower");
     if what == "stg" {
         print!("{}", back::stg::dump(&p, |v| all || own.get(v.0 as usize) == Some(&true)));
         return Ok(None);
     }
+    back::merge::merge(&mut p);
+    time.lap("merge");
     Ok(Some((Compiled::Whole(p), headers, remotes, c_code)))
 }
 

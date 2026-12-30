@@ -22,6 +22,7 @@ use cranelift_codegen::Context;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module, ModuleReloc};
 use cranelift_object::{ObjectBuilder, ObjectModule};
+use cranelift_object::object::{SymbolFlags, SymbolScope};
 use mid::core::{AltCon, ConId, Lit, V};
 use mid::prim::Op;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -145,6 +146,7 @@ pub fn compile(p: &Program) -> Vec<u8> {
             (statics[&g], &**name, &**kinds)
         });
         start(m, statics[&p.main], exports.collect());
+        vec![]
     })
 }
 /// One part of a program, and the most parameters that it has to do with.
@@ -157,7 +159,11 @@ pub fn part(p: &Program) -> (Vec<u8>, u32) {
             }
         });
     }
-    (object(|m, isa| drop(emit(p, m, isa, Use::Part))), most)
+    let code = object(|m, isa| {
+        emit(p, m, isa, Use::Part);
+        p.also.iter().map(|(s, c)| (s.clone(), code_id(p, *c as usize, m))).collect()
+    });
+    (code, most)
 }
 /// What a program of parts needs once: `main` by its symbol, functions for C with symbol,
 /// name and types, and helpers for up to `most` parameters.
@@ -168,21 +174,43 @@ pub fn glue(main: &str, exported: &[(String, String, String)], most: u32) -> Vec
         let main = data(main);
         let exported = exported.iter().map(|(s, name, kinds)| (data(s), &**name, &**kinds)).collect();
         start(m, main, exported);
+        vec![]
     })
 }
 
-/// Gives a module of whichever kind the system needs to `f`.
-fn object(f: impl FnOnce(&mut dyn Module, &dyn TargetIsa)) -> Vec<u8> {
+/// Gives a module of whichever kind the system needs to `f`, which returns more names for
+/// functions that it has defined.
+fn object(f: impl FnOnce(&mut dyn Module, &dyn TargetIsa) -> Vec<(String, FuncId)>) -> Vec<u8> {
     let isa = target();
     if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
         let mut m = crate::elf::Module::new(isa.clone());
-        f(&mut m, &*isa);
-        return m.finish().unwrap();
+        let also = f(&mut m, &*isa);
+        return m.finish(&also).unwrap();
     }
     let builder = ObjectBuilder::new(isa.clone(), "hs", cranelift_module::default_libcall_names()).unwrap();
     let mut m = ObjectModule::new(builder);
-    f(&mut m, &*isa);
-    m.finish().emit().unwrap()
+    let also = f(&mut m, &*isa);
+    let mut o = m.finish();
+    for (name, f) in also {
+        let s = o.object.symbol(o.function_symbol(f));
+        let new = cranelift_object::object::write::Symbol {
+            name: name.into_bytes(),
+            scope: SymbolScope::Linkage,
+            flags: SymbolFlags::None,
+            ..*s
+        };
+        o.object.add_symbol(new);
+    }
+    o.emit().unwrap()
+}
+/// The name of code `i` in `emit`.
+fn code_id(p: &Program, i: usize, m: &mut (impl Module + ?Sized)) -> FuncId {
+    let c = &p.codes[i];
+    let f = match &c.symbol {
+        None => m.declare_function(&format!("{}.{i}", c.name), Linkage::Local, &tail_sig(c.params.len() + 1)),
+        Some(s) => m.declare_function(s, if c.outside { Linkage::Import } else { Linkage::Hidden }, &tail_sig(c.params.len() + 1)),
+    };
+    f.unwrap()
 }
 
 /// What the runtime starts with, and what C calls.
@@ -265,15 +293,7 @@ pub fn emit<M: Module + ?Sized>(
 ) -> (HashMap<V, DataId>, Vec<Option<DataId>>) {
     // Names first, so that code can be made in any order.
     let sig = |n: usize| tail_sig(n);
-    let mut codes = Vec::new();
-    for (i, c) in p.codes.iter().enumerate() {
-        let n = c.params.len() + 1;
-        let f = match &c.symbol {
-            None => m.declare_function(&format!("{}.{i}", c.name), Linkage::Local, &sig(n)),
-            Some(s) => m.declare_function(s, if c.outside { Linkage::Import } else { Linkage::Hidden }, &sig(n)),
-        };
-        codes.push(f.unwrap());
-    }
+    let codes = (0..p.codes.len()).map(|i| code_id(p, i, m)).collect();
     let import = |m: &mut M, name: &str, s: &Signature| m.declare_function(name, Linkage::Import, s).unwrap();
     let rt = RT.iter().map(|(n, k)| import(m, n, &c_sig(&vec![false; *k], false))).collect();
     let mut shapes: Vec<Option<Signature>> = vec![None; p.cfuns.len()];

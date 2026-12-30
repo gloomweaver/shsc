@@ -165,6 +165,8 @@ pub struct Program {
     /// For each of `keep`: the number of parameters if it is a function, and whether it
     /// is evaluated from the start.
     pub forms: Vec<(Option<u32>, bool)>,
+    /// More names for the linker, and which code each is for.
+    pub also: Vec<(String, u32)>,
 }
 impl Program {
     /// Without any code.
@@ -186,6 +188,7 @@ impl Program {
             symbols: FxMap::default(),
             outside: vec![],
             forms: vec![],
+            also: vec![],
         }
     }
 }
@@ -351,6 +354,7 @@ pub fn lower(c: &mut Core) -> Program {
         symbols,
         outside,
         forms,
+        also: vec![],
         codes: l.codes.into_iter().map(|c| c.unwrap()).collect(),
         statics: l.statics,
         main,

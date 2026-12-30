@@ -153,7 +153,8 @@ fn one(parts: &Parts, p: usize, shown: &RwLock<Shown>, place: Option<(&Place, &H
         return Ok((Made { items: Save::get(&mut i), most: u32::get(&mut i), object: Object::File(file) }, false));
     }
     let (items, code, most) = parts.make(p, input, check, |c, mut items| {
-        let l = lower(c);
+        let mut l = lower(c);
+        back::merge::merge(&mut l);
         let form = |(a, (arity, ready)): (&Atom, &(Option<u32>, bool))| match a {
             Atom::Int(n) => Form::Int(*n as u64),
             Atom::Double(n) => Form::Double(*n),
