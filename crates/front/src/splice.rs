@@ -35,7 +35,9 @@ pub struct Program<'a> {
     pub main: VarId,
 }
 /// Makes an executable. The compiler proper sets this; without it there are no splices.
-pub type Build = fn(Program, &Path) -> Result<(), String>;
+/// It first says what the program is made of, and if the answer is that the executable
+/// is there already, that is all.
+pub type Build = fn(Program, &Path, &mut dyn FnMut(&[u8]) -> bool) -> Result<(), String>;
 pub static BUILD: std::sync::OnceLock<Build> = std::sync::OnceLock::new();
 
 /// The modules that have been renamed and checked while others are still being loaded.
@@ -309,6 +311,10 @@ fn column(src: &str, at: usize) -> usize {
     src[start..at].chars().fold(1, |c, x| if x == '\t' { (c - 1) / 8 * 8 + 9 } else { c + 1 })
 }
 
+/// Whether the text has this word, as one of its own.
+fn mentions(src: &str, word: &str) -> bool {
+    src.match_indices(word).any(|(i, _)| !src[..i].ends_with(is_word) && !src[i + word.len()..].starts_with(is_word))
+}
 fn is_word(c: char) -> bool {
     c == '_' || c == '\'' || c.is_alphanumeric()
 }
@@ -547,7 +553,7 @@ impl Loader<'_> {
         for m in (0..n).filter(|i| used[*i]).map(|i| &self.mods[i]) {
             let fixed = self.is_fixed(m.unit);
             // Headers may change without a trace here.
-            if m.c.is_some() || m.remote.is_some() || m.repl.is_some() || m.missing || !fixed && m.src.contains("capi") {
+            if m.c.is_some() || m.remote.is_some() || m.repl.is_some() || m.missing || !fixed && mentions(&m.src, "capi") {
                 return None;
             }
             key.push_str(&format!("{} {:?} {:?} {}\n", m.unit, self.names.str(m.name), m.file, m.boot));
@@ -588,10 +594,20 @@ impl Loader<'_> {
         let asked = reify::Asked::new(&out, Some(&c.t), self.names, &self.mods);
         let types = c.fixed.iter().filter_map(|(at, t)| Some((*at, asked.source(&c.t, *t)?))).collect();
         let main = out.main.expect("the program for splices has `main'");
+        let (units, archives) = (&self.units, crate::load::archives(&self.units, &self.mods).ok());
         let p = Program { units: &self.units, mods: &self.mods, hir: out.hir, typed: c.t, names: self.names, main };
-        build(p, &exe)?;
-        if let (Some(k), Some(p)) = (&key, &place) {
-            p.keep_program(k, &exe, &types);
+        // Most changes to a module make no difference to what its splices use.
+        let mut code = None;
+        let kept = key.as_ref().and(place.as_ref());
+        build(p, &exe, &mut |parts| {
+            let Some(p) = kept else { return false };
+            let k = (p.hash)(&[p.key.as_bytes(), format!("\n{units:?}\n{archives:?}\n").as_bytes(), parts].concat());
+            let there = p.code(&k, &exe);
+            code = Some((k, there));
+            there
+        })?;
+        if let (Some(k), Some(p), Some((code, there))) = (&key, &place, code) {
+            p.keep_program(k, &types, &code, (!there).then_some(&exe));
         }
         Ok((folder, types))
     }

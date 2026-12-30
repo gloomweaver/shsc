@@ -38,9 +38,9 @@ type Stamp = Option<Vec<u64>>;
 const HEAD: usize = 88;
 const DAYS: u64 = 30;
 
-/// Results of the first phase, better guesses, programs that run splices, and how many
-/// bytes to keep of each. With many packages a result takes more than 100 MB.
-const KINDS: [(&str, u64); 3] = [("mods", 1 << 30), ("set", 16 << 20), ("prog", 400 << 20)];
+/// Results of the first phase, better guesses, which program runs the splices of a module,
+/// these programs, and how many bytes to keep of each. With many packages a result takes more than 100 MB.
+const KINDS: [(&str, u64); 4] = [("mods", 1 << 30), ("set", 16 << 20), ("run", 16 << 20), ("prog", 400 << 20)];
 
 /// Files are written while the compiler goes on.
 static WRITING: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec::new());
@@ -75,14 +75,8 @@ impl Place {
     /// The modules that a program needed the last time these were guessed. They are only
     /// a better guess, so a wrong answer costs time and nothing else.
     pub fn better(&self, guess: &Set) -> Option<Set> {
-        let path = self.file(guess).with_extension("set");
-        let b = std::fs::read(&path).ok()?;
-        let (sum, b) = b.split_first_chunk::<8>()?;
-        if u64::from_le_bytes(*sum) != checksum(b) {
-            return None;
-        }
-        let (full, set) = <(String, Vec<(u32, String)>)>::get(&mut In::new(b));
-        let _ = std::fs::File::options().append(true).open(&path).and_then(|f| f.set_modified(SystemTime::now()));
+        let b = self.get(&self.file(guess).with_extension("set"))?;
+        let (full, set) = <(String, Vec<(u32, String)>)>::get(&mut In::new(&b));
         (full == self.full(guess)).then(|| set.into_iter().collect())
     }
 
@@ -93,40 +87,46 @@ impl Place {
         self.put(&self.file(guess).with_extension("set"), &o.bytes);
     }
 
+    /// Reads a file that `put` wrote, and notes for `trim` that it was used.
+    fn get(&self, path: &Path) -> Option<Vec<u8>> {
+        let mut b = std::fs::read(path).ok()?;
+        let (sum, rest) = b.split_first_chunk::<8>()?;
+        if u64::from_le_bytes(*sum) != checksum(rest) {
+            return None;
+        }
+        b.drain(..8);
+        let _ = std::fs::File::options().append(true).open(path).and_then(|f| f.set_modified(SystemTime::now()));
+        Some(b)
+    }
+
     /// Writes the program that was kept for `key` to `out`, if there is one, and gives the
     /// types that were kept with it.
     pub fn program(&self, key: &str, out: &Path) -> Option<FxMap<u32, String>> {
-        let path = self.dir.join(key).with_extension("prog");
-        let get = || {
-            let b = std::fs::read(&path).ok()?;
-            let (sum, b) = b.split_first_chunk::<8>()?;
-            if u64::from_le_bytes(*sum) != checksum(b) {
-                return None;
-            }
-            let (types, b) = b.split_at_checked(u64::from_le_bytes(*b.first_chunk()?) as usize)?;
-            let mut f = std::fs::File::options().write(true).create_new(true).mode(0o755).open(out).ok()?;
-            std::io::Write::write_all(&mut f, b).ok()?;
-            Some(<FxMap<u32, String> as Save>::get(&mut In::new(&types[8..])))
-        };
-        let types = get();
-        if types.is_some() {
-            let _ = std::fs::File::options().append(true).open(&path).and_then(|f| f.set_modified(SystemTime::now()));
-        } else {
+        let b = self.get(&self.dir.join(key).with_extension("run"))?;
+        let (types, code) = <(FxMap<u32, String>, String)>::get(&mut In::new(&b));
+        self.code(&code, out).then_some(types)
+    }
+    /// Writes the program that is made of what `key` stands for to `out`, if there is one.
+    pub fn code(&self, key: &str, out: &Path) -> bool {
+        let Some(b) = self.get(&self.dir.join(key).with_extension("prog")) else { return false };
+        let file = std::fs::File::options().write(true).create_new(true).mode(0o755).open(out);
+        let done = file.and_then(|mut f| std::io::Write::write_all(&mut f, &b)).is_ok();
+        if !done {
             let _ = std::fs::remove_file(out);
         }
-        types
+        done
     }
 
-    pub fn keep_program(&self, key: &str, exe: &Path, types: &FxMap<u32, String>) {
-        let Ok(b) = std::fs::read(exe) else { return };
-        // The length of the types, the types, the program.
+    /// Keeps what `program` tells, and the program itself unless it is there already.
+    pub fn keep_program(&self, key: &str, types: &FxMap<u32, String>, code: &str, exe: Option<&Path>) {
+        if let Some(exe) = exe {
+            let Ok(b) = std::fs::read(exe) else { return };
+            self.put(&self.dir.join(code).with_extension("prog"), &b);
+        }
         let mut o = Out::default();
-        o.bytes.extend([0; 8]);
         types.put(&mut o);
-        let n = o.bytes.len() as u64;
-        o.bytes[..8].copy_from_slice(&n.to_le_bytes());
-        o.bytes.extend(b);
-        self.put(&self.dir.join(key).with_extension("prog"), &o.bytes);
+        code.to_string().put(&mut o);
+        self.put(&self.dir.join(key).with_extension("run"), &o.bytes);
         trim(&self.dir);
     }
 

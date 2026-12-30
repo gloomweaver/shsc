@@ -293,8 +293,11 @@ thread_local! {
 }
 
 /// Makes the program that runs the splices of a module.
-fn splices(p: front::splice::Program, out: &Path) -> Result<(), String> {
+fn splices(p: front::splice::Program, out: &Path, there: &mut dyn FnMut(&[u8]) -> bool) -> Result<(), String> {
     let mut c = mid::desugar::desugar(&p.hir, p.typed, p.names, p.main);
+    if there(&mid::digest::digest(&c)) {
+        return Ok(());
+    }
     let l: Vec<_> = c.capi.iter().map(|(m, h, t)| (p.mods[m.0 as usize].unit, h.clone(), t.clone())).collect();
     let mut libs = if l.is_empty() { vec![] } else { load::capi(p.units, &l)? };
     libs.extend(load::archives(p.units, p.mods)?);

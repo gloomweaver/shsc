@@ -3,6 +3,7 @@ pub mod compact;
 pub mod constants;
 pub mod core;
 pub mod desugar;
+pub mod digest;
 pub mod dump;
 pub mod fusion;
 pub mod lambdas;

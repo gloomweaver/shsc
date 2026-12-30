@@ -57,7 +57,9 @@ instead: 10 to 15 ms rather than 100 to 250 with packages.
   then nothing is saved. Damaged files are noticed and written again.
 - **Programs that run splices** are kept as well, under a hash of the compiler, the
   packages, the library files and the text of all own modules that they can reach
-  (`Loader::program_key`). They still run in each build, since a splice may read files.
+  (`Loader::program_key`). If one of these changed, the module is desugared, and the
+  program is only made if the definitions that it really uses are other ones
+  (`mid::digest`). They still run in each build, since a splice may read files.
   With C headers or C libraries built from source in play, they are made each time.
 - **Own modules** are all checked in each build. This takes less than a millisecond for
   small programs.

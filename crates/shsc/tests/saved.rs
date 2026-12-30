@@ -119,6 +119,36 @@ fn errors_are_the_same() {
     }
 }
 
+/// Changes that make no difference to what the splices run, and some that do.
+#[test]
+fn what_splices_use() {
+    let w = World::new("used");
+    w.write("shsc.yaml", "name: p\n");
+    let gen = "{-# LANGUAGE TemplateHaskell #-}\nmodule Gen where\nimport Language.Haskell.TH\nimport Deep\ngen :: Q Exp\ngen = stringE (show (total (P 1 2)) ++ show C)\n";
+    let deep = |more: &str, p: &str, total: &str, shown: &str| {
+        format!("module Deep where\n{more}\ndata P = P {p}\ndata C = B | C\ninstance Show C where show _ = {shown}\ntotal :: P -> Int\ntotal (P x y) = {total}\n")
+    };
+    w.write("Gen.hs", gen);
+    w.write("Main.hs", "{-# LANGUAGE TemplateHaskell #-}\nmodule Main where\nimport Gen\n-- escaping\nmain :: IO ()\nmain = putStrLn $(gen)\n");
+    let kept = || w.files().iter().filter(|f| f.extension().is_some_and(|e| e == "prog")).count();
+    let mut n = 0;
+    let mut check = |deep: String, out: &str, new: usize| {
+        w.write("Deep.hs", &deep);
+        assert_eq!(w.build().1, format!("{out}\n"));
+        n += new;
+        assert_eq!(kept(), n, "{deep}");
+    };
+    check(deep("", "Int Int", "x + y", "\"c\""), "3c", 1);
+    check(deep("unused :: Int\nunused = 1", "Int Int", "x + y", "\"c\""), "3c", 0);
+    check(deep("data U = U Int deriving Show\n\n", "Int Int", "x + y", "\"c\""), "3c", 0);
+    check(deep("", "Int Int", "x - y", "\"c\""), "-1c", 1);
+    check(deep("", "Int Int", "x + y", "\"d\""), "3d", 1);
+    check(deep("", "!Int Int", "x + y", "\"c\""), "3c", 1);
+    check(deep("helper :: Int -> Int\nhelper = (+ 1)", "Int Int", "helper x + y", "\"c\""), "4c", 1);
+    check(deep("helper :: Int -> Int\nhelper = (+ 2)", "Int Int", "helper x + y", "\"c\""), "5c", 1);
+    check(deep("", "Int Int", "x + y", "\"c\""), "3c", 0);
+}
+
 /// Which modules a program needs is found out once, not in each build.
 #[test]
 fn wrong_guesses_are_remembered() {
