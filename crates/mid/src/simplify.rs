@@ -1631,6 +1631,7 @@ impl<'a, 'b> Simp<'a, 'b> {
             return self.wrap(wraps, e);
         }
         if !rec {
+            let r = self.look_first(j, vs, r);
             if let Some(i) = self.splits(j, vs, r) {
                 let e = self.split(j, vs, r, i, b, k);
                 return self.wrap(wraps, e);
@@ -1661,6 +1662,34 @@ impl<'a, 'b> Simp<'a, 'b> {
         self.wrap(wraps, e)
     }
 
+    /// `case i +# 1 of x { _ -> case p of K u -> e }` with the look at a parameter `p` that some
+    /// jump builds a value for in front, where `splits` finds it.
+    fn look_first(&mut self, j: V, vs: List<V>, r: E) -> E {
+        let built = self.t.built[j.0 as usize];
+        let mut before = Vec::new();
+        let mut e = r;
+        while let (CE::Case(s, b, _, alts), true) = (self.c.at(e), built != 0 && before.len() < 4) {
+            if let CE::Var(p) = self.c.at(s) {
+                let there = self.c.list(vs).position(|v| v == p).is_some_and(|i| i < 32 && built >> i & 1 == 1);
+                if !there || alts.len != 1 || before.is_empty() {
+                    return r;
+                }
+                let CE::Case(_, _, t, _) = self.c.at(e) else { unreachable!() };
+                let mut a = self.c.alts(alts)[0];
+                for (s, b) in before.into_iter().rev() {
+                    a.body = self.c.eval(s, b, t, a.body);
+                }
+                return self.c.case(s, b, t, &[a]);
+            }
+            let a = self.c.alts(alts)[0];
+            if alts.len != 1 || a.con != AltCon::Default || !self.speculative(s) {
+                return r;
+            }
+            before.push((s, b));
+            e = a.body;
+        }
+        r
+    }
     /// Does the join point begin with a look at a parameter that some jump builds a
     /// value for? Its position.
     fn splits(&self, j: V, vs: List<V>, r: E) -> Option<usize> {
