@@ -203,6 +203,22 @@ fn wrong_guesses_are_remembered() {
     assert_eq!(w.build().1, "[1,8]\n");
 }
 
+/// A module takes the copy of an overloaded function that a module it imports has made.
+#[test]
+fn copies_are_shared() {
+    let w = World::new("copies");
+    let text = "copied for each type";
+    w.write("F.hs", &format!("module F where\nf :: Show a => a -> Int -> [String]\nf x 0 = [{text:?}, show x]\nf x n = show (x, n) : f x (n - 1)\n"));
+    w.write("B.hs", "module B where\nimport F\nb :: Int -> [String]\nb n = f n n\n");
+    // Knows `B` only by what `C` does with it.
+    w.write("C.hs", "module C where\nimport B\nc :: [String]\nc = b 1\n");
+    w.write("Main.hs", "module Main where\nimport C\nimport F\nmain :: IO ()\nmain = mapM_ putStrLn (c ++ f (2 :: Int) 1)\n");
+    assert_eq!(w.build(), (false, format!("(1,1)\n{text}\n1\n(2,1)\n{text}\n2\n")));
+    let with = || w.of_kind("o").iter().filter(|f| std::fs::read(f).unwrap().windows(text.len()).any(|b| b == text.as_bytes())).count();
+    // The one for all types, in `F`, and the one for `Int`, in `B`.
+    assert_eq!(with(), 2);
+}
+
 /// The limit is for what was not used lately: a program may need more than that to be linked.
 #[test]
 fn more_than_the_limit() {

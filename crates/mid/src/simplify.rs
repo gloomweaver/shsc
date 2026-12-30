@@ -106,9 +106,6 @@ pub struct Simp<'a, 'b> {
     ren: Vec<(u32, V)>,
     epoch: u32,
     depth: u32,
-    /// Specialised copies by function, types and dictionaries.
-    /// With the number of dictionaries at the end.
-    specs: FxMap<Box<[u32]>, (V, usize)>,
     pending: Vec<(V, E)>,
     /// What the round before left of each definition, as `KNOWN` and so on.
     left: Vec<u8>,
@@ -214,7 +211,6 @@ impl<'a, 'b> Simp<'a, 'b> {
             ren: vec![],
             epoch: 0,
             depth: 0,
-            specs: FxMap::default(),
             pending: vec![],
             left: vec![],
             last: false,
@@ -234,6 +230,13 @@ impl<'a, 'b> Simp<'a, 'b> {
             let (v, e) = self.c.tops[i];
             let e = self.copy(e, vec![]);
             self.c.tops[i] = (v, e);
+        }
+        // Passes in between may have made something else of a copy.
+        for (k, s) in std::mem::take(&mut self.c.specs) {
+            let e = self.c.copied(&k, &s);
+            if self.c.type_of(e) == self.c.vars[s.to.0 as usize].ty {
+                self.c.specs.insert(k, s);
+            }
         }
         self.unf.resize(self.c.vars.len(), None);
     }
@@ -258,18 +261,6 @@ impl<'a, 'b> Simp<'a, 'b> {
             }
         }
         self.left = left;
-        self.specs = std::mem::take(&mut self.specs)
-            .into_iter()
-            .filter_map(|(mut k, (v, dicts))| {
-                let from = k.len() - dicts;
-                for (i, x) in k.iter_mut().enumerate() {
-                    if i == 0 || i >= from {
-                        *x = m.var(V(*x))?.0;
-                    }
-                }
-                Some((k, (m.var(v)?, dicts)))
-            })
-            .collect();
         self.t = Tables::default();
         self.sub.clear();
         self.unf.clear();
@@ -285,7 +276,8 @@ impl<'a, 'b> Simp<'a, 'b> {
         // Nothing dead comes back.
         let tops: Vec<(V, E)> = a.live.iter().map(|i| self.c.tops[*i as usize]).collect();
         let live: FxSet<V> = tops.iter().map(|t| t.0).collect();
-        self.specs.retain(|_, v| live.contains(&v.0));
+        let others: FxSet<V> = self.c.ext.iter().map(|x| x.v).collect();
+        self.c.specs.retain(|_, s| live.contains(&s.to) || others.contains(&s.to));
         self.unf.fill(None);
         self.others();
         let costs: Vec<u32> = tops
@@ -2696,20 +2688,18 @@ impl<'a, 'b> Simp<'a, 'b> {
             key.push(d.0);
             args.push(a);
         }
-        if let Some(w) = self.specs.get(&key[..]) {
-            return Some((w.0, k));
+        if let Some(s) = self.c.specs.get(&key[..]) {
+            return Some((s.to, k));
         }
-        let mut e = self.c.var(v);
-        for l in &tys {
-            e = self.c.ty_app(e, l);
-        }
-        let e = if nd > 0 { self.c.app(e, &args) } else { e };
+        let mut s = Copied { to: v, layers: tys.iter().map(|l| l.len() as u32).collect(), dicts: nd };
+        let e = self.c.copied(&key, &s);
         let t = self.c.type_of(e);
         let w = self.nv(self.c.vars[v.0 as usize].name, t);
         self.c.vars[w.0 as usize].global = true;
         self.c.vars[w.0 as usize].own = self.c.vars[v.0 as usize].own;
         self.c.vars[w.0 as usize].inline = self.c.vars[v.0 as usize].inline;
-        self.specs.insert(key.into_boxed_slice(), (w, nd));
+        s.to = w;
+        self.c.specs.insert(key.into_boxed_slice(), s);
         // The body: parameters replaced, not yet simplified.
         let mut body = self.copy(u.rhs, vec![]);
         for l in &tys {

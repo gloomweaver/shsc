@@ -97,7 +97,7 @@ fn all(parts: &Parts, place: Option<&Place>, check: bool, exports: Vec<(usize, S
         let mut w = work.lock().unwrap();
         match r {
             Ok((m, new)) => {
-                show(&mut shown.write().unwrap(), m.items);
+                show(&mut shown.write().unwrap(), p, m.items);
                 w.done[p] = Some((m.object, m.most));
                 w.new += new as usize;
                 w.left -= 1;
@@ -128,7 +128,7 @@ fn all(parts: &Parts, place: Option<&Place>, check: bool, exports: Vec<(usize, S
         return Err(e);
     }
     let shown = shown.into_inner().unwrap();
-    let symbol = |l| shown[l].0.symbol.clone();
+    let symbol = |l: &_| shown.symbol(*l).to_string();
     let exports: Vec<_> = exports.into_iter().map(|(at, name, kinds)| (symbol(&parts.keep[at]), name, kinds)).collect();
     let most = work.done.iter().flatten().map(|d| d.1).max().unwrap_or(0);
     let mut o = Objects { code: vec![back::clif::glue(&symbol(&parts.main), &exports, most)], files: vec![], parts: n, new: work.new, _held: held };

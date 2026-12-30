@@ -870,12 +870,15 @@ pub struct Item {
     pub symbol: String,
     text: Text,
     pub fact: Arc<Fact>,
+    /// If it is a copy of an overloaded function: that function with types and dictionaries.
+    copy: Option<Text>,
 }
 impl Item {
     fn hash(&self) -> u128 {
         let mut o = Out::default();
         self.text.bytes.put(&mut o);
         self.fact.put(&mut o);
+        self.copy.put(&mut o);
         hash(&o.bytes)
     }
 }
@@ -885,18 +888,33 @@ impl Save for Item {
         self.symbol.put(o);
         self.text.put(o);
         self.fact.put(o);
+        self.copy.put(o);
     }
     fn get(i: &mut In) -> Item {
-        Item { label: Label::get(i), symbol: String::get(i), text: Text::get(i), fact: Arc::new(Fact::get(i)) }
+        Item { label: Label::get(i), symbol: String::get(i), text: Text::get(i), fact: Arc::new(Fact::get(i)), copy: Save::get(i) }
     }
 }
-/// Items of the parts that are done, by label, each with its hash.
-pub type Shown = FxMap<Label, (Arc<Item>, u128)>;
+/// Items of the parts that are done.
+#[derive(Default)]
+pub struct Shown {
+    /// By label, each with its hash.
+    items: FxMap<Label, (Arc<Item>, u128)>,
+    /// Copies of an overloaded function: part, place among its items, and label.
+    copies: FxMap<Label, Vec<(usize, usize, Label)>>,
+}
+impl Shown {
+    pub fn symbol(&self, l: Label) -> &str {
+        &self.items[&l].0.symbol
+    }
+}
 
-pub fn show(shown: &mut Shown, items: Vec<Item>) {
-    for x in items {
+pub fn show(shown: &mut Shown, part: usize, items: Vec<Item>) {
+    for (i, x) in items.into_iter().enumerate() {
+        if let Some(t) = &x.copy {
+            shown.copies.entry(t.uses[0]).or_default().push((part, i, x.label));
+        }
         let h = x.hash();
-        shown.insert(x.label, (Arc::new(x), h));
+        shown.items.insert(x.label, (Arc::new(x), h));
     }
 }
 
@@ -911,6 +929,8 @@ pub struct Part {
     tops: Vec<Top>,
     /// Parts that it uses, which come before it.
     pub after: Vec<usize>,
+    /// These and all that come before them, a bit for each.
+    before: Vec<u64>,
     pub modules: Vec<u32>,
 }
 /// A program that was taken apart.
@@ -1053,7 +1073,7 @@ pub fn split<'h>(c: &mut Core<'h>, packages: &[&str]) -> Parts<'h> {
             s.iter().flat_map(|x| &refs[*x as usize]).filter(|x| !s.contains(x)).map(|x| part[*x as usize]).max().unwrap_or(0)
         } else {
             let name: Vec<u8> = modules.iter().flat_map(|m| tags.modules[*m as usize].to_le_bytes()).collect();
-            parts.push(Part { label: label(&[b"part", &name]), tops: vec![], after: vec![], modules });
+            parts.push(Part { label: label(&[b"part", &name]), tops: vec![], after: vec![], before: vec![], modules });
             parts.len() - 1
         };
         s.iter().for_each(|x| part[*x as usize] = p);
@@ -1069,6 +1089,14 @@ pub fn split<'h>(c: &mut Core<'h>, packages: &[&str]) -> Parts<'h> {
     for (p, a) in parts.iter_mut().zip(after) {
         p.after = a.into_iter().collect();
         p.after.sort_unstable();
+    }
+    for i in 0..parts.len() {
+        let mut before = vec![0; parts.len().div_ceil(64)];
+        for a in &parts[i].after {
+            before[a / 64] |= 1 << (a % 64);
+            before.iter_mut().zip(&parts[*a].before).for_each(|(x, y)| *x |= y);
+        }
+        parts[i].before = before;
     }
     let mut texts: Vec<Option<Text>> = texts.into_iter().map(Some).collect();
     // In the order of the source, then what was made for types.
@@ -1119,6 +1147,8 @@ pub struct Input<'p> {
     pub key: u128,
     ext: Vec<Arc<Item>>,
     defs: Vec<(Label, &'p Text)>,
+    /// Those of `ext` that are copies this part could have made.
+    copies: Vec<Arc<Item>>,
 }
 
 impl<'h> Parts<'h> {
@@ -1158,43 +1188,72 @@ impl<'h> Parts<'h> {
         let mut seen_defs: FxSet<Label> = FxSet::default();
         let mut defs: Vec<Label> = Vec::new();
         let mut ext: Vec<Arc<Item>> = Vec::new();
-        let mut look = |t: &Text, ext: &mut Vec<Arc<Item>>, hashes: &mut Vec<u128>| {
+        let look = |t: &Text, ext: &mut Vec<Arc<Item>>, hashes: &mut Vec<u128>, defs: &mut Vec<Label>, seen: &mut FxSet<Label>, seen_defs: &mut FxSet<Label>| {
             for l in t.uses.iter().filter(|l| !own.contains(l) && seen.insert(**l)) {
-                let (x, h) = &shown[l];
+                let (x, h) = &shown.items[l];
                 ext.push(x.clone());
                 hashes.push(*h);
             }
             defs.extend(t.defs.iter().filter(|d| seen_defs.insert(**d)));
         };
         let mut hashes = Vec::new();
-        look(&Text { defs: self.always.clone(), ..Default::default() }, &mut ext, &mut hashes);
+        look(&Text { defs: self.always.clone(), ..Default::default() }, &mut ext, &mut hashes, &mut defs, &mut seen, &mut seen_defs);
         for t in &p.tops {
             hash(&t.label.to_le_bytes());
             hash(&[t.wanted as u8]);
             hash(&(t.text.bytes.len() as u64).to_le_bytes());
             hash(&t.text.bytes);
-            look(&t.text, &mut ext, &mut hashes);
+            look(&t.text, &mut ext, &mut hashes, &mut defs, &mut seen, &mut seen_defs);
         }
-        let mut i = 0;
-        while i < ext.len() {
-            hash(&ext[i].label.to_le_bytes());
-            hash(&hashes[i].to_le_bytes());
-            let x = ext[i].clone();
-            look(&x.text, &mut ext, &mut hashes);
-            i += 1;
-        }
+        let (mut i, mut d) = (0, 0);
         let mut all = Vec::new();
-        let mut i = 0;
-        while i < defs.len() {
-            let t = &self.defs[&defs[i]];
-            hash(&defs[i].to_le_bytes());
-            hash(&(t.bytes.len() as u64).to_le_bytes());
-            hash(&t.bytes);
-            all.push((defs[i], t));
-            defs.extend(t.defs.iter().filter(|d| seen_defs.insert(**d)));
-            i += 1;
+        let mut copies: Vec<Arc<Item>> = Vec::new();
+        let mut have: FxSet<&[u8]> = FxSet::default();
+        // Copies whose types or dictionaries are not known here so far.
+        let mut wait: Vec<(usize, usize, Label)> = Vec::new();
+        loop {
+            while i < ext.len() {
+                hash(&ext[i].label.to_le_bytes());
+                hash(&hashes[i].to_le_bytes());
+                let x = ext[i].clone();
+                look(&x.text, &mut ext, &mut hashes, &mut defs, &mut seen, &mut seen_defs);
+                // Only parts that this one waits for anyway, so it does not matter which others
+                // are done. Of equal copies all take the first.
+                let of = shown.copies.get(&x.label).into_iter().flatten();
+                wait.extend(of.filter(|c| p.before[c.0 / 64] >> (c.0 % 64) & 1 == 1));
+                i += 1;
+            }
+            while d < defs.len() {
+                let t = &self.defs[&defs[d]];
+                hash(&defs[d].to_le_bytes());
+                hash(&(t.bytes.len() as u64).to_le_bytes());
+                hash(&t.bytes);
+                all.push((defs[d], t));
+                defs.extend(t.defs.iter().filter(|d| seen_defs.insert(**d)));
+                d += 1;
+            }
+            wait.sort_unstable();
+            wait.retain(|c| {
+                let (x, h) = &shown.items[&c.2];
+                let t = x.copy.as_ref().unwrap();
+                if !t.uses.iter().all(|l| seen.contains(l)) || !t.defs.iter().all(|l| seen_defs.contains(l)) {
+                    return true;
+                }
+                if have.insert(&t.bytes) {
+                    hash(&c.2.to_le_bytes());
+                    copies.push(x.clone());
+                    if seen.insert(c.2) {
+                        ext.push(x.clone());
+                        hashes.push(*h);
+                    }
+                }
+                false
+            });
+            if i == ext.len() && d == defs.len() {
+                break;
+            }
         }
-        Input { key: (hs[0].finish() as u128) << 64 | hs[1].finish() as u128, ext, defs: all }
+        Input { key: (hs[0].finish() as u128) << 64 | hs[1].finish() as u128, ext, defs: all, copies }
     }
 
     /// The names of the modules of a part.
@@ -1243,6 +1302,27 @@ impl<'h> Parts<'h> {
             let con = if let Form::Nullary(l) = x.fact.form { Some(self.tags.con_of(l)) } else { None };
             r.c.ext.push(Ext { v, body, fact: x.fact.clone(), con });
         }
+        for x in &input.copies {
+            let to = r.global(x.label);
+            r.start(&x.copy.as_ref().unwrap().bytes);
+            let mut e = r.expr();
+            let mut dicts = vec![];
+            if let CE::App(f, l) = r.c.at(e) {
+                dicts = r.c.vec(l);
+                e = f;
+            }
+            let (mut tys, mut layers) = (vec![], vec![]);
+            while let CE::TyApp(f, l) = r.c.at(e) {
+                tys.splice(0..0, r.c.list(l).map(|t| t.0));
+                layers.insert(0, l.len);
+                e = f;
+            }
+            let CE::Var(f) = r.c.at(e) else { unreachable!() };
+            let mut key = vec![f.0];
+            key.extend(tys);
+            key.extend(dicts.iter().map(|d| if let CE::Var(d) = r.c.at(*d) { d.0 } else { unreachable!() }));
+            r.c.specs.insert(key.into(), Copied { to, layers, dicts: dicts.len() });
+        }
         c.dense = c.exprs.len();
 
         let checked = |c: &mut Core, name: &str| match if check { lint::lint(c) } else { vec![] } {
@@ -1259,6 +1339,7 @@ impl<'h> Parts<'h> {
         // What is seen from outside does not have its constants apart: their types may
         // mention variables that are bound in the definition.
         let items = self.items(&mut c, part.label);
+        c.specs.clear();
         constants::constants(&mut c);
         checked(&mut c, "constants")?;
         c.ext.iter_mut().for_each(|x| x.body = None);
@@ -1293,22 +1374,52 @@ impl<'h> Parts<'h> {
         let breakers = breakers(c);
         let all = simplify::summaries(c, &breakers);
         let strict = strict::signatures(c);
+        let mut copies: FxMap<Label, E> = FxMap::default();
+        let others: FxSet<Label> = c.ext.iter().map(|x| c.labels[&x.v]).collect();
+        let mut wait: Vec<(Label, Vec<Label>)> = vec![];
+        for (k, s) in std::mem::take(&mut c.specs) {
+            let names: Option<Vec<Label>> = k[..1].iter().chain(&k[k.len() - s.dicts..]).map(|v| c.labels.get(&V(*v)).copied()).collect();
+            let (Some(l), Some(names)) = (c.labels.get(&s.to).copied(), names) else { continue };
+            let e = c.copied(&k, &s);
+            if !others.contains(&l) && c.type_of(e) == c.vars[s.to.0 as usize].ty {
+                copies.insert(l, e);
+                wait.push((l, names));
+            }
+        }
+        wait.sort_unstable();
         let at: FxMap<Label, usize> = c.tops.iter().enumerate().map(|(i, t)| (c.labels[&t.0], i)).collect();
         let mut todo: Vec<Label> = c.keep.iter().map(|v| c.labels[v]).collect();
         let mut seen: FxSet<Label> = todo.iter().copied().collect();
         let mut w = Write::new(c, &self.tags, &c.labels);
         let (mut out, mut keep) = (Vec::new(), Vec::new());
         let mut i = 0;
-        while i < todo.len() {
+        loop {
+            if i == todo.len() {
+                // Copies that others could make.
+                wait.retain(|(l, names)| {
+                    let of_use = names.iter().all(|n| seen.contains(n) || others.contains(n));
+                    if of_use && seen.insert(*l) {
+                        todo.push(*l);
+                    }
+                    !of_use
+                });
+                if i == todo.len() {
+                    break;
+                }
+            }
             let l = todo[i];
             i += 1;
             let Some(k) = at.get(&l).copied() else { continue };
             let ((v, e), s) = (c.tops[k], &all[k]);
             let text = w.top(v, s.body.then_some(e));
             todo.extend(text.uses.iter().filter(|l| seen.insert(**l)));
+            let copy = copies.get(&l).map(|e| {
+                w.expr(*e);
+                w.done()
+            });
             let (strict, never) = strict[k].clone();
             let fact = Fact { arity: s.arity, full: s.full, bottom: s.bottom, breaker: breakers.contains(&v), strict, never, form: Form::Late };
-            out.push(Item { label: l, symbol: symbol(c, v).unwrap(), text, fact: Arc::new(fact) });
+            out.push(Item { label: l, symbol: symbol(c, v).unwrap(), text, fact: Arc::new(fact), copy });
             keep.push(v);
         }
         c.keep = keep;

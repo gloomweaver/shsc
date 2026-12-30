@@ -51,7 +51,23 @@ pub fn compact(c: &mut Core) -> Option<Moved> {
     }
     let mut new = vec![E(NONE); c.tops.len()];
     let mut ext = vec![];
-    while let Some(i) = g.need.pop() {
+    loop {
+        let Some(i) = g.need.pop() else {
+            // Copies that other parts have stay as long as they could be of use.
+            let there = |v: &u32| g.to.vars[*v as usize] != NONE;
+            let of_use = |(k, s): &(&Box<[u32]>, &Copied)| {
+                let at = top_of_ext(&g.top_of, s.to, c.tops.len());
+                at && !there(&s.to.0) && there(&k[0]) && k[k.len() - s.dicts..].iter().all(there)
+            };
+            let more: Vec<V> = c.specs.iter().filter(of_use).map(|x| x.1.to).collect();
+            if more.is_empty() {
+                break;
+            }
+            for v in more {
+                g.var(c, v);
+            }
+            continue;
+        };
         if let Some(i) = (i as usize).checked_sub(c.tops.len()) {
             let x = &c.ext[i];
             let body = x.body.map(|e| g.expr(c, e));
@@ -66,10 +82,25 @@ pub fn compact(c: &mut Core) -> Option<Moved> {
     c.ext = ext.into_iter().map(|x| x.1).collect();
     c.labels = c.labels.iter().filter_map(|(v, l)| Some((g.to.var(*v)?, *l))).collect();
     c.homes.clear();
+    let specs = std::mem::take(&mut c.specs).into_iter().filter_map(|(mut k, s)| {
+        let from = k.len() - s.dicts;
+        for (i, x) in k.iter_mut().enumerate() {
+            if i == 0 || i >= from {
+                *x = g.to.var(V(*x))?.0;
+            }
+        }
+        Some((k, Copied { to: g.to.var(s.to)?, ..s }))
+    });
+    c.specs = specs.collect();
     c.assert = c.assert.and_then(|v| g.to.var(v));
     (c.vars, c.exprs, c.alts, c.extra) = (g.vars, g.exprs, g.alts, g.extra);
     c.dense = c.exprs.len();
     Some(g.to)
+}
+
+fn top_of_ext(top_of: &[u32], v: V, tops: usize) -> bool {
+    let i = top_of[v.0 as usize];
+    i != NONE && i as usize >= tops
 }
 
 impl Go {

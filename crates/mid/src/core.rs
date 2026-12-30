@@ -167,6 +167,15 @@ pub struct Ext {
     pub con: Option<ConId>,
 }
 
+/// A copy of an overloaded function for some types and dictionaries.
+#[derive(Clone)]
+pub struct Copied {
+    pub to: V,
+    /// How many of the types each type lambda takes.
+    pub layers: Vec<u32>,
+    pub dicts: usize,
+}
+
 pub struct Prim {
     pub op: Op,
     pub name: Sym,
@@ -211,6 +220,8 @@ pub struct Core<'a> {
     pub homes: FxMap<V, Home>,
     /// Definitions that stay even when `main` does not need them.
     pub keep: Vec<V>,
+    /// Copies by function, types and dictionaries, of this part and of others.
+    pub specs: FxMap<Box<[u32]>, Copied>,
     /// `assert`, if the program uses it.
     pub assert: Option<V>,
     /// `foreign export`: place in `keep`, name for C, how arguments and result
@@ -263,6 +274,7 @@ impl<'a> Core<'a> {
             labels: FxMap::default(),
             homes: FxMap::default(),
             keep: Vec::new(),
+            specs: FxMap::default(),
             assert: None,
             exports: Vec::new(),
             capi: Vec::new(),
@@ -307,6 +319,7 @@ impl<'a> Core<'a> {
             labels: FxMap::default(),
             homes: FxMap::default(),
             keep: Vec::new(),
+            specs: FxMap::default(),
             assert: None,
             exports: Vec::new(),
             capi: Vec::new(),
@@ -519,6 +532,17 @@ impl<'a> Core<'a> {
         c.univ.iter().chain(&c.ex).copied().zip(tys.iter().copied()).collect()
     }
 
+    /// What a copy stands for: the function applied to types and dictionaries.
+    pub fn copied(&mut self, key: &[u32], s: &Copied) -> E {
+        let (mut e, mut at) = (self.var(V(key[0])), 1);
+        for n in &s.layers {
+            let l: Vec<Ty> = key[at..at + *n as usize].iter().map(|t| Ty(*t)).collect();
+            e = self.ty_app(e, &l);
+            at += *n as usize;
+        }
+        let dicts: Vec<E> = key[at..].iter().map(|d| self.var(V(*d))).collect();
+        if dicts.is_empty() { e } else { self.app(e, &dicts) }
+    }
     pub fn type_of(&mut self, e: E) -> Ty {
         match self.at(e) {
             CE::Var(v) => self.vars[v.0 as usize].ty,
