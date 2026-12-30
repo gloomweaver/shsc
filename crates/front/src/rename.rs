@@ -2359,6 +2359,7 @@ impl<'a> Renamer<'a> {
     fn type_inst(&mut self, d: DeclId, inst: Option<InstId>, default: bool) {
         let span = self.a.decl_span(d);
         let in_closed = !default && inst.is_none() && !self.a.decls.contains(&d);
+        let mut kind_args = Vec::new();
         let (head, args, rhs) = match self.a[d] {
             Decl::TyInst(l, r) => {
                 let (head, args) = self.split_head(l);
@@ -2366,6 +2367,10 @@ impl<'a> Renamer<'a> {
                     self.err(self.a.type_span(l), "malformed type family equation");
                     return;
                 };
+                if !self.a.kind_args.is_empty() {
+                    let ks: Vec<TypeId> = self.a.kind_args.iter().filter(|k| k.0 == l || k.0 == head).map(|k| k.1).collect();
+                    kind_args = ks.into_iter().map(|k| self.kind(k)).collect();
+                }
                 (n, args, EqnRhs::Ty(self.ty(r)))
             }
             Decl::DataInst(i) => {
@@ -2404,7 +2409,10 @@ impl<'a> Renamer<'a> {
         self.wild_kinds = Some(vec![]);
         let lhs = args.into_iter().map(|t| self.ty(t)).collect();
         kinds.extend(self.wild_kinds.take().unwrap());
-        self.h.eqns.push(TyEqn { fam, lhs, rhs, inst, default, kinds, module: self.mid(), span });
+        // Their variables are for the right side too.
+        let s = self.names.intern("_");
+        kinds.extend(kind_args.iter().filter(|k| matches!(k, Kind::Of(_))).map(|k| (s, *k)));
+        self.h.eqns.push(TyEqn { fam, lhs, rhs, inst, default, kinds, kind_args, module: self.mid(), span });
     }
 
     fn family_kinds(&mut self, i: u32) {
@@ -2669,6 +2677,13 @@ impl<'a> Renamer<'a> {
                     };
                     let mut kinds = Vec::new();
                     self.kinded(inst.head, &mut kinds);
+                    let mut head_kinds = Vec::new();
+                    for (i, t) in args.iter().enumerate() {
+                        let Type::Kinded(x, k) = self.a[*t] else { continue };
+                        if !matches!(self.a[x], Type::Var(_)) {
+                            head_kinds.push((i as u32, self.kind(k)));
+                        }
+                    }
                     let mut args: Vec<TId> = args.into_iter().map(|t| self.ty(t)).collect();
                     if self.in_derived {
                         if let (Some(c), Some(t)) = (class, args.last_mut()) {
@@ -2689,6 +2704,7 @@ impl<'a> Renamer<'a> {
                         via_newtype: false,
                         via: None,
                         kinds,
+                        head_kinds,
                         span,
                     });
                     let id = InstId(self.h.insts.len() as u32 - 1);

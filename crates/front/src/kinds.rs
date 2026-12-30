@@ -383,6 +383,25 @@ impl Checker<'_> {
         };
         s.funs(&ps, r)
     }
+    /// The kind of the family in `F @k a`.
+    fn kind_use_at(&mut self, s: &mut Infer, fam: TyConId, args: &[Kind], scope: &[(Sym, TvId)]) -> u32 {
+        let (ps, r) = self.written(Decl::Ty(fam));
+        let saved = std::mem::take(&mut s.vars);
+        let mut free = Vec::new();
+        ps.iter().chain([&r]).for_each(|k| self.t.tys.free_vars(*k, &mut free));
+        let ps: Vec<u32> = ps.into_iter().map(|k| self.kind_node(s, k)).collect();
+        let r = self.kind_node(s, r);
+        let own = std::mem::replace(&mut s.vars, saved);
+        let any = self.t.tys.any;
+        free.retain(|v| Some(self.t.tys.var(*v)) != any && !self.t.tys.inferred.contains(v));
+        let mut scope = scope.to_vec();
+        for (v, k) in free.into_iter().zip(args) {
+            let k = self.kind(*k, &mut scope);
+            let k = self.kind_node(s, k);
+            s.unify(own[&v], k);
+        }
+        s.funs(&ps, r)
+    }
     fn kind_written(&mut self, s: &mut Infer, t: TId, v: Sym, n: u32) {
         let Some(k) = self.h.var_kinds.get(&(t.0, v)).copied() else { return };
         let mut own = std::mem::take(&mut s.own);
@@ -502,7 +521,7 @@ impl Checker<'_> {
     }
     /// Kinds of the variables in a family's equation. Returns those of the arguments
     /// after the family's own, if instances may differ in them.
-    pub fn equation_kinds(&mut self, fam: TyConId, lhs: &[Ty], rhs: TId) -> Vec<Ty> {
+    pub fn equation_kinds(&mut self, fam: TyConId, lhs: &[Ty], rhs: TId, args: &[Kind], scope: &[(Sym, TvId)]) -> Vec<Ty> {
         let star = self.type_kind();
         if Some(star) == self.t.tys.any || self.t.tys.fams.map[&fam].data {
             return vec![];
@@ -521,7 +540,7 @@ impl Checker<'_> {
         let mut plain = FxMap::default();
         self.kind_args(&mut s, l, lhs.to_vec(), &mut plain, &mut vec![]);
         self.t.tys.tv_kinds.extend(own);
-        let l = self.kind_use(&mut s, Decl::Ty(fam));
+        let l = if args.is_empty() { self.kind_use(&mut s, Decl::Ty(fam)) } else { self.kind_use_at(&mut s, fam, args, scope) };
         let l = self.kind_args(&mut s, l, lhs.to_vec(), &mut env, &mut order);
         // As it is written, with synonyms, which can ask for more than what they are for.
         s.env = env.iter().map(|(v, n)| (self.t.tys.tv_names[v.0 as usize], *n)).collect();
@@ -703,12 +722,15 @@ impl Checker<'_> {
     }
     /// The type of a class's method with its kind variables as they are for an instance
     /// with the types `s`.
-    pub fn with_head_kinds(&mut self, m: Ty, s: &[(TvId, Ty)]) -> Ty {
+    pub fn with_head_kinds(&mut self, m: Ty, s: &[(TvId, Ty)], written: &[(u32, Ty)]) -> Ty {
         let mut b = Vec::new();
         let mut free = Vec::new();
-        for (v, t) in s {
+        for (i, (v, t)) in s.iter().enumerate() {
             let Some(k) = self.t.tys.tv_kinds.get(v).copied().filter(|k| self.t.tys.has_var(*k)) else { continue };
-            let j = self.t.tys.kind_of(*t);
+            let j = match written.iter().find(|w| w.0 as usize == i) {
+                Some(w) => w.1,
+                None => self.t.tys.kind_of(*t),
+            };
             self.t.tys.unifiable(k, j, &mut b);
             self.t.tys.free_vars(k, &mut free);
         }
@@ -749,7 +771,7 @@ impl Checker<'_> {
             }
         }
     }
-    fn rebind(&mut self, t: Ty, ks: &[(TvId, Ty)]) -> Ty {
+    pub fn rebind(&mut self, t: Ty, ks: &[(TvId, Ty)]) -> Ty {
         if let TyNode::Forall(vs, ps, b) = self.t.tys.node(t) {
             let (vs, ps) = (self.t.tys.vec(vs), self.t.tys.vec(ps));
             let mut s = Vec::new();
@@ -829,6 +851,38 @@ impl Checker<'_> {
                 l.into_iter().zip(m).fold(false, |r, (a, b)| self.same_kind(a, b) || r)
             }
             _ => false,
+        }
+    }
+    /// The kinds of what is not known in a constraint. A type constructor for it does not
+    /// say which one of its kinds is meant.
+    pub fn note_want(&mut self, p: Ty, ev: crate::typecheck::EvId) {
+        let TyNode::Dict(_, l) = self.t.tys.node(p) else { return };
+        let mut out = Vec::new();
+        for (a, i) in self.t.tys.vec(l).into_iter().zip(0..) {
+            let TyNode::Meta(m) = self.t.tys.node(a) else { continue };
+            if let Some(k) = self.t.tys.meta_kinds.get(&m).copied().filter(|k| self.t.tys.has_meta(*k)) {
+                out.push((i, k));
+            }
+        }
+        if !out.is_empty() {
+            self.want_kinds.insert(ev.0, out);
+        }
+    }
+    /// The variables of an instance that only the kinds in its head have.
+    pub fn head_vars(&mut self, written: &[(u32, Ty)], ev: crate::typecheck::EvId, s: &mut Vec<(TvId, Ty)>) {
+        let wanted = self.want_kinds.get(&ev.0).cloned().unwrap_or_default();
+        for (i, k) in written {
+            let mut free = Vec::new();
+            self.t.tys.free_vars(*k, &mut free);
+            for v in free {
+                if !s.iter().any(|x| x.0 == v) && Some(self.t.tys.var(v)) != self.t.tys.any {
+                    s.push((v, self.fresh()));
+                }
+            }
+            if let Some((_, j)) = wanted.iter().find(|w| w.0 == *i) {
+                let k = self.t.tys.subst(*k, s);
+                self.same_kind(k, *j);
+            }
         }
     }
     fn solve_kind(&mut self, m: u32, k: Ty) -> bool {

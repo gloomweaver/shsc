@@ -206,7 +206,8 @@ impl Types {
             match self.match_kinds(&more, &args[n..], &mut s) {
                 // Without all arguments it is fine if no other equation fits.
                 None if n > 0 && args.len() < n + more.len() => self.fams.unsure = true,
-                Some(true) => {}
+                Some(true) if args.is_empty() && !more.is_empty() => return None,
+                Some(true) => self.fams.unsure |= args.len() < n + more.len(),
                 Some(false) => continue,
                 None => return None,
             }
@@ -214,8 +215,7 @@ impl Types {
                 return None;
             }
             for j in after {
-                let lhs = self.fams.map[&c].eqs[j as usize].lhs.clone();
-                if self.may_match(&lhs, args) {
+                if self.may_be(c, j as usize, args) {
                     return None;
                 }
             }
@@ -288,7 +288,7 @@ impl Types {
     }
     /// Whether arguments after the family's own are of these kinds, if that is known.
     fn match_kinds(&mut self, kinds: &[Ty], args: &[Ty], s: &mut Vec<(TvId, Ty)>) -> Option<bool> {
-        let mut known = args.len() >= kinds.len();
+        let mut known = true;
         for (k, a) in kinds.iter().zip(args) {
             let j = self.kind_of(*a);
             if Some(j) == self.any {
@@ -307,17 +307,26 @@ impl Types {
 
     /// Whether another equation than `i` may do as well.
     fn other_match(&mut self, c: TyConId, i: usize, args: &[Ty]) -> bool {
+        let closed = self.fams.map[&c].closed;
         (0..self.fams.map[&c].eqs.len()).filter(|j| *j != i).any(|j| {
-            let lhs = self.fams.map[&c].eqs[j].lhs.clone();
-            let mut s = Vec::new();
-            let more = self.fams.map[&c].eqs[j].more.clone();
-            args.len() >= lhs.len()
-                && self.may_match(&lhs, args)
-                && self.match_kinds(&more, &args[lhs.len()..], &mut s) != Some(false)
+            // Of a later equation of a closed family only what is not known yet counts.
+            let e = &self.fams.map[&c].eqs;
+            let rest = |j: usize| e[j].more.get(args.len().saturating_sub(e[j].lhs.len())..).unwrap_or(&[]).to_vec();
+            let (mine, other) = (rest(i), rest(j));
+            let settled = closed && j > i && !other.is_empty() && mine.len() == other.len();
+            !(settled && mine.into_iter().zip(other).all(|(k, l)| self.covers(k, l))) && self.may_be(c, j, args)
         })
     }
+    /// Whether equation `j` may be the one for these arguments, by what is known of them.
+    fn may_be(&mut self, c: TyConId, j: usize, args: &[Ty]) -> bool {
+        let e = &self.fams.map[&c].eqs[j];
+        let (lhs, more) = (e.lhs.clone(), e.more.clone());
+        args.len() >= lhs.len()
+            && self.may_match(&lhs, args)
+            && self.match_kinds(&more, &args[lhs.len()..], &mut Vec::new()) != Some(false)
+    }
     /// Whether the kind `j` is an instance of `k` whatever is found out about it.
-    fn covers(&mut self, k: Ty, j: Ty) -> bool {
+    pub(crate) fn covers(&mut self, k: Ty, j: Ty) -> bool {
         match (self.node(k), self.node(j)) {
             (TyNode::Var(_), _) => true,
             (TyNode::Con(c, xs), TyNode::Con(d, ys)) if c == d && xs.len == ys.len => {

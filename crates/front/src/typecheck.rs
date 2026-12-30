@@ -150,6 +150,8 @@ pub struct Checker<'a> {
     pub step_kinds: FxMap<u32, Vec<Ty>>,
     /// Unknown types that stand for variables in braces.
     pub step_hidden: FxSet<u32>,
+    /// Kinds of a wanted constraint's arguments that were not known when it was made.
+    pub want_kinds: FxMap<u32, Vec<(u32, Ty)>>,
     /// What a skolem equals in the current scope, from a given equality.
     pub tv_is: Vec<Option<Ty>>,
     pub active: Vec<TvId>,
@@ -287,6 +289,7 @@ pub fn resume_splices(done: Option<Checked>, h: &Hir, names: &mut Interner, main
         kind_names: FxSet::default(),
         step_kinds: FxMap::default(),
         step_hidden: FxSet::default(),
+        want_kinds: FxMap::default(),
         active: Vec::new(),
         fam_is: Vec::new(),
         never: Vec::new(),
@@ -1216,7 +1219,7 @@ impl<'a> Checker<'a> {
                 }
             };
             let more = match e.rhs {
-                EqnRhs::Ty(t) => self.equation_kinds(e.fam, &lhs, t),
+                EqnRhs::Ty(t) => self.equation_kinds(e.fam, &lhs, t, &e.kind_args, &kvars),
                 EqnRhs::Data(_) => vec![],
             };
             self.tvs.clear();
@@ -1755,6 +1758,10 @@ impl<'a> Checker<'a> {
             let supers: Vec<Ty> = self.context(&c.supers);
             let (eqs, supers) = supers.into_iter().partition(|p| matches!(self.t.tys.node(*p), TyNode::Eq(..)));
             let methods: Vec<Ty> = c.sigs.iter().map(|t| self.sigma(*t).0).collect();
+            // What an instance is for may say the kinds in its methods.
+            if tvs.iter().any(|v| self.t.tys.tv_kinds.get(v).is_some_and(|k| self.t.tys.has_var(*k))) {
+                methods.iter().for_each(|m| self.sigma_kinds(*m));
+            }
             let defaults: Vec<Option<Ty>> = c.default_sigs.iter().map(|t| t.map(|t| self.sigma(t).0)).collect();
             self.tvs.clear();
             let mut ks = Vec::new();
@@ -1801,11 +1808,13 @@ impl<'a> Checker<'a> {
             let args: Vec<Ty> = inst.args.iter().map(|t| self.ty(*t)).collect();
             self.span = inst.span;
             let ctx: Vec<Ty> = self.context(&inst.ctx);
-            self.annotate(&inst.kinds, &inst.ctx, &tvs);
+            let kvars = self.annotate(&inst.kinds, &inst.ctx, &tvs);
+            let mut own: Vec<(Sym, TvId)> = self.tvs.iter().chain(&kvars).copied().collect();
+            let kinds: Vec<(u32, Ty)> = inst.head_kinds.iter().map(|(i, k)| (*i, self.kind(*k, &mut own))).collect();
             let via = inst.via.map(|t| self.ty(t));
             self.tvs.clear();
             let dicts = self.dict_vars(&ctx);
-            self.t.inst_tys.push(InstTy { tvs, ctx, args, dicts, supers: vec![], rep: None, via });
+            self.t.inst_tys.push(InstTy { tvs, ctx, args, dicts, supers: vec![], rep: None, via, kinds });
             if inst.class != ClassId::NONE {
                 let want = self.h.class(inst.class).vars.len();
                 if want != inst.args.len() {
@@ -1887,7 +1896,7 @@ impl<'a> Checker<'a> {
         for (k, b) in inst.methods.iter().enumerate() {
             let Some(b) = b else { continue };
             let m = self.t.classes[inst.class.0 as usize].methods[k];
-            let m = self.with_head_kinds(m, &s);
+            let m = self.with_head_kinds(m, &s, &self.t.inst_tys[i.0 as usize].kinds.clone());
             let m = self.t.tys.subst(m, &s);
             let abs = Abs { tvs: tvs.clone(), dicts: dicts.clone() };
             self.method(*b, abs, &ctx, m);
@@ -1914,7 +1923,8 @@ impl<'a> Checker<'a> {
     /// have their quantifiers in front, so those that nothing settled are put back.
     fn view_result(&mut self, e: EId, p: PId, scrutinee: Ty, r: Ty) -> Ty {
         let (HExpr::Var(f), HPat::Var(_)) = (self.h.exprs[e.0 as usize], self.h.pats[p.0 as usize]) else { return r };
-        let TyNode::Forall(vs, ..) = self.t.tys.node(self.t.var_ty.get(f.0 as usize).copied().filter(|t| t.0 != NO_TY).unwrap_or(r)) else { return r };
+        let Some(sigma) = self.t.var_ty.get(f.0 as usize).copied().filter(|t| t.0 != NO_TY) else { return r };
+        let TyNode::Forall(vs, ..) = self.t.tys.node(sigma) else { return r };
         let vs = self.t.tys.vec(vs);
         let steps = match self.t.insts.get(&e) {
             Some(l) if l.iter().all(|s| s.evs.is_empty()) => l,
@@ -2551,6 +2561,10 @@ impl<'a> Checker<'a> {
             }
             let tys = s.iter().map(|x| x.1).collect();
             out.push(Step { tys, evs });
+            // In a method's type the class's parameters can be kinds of what it binds itself.
+            if matches!(self.t.tys.node(b), TyNode::Forall(..)) && !self.t.tys.tv_kinds.is_empty() {
+                b = self.rebind(b, &s);
+            }
             t = self.t.tys.subst(b, &s);
         }
         t
