@@ -7,6 +7,7 @@ pub mod dump;
 pub mod fusion;
 pub mod hoist;
 pub mod lambdas;
+pub mod lift;
 pub mod lint;
 pub mod occur;
 pub mod parts;
@@ -67,6 +68,9 @@ pub fn optimise(c: &mut Core, release: bool, check: bool) -> Vec<String> {
         passes.push(("last simplify", |c| simplify::simplify(c, 2)));
     }
     passes.push(("constants", constants::constants));
+    if release {
+        passes.push(("lambda lifting", lift::lift));
+    }
     for (name, f) in passes {
         compact::compact(c);
         f(c);

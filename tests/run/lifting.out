@@ -1,0 +1,9 @@
+Right (8," rest")
+Left "no end after a slash"
+Left "no end"
+Left "too long!"
+[0.0,21.0,51.5,0.5]
+([7,219,193],266)
+Just FalseJust True-Just FalseJust True2Just True
+(37,4)
+(7,[7,7,7])
