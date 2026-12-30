@@ -62,6 +62,9 @@ pub fn optimise(c: &mut Core, release: bool, check: bool) -> Vec<String> {
                 simplify::simplify(c, 2)
             }
         }));
+        // What has come apart since may take the fields of its arguments now.
+        passes.push(("strictness again", strict::strictness));
+        passes.push(("last simplify", |c| simplify::simplify(c, 2)));
     }
     passes.push(("constants", constants::constants));
     for (name, f) in passes {
