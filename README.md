@@ -54,10 +54,10 @@ compared with `ghc -O1` (GHC 9.10.3):
 
 | geometric mean of 73 programs | compile time | run time | program size |
 | --- | --- | --- | --- |
-| `ghc -O0` | 296 ms, 1.3x faster | 132 ms, 3.2x slower | 7.9 MB, about the same |
-| `ghc -O1` (baseline) | 394 ms | 41 ms | 7.6 MB |
-| `shsc build` | 44 ms, 9.0x faster | 60 ms, 1.5x slower | 0.36 MB, 21x smaller |
-| `shsc build -O` | 395 ms, about the same | 49 ms, 1.2x slower | 0.44 MB, 17x smaller |
+| `ghc -O0` | 278 ms, 1.3x faster | 122 ms, 3.1x slower | 7.9 MB, about the same |
+| `ghc -O1` (baseline) | 349 ms | 39 ms | 7.6 MB |
+| `shsc build` | 30 ms, 12x faster | 52 ms, 1.3x slower | 0.32 MB, 24x smaller |
+| `shsc build -O` | 274 ms, 1.3x faster | 40 ms, about the same | 0.38 MB, 20x smaller |
 
 Each number is the geometric mean over all programs, so the multipliers are the ratios
 of the numbers shown. Single programs differ a lot. They include the best and the worst
@@ -65,29 +65,27 @@ run time of `shsc build`, relative to `ghc -O1`:
 
 | run time | `ghc -O0` | `ghc -O1` | `shsc build` | `shsc build -O` |
 | --- | --- | --- | --- | --- |
-| knights | 104 ms, 1.4x slower | 73 ms | 36 ms, 2.0x faster | 30 ms, 2.4x faster |
-| queens | 1444 ms, 9.1x slower | 159 ms | 115 ms, 1.4x faster | 82 ms, 1.9x faster |
-| nucleic2 | 148 ms, 3.5x slower | 42 ms | 60 ms, 1.4x slower | 38 ms, 1.1x faster |
-| rfib | 489 ms, 16x slower | 30 ms | 118 ms, 3.9x slower | 26 ms, 1.2x faster |
-| simple | 345 ms, 6.1x slower | 57 ms | 106 ms, 1.9x slower | 98 ms, 1.7x slower |
-| dom-lt | 636 ms, 7.3x slower | 87 ms | 331 ms, 3.8x slower | 284 ms, 3.3x slower |
-| gen_regexps | 449 ms, 5.5x slower | 81 ms | 338 ms, 4.2x slower | 265 ms, 3.3x slower |
-| lambda | 291 ms, 8.1x slower | 36 ms | 59 ms, 1.6x slower | 53 ms, 1.5x slower |
-| integrate | 259 ms, 7.8x slower | 33 ms | 180 ms, 5.5x slower | 161 ms, 4.9x slower |
+| knights | 113 ms, 1.4x slower | 78 ms | 41 ms, 1.9x faster | 30 ms, 2.6x faster |
+| queens | 1326 ms, 9.1x slower | 145 ms | 105 ms, 1.4x faster | 90 ms, 1.6x faster |
+| nucleic2 | 142 ms, 3.5x slower | 40 ms | 92 ms, 2.3x slower | 37 ms, 1.1x faster |
+| simple | 365 ms, 6.3x slower | 58 ms | 113 ms, 1.9x slower | 102 ms, 1.8x slower |
+| dom-lt | 557 ms, 6.8x slower | 82 ms | 183 ms, 2.2x slower | 159 ms, 1.9x slower |
+| gen_regexps | 423 ms, 5.8x slower | 73 ms | 163 ms, 2.2x slower | 201 ms, 2.8x slower |
+| lambda | 288 ms, 7.2x slower | 40 ms | 61 ms, 1.5x slower | 49 ms, 1.2x slower |
+| rfib | 464 ms, 16x slower | 29 ms | 112 ms, 3.9x slower | 27 ms, 1.1x faster |
 
 | compile time | `ghc -O0` | `ghc -O1` | `shsc build` | `shsc build -O` |
 | --- | --- | --- | --- | --- |
-| knights | 313 ms, 1.4x faster | 425 ms | 37 ms, 11x faster | 337 ms, 1.3x faster |
-| queens | 215 ms, 1.1x faster | 239 ms | 35 ms, 6.8x faster | 277 ms, 1.2x slower |
-| nucleic2 | 824 ms, 1.1x faster | 890 ms | 72 ms, 12x faster | 390 ms, 2.3x faster |
-| rfib | 194 ms, 1.1x faster | 223 ms | 47 ms, 4.7x faster | 460 ms, 2.1x slower |
-| simple | 565 ms, 2.9x faster | 1654 ms | 85 ms, 19x faster | 941 ms, 1.8x faster |
-| dom-lt | 583 ms, 1.3x faster | 782 ms | 57 ms, 14x faster | 599 ms, 1.3x faster |
-| gen_regexps | 317 ms, 1.1x slower | 285 ms | 35 ms, 8.1x faster | 281 ms, about the same |
-| lambda | 375 ms, 1.1x faster | 400 ms | 38 ms, 11x faster | 332 ms, 1.2x faster |
-| integrate | 288 ms, 1.1x slower | 263 ms | 50 ms, 5.3x faster | 565 ms, 2.1x slower |
+| knights | 350 ms, 1.4x faster | 480 ms | 35 ms, 14x faster | 268 ms, 1.8x faster |
+| queens | 229 ms, 1.1x slower | 207 ms | 21 ms, 9.9x faster | 187 ms, 1.1x faster |
+| nucleic2 | 724 ms, 1.1x faster | 789 ms | 87 ms, 9.1x faster | 346 ms, 2.3x faster |
+| simple | 611 ms, 2.8x faster | 1732 ms | 37 ms, 47x faster | 643 ms, 2.7x faster |
+| dom-lt | 417 ms, 1.9x faster | 772 ms | 32 ms, 24x faster | 456 ms, 1.7x faster |
+| gen_regexps | 252 ms, about the same | 252 ms | 27 ms, 9.3x faster | 201 ms, 1.3x faster |
+| lambda | 383 ms, 1.2x faster | 464 ms | 31 ms, 15x faster | 287 ms, 1.6x faster |
+| rfib | 167 ms, 1.2x faster | 196 ms | 25 ms, 7.8x faster | 385 ms, 2.0x slower |
 
-Measured on 2026-12-30 with version 0.3.1 in a Linux VM on an ARM64 machine, with some
+Measured on 2026-12-30 with version 0.3.7 in a Linux VM on an ARM64 machine, with some
 other work in it: the best of 2 full builds and of 3 runs, on nofib's small inputs. All programs, and how it
 was measured: [docs/results.md](docs/results.md).
 
