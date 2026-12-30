@@ -6,6 +6,7 @@ pub mod desugar;
 pub mod digest;
 pub mod dump;
 pub mod fusion;
+pub mod hoist;
 pub mod lambdas;
 pub mod lint;
 pub mod occur;
@@ -28,6 +29,7 @@ pub fn optimise(c: &mut Core, release: bool, check: bool) -> Vec<String> {
         ("fusion", |c| {
             fusion::fuse(c);
         }),
+        ("hoisting", hoist::hoist),
         ("sinking", sink::sink),
         ("strictness", strict::strictness),
         ("simplify again", |c| simplify::simplify(c, 2)),
