@@ -7,7 +7,8 @@ set -euo pipefail
 D=/Users/kirillkhramkov/repos/haskell-2.0
 vm() { orb -m haskell2-dev bash -c "$1"; }
 main=$(cat "$D/.git/refs/heads/main" 2>/dev/null || true)
-[ ! -e "$D/.git/packed-refs" ] || { echo "Mac repo has packed refs, look first"; exit 1; }
+# A main of its own counts more than one among the packed refs.
+[ -s "$D/.git/refs/heads/main" ] || { echo "Mac repo has its main only in packed refs, look first"; exit 1; }
 [ "$(cat "$D/.git/HEAD")" = "ref: refs/heads/main" ] || { echo "another branch is checked out on the Mac"; exit 1; }
 (cd "$D" && COPYFILE_DISABLE=1 tar cf - --exclude ./.git .) | vm "
   set -e; mkdir -p ~/sync/last; rm -rf ~/sync/cur; mkdir ~/sync/cur; tar --warning=no-unknown-keyword -xf - -C ~/sync/cur
