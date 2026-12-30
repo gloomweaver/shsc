@@ -219,6 +219,22 @@ fn copies_are_shared() {
     assert_eq!(with(), 2);
 }
 
+/// What the program does not use is in the object files, but not in the program.
+#[test]
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+fn unused_code_is_left_out() {
+    let w = World::new("unused");
+    let f = |n: &str| format!("{{-# NOINLINE {n} #-}}\n{n} :: Int -> IO ()\n{n} x = putStrLn (\"text of {n}\" ++ show x)\n");
+    w.write("A.hs", &format!("module A where\n{}{}", f("used"), f("unused")));
+    // `main` could use both, but the way to one of them goes away when it is optimised.
+    w.write("Main.hs", "module Main where\nimport A\nmain :: IO ()\nmain = if length [1 :: Int, 2] == 2 then used 1 else other\n{-# NOINLINE other #-}\nother :: IO ()\nother = unused 2\n");
+    assert_eq!(w.build().1, "text of used1\n");
+    let has = |b: &[u8], t: &str| b.windows(t.len()).any(|x| x == t.as_bytes());
+    assert!(w.of_kind("o").iter().any(|f| has(&std::fs::read(f).unwrap(), "text of unused")));
+    let program = std::fs::read(w.dir.join("with/program")).unwrap();
+    assert!(has(&program, "text of used") && !has(&program, "text of unused"));
+}
+
 /// The limit is for what was not used lately: a program may need more than that to be linked.
 #[test]
 fn more_than_the_limit() {

@@ -100,8 +100,18 @@ optimised, lowered and compiled to an object file by itself, on all cores, and k
   definition, never of file paths, as generated modules are in folders with varying names.
 - **What it costs:** nofib's programs run 4% slower on average than when they are compiled
   as a whole, the worst 1.75 times, as large functions are not specialised for other
-  modules. Their code is larger, as functions stay that others only might use.
-  `--release` is not affected.
+  modules. `--release` is not affected.
+- **Size.** Four things keep programs small, without them they were up to six times larger:
+  - Functions of a part with equal code become one (`back::merge`), under several names.
+    Constants that are computed when needed stay apart.
+  - A part takes the copies of functions for types and dictionaries that parts before it
+    have made (`Core::specs`). It only looks at parts that it depends on, so its code does
+    not depend on what else is compiled, or on the order.
+  - What only one visible definition of a part needs is in sections with it, and the linker
+    drops sections that nothing refers to (`Module::divide` in `back::elf`; not on macOS
+    and x86-64, whose object files have one section for all code).
+  - Definitions in the same object file are addressed directly, and programs on Linux are
+    linked for a fixed address, so they need no table of addresses.
 - `SHSC_LINT=1` checks the types between all passes, and `SHSC_TIME=1` shows how many
   parts were made.
 
