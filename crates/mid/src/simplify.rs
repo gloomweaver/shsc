@@ -2188,6 +2188,10 @@ impl Simp<'_, '_> {
     }
     /// Is this a list with all its cells there, short enough for the loop?
     fn written_out(&self, w: &Walk, mut e: E) -> bool {
+        // Also for an empty list: loops may go on with each other at their ends.
+        if self.written > WRITTEN {
+            return false;
+        }
         let mut n = 0;
         loop {
             match self.c.at(e) {
