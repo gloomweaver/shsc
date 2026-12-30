@@ -1,3 +1,5 @@
+{-# LANGUAGE MagicHash #-}
+
 -- | Integers that are never negative.
 module Numeric.Natural.Type (Natural (..), minusNaturalMaybe) where
 
@@ -33,6 +35,7 @@ instance Integral Natural where
   divMod = quotRem
   quot (Natural a) (Natural b) = Natural (quot a b)
   rem (Natural a) (Natural b) = Natural (rem a b)
+  gcd# (Natural a) (Natural b) = Natural (gcd# a b)
   div = quot
   mod = rem
 

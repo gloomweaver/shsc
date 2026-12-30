@@ -1068,6 +1068,68 @@ W hs_big_rem(Big *a, Big *b) {
     divide(0, r->d, a->d, n, b->d, m);
   return done(r, a->len < 0);
 }
+// The greatest common divisor of two numbers that are not negative, by Lehmer's
+// algorithm (Knuth 4.5.2 L): the first 62 bits of both tell what the next divisions
+// give, so that the numbers themselves change once for many of them.
+W hs_big_gcd(Big *a, Big *b) {
+  W n = size(a), m = size(b), most = n > m ? n : m;
+  U few[64], *mem = 2 * most <= 64 ? few : malloc(2 * most * 8), *x = mem, *y = mem + most, *t;
+  memcpy(x, a->d, n * 8);
+  memcpy(y, b->d, m * 8);
+  for (;;) {
+    W i = n - 1;
+    if (n == m)
+      while (i > 0 && x[i] == y[i]) i--;
+    if (n < m || n == m && n && x[i] < y[i]) {
+      W k = n;
+      n = m, m = k;
+      t = x, x = y, y = t;
+    }
+    if (m < 2) break;
+    __int128 p = 1, q = 0, r = 0, s = 1;
+    if (n - m < 2) {
+      int z = __builtin_clzl(x[n - 1]);
+      U y1 = n == m ? y[n - 1] : 0, y2 = y[n - 2];
+      W xh = (z ? x[n - 1] << z | x[n - 2] >> (64 - z) : x[n - 1]) >> 2, yh = (z ? y1 << z | y2 >> (64 - z) : y1) >> 2;
+      W A = 1, B = 0, C = 0, D = 1;
+      while (yh + C && yh + D) {
+        W k = (xh + A) / (yh + C), v;
+        if (k != (xh + B) / (yh + D)) break;
+        v = A - k * C, A = C, C = v;
+        v = B - k * D, B = D, D = v;
+        v = xh - k * yh, xh = yh, yh = v;
+      }
+      p = A, q = B, r = C, s = D;
+    }
+    if (!q) {
+      divide(0, x, x, n, y, m);
+      n = m;
+    } else {
+      __int128 c = 0, d = 0;
+      for (W i = 0; i < n; i++) {
+        __int128 u = x[i], v = i < m ? y[i] : 0;
+        c += p * u + q * v, d += r * u + s * v;
+        x[i] = c, y[i] = d;
+        c >>= 64, d >>= 64;
+      }
+      m = n;
+    }
+    while (n && !x[n - 1]) n--;
+    while (m && !y[m - 1]) m--;
+  }
+  if (m) {
+    U u = y[0], v = div_word(0, x, n, u);
+    while (v) {
+      U w = u % v;
+      u = v, v = w;
+    }
+    x[0] = u, n = 1;
+  }
+  Big *g = big_new(n);
+  memcpy(g->d, x, n * 8);
+  if (mem != few) free(mem);
+  return done(g, 0);
+}
 // Digit i in two's complement; *c starts as 1.
 static U twos(const Big *b, W i, U *c) {
   U x = i < size(b) ? b->d[i] : 0;

@@ -284,6 +284,7 @@ foreign import prim "c:hs_big_mul" bigMul# :: BigInt# -> BigInt# -> BigInt#
 foreign import prim "c:hs_big_quot" bigQuot# :: BigInt# -> BigInt# -> BigInt#
 
 foreign import prim "c:hs_big_rem" bigRem# :: BigInt# -> BigInt# -> BigInt#
+foreign import prim "c:hs_big_gcd" bigGcd# :: BigInt# -> BigInt# -> BigInt#
 
 foreign import prim "c:hs_big_and" bigAnd# :: BigInt# -> BigInt# -> BigInt#
 
@@ -1193,6 +1194,10 @@ class (Real a, Enum a) => Integral a where
   -- | Converts to an 'Integer', which can hold any whole number.
   toInteger :: a -> Integer
 
+  -- 'gcd' of numbers that are not negative.
+  gcd# :: a -> a -> a
+  gcd# a b = if b == 0 then a else gcd# b (a `rem` b)
+
   n `quot` d = case quotRem n d of (q, _) -> q
   n `rem` d = case quotRem n d of (_, r) -> r
   n `div` d = case divMod n d of (q, _) -> q
@@ -1493,6 +1498,13 @@ instance Integral Integer where
     -1# -> 0
     _ -> IS (modInt# a b)
   mod a b = case rem a b of r -> if signum r == negate (signum b) then r + b else r
+  gcd# (IS a) (IS b) = go a b
+    where
+      go x 0# = IS x
+      go x y = go y (remInt# x y)
+  gcd# a (IS 0#) = a
+  gcd# (IS 0#) b = b
+  gcd# a b = norm# (bigGcd# (toBig# a) (toBig# b))
   quotRem a b = case b of
     IS 0# -> divZeroError
     IS _ | IS _ <- a -> let !q = quot a b; !r = rem a b in (q, r)
@@ -1849,9 +1861,7 @@ lcm :: (Integral a) => a -> a -> a
 -- >>> gcd 12 18
 -- 6
 gcd :: (Integral a) => a -> a -> a
-gcd x y = go (abs x) (abs y)
-  where
-    go a b = if b == 0 then a else go b (a `rem` b)
+gcd x y = gcd# (abs x) (abs y)
 lcm x y
   | x == 0 || y == 0 = 0
   | otherwise = abs ((x `quot` gcd x y) * y)
