@@ -1142,6 +1142,8 @@ impl Ds<'_> {
                 }
                 let t = match ev {
                     Ev::TypeableClass(c, _) => self.c.tys.dict(c, &args),
+                    // The instance's own type, as everywhere else.
+                    Ev::Typeable(tc, _) if self.c.tys.is_data_fam(tc) => self.c.tys.fam(tc, &args),
                     Ev::Typeable(tc, _) => self.c.tys.con(tc, &args),
                     _ => unreachable!(),
                 };
