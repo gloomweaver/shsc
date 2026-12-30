@@ -1,3 +1,4 @@
+-- Also with -O.
 -- Calls in loops that give the same in each round are made once, and only if needed.
 module Main where
 

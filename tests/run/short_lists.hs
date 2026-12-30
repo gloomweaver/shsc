@@ -1,3 +1,4 @@
+-- Also with -O.
 -- Loops over lists that are written out in the program, and functions that got some
 -- of their arguments before a loop.
 module Main where
