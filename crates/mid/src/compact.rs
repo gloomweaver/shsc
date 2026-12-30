@@ -53,13 +53,21 @@ pub fn compact(c: &mut Core) -> Option<Moved> {
     let mut ext = vec![];
     loop {
         let Some(i) = g.need.pop() else {
-            // Copies that other parts have stay as long as they could be of use.
+            // Copies that other parts have stay as long as they could be of use. What a copy of
+            // this part was made from stays with it, or nobody could tell what it is.
             let there = |v: &u32| g.to.vars[*v as usize] != NONE;
-            let of_use = |(k, s): &(&Box<[u32]>, &Copied)| {
-                let at = top_of_ext(&g.top_of, s.to, c.tops.len());
-                at && !there(&s.to.0) && there(&k[0]) && k[k.len() - s.dicts..].iter().all(there)
-            };
-            let more: Vec<V> = c.specs.iter().filter(of_use).map(|x| x.1.to).collect();
+            let other = |v: &u32| top_of_ext(&g.top_of, V(*v), c.tops.len());
+            let mut more: Vec<V> = Vec::new();
+            for (k, s) in &c.specs {
+                let mut from = k[..1].iter().chain(&k[k.len() - s.dicts..]);
+                if !there(&s.to.0) {
+                    if other(&s.to.0) && from.all(there) {
+                        more.push(s.to);
+                    }
+                } else if from.clone().all(|v| there(v) || other(v)) {
+                    more.extend(from.filter(|v| !there(v)).map(|v| V(*v)));
+                }
+            }
             if more.is_empty() {
                 break;
             }

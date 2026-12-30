@@ -85,7 +85,8 @@ struct Ids {
     paps: BTreeMap<(u32, u32), FuncId>,
     statics: HashMap<V, DataId>,
     nullary: Vec<Option<DataId>>,
-    strs: Vec<DataId>,
+    /// Those that something refers to.
+    strs: Vec<Option<DataId>>,
     /// Where the next object goes, and the end of the space for it.
     heap: DataId,
     /// Set by the timer that switches threads.
@@ -387,7 +388,9 @@ pub fn emit<M: Module + ?Sized>(
         })
         .collect();
     statics.extend(p.outside.iter().map(|(v, s)| (*v, m.declare_data(s, Linkage::Import, true, false).unwrap())));
-    let strs = (0..p.strs.len()).map(|i| data(m, &format!("{STRING}{i}"), false)).collect();
+    let mut used = vec![false; p.strs.len()];
+    p.each_atom(&mut |a| if let Atom::Str(i) = a { used[*i as usize] = true });
+    let strs = used.iter().enumerate().map(|(i, u)| u.then(|| data(m, &format!("{STRING}{i}"), false))).collect();
     let nullary: Vec<Option<DataId>> = p
         .cons
         .iter()
@@ -475,7 +478,7 @@ pub fn emit<M: Module + ?Sized>(
                             word(&mut b, *n as i64);
                             continue;
                         }
-                        Atom::Str(i) => refs.push((at, Err(ids.strs[*i as usize]))),
+                        Atom::Str(i) => refs.push((at, Err(ids.strs[*i as usize].unwrap()))),
                         Atom::Static(v) => refs.push((at, Err(ids.statics[v]))),
                         Atom::Nullary(k) => refs.push((at, Err(ids.nullary[k.0 as usize].unwrap()))),
                         Atom::Var(_) => unreachable!(),
@@ -508,11 +511,12 @@ pub fn emit<M: Module + ?Sized>(
         }
     }
     for (s, id) in p.strs.iter().zip(&ids.strs) {
+        let Some(id) = *id else { continue };
         let mut d = DataDescription::new();
         let mut b = s.clone();
         b.push(0);
         d.define(b.into_boxed_slice());
-        m.define_data(*id, &d).unwrap();
+        m.define_data(id, &d).unwrap();
     }
     (ids.statics, ids.nullary)
 }
@@ -1023,7 +1027,7 @@ impl Gen<'_> {
             },
             Atom::Int(n) => self.int(n),
             Atom::Double(n) => self.int(n as i64),
-            Atom::Str(i) => self.data(self.ids.strs[i as usize], true),
+            Atom::Str(i) => self.data(self.ids.strs[i as usize].unwrap(), true),
             Atom::Static(v) => self.data(self.ids.statics[&v], true),
             Atom::Nullary(k) => self.data(self.ids.nullary[k.0 as usize].unwrap(), true),
         }

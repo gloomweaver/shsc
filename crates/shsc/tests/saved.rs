@@ -208,7 +208,7 @@ fn wrong_guesses_are_remembered() {
 fn copies_are_shared() {
     let w = World::new("copies");
     let text = "copied for each type";
-    w.write("F.hs", &format!("module F where\nf :: Show a => a -> Int -> [String]\nf x 0 = [{text:?}, show x]\nf x n = show (x, n) : f x (n - 1)\n"));
+    w.write("F.hs", &format!("module F where\n{{-# NOINLINE f #-}}\nf :: Show a => a -> Int -> [String]\nf x 0 = [{text:?}, show x]\nf x n = show (x, n) : f x (n - 1)\n"));
     w.write("B.hs", "module B where\nimport F\nb :: Int -> [String]\nb n = f n n\n");
     // Knows `B` only by what `C` does with it.
     w.write("C.hs", "module C where\nimport B\nc :: [String]\nc = b 1\n");

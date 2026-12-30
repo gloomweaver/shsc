@@ -169,6 +169,30 @@ pub struct Program {
     pub also: Vec<(String, u32)>,
 }
 impl Program {
+    /// Calls `f` for every atom in codes, objects and `keep`.
+    pub fn each_atom(&self, f: &mut impl FnMut(&Atom)) {
+        self.keep.iter().for_each(&mut *f);
+        for (_, s) in &self.statics {
+            if let Static::Con(_, l) = s {
+                l.iter().for_each(&mut *f);
+            }
+        }
+        for c in &self.codes {
+            c.body.visit(&mut |s| match s {
+                Stg::Atom(a) | Stg::Eval(a) => f(a),
+                Stg::Con(_, l) | Stg::Prim(_, l) | Stg::Jump(_, l) => l.iter().for_each(&mut *f),
+                Stg::CCall(_, l, _) => l.iter().for_each(|a| f(&a.0)),
+                Stg::Call(_, own, l) => own.iter().chain(l).for_each(&mut *f),
+                Stg::Apply(g, l) => std::iter::once(g).chain(l).for_each(&mut *f),
+                Stg::Let(bs, _) => bs.iter().for_each(|b| match &b.1 {
+                    Alloc::Con(_, l) => l.iter().for_each(&mut *f),
+                    Alloc::Pap(g, _, l) => std::iter::once(g).chain(l).for_each(&mut *f),
+                    Alloc::Fun(..) | Alloc::Thunk(..) => {}
+                }),
+                Stg::Case(..) | Stg::Join(..) => {}
+            });
+        }
+    }
     /// Without any code.
     pub fn empty() -> Program {
         Program {
