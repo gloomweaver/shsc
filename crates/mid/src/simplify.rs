@@ -272,33 +272,11 @@ impl Simp<'_, '_> {
         }
         self.left = left;
     }
-    /// Whether they are written alike, down to the variables.
-    fn same(&self, a: E, b: E) -> bool {
-        let raw = |l: u32, n: u32, m: u32, k: u32| n == k && self.c.extra[l as usize..(l + n) as usize] == self.c.extra[m as usize..(m + k) as usize];
-        macro_rules! raw { ($a:expr, $b:expr) => { raw($a.start, $a.len, $b.start, $b.len) } }
-        let list = |a: List<E>, b: List<E>| a.len == b.len && self.c.list(a).zip(self.c.list(b)).all(|(a, b)| self.same(a, b));
-        a == b
-            || match (self.c.at(a), self.c.at(b)) {
-                (CE::Var(v), CE::Var(w)) => v == w,
-                (CE::Lit(l, t), CE::Lit(m, u)) => l == m && t == u,
-                (CE::App(f, l), CE::App(g, m)) => self.same(f, g) && list(l, m),
-                (CE::TyApp(f, l), CE::TyApp(g, m)) => raw!(l, m) && self.same(f, g),
-                (CE::Lam(l, f), CE::Lam(m, g)) => raw!(l, m) && self.same(f, g),
-                (CE::TyLam(l, f), CE::TyLam(m, g)) => raw!(l, m) && self.same(f, g),
-                (CE::Con(k, t, l), CE::Con(j, u, m)) => k == j && raw!(t, u) && list(l, m),
-                (CE::Prim(k, t, l), CE::Prim(j, u, m)) => k == j && raw!(t, u) && list(l, m),
-                (CE::Let(v, r, f), CE::Let(w, s, g)) => v == w && self.same(r, s) && self.same(f, g),
-                (CE::Rec(v, r, f), CE::Rec(w, s, g)) => raw!(v, w) && list(r, s) && self.same(f, g),
-                (CE::Case(s, v, t, l), CE::Case(r, w, u, m)) => {
-                    v == w && t == u && l.len == m.len && self.same(s, r) && {
-                        let mut both = self.c.alts(l).iter().zip(self.c.alts(m));
-                        both.all(|(a, b)| a.con == b.con && raw!(a.tvs, b.tvs) && raw!(a.vars, b.vars) && self.same(a.body, b.body))
-                    }
-                }
-                (CE::Join(j, v, r, f, x), CE::Join(k, w, s, g, y)) => j == k && x == y && raw!(v, w) && self.same(r, s) && self.same(f, g),
-                (CE::Jump(j, l, t), CE::Jump(k, m, u)) => j == k && t == u && list(l, m),
-                _ => false,
-            }
+    /// Whether they are written alike, apart from the names of what they bind:
+    /// `b` was made from `a`, and may have bound something anew.
+    fn same(&mut self, a: E, b: E) -> bool {
+        let mut names = FxMap::default();
+        Same { c: self.c, names: &mut names }.go(a, b)
     }
     fn sizes(&mut self) {
         let n = self.c.vars.len();
@@ -2460,6 +2438,55 @@ impl Simp<'_, '_> {
             Op::DoubleMul => d(dbl(0)? * dbl(1)?),
             Op::DoubleDiv => d(dbl(0)? / dbl(1)?),
             _ => None,
+        }
+    }
+}
+
+struct Same<'a, 'b> {
+    c: &'a Core<'b>,
+    /// What stands for a variable of the first one in the second.
+    names: &'a mut FxMap<V, V>,
+}
+impl Same<'_, '_> {
+    fn var(&self, v: V, w: V) -> bool {
+        v == w || self.names.get(&v) == Some(&w)
+    }
+    fn bind(&mut self, v: V, w: V) -> bool {
+        if v != w {
+            self.names.insert(v, w);
+        }
+        self.c.vars[v.0 as usize].ty == self.c.vars[w.0 as usize].ty
+    }
+    fn binds(&mut self, l: List<V>, m: List<V>) -> bool {
+        l.len == m.len && (0..l.len as usize).all(|i| self.bind(self.c.nth(l, i), self.c.nth(m, i)))
+    }
+    fn list(&mut self, l: List<E>, m: List<E>) -> bool {
+        l.len == m.len && (0..l.len as usize).all(|i| self.go(self.c.nth(l, i), self.c.nth(m, i)))
+    }
+    fn tys<T: From<u32> + PartialEq>(&self, l: List<T>, m: List<T>) -> bool {
+        self.c.list(l).eq(self.c.list(m))
+    }
+    fn go(&mut self, a: E, b: E) -> bool {
+        match (self.c.at(a), self.c.at(b)) {
+            (CE::Var(v), CE::Var(w)) => self.var(v, w),
+            (CE::Lit(l, t), CE::Lit(m, u)) => l == m && t == u,
+            (CE::App(f, l), CE::App(g, m)) => self.go(f, g) && self.list(l, m),
+            (CE::TyApp(f, l), CE::TyApp(g, m)) => self.tys(l, m) && self.go(f, g),
+            (CE::Lam(l, f), CE::Lam(m, g)) => self.binds(l, m) && self.go(f, g),
+            (CE::TyLam(l, f), CE::TyLam(m, g)) => self.tys(l, m) && self.go(f, g),
+            (CE::Con(k, t, l), CE::Con(j, u, m)) => k == j && self.tys(t, u) && self.list(l, m),
+            (CE::Prim(k, t, l), CE::Prim(j, u, m)) => k == j && self.tys(t, u) && self.list(l, m),
+            (CE::Let(v, r, f), CE::Let(w, s, g)) => self.bind(v, w) && self.go(r, s) && self.go(f, g),
+            (CE::Rec(v, r, f), CE::Rec(w, s, g)) => self.binds(v, w) && self.list(r, s) && self.go(f, g),
+            (CE::Case(s, v, t, l), CE::Case(r, w, u, m)) => {
+                self.bind(v, w) && t == u && l.len == m.len && self.go(s, r) && {
+                    let (l, m) = (self.c.alts(l), self.c.alts(m));
+                    l.iter().zip(m).all(|(a, b)| a.con == b.con && self.tys(a.tvs, b.tvs) && self.binds(a.vars, b.vars) && self.go(a.body, b.body))
+                }
+            }
+            (CE::Join(j, v, r, f, x), CE::Join(k, w, s, g, y)) => x == y && self.bind(j, k) && self.binds(v, w) && self.go(r, s) && self.go(f, g),
+            (CE::Jump(j, l, t), CE::Jump(k, m, u)) => self.var(j, k) && t == u && self.list(l, m),
+            _ => false,
         }
     }
 }
