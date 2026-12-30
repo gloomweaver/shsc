@@ -41,6 +41,9 @@ const HEAD: usize = 88;
 const DAYS: u64 = 30;
 /// A file that changed so shortly before it was read could change again without a trace.
 const MARGIN: Duration = Duration::from_millis(50);
+/// Seconds in which nothing is removed for its size: the object files of one large program
+/// can take more than the limit, and the next build of it needs them again.
+const IN_USE: u64 = 1200;
 
 /// What splices gave, results of the first phase, better guesses, which program runs the splices of a module,
 /// these programs, parts of programs and their object files, and how many bytes to keep of each. With many packages a result takes more than 100 MB.
@@ -189,6 +192,14 @@ impl Place {
         self.put(&file.with_extension("part"), &[about, &checksum(object).to_le_bytes()].concat());
         Some(o)
     }
+    /// A folder for the files that a build still needs, whatever other compilers remove here.
+    pub fn hold(&self) -> Held {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = self.dir.join(format!("held-{}-{n}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        Held(dir)
+    }
     /// Removes what is old, on a thread that `finish` waits for.
     pub fn tidy(&self) {
         let dir = self.dir.clone();
@@ -308,6 +319,26 @@ impl Place {
     }
 }
 
+/// See `Place::hold`. Ends with the value.
+pub struct Held(PathBuf);
+impl Held {
+    /// Another name for `file`, unless it is gone.
+    pub fn keep(&self, file: &Path) -> Option<PathBuf> {
+        let own = self.0.join(file.file_name()?);
+        match std::fs::hard_link(file, &own) {
+            Ok(()) => Some(own),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Some(own),
+            // Not every file system has links.
+            Err(_) => file.exists().then(|| file.to_path_buf()),
+        }
+    }
+}
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// Removes what was not used for long, and of each kind the oldest files beyond its limit.
 fn trim(dir: &Path) {
     let files = std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| {
@@ -318,11 +349,16 @@ fn trim(dir: &Path) {
     files.sort();
     let mut sums = KINDS.map(|_| 0);
     for (age, len, path) in files {
+        // From a build that was stopped.
+        if age.as_secs() > 86400 && path.file_name().is_some_and(|n| n.to_string_lossy().starts_with("held-")) {
+            let _ = std::fs::remove_dir_all(&path);
+            continue;
+        }
         let Some(e) = path.extension().map(|e| e.to_string_lossy()) else { continue };
         let old = match KINDS.iter().position(|k| k.0 == e) {
             Some(k) => {
                 sums[k] += len;
-                age.as_secs() > DAYS * 86400 || sums[k] > KINDS[k].1
+                age.as_secs() > DAYS * 86400 || age.as_secs() > IN_USE && sums[k] > KINDS[k].1
             }
             None => e.starts_with("part") && age.as_secs() > 3600,
         };
