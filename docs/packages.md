@@ -339,4 +339,4 @@ change, only modules whose code can come out differently are compiled again.
 `build/` has the finished program, keyed by the compiler, the
 options, the packages with their flags, and the contents of every file that was read
 or looked for. Nothing changed means the program is copied. Programs that were not
-used for a month are removed.
+used for a month are removed, and the oldest when there is more than 1 GB.

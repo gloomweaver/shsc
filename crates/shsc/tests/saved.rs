@@ -219,8 +219,11 @@ fn more_than_the_limit() {
         p
     };
     let (used, old) = (file("used.o", 0), file("old.o", 2));
+    // Only object files are linked.
+    let many: Vec<_> = (0..4).map(|i| file(&format!("{i}.mods"), 0)).collect();
     let (new, all, _) = w.parts();
     assert!(new == all && used.exists() && !old.exists());
+    assert!(many.iter().filter(|p| p.exists()).count() <= 2);
     assert_eq!(w.of_kind("o").len(), all + 1);
 }
 
