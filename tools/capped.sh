@@ -18,6 +18,9 @@ while [ "$(free)" -lt "$need" ]; do
   sleep 5
   left=$((left - 5))
 done
+# Commands that come through `orb` are the last that the kernel stops when memory runs out.
+# It would stop the systemd of each machine before them, and with it the machines.
+echo 900 > /proc/self/oom_score_adj
 sudo -n systemctl set-property --runtime shsc.slice MemoryMax=$total MemorySwapMax=0 || exit 75
 keep=$(env | sed -n 's/^\(SHSC_[A-Z_]*\|FUZZ_[A-Z]*\|JOBS\|HOWS\|RUNS\|SET\)=.*/-E \1/p')
 exec sudo -n --preserve-env="$(env | sed -n 's/^\(SHSC_[A-Z_]*\|FUZZ_[A-Z]*\|JOBS\|HOWS\|RUNS\|SET\)=.*/\1/p' | paste -sd,)" systemd-run -q --scope --slice=shsc.slice -p MemoryMax="$cap" -p MemorySwapMax=0 -p OOMPolicy=continue \
