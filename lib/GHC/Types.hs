@@ -1,5 +1,7 @@
 {-# LANGUAGE MagicHash #-}
+{-# LANGUAGE PatternSynonyms #-}
 {-# LANGUAGE UnboxedTuples #-}
+{-# LANGUAGE ViewPatterns #-}
 {-# LANGUAGE NoImplicitPrelude #-}
 
 -- | The types that GHC knows. Those that say how a value is represented are
@@ -45,6 +47,8 @@ module GHC.Types
     TrName (..),
     KindBndr,
     TypeLitSort (..),
+    TyCon (TyCon),
+    KindRep (.., KindRepTypeLit),
     TYPE,
     CONSTRAINT,
   )
@@ -52,7 +56,9 @@ where
 
 import Data.Kind (Constraint, Type)
 import GHC.Prim
+import Shsc.Base (SomeTypeRep (MkRep), mkRep, unpackCString#)
 import Shsc.Std
+import Shsc.TyCon
 
 type List = []
 
@@ -124,3 +130,39 @@ data TrName = TrNameS Addr# | TrNameD [Char]
 type KindBndr = Int
 
 data TypeLitSort = TypeLitSymbol | TypeLitNat | TypeLitChar
+
+-- | A kind as data.
+data KindRep
+  = KindRepTyConApp TyCon [KindRep]
+  | KindRepVar KindBndr
+  | KindRepApp KindRep KindRep
+  | KindRepFun KindRep KindRep
+  | KindRepTYPE RuntimeRep
+  | KindRepTypeLitS TypeLitSort Addr#
+  | KindRepTypeLitD TypeLitSort [Char]
+
+pattern KindRepTypeLit :: TypeLitSort -> [Char] -> KindRep
+pattern KindRepTypeLit s t <- (typeLit -> Just (s, t)) where KindRepTypeLit s t = KindRepTypeLitD s t
+
+typeLit :: KindRep -> Maybe (TypeLitSort, [Char])
+typeLit k = case k of
+  KindRepTypeLitS s t -> Just (s, unpackCString# t)
+  KindRepTypeLitD s t -> Just (s, t)
+  _ -> Nothing
+
+{-# COMPLETE KindRepTyConApp, KindRepVar, KindRepApp, KindRepFun, KindRepTYPE, KindRepTypeLit #-}
+
+-- | The parts of a type constructor. Its kind and the number of kind variables are not kept.
+pattern TyCon :: Word64# -> Word64# -> Module -> TrName -> Int# -> KindRep -> TyCon
+pattern TyCon a b m n k r <- (tyConData -> TyConData a b m n k r)
+
+{-# COMPLETE TyCon #-}
+
+data TyConData = TyConData Word64# Word64# Module TrName Int# KindRep
+
+tyConData :: TyCon -> TyConData
+tyConData (MkTyCon s) = case mkRep s [] of
+  MkRep _ _ a b -> TyConData (word a) (word b) (Module (TrNameD "main") (TrNameD m)) (TrNameD n) 0# (KindRepTypeLitD TypeLitSymbol "unknown")
+  where
+    (m, n) = tyConParts s
+    word i = int64ToWord64# (intToInt64# i)

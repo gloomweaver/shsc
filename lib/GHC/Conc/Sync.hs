@@ -24,7 +24,7 @@ import Foreign.Ptr (Ptr, castPtr)
 import Foreign.StablePtr (castPtrToStablePtr, castStablePtrToPtr, deRefStablePtr, freeStablePtr, newStablePtr)
 import GHC.Exception (SomeException)
 import Shsc.Base (readIORef, uncaughtHandler, writeIORef)
-import Shsc.Conc (BlockReason (..), STM, TVar, ThreadId, ThreadStatus (..), atomically, catchSTM, forkIO, forkIOWithUnmask, killThread, myThreadId, newTVar, newTVarIO, orElse, readTVar, readTVarIO, retry, threadDelay, threadStatus, throwSTM, throwTo, unsafeIOToSTM, writeTVar, yield)
+import Shsc.Conc (BlockReason (..), STM (..), TVar (..), ThreadId (..), ThreadStatus (..), atomically, catchSTM, forkIO, forkIOWithUnmask, killThread, myThreadId, newTVar, newTVarIO, orElse, readTVar, readTVarIO, retry, threadDelay, threadStatus, throwSTM, throwTo, unsafeIOToSTM, writeTVar, yield)
 
 -- | The thread's number.
 fromThreadId :: ThreadId -> Word64

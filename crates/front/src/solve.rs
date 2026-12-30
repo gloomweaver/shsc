@@ -16,6 +16,8 @@ pub struct Scope {
     /// Unknown types of an outer level than this must not be found out here: with the
     /// equalities, what they seem to be is one of several ways to write it.
     pub closed_to: u32,
+    /// The same as long as a given constraint that nobody knows yet may be an equality.
+    pub maybe: u32,
     /// This scope or an outer one has equalities.
     pub any_eq: bool,
     /// There are givens that are variables or families, or quantified.
@@ -101,6 +103,7 @@ impl Checker<'_> {
         let (mark, fam_mark, never) = (self.active.len(), self.fam_is.len(), self.never.len());
         let more = givens.iter().flat_map(|(p, _)| self.super_eqs(*p)).collect::<Vec<_>>();
         self.assume_all(preds.iter().chain(&more), mark, fam_mark);
+        self.any_open |= givens.iter().any(|(p, _)| self.is_open(*p) && self.t.tys.has_meta(*p));
         let mut open = self.scopes[self.scope.0 as usize].open || givens.iter().any(|(p, _)| self.is_open(*p));
         if open {
             self.open_givens(&mut givens, mark, fam_mark);
@@ -117,13 +120,18 @@ impl Checker<'_> {
         let late = std::mem::take(&mut self.late);
         self.any_late |= !late.is_empty();
         let never = self.never[never..].to_vec();
-        let any_eq = !never.is_empty() || !eqs.is_empty() || !late.is_empty() || !fams.is_empty() || self.scopes[self.scope.0 as usize].any_eq;
+        let maybe = if givens.iter().any(|(p, _)| self.unknown(*p)) { self.level } else { 0 };
+        let any_eq = maybe != 0 || !never.is_empty() || !eqs.is_empty() || !late.is_empty() || !fams.is_empty() || self.scopes[self.scope.0 as usize].any_eq;
         let local = any_eq || self.scopes[self.scope.0 as usize].local || givens.iter().any(|(p, _)| !self.t.tys.has_var(*p));
         // An equality for a type variable of the same pattern says nothing about others.
         let outer = !fams.is_empty() || !late.is_empty() || eqs.iter().any(|(v, _)| self.tv_level[v.0 as usize] < self.level);
         let closed_to = if outer { self.level } else { self.scopes[self.scope.0 as usize].closed_to };
-        self.scopes.push(Scope { parent: self.scope, givens, eqs, fams, closed_to, any_eq, open, quantified, local, late, never });
+        self.scopes.push(Scope { parent: self.scope, givens, eqs, fams, closed_to, maybe, any_eq, open, quantified, local, late, never });
         self.scope = ScopeId(self.scopes.len() as u32 - 1);
+    }
+    /// A constraint of which nothing is known.
+    fn unknown(&self, p: Ty) -> bool {
+        matches!(self.t.tys.node(p), TyNode::Meta(_)) && matches!(self.t.tys.node(self.head(p)), TyNode::Meta(_))
     }
     /// A constraint that may turn out to be any other.
     fn is_open(&self, p: Ty) -> bool {
@@ -155,6 +163,40 @@ impl Checker<'_> {
             }
             let more = givens[n..].to_vec().iter().flat_map(|(p, _)| self.super_eqs(*p)).collect::<Vec<_>>();
             self.assume_all(more.iter(), mark, fam_mark);
+        }
+    }
+    /// Constraints that were given before anybody knew which: `Dict` in a pattern may be
+    /// a `Dict (Show a)` only because of what follows.
+    fn reopen(&mut self) {
+        let mut s = self.scope;
+        while self.scopes[s.0 as usize].open {
+            for i in 0..self.scopes[s.0 as usize].givens.len() {
+                let (p, ev) = self.scopes[s.0 as usize].givens[i];
+                if !self.is_open(p) || !self.t.tys.has_meta(p) {
+                    continue;
+                }
+                let q = self.norm(p);
+                if self.is_open(q) || self.scopes[s.0 as usize].givens.iter().any(|g| g.0 == q) {
+                    continue;
+                }
+                let ev = self.new_ev(Ev::Cast(ev, q));
+                let mut all = Vec::new();
+                self.add_given(q, ev, &mut all);
+                let eqs: Vec<Ty> = [q].into_iter().chain(all.iter().map(|g| g.0)).flat_map(|p| [vec![p], self.super_eqs(p)].concat()).collect();
+                for p in eqs {
+                    if let TyNode::Eq(a, b) = self.t.tys.node(p) {
+                        self.scopes[s.0 as usize].late.push((a, b));
+                        self.scopes[s.0 as usize].any_eq = true;
+                        self.any_late = true;
+                    }
+                }
+                self.scopes[s.0 as usize].givens.extend(all);
+            }
+            let sc = &self.scopes[s.0 as usize];
+            if sc.maybe != 0 && sc.late.is_empty() && sc.eqs.is_empty() && sc.fams.is_empty() && !sc.givens.iter().any(|g| self.unknown(g.0)) {
+                self.scopes[s.0 as usize].maybe = 0;
+            }
+            s = self.scopes[s.0 as usize].parent;
         }
     }
     /// `by_given` without looking at open constraints.
@@ -220,6 +262,18 @@ impl Checker<'_> {
             }
             s = &self.scopes[s.parent.0 as usize];
         }
+        // A given constraint that nobody knows yet may be an equality.
+        let mut s = &self.scopes[self.scope.0 as usize];
+        while self.any_open && s.open {
+            let open = |g: &(Ty, EvId)| {
+                let p = self.head(g.0);
+                matches!(self.t.tys.node(g.0), TyNode::Meta(_)) && (p == g.0 || !s.givens.iter().any(|q| q.0 == p))
+            };
+            if s.givens.iter().any(open) {
+                return true;
+            }
+            s = &self.scopes[s.parent.0 as usize];
+        }
         false
     }
     /// Uses the late equalities around that say something by now.
@@ -235,7 +289,8 @@ impl Checker<'_> {
         for s in around.into_iter().rev() {
             let (mark, fam_mark, never) = (self.active.len(), self.fam_is.len(), self.never.len());
             let late = std::mem::take(&mut self.scopes[s.0 as usize].late);
-            let level = std::mem::replace(&mut self.level, self.scopes[s.0 as usize].closed_to);
+            let closed = self.closed_level(s);
+            let level = std::mem::replace(&mut self.level, closed);
             late.into_iter().for_each(|(a, b)| self.assume(a, b));
             self.level = level;
             let eqs: Vec<(TvId, Ty)> = self.active[mark..].iter().map(|v| (*v, self.tv_is[v.0 as usize].unwrap())).collect();
@@ -561,9 +616,14 @@ impl Checker<'_> {
 
     /// Solves what it can among the constraints added since `mark`.
     pub fn solve_from(&mut self, mark: usize) {
-        // An equality that waited may tell more about the others.
+        // An equality that waited may tell more about the others, and so may what is
+        // solved now about a constraint with a functional dependency.
         while self.solve_pass(mark, false)
-            && self.wanted[mark..].iter().any(|w| matches!(self.t.tys.node(w.pred), TyNode::Eq(..)))
+            && self.wanted[mark..].iter().any(|w| match self.t.tys.node(w.pred) {
+                TyNode::Eq(..) => true,
+                TyNode::Dict(c, _) => !self.h.class(c).deps.is_empty(),
+                _ => false,
+            })
         {}
     }
     fn solve_pass(&mut self, mark: usize, last: bool) -> bool {
@@ -590,7 +650,7 @@ impl Checker<'_> {
     /// the equalities of that pattern may have changed how it is written.
     pub fn guess(&mut self, mark: usize) -> bool {
         for i in mark..self.wanted.len() {
-            if self.scopes[self.wanted[i].scope.0 as usize].closed_to == 0 || !matches!(self.t.tys.node(self.wanted[i].pred), TyNode::Eq(..)) {
+            if self.closed_level(self.wanted[i].scope) == 0 || !matches!(self.t.tys.node(self.wanted[i].pred), TyNode::Eq(..)) {
                 continue;
             }
             let w = self.wanted.remove(i);
@@ -606,7 +666,16 @@ impl Checker<'_> {
     }
     /// Whether unknown type `m` is not to be found out here.
     pub fn closed_to(&self, m: u32) -> bool {
-        !self.guessing && self.t.metas[m as usize].level < self.scopes[self.scope.0 as usize].closed_to
+        !self.guessing && self.t.metas[m as usize].level < self.closed_level(self.scope)
+    }
+    pub fn closed_level(&self, s: ScopeId) -> u32 {
+        let mut sc = &self.scopes[s.0 as usize];
+        let mut l = sc.closed_to;
+        while self.any_open && sc.open {
+            l = l.max(sc.maybe);
+            sc = &self.scopes[sc.parent.0 as usize];
+        }
+        l
     }
 
     /// Functional dependencies between a constraint and what could prove it.
@@ -640,6 +709,10 @@ impl Checker<'_> {
             }
         }
         if any || !args.iter().any(|a| self.t.tys.has_meta(*a)) {
+            return any;
+        }
+        // Any `?x` may be a call stack, but only this one has to be.
+        if c == h.known.c_ip && !matches!(self.t.tys.as_lit(args[0]), Some(TyLit::Str(s)) if s.iter().copied().eq("callStack".chars().map(|c| c as u32))) {
             return any;
         }
         for (from, to) in &h.class(c).deps {
@@ -791,7 +864,53 @@ impl Checker<'_> {
                 }
             }
         }
-        self.improve_families(mark) || any
+        self.improve_families(mark) || any || self.improve_equal(mark)
+    }
+    /// Equalities that are left say something about each other: with `F a ~ G b` it follows
+    /// from `H (F a) ~ c` that `c` is `H (G b)`.
+    fn improve_equal(&mut self, mark: usize) -> bool {
+        let mut eqs = Vec::new();
+        for i in mark..self.wanted.len() {
+            let w = self.zonk(self.wanted[i].pred);
+            if let TyNode::Eq(a, b) = self.t.tys.node(w) {
+                eqs.push((i, w, a, b));
+            }
+        }
+        for &(i, _, a, b) in &eqs {
+            for (f, t) in [(a, b), (b, a)] {
+                if !matches!(self.t.tys.node(f), TyNode::Fam(..)) || !self.t.tys.has_meta(f) || matches!(self.t.tys.node(t), TyNode::Meta(_)) {
+                    continue;
+                }
+                for &(j, w, x, y) in &eqs {
+                    if i == j || !self.t.tys.has_meta(w) || !self.within(self.wanted[j].scope, self.wanted[i].scope) {
+                        continue;
+                    }
+                    let (x2, y2) = (rewrite(&mut self.t.tys, &[(f, t)], x), rewrite(&mut self.t.tys, &[(f, t)], y));
+                    if (x2, y2) == (x, y) {
+                        continue;
+                    }
+                    let (scope, level, n) = (self.scope, self.level, self.wanted.len());
+                    self.set_scope(self.wanted[j].scope);
+                    self.level = level.max(self.wanted[j].level);
+                    self.unify(x2, y2);
+                    self.level = level;
+                    self.set_scope(scope);
+                    self.wanted.truncate(n);
+                    if self.zonk(w) != w {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+    /// Whether `s` is `outer` or inside of it.
+    fn within(&self, mut s: ScopeId, outer: ScopeId) -> bool {
+        // An outer one has the smaller number.
+        while s.0 > outer.0 {
+            s = self.scopes[s.0 as usize].parent;
+        }
+        s == outer
     }
     /// What superclasses like `F a ~ T a` of the constraints that are left say about
     /// the equalities that are left: with `F a ~ T Int` it follows that `a` is `Int`.
@@ -825,16 +944,16 @@ impl Checker<'_> {
         any
     }
 
-    /// Whether values of `a` and `b` look the same at run time. `Some(false)`
-    /// when that is not known yet.
     /// Whether no constructor has a parameter in what it holds.
     fn phantom(&self, c: TyConId, i: usize, seen: &mut Vec<(TyConId, usize)>) -> bool {
         if seen.contains(&(c, i)) {
             return true;
         }
         seen.push((c, i));
-        let cons = &self.h.tycon(c).cons;
-        !cons.is_empty()
+        let t = self.h.tycon(c);
+        let cons = &t.cons;
+        // Without any constructor it is so as well, except of what is built in.
+        (!cons.is_empty() || t.module.0 != 0 && t.family.is_none() && t.synonym.is_none() && t.lit.is_none())
             && cons.iter().all(|k| {
                 let k = &self.t.cons[k.0 as usize];
                 let Some(v) = k.univ.get(i) else { return false };
@@ -856,6 +975,8 @@ impl Checker<'_> {
             _ => false,
         }
     }
+    /// Whether values of `a` and `b` look the same at run time. `Some(false)`
+    /// when that is not known yet.
     fn coercible(&mut self, a: Ty, b: Ty, last: bool, fuel: u32) -> Option<bool> {
         let ((a, na), (b, nb)) = (self.shape(a), self.shape(b));
         if a == b {
@@ -1008,6 +1129,9 @@ impl Checker<'_> {
     fn solve_one(&mut self, w: &Wanted, last: bool) -> Outcome {
         let saved = self.scope;
         self.set_scope(w.scope);
+        if self.any_open {
+            self.reopen();
+        }
         if self.any_late {
             self.catch_up();
         }
@@ -1206,6 +1330,9 @@ impl Checker<'_> {
                 Outcome::Impossible
             };
         };
+        if !last && self.t.tys.has_meta(p) && self.given_may_be(p) {
+            return Outcome::Stuck;
+        }
         let it = &self.t.inst_tys[id.0 as usize];
         let (tvs, ctx, written) = (it.tvs.clone(), it.ctx.clone(), it.kinds.clone());
         if !written.is_empty() {
@@ -1238,6 +1365,45 @@ impl Checker<'_> {
         }
         self.t.evs[w.ev.0 as usize] = Ev::Inst(id, tys, evs);
         Outcome::Done
+    }
+
+    /// Whether `p` may turn out to be something that is given, once its unknown types
+    /// are known. Then an instance would be a guess.
+    fn given_may_be(&mut self, p: Ty) -> bool {
+        let TyNode::Dict(c, _) = self.t.tys.node(p) else { return false };
+        let mut s = self.scope;
+        while s.0 != 0 {
+            for i in 0..self.scopes[s.0 as usize].givens.len() {
+                let g = self.scopes[s.0 as usize].givens[i].0;
+                if !matches!(self.t.tys.node(g), TyNode::Dict(d, _) if d == c) {
+                    continue;
+                }
+                let g = self.norm(g);
+                if self.may_become(p, g) {
+                    return true;
+                }
+            }
+            s = self.scopes[s.0 as usize].parent;
+        }
+        false
+    }
+    fn may_become(&mut self, a: Ty, b: Ty) -> bool {
+        if a == b || !self.t.tys.has_meta(a) && !self.t.tys.has_meta(b) && !self.t.tys.has_fam(a) && !self.t.tys.has_fam(b) {
+            return a == b;
+        }
+        match (self.t.tys.node(a), self.t.tys.node(b)) {
+            (TyNode::Meta(_) | TyNode::Fam(..), _) | (_, TyNode::Meta(_) | TyNode::Fam(..)) => true,
+            (TyNode::Con(c, l), TyNode::Con(d, m)) => c == d && self.all_may(l, m),
+            (TyNode::Dict(c, l), TyNode::Dict(d, m)) => c == d && self.all_may(l, m),
+            _ => match (self.t.tys.split_app(a), self.t.tys.split_app(b)) {
+                (Some((f, x)), Some((g, y))) => self.may_become(f, g) && self.may_become(x, y),
+                _ => false,
+            },
+        }
+    }
+    fn all_may(&mut self, l: syntax::ast::List<Ty>, m: syntax::ast::List<Ty>) -> bool {
+        let (l, m) = (self.t.tys.vec(l), self.t.tys.vec(m));
+        l.len() == m.len() && l.into_iter().zip(m).all(|(x, y)| self.may_become(x, y))
     }
 
     /// Whether one of the types for `vs` is certainly not of the kind of its variable.
@@ -1560,14 +1726,31 @@ impl Checker<'_> {
                 if pairs.into_iter().any(|(a, b)| differ(a, b) || differ(b, a)) {
                     continue;
                 }
+                let mut kinds: Vec<(Ty, Ty)> = Vec::new();
                 let [a, b] = [i, j].map(|i| {
                     let it = &self.t.inst_tys[i.0 as usize];
                     let (tvs, args) = (it.tvs.clone(), it.args.clone());
                     let s: Vec<(TvId, Ty)> = tvs.into_iter().map(|v| (v, self.fresh())).collect();
+                    for (v, m) in &s {
+                        if let Some(k) = self.t.tys.tv_kinds.get(v).copied() {
+                            kinds.push((*m, self.t.tys.subst(k, &s)));
+                        }
+                    }
                     args.into_iter().map(|t| self.t.tys.subst(t, &s)).collect::<Vec<_>>()
                 });
                 let mut agree = |l: &[u32]| l.iter().all(|k| self.unify(a[*k as usize], b[*k as usize]));
                 if agree(from) && !agree(to) {
+                    // Nothing is both, if the kinds differ.
+                    let never = kinds.into_iter().any(|(m, k)| {
+                        let t = self.zonk(m);
+                        let (k, j) = (self.zonk(k), self.t.tys.kind_of(t));
+                        !self.t.tys.unifiable(k, j, &mut Vec::new())
+                    });
+                    // Modules that do not know of each other may say what they like.
+                    let [m, n] = [i, j].map(|i| self.h.insts[i.0 as usize].module);
+                    if never || !self.sees(m, n) && !self.sees(n, m) {
+                        continue;
+                    }
                     let args = self.t.inst_tys[i.0 as usize].args.clone();
                     let p = self.t.tys.dict(c, &args);
                     let m = format!("the instance `{}' conflicts with another one on a functional dependency", self.show(p));
@@ -1640,6 +1823,13 @@ impl Checker<'_> {
             }
             // In a quantified constraint.
             (TyNode::Fam(..), TyNode::Fam(..)) => Some(self.t.tys.subst(pat, s) == t),
+            // `t a` for a data family, which may lack types.
+            (TyNode::App(f, x), TyNode::Fam(..) | TyNode::Con(..)) if self.t.tys.data_fam(t).is_some() => {
+                let (d, ys) = self.t.tys.data_fam(t)?;
+                let (y, init) = ys.split_last()?;
+                let g = self.t.tys.fam(d, init);
+                Some(self.match_ty(f, g, s)? & self.match_ty(x, *y, s)?)
+            }
             (_, TyNode::Fam(..)) => Some(false),
             // `instance C (D a)` for every instance of a data family.
             (TyNode::Fam(c, xs), TyNode::Con(r, l)) => {
@@ -2013,14 +2203,15 @@ impl Checker<'_> {
                         preds.push(self.t.tys.dict(inst.class, &[*t]));
                     }
                 }
-                // What the class itself asks for.
-                let ct = &self.t.classes[inst.class.0 as usize];
-            let s = [(ct.tvs[0], arg)];
-            for p in ct.supers.clone() {
-                    preds.push(self.t.tys.subst(p, &s));
-                }
             }
         }
+        // What the class itself asks for.
+        let ct = &self.t.classes[inst.class.0 as usize];
+        let args = &self.t.inst_tys[i.0 as usize].args;
+        let s: Vec<(TvId, Ty)> = ct.tvs.iter().copied().zip(args.iter().copied()).collect();
+        let supers: Vec<Ty> = ct.supers.iter().filter(|p| matches!(self.t.tys.node(**p), TyNode::Dict(..))).copied().collect();
+        let supers: Vec<Ty> = supers.into_iter().map(|p| self.t.tys.subst(p, &s)).collect();
+        preds.extend(&supers);
         preds.dedup();
         let mark = self.wanted.len();
         for p in preds {
@@ -2030,7 +2221,8 @@ impl Checker<'_> {
         let mut left = Vec::new();
         for w in self.wanted.split_off(mark) {
             let p = self.zonk(w.pred);
-            if self.t.tys.has_var(p) && self.t.tys.has_ev(p) {
+            // A missing instance of a superclass is the user's to write.
+            if self.t.tys.has_var(p) && self.t.tys.has_ev(p) && !supers.contains(&p) {
                 left.push(p);
             }
             // Closed failures are reported when the methods are checked.

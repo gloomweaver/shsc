@@ -451,7 +451,6 @@ starK :: Kind
 starK = StarT
 
 tupE :: (Quote m) => [m Exp] -> m Exp
-tupE [e] = e
 tupE es = TupE . map Just <$> sequence es
 
 tySynD :: (Quote m) => Name -> [TyVarBndr BndrVis] -> m Type -> m Dec

@@ -58,6 +58,8 @@ pub struct Cpp {
     pub read: Vec<(PathBuf, Option<Vec<u8>>)>,
     macros: HashMap<String, Macro>,
     depth: u32,
+    /// The directories of the included files that are being read.
+    inside: Vec<PathBuf>,
 }
 
 type Res<T> = Result<T, (usize, String)>;
@@ -87,7 +89,7 @@ impl Cpp {
             (if cfg!(target_arch = "aarch64") { "aarch64_HOST_ARCH" } else { "x86_64_HOST_ARCH" }, "1"),
         ];
         let macros = defs.iter().map(|(k, v)| (k.to_string(), (None, v.to_string()))).collect();
-        Cpp { dir, includes: Vec::new(), versions: false, read: Vec::new(), macros, depth: 0 }
+        Cpp { dir, includes: Vec::new(), versions: false, read: Vec::new(), macros, depth: 0, inside: Vec::new() }
     }
 
     /// More places to look for included files.
@@ -103,21 +105,24 @@ impl Cpp {
     }
 
     fn open(&mut self, name: &str) -> Result<String, String> {
-        for d in std::iter::once(&self.dir).chain(&self.includes) {
+        for d in self.inside.last().cloned().into_iter().chain([self.dir.clone()]).chain(self.includes.clone()) {
             let p = d.join(name);
             let b = std::fs::read(&p).ok();
             self.read.push((p, b.clone()));
             if let Some(b) = b {
+                let at = self.read.last().and_then(|r| r.0.parent()).map(PathBuf::from);
+                self.inside.push(at.unwrap_or_default());
                 return String::from_utf8(b).map_err(|_| "the file is not UTF-8".into());
             }
         }
         // What a `configure` script would write from this template.
-        for d in std::iter::once(&self.dir).chain(&self.includes) {
+        for d in std::iter::once(self.dir.clone()).chain(self.includes.clone()) {
             let p = d.join(format!("{name}.in"));
             let b = std::fs::read(&p).ok();
             self.read.push((p, b.clone()));
             if let Some(b) = b {
                 let text = String::from_utf8(b).map_err(|_| "the file is not UTF-8")?;
+                self.inside.push(d);
                 return Ok(configured(&text));
             }
         }
@@ -128,7 +133,9 @@ impl Cpp {
         let mut out = String::with_capacity(src.len());
         // For each open `#if`: is this branch on, was one taken, is the outside on.
         let mut ifs: Vec<(bool, bool, bool)> = Vec::new();
-        let mut lines = src.lines().enumerate();
+        let mut lines = src.lines().enumerate().peekable();
+        // The last line ended inside of a string.
+        let mut gap = false;
         while let Some((n, l)) = lines.next() {
             let on = ifs.last().is_none_or(|i| i.0);
             let Some(d) = l.strip_prefix('#').filter(|d| d.trim_start().starts_with(|c| ident(c)) || d.trim().is_empty()) else {
@@ -140,6 +147,21 @@ impl Cpp {
                     l = format!("{l} {}", next.trim_start()).into();
                     extra += 1;
                 }
+                // A C preprocessor removes a `\` with the end of its line, so there are strings
+                // that go on without another `\`, and gaps that begin with two.
+                let was = gap && l.trim_start().starts_with('\\');
+                while l.ends_with('\\') && in_string(&l, was) {
+                    let one = &l[..l.len() - 1];
+                    if (l.len() - l.trim_end_matches('\\').len()) % 2 == 0 {
+                        l = one.to_string().into();
+                    } else if lines.peek().is_none_or(|n| n.1.trim_start().starts_with('\\')) {
+                        break;
+                    } else {
+                        l = format!("{one}{}", lines.next().unwrap().1).into();
+                        extra += 1;
+                    }
+                }
+                gap = l.ends_with('\\') && in_string(&l, was);
                 if on {
                     out.push_str(&self.expand(&l, 0));
                 }
@@ -224,6 +246,7 @@ impl Cpp {
                         if !text.trim().is_empty() {
                             out.push_str(&text);
                         }
+                        self.inside.pop();
                         self.depth -= 1;
                     }
                 }
@@ -376,6 +399,25 @@ fn configured(text: &str) -> String {
 }
 
 /// Comments of C as spaces, with their line breaks.
+/// Whether a line ends inside of a string.
+fn in_string(l: &str, mut inside: bool) -> bool {
+    let b = l.as_bytes();
+    let mut i = if inside { l.find('\\').map_or(0, |i| i + 1) } else { 0 };
+    while i < b.len() {
+        match b[i] {
+            b'\\' if inside => i += 1,
+            b'"' if inside => inside = false,
+            b'"' if i > 0 && b[i - 1] == b'\'' && b.get(i + 1) == Some(&b'\'') => {}
+            b'"' if l[..i].ends_with("'\\") && b.get(i + 1) == Some(&b'\'') => {}
+            b'"' => inside = true,
+            b'-' if !inside && b.get(i + 1) == Some(&b'-') => return false,
+            _ => {}
+        }
+        i += 1;
+    }
+    inside
+}
+
 fn blank_comments(s: &str) -> String {
     let mut out = String::new();
     let mut rest = s;
@@ -441,8 +483,13 @@ fn subst(body: &str, ps: &[String], args: &[String]) -> String {
             word.push(c);
             continue;
         }
-        match ps.iter().position(|p| *p == word) {
-            Some(i) => out.push_str(args.get(i).map_or("", |a| a.trim())),
+        // To the preprocessor `x'` is `x` and a quote.
+        let name = word.trim_end_matches('\'');
+        match ps.iter().position(|p| *p == name) {
+            Some(i) => {
+                out.push_str(args.get(i).map_or("", |a| a.trim()));
+                out.push_str(&word[name.len()..]);
+            }
             None => out.push_str(&word),
         }
         word.clear();

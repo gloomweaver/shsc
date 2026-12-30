@@ -614,8 +614,8 @@ fn templates(dir: &Path) -> Vec<(PathBuf, PathBuf)> {
 fn language(k: &Component) -> Vec<String> {
     let more: &[&str] = match k.language.as_str() {
         "GHC2024" => &["GHC2024"],
-        "" | "Haskell98" => &["NondecreasingIndentation", "DeepSubsumption"],
-        "Haskell2010" => &["DeepSubsumption"],
+        "" | "Haskell98" => &["Haskell98", "NondecreasingIndentation", "DeepSubsumption"],
+        "Haskell2010" => &["Haskell2010", "DeepSubsumption"],
         _ => &[],
     };
     more.iter().map(|e| e.to_string()).chain(k.extensions.iter().cloned()).collect()

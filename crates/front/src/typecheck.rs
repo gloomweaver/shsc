@@ -176,6 +176,8 @@ pub struct Checker<'a> {
     pub fixed: Vec<(u32, Ty)>,
     /// Some constraint led to too many others.
     pub too_deep: bool,
+    /// Whether something was given that is a constraint nobody knew yet.
+    pub any_open: bool,
     /// See `Scope::late`: new ones, and whether there ever were any.
     pub late: Vec<(Ty, Ty)>,
     pub any_late: bool,
@@ -187,7 +189,7 @@ pub struct Checker<'a> {
     pub by_class: Vec<Vec<InstId>>,
     pub eq_classes: Vec<bool>,
     /// Type variables in scope by name, innermost last.
-    tvs: Vec<(Sym, TvId)>,
+    pub tvs: Vec<(Sym, TvId)>,
     /// Type variables that patterns bind, with what they stand for.
     tv_alias: Vec<(TvId, Ty)>,
     /// Parameters of synonyms that stand for another synonym with too few arguments.
@@ -296,7 +298,7 @@ pub fn resume_splices(done: Option<Checked>, h: &Hir, names: &mut Interner, main
         span: Span::default(),
         wild: false,
         scope: ScopeId(0),
-        scopes: vec![Scope { parent: ScopeId(0), givens: Vec::new(), eqs: Vec::new(), fams: Vec::new(), closed_to: 0, any_eq: false, open: false, quantified: false, local: false, late: Vec::new(), never: Vec::new() }],
+        scopes: vec![Scope { parent: ScopeId(0), givens: Vec::new(), eqs: Vec::new(), fams: Vec::new(), closed_to: 0, maybe: 0, any_eq: false, open: false, quantified: false, local: false, late: Vec::new(), never: Vec::new() }],
         late: Vec::new(),
         any_late: false,
         heads: false,
@@ -308,6 +310,7 @@ pub fn resume_splices(done: Option<Checked>, h: &Hir, names: &mut Interner, main
         runs,
         fixed: Vec::new(),
         too_deep: false,
+        any_open: false,
         closed: FxMap::default(),
         twins: done.twins,
         by_class,
@@ -447,7 +450,12 @@ impl<'a> Checker<'a> {
         // An equality may apply within the left side of another one.
         for i in 0..givens.len() {
             let rest = [&givens[..i], &givens[i + 1..]].concat();
-            givens[i].0 = rewrite(&mut self.t.tys, &rest, givens[i].0);
+            for _ in 0..8 {
+                let u = rewrite(&mut self.t.tys, &rest, givens[i].0);
+                if u == std::mem::replace(&mut givens[i].0, u) {
+                    break;
+                }
+            }
         }
         for _ in 0..8 {
             let u = rewrite(&mut self.t.tys, &givens, t);
@@ -525,7 +533,10 @@ impl<'a> Checker<'a> {
                 }
                 let (t, t0) = if right { (b, b0) } else { (a, a0) };
                 // A family may lose what is in the way when it is reduced.
-                self.solve_meta(m, if self.given_eqs() { t0 } else { t }) || self.t.tys.has_fam(t) && self.solve_around(m, t, a, b)
+                self.solve_meta(m, if self.given_eqs() { t0 } else { t }) || {
+                    let t = self.zonk(t);
+                    self.t.tys.has_fam(t) && self.solve_around(m, t, a, b)
+                }
             }
             (TyNode::Fam(c, xs), TyNode::Fam(d, ys)) if c == d && xs.len == ys.len && self.t.tys.is_data_fam(c) => {
                 let (xs, ys) = (self.t.tys.vec(xs), self.t.tys.vec(ys));
@@ -551,7 +562,7 @@ impl<'a> Checker<'a> {
                         self.unify(g, h) && self.unify(x, *y)
                     }
                     TyNode::Fam(d, _) if !self.t.tys.is_data_fam(d) => {
-                        (self.t.tys.has_meta(f) || self.t.tys.has_meta(t)) && self.defer(a, b)
+                        (self.t.tys.has_meta(f) || self.t.tys.has_meta(t) || self.waits()) && self.defer(a, b)
                     }
                     _ => false,
                 }
@@ -567,7 +578,7 @@ impl<'a> Checker<'a> {
                         _ => {}
                     }
                 }
-                (self.t.tys.has_meta(a) || self.t.tys.has_meta(b)) && self.defer(a, b)
+                (self.t.tys.has_meta(a) || self.t.tys.has_meta(b) || self.waits()) && self.defer(a, b)
             }
             (TyNode::Con(c, xs), TyNode::Con(d, ys)) if c != d && xs.len + ys.len == 3 => {
                 let (pair, ret, l, r) = if xs.len == 2 { (c, d, xs, ys) } else { (d, c, ys, xs) };
@@ -725,11 +736,40 @@ impl<'a> Checker<'a> {
         if !self.adjust(m, level, t) {
             return false;
         }
+        let t = if self.active.is_empty() { t } else { self.outward(level, t) };
         self.t.metas[m as usize].sol = Some(t);
         if !self.t.tys.meta_kinds.is_empty() {
             self.kind_solved(m, t);
         }
         true
+    }
+    /// `t` without the variables of a pattern that are the same as something from further
+    /// out, which they are only in its scope.
+    fn outward(&mut self, level: u32, t: Ty) -> Ty {
+        if !self.t.tys.has_meta(t) && !self.t.tys.has_var(t) {
+            return t;
+        }
+        match self.t.tys.node(t) {
+            TyNode::Meta(m) => match self.t.metas[m as usize].sol {
+                Some(s) => self.outward(level, s),
+                None => t,
+            },
+            TyNode::Var(v) => match self.tv_is[v.0 as usize] {
+                Some(s) if self.tv_level[v.0 as usize] > level => self.outward(level, s),
+                _ => t,
+            },
+            TyNode::Forall(..) => t,
+            _ => {
+                let mut l = Vec::new();
+                self.t.tys.map_children(t, &mut |_, c| {
+                    l.push(c);
+                    c
+                });
+                let l: Vec<Ty> = l.into_iter().map(|c| self.outward(level, c)).collect();
+                let mut l = l.into_iter();
+                self.t.tys.map_children(t, &mut |_, _| l.next().unwrap())
+            }
+        }
     }
     /// Occurs check, skolem escape check and level update in one walk.
     fn adjust(&mut self, m: u32, level: u32, t: Ty) -> bool {
@@ -1755,6 +1795,14 @@ impl<'a> Checker<'a> {
                     self.t.tys.tv_kinds.insert(*v, k);
                 }
             }
+            let mut ks = Vec::new();
+            for k in self.t.tys.class_kinds[i as usize].0.clone() {
+                self.t.tys.free_vars(k, &mut ks);
+            }
+            ks.retain(|k| self.kind_names.contains(k));
+            // In `class C (a :: k)` the `k` of a method is that of the class.
+            let named = self.named(&ks);
+            self.tvs.splice(0..0, named);
             let supers: Vec<Ty> = self.context(&c.supers);
             let (eqs, supers) = supers.into_iter().partition(|p| matches!(self.t.tys.node(*p), TyNode::Eq(..)));
             let methods: Vec<Ty> = c.sigs.iter().map(|t| self.sigma(*t).0).collect();
@@ -1764,11 +1812,6 @@ impl<'a> Checker<'a> {
             }
             let defaults: Vec<Option<Ty>> = c.default_sigs.iter().map(|t| t.map(|t| self.sigma(t).0)).collect();
             self.tvs.clear();
-            let mut ks = Vec::new();
-            for k in self.t.tys.class_kinds[i as usize].0.clone() {
-                self.t.tys.free_vars(k, &mut ks);
-            }
-            ks.retain(|k| self.kind_names.contains(k));
             if let (Some(v), false) = (tvs.first(), ks.is_empty()) {
                 self.t.tys.kind_args.insert(*v, ks);
             }
@@ -1844,8 +1887,10 @@ impl<'a> Checker<'a> {
         tvs.iter().copied().zip(self.t.inst_tys[i.0 as usize].args.iter().copied()).collect()
     }
 
+    /// The variables of a signature by name. Quantifiers inside of synonyms come after
+    /// those that are written, and may have the same names.
     fn named(&self, tvs: &[TvId]) -> Vec<(Sym, TvId)> {
-        tvs.iter().map(|v| (self.t.tys.tv_names[v.0 as usize], *v)).collect()
+        tvs.iter().rev().map(|v| (self.t.tys.tv_names[v.0 as usize], *v)).collect()
     }
 
     fn default_methods(&mut self, c: ClassId) {
@@ -2141,10 +2186,13 @@ impl<'a> Checker<'a> {
             // What uses it may tell more about the types that patterns inside left open.
             for i in mark..self.wanted.len() {
                 let w = &self.wanted[i];
-                if self.scopes[w.scope.0 as usize].closed_to > self.level && matches!(self.t.tys.node(w.pred), TyNode::Eq(..)) {
-                    self.demote(w.pred);
+                if self.closed_level(w.scope) > self.level && matches!(self.t.tys.node(w.pred), TyNode::Eq(..)) {
+                    self.demote_wanted(w.pred);
                 }
             }
+        }
+        if let ([b], true) = (part, has_pat) {
+            self.pattern_parts(*b, mark);
         }
         if has_pat || part.iter().any(|b| self.h.mono.contains(b)) {
             // Pattern bindings stay monomorphic, and with MonoLocalBinds also
@@ -2160,7 +2208,7 @@ impl<'a> Checker<'a> {
                 }
             }
             for i in mark..self.wanted.len() {
-                self.demote(self.wanted[i].pred);
+                self.demote_wanted(self.wanted[i].pred);
             }
             return;
         }
@@ -2169,7 +2217,7 @@ impl<'a> Checker<'a> {
         restricted &= !module.repl && !module.general;
         if restricted {
             for i in mark..self.wanted.len() {
-                self.demote(self.wanted[i].pred);
+                self.demote_wanted(self.wanted[i].pred);
             }
         }
         // Generalise over what is only reachable from here.
@@ -2207,7 +2255,7 @@ impl<'a> Checker<'a> {
                     preds.push((p, w));
                 } else {
                     // Not determined by the type: outer uses or defaulting decide.
-                    self.demote(p);
+                    self.demote_wanted(p);
                     rest.push(w);
                 }
             }
@@ -2251,6 +2299,54 @@ impl<'a> Checker<'a> {
         self.wanted.extend(rest);
     }
 
+    /// `(x, n) = e`: types in `x` that nothing says anything about are left to the uses of
+    /// `x`, as in `x = fst e`. Those with constraints stay as they are.
+    fn pattern_parts(&mut self, b: BindId, mark: usize) {
+        let BindKind::Pat(p, _) = self.h.bind(b).kind else { return };
+        if matches!(self.h.pats[p.0 as usize], HPat::Var(_) | HPat::Bang(_) | HPat::Lazy(_) | HPat::Sig(..)) {
+            return;
+        }
+        // `ghci'r@(Results x) = run action`: an action was run, so `x` has one type only.
+        if self.h.modules[self.module.0 as usize].repl && matches!(self.h.pats[p.0 as usize], HPat::As(..)) {
+            return;
+        }
+        let (mut metas, mut tied, mut vs) = (Vec::new(), Vec::new(), Vec::new());
+        self.free_metas(self.t.pat_ty[p.0 as usize], &mut metas);
+        metas.retain(|m| self.t.metas[*m as usize].level > self.level);
+        if metas.is_empty() {
+            return;
+        }
+        for i in mark..self.wanted.len() {
+            self.free_metas(self.wanted[i].pred, &mut tied);
+        }
+        self.pat_vars(p, &mut vs);
+        let mut used = Vec::new();
+        for v in &vs {
+            let t = self.zonk(self.t.var_ty[v.0 as usize]);
+            if matches!(self.t.tys.node(t), TyNode::Forall(..)) {
+                return;
+            }
+            self.free_metas(t, &mut used);
+        }
+        metas.retain(|m| used.contains(m) && !tied.contains(m));
+        if metas.is_empty() {
+            return;
+        }
+        let mut tvs = Vec::new();
+        for (i, m) in metas.iter().enumerate() {
+            let name = self.letter(i);
+            let v = self.new_tv(name);
+            self.tv_level[v.0 as usize] = self.level + 1;
+            self.t.metas[*m as usize].sol = Some(self.t.tys.var(v));
+            tvs.push(v);
+        }
+        for v in &vs {
+            let t = self.zonk(self.t.var_ty[v.0 as usize]);
+            self.t.var_ty[v.0 as usize] = self.t.tys.forall(&tvs, &[], t);
+        }
+        self.t.abs.insert(b, vec![Abs { tvs, dicts: Vec::new() }]);
+    }
+
     pub fn letter(&mut self, i: usize) -> Sym {
         let c = (b'a' + (i % 26) as u8) as char;
         let s = if i < 26 { c.to_string() } else { format!("{c}{}", i / 26) };
@@ -2264,6 +2360,22 @@ impl<'a> Checker<'a> {
         for m in ms {
             let l = &mut self.t.metas[m as usize].level;
             *l = (*l).min(self.level);
+        }
+    }
+    /// The same for a constraint. An unknown type next to the `a` of a `forall a` around the
+    /// place stays inside, as it may be `a`.
+    fn demote_wanted(&mut self, p: Ty) {
+        let p = self.zonk(p);
+        let (mut ms, mut vs) = (Vec::new(), Vec::new());
+        self.free_metas(p, &mut ms);
+        if ms.is_empty() {
+            return;
+        }
+        self.t.tys.free_vars(p, &mut vs);
+        let level = vs.iter().map(|v| self.tv_level[v.0 as usize]).max().unwrap_or(0).max(self.level);
+        for m in ms {
+            let l = &mut self.t.metas[m as usize].level;
+            *l = (*l).min(level);
         }
     }
     pub fn free_metas(&self, t: Ty, out: &mut Vec<u32>) {
@@ -2379,7 +2491,7 @@ impl<'a> Checker<'a> {
 
     fn pat(&mut self, p: PId, mut t: Ty) {
         self.t.pat_ty[p.0 as usize] = t;
-        let span = self.h.pspans[p.0 as usize];
+        let (whole, span) = (p, self.h.pspans[p.0 as usize]);
         if matches!(self.h.pats[p.0 as usize], HPat::Con(..) | HPat::Lit(..)) {
             let h = self.head(t);
             if let TyNode::Forall(..) = self.t.tys.node(h) {
@@ -2399,6 +2511,13 @@ impl<'a> Checker<'a> {
             HPat::Sig(p, s) => {
                 self.bind_types(s);
                 let s = self.ty(s);
+                let h = self.head(t);
+                // `\(f :: Int -> Int) -> ...` for an argument that is `forall a. a -> a`.
+                if matches!(self.t.tys.node(h), TyNode::Forall(..)) && !matches!(self.t.tys.node(s), TyNode::Forall(..)) {
+                    let mut steps = Vec::new();
+                    t = self.steps(h, span, &mut steps);
+                    self.t.pat_insts.insert(whole, (steps, t));
+                }
                 self.expect(t, s, span);
                 self.pat(p, s);
             }
@@ -2866,7 +2985,7 @@ enum LitKind {
 }
 
 /// Replaces stuck families by what they are known to equal.
-fn rewrite(tys: &mut Types, givens: &[(Ty, Ty)], t: Ty) -> Ty {
+pub fn rewrite(tys: &mut Types, givens: &[(Ty, Ty)], t: Ty) -> Ty {
     if !tys.has_fam(t) {
         return t;
     }

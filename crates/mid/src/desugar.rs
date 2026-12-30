@@ -1758,6 +1758,27 @@ impl Ds<'_> {
                     }
                     return;
                 }
+                if let Some(tvs) = self.t.abs.get(&b).map(|a| a[0].tvs.clone()) {
+                    // Every part has the types that are left open, and gives them to the whole.
+                    let all = self.c.tys.forall(&tvs, &[], t);
+                    let v = self.c.fresh("p", all);
+                    self.c.vars[v.0 as usize].global = top;
+                    let e = self.c.ty_lam(&tvs, e);
+                    out.push(Bnd::One(v, e));
+                    let here: Vec<Ty> = tvs.iter().map(|v| self.c.tys.var(*v)).collect();
+                    for (x, w) in vars.iter().zip(&own) {
+                        let TyNode::Forall(_, _, xt) = self.c.tys.node(self.c.vars[w.0 as usize].ty) else { unreachable!() };
+                        let (m, one) = (self.c.fresh("p", t), self.c.fresh("x", xt));
+                        let mut e = None;
+                        self.project(p, m, &[*x], &[one], span, |_, x| e = Some(x));
+                        vars.iter().zip(&own).for_each(|(x, w)| self.vmap[x.0 as usize] = *w);
+                        let whole = self.c.var(v);
+                        let whole = self.c.ty_app(whole, &here);
+                        let e = self.c.let_(m, whole, xt, e.unwrap());
+                        out.push(Bnd::One(*w, self.c.ty_lam(&tvs, e)));
+                    }
+                    return;
+                }
                 let v = self.c.fresh("p", t);
                 self.c.vars[v.0 as usize].global = top;
                 out.push(Bnd::One(v, e));

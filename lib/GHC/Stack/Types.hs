@@ -27,7 +27,7 @@ data SrcLoc = SrcLoc
   deriving (Eq, Show)
 
 -- | For @?callStack@, which @HasCallStack@ allows without saying so here.
-instance IP "callStack" CallStack where ip = EmptyCallStack
+instance IP name CallStack where ip = EmptyCallStack
 
 instance Show CallStack where showsPrec _ = shows . getCallStack
 

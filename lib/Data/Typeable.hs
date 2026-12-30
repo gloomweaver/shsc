@@ -8,6 +8,7 @@ import Data.Void (Void)
 import GHC.Fingerprint
 import Shsc.Base
 import Shsc.Same
+import Shsc.TyCon
 
 eqT :: forall a b. (Typeable a, Typeable b) => Maybe (a :~: b)
 eqT
@@ -38,38 +39,25 @@ gcast1 x = fmap (\Refl -> x) (eqT :: Maybe (t :~: t'))
 gcast2 :: forall c t t' a b. (Typeable t, Typeable t') => c (t a b) -> Maybe (c (t' a b))
 gcast2 x = fmap (\Refl -> x) (eqT :: Maybe (t :~: t'))
 
--- | A type constructor: its module and name.
-newtype TyCon = TyCon String deriving (Eq, Ord)
-
-instance Show TyCon where showsPrec _ = showString . tyConName
-
 -- | Module and name with a bar between them.
 tyConKey :: TyCon -> String
-tyConKey (TyCon s) = s
+tyConKey (MkTyCon s) = s
 
 keyTyCon :: String -> TyCon
-keyTyCon = TyCon
+keyTyCon = MkTyCon
 
-tyConPackage, tyConModule, tyConName :: TyCon -> String
+tyConPackage, tyConModule :: TyCon -> String
 tyConPackage _ = "main"
-tyConModule (TyCon s) = fst (tyConParts s)
-tyConName (TyCon s) = snd (tyConParts s)
-
-tyConParts :: String -> (String, String)
-tyConParts s = case s of
-  -- Text in a type stands for itself.
-  '"' : _ -> ("", s)
-  '\'' : _ -> ("", s)
-  _ -> case break (== '|') s of (m, _ : n) -> (m, n); _ -> ("", s)
+tyConModule (MkTyCon s) = fst (tyConParts s)
 
 rnfString :: String -> ()
 rnfString = foldr seq ()
 
 rnfTyCon :: TyCon -> ()
-rnfTyCon (TyCon s) = rnfString s
+rnfTyCon (MkTyCon s) = rnfString s
 
 tyConFingerprint :: TyCon -> Fingerprint
-tyConFingerprint (TyCon s) = fingerprintString s
+tyConFingerprint (MkTyCon s) = typeRepFingerprint (mkRep s [])
 
 typeRepFingerprint :: TypeRep -> Fingerprint
 typeRepFingerprint (MkRep _ _ a b) = Fingerprint (fromIntegral (I# a)) (fromIntegral (I# b))
@@ -84,17 +72,17 @@ mkFunTy :: TypeRep -> TypeRep -> TypeRep
 mkFunTy a b = case typeRep (Proxy :: Proxy (->)) of MkRep f _ _ _ -> mkRep f [a, b]
 
 funResultTy :: TypeRep -> TypeRep -> Maybe TypeRep
-funResultTy (MkRep f [a, b] _ _) x | TyCon f == typeRepTyCon (typeRep (Proxy :: Proxy (->))) && a == x = Just b
+funResultTy (MkRep f [a, b] _ _) x | MkTyCon f == typeRepTyCon (typeRep (Proxy :: Proxy (->))) && a == x = Just b
 funResultTy _ _ = Nothing
 
 splitTyConApp :: TypeRep -> (TyCon, [TypeRep])
-splitTyConApp (MkRep s as _ _) = (TyCon s, as)
+splitTyConApp (MkRep s as _ _) = (MkTyCon s, as)
 
 typeRepArgs :: TypeRep -> [TypeRep]
 typeRepArgs (MkRep _ as _ _) = as
 
 typeRepTyCon :: TypeRep -> TyCon
-typeRepTyCon (MkRep s _ _ _) = TyCon s
+typeRepTyCon (MkRep s _ _ _) = MkTyCon s
 
 trLiftedRep :: TypeRep
 trLiftedRep = mkRep "GHC.Types|LiftedRep" []

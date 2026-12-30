@@ -769,6 +769,15 @@ impl<'a> Renamer<'a> {
             repl: src.repl.is_some(),
             general: src.ast.exts.iter().any(|e| self.names.str(*e) == "NoMonomorphismRestriction"),
             deep: src.ast.exts.iter().any(|e| matches!(self.names.str(*e), "DeepSubsumption" | "Haskell2010" | "Haskell98")),
+            poly: {
+                let says = |f: fn(&str) -> Option<bool>| src.ast.exts.iter().rev().find_map(|e| f(self.names.str(*e)));
+                let own = says(|e| match e {
+                    "PolyKinds" | "TypeInType" => Some(true),
+                    "NoPolyKinds" => Some(false),
+                    _ => None,
+                });
+                own.or_else(|| says(|e| matches!(e, "Haskell2010" | "Haskell98").then_some(false))).unwrap_or(true)
+            },
             deps: src.deps.iter().chain(&src.also).map(|d| *d as u32).collect(),
             c: src.c.clone(),
         });
@@ -2423,6 +2432,9 @@ impl<'a> Renamer<'a> {
             // Without a word about it the result is a type, but in a closed family the
             // equations say it.
             let closed = t.family.is_some_and(|f| f.closed);
+            // So are the parameters of an open one, but a class says them too.
+            let top = !closed && t.family.is_some_and(|f| f.class == ClassId::NONE);
+            let kinds = kinds.into_iter().map(|k| if top && k == Kind::Unknown { Kind::Type } else { k }).collect();
             (t.kinds, t.kind) = (kinds, res.unwrap_or(if closed { Kind::Unknown } else { Kind::Type }));
         }
     }
@@ -2446,9 +2458,21 @@ impl<'a> Renamer<'a> {
                 Decl::Data(i) => {
                     let d = self.a.data[i as usize];
                     let Ty::Con(tc) = self.own_type(d.name) else { continue };
-                    let (kinds, _) = self.decl_kinds(d.name, d.vars, d.more, d.kind);
+                    let (kinds, res) = self.decl_kinds(d.name, d.vars, d.more, d.kind);
                     let prim = self.mid().0 == 0 && self.names.str(d.name).ends_with('#');
-                    let kind = if prim { self.prim_kind(d.name) } else { Kind::Type };
+                    // `data D :: Effect` or `Exp Type`, where that is the name of a kind with arrows.
+                    let named = |t: &TId| {
+                        let mut t = *t;
+                        while let HTy::App(f, _) = self.h.tys[t.0 as usize] {
+                            t = f;
+                        }
+                        matches!(self.h.tys[t.0 as usize], HTy::Con(c) if self.h.tycon(c).synonym.is_some())
+                    };
+                    let kind = match res {
+                        _ if prim => self.prim_kind(d.name),
+                        Some(Kind::Of(t)) if named(&t) => Kind::Of(t),
+                        _ => Kind::Type,
+                    };
                     let t = &mut self.h.tycons[tc.0 as usize];
                     (t.kinds, t.kind) = (kinds, kind);
                     self.con_bodies(d, tc, span);
@@ -2722,6 +2746,19 @@ impl<'a> Renamer<'a> {
     fn takes(&self, c: ClassId, depth: u32) -> Option<usize> {
         let class = self.h.class(c);
         let v = *class.vars.last()?;
+        // `class C (f :: k -> Type)`
+        if let Some(Kind::Of(k)) = class.kinds.last() {
+            let (mut k, mut n) = (*k, 0);
+            loop {
+                match self.h.tys[k.0 as usize] {
+                    HTy::Forall(_, r) => k = r,
+                    HTy::Fun(_, r) => (k, n) = (r, n + 1),
+                    HTy::Con(c) if self.h.tycon(c).synonym.is_some_and(|_| self.h.tycon(c).vars.is_empty()) => k = self.h.tycon(c).synonym.unwrap(),
+                    HTy::Con(_) => return Some(n),
+                    _ => break,
+                }
+            }
+        }
         let mut found = None;
         class.sigs.iter().for_each(|t| self.applied_to(*t, v, &mut found));
         for t in class.supers.iter().filter(|_| depth < 10) {

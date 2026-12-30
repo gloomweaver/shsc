@@ -761,6 +761,11 @@ impl<'a> Lexer<'a> {
             (None, None) => {
                 self.push(if con { Tok::ConSym } else { Tok::VarSym }, lo, col, sym.0)
             }
+            // An operator in most ways, also for `import M (type (~))`.
+            (Some((q, _)), Some(Tok::Tilde)) => {
+                self.out.quals.push((q, sym));
+                self.push(Tok::QVarSym, lo, col, self.out.quals.len() as u32 - 1);
+            }
             (Some((_, dot)), Some(_)) => {
                 // `M...`-style text that is not a qualified name.
                 self.pos = dot;

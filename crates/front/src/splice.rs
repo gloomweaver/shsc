@@ -89,8 +89,16 @@ struct Splice {
     above: u32,
 }
 
-/// The splices that are not in a quote or in another splice, in order.
+/// The splices that are not in a quote, in order. Those with others inside have to wait:
+/// then it is only the innermost ones.
 fn find(a: &Ast) -> Vec<Splice> {
+    levels(a).0
+}
+/// Whether there are splices with others inside.
+pub fn nested(a: &Ast) -> bool {
+    levels(a).1
+}
+fn levels(a: &Ast) -> (Vec<Splice>, bool) {
     // Parsing leaves nodes behind when an expression turns out to be a pattern, so more
     // than one can have the same place.
     let mut all: Vec<(Span, u8, Option<(Place, ExprId)>)> = Vec::new();
@@ -118,9 +126,24 @@ fn find(a: &Ast) -> Vec<Splice> {
         }
     }
     all.sort_by_key(|(s, p, _)| (s.lo, std::cmp::Reverse(s.hi), *p));
-    let (mut out, mut end, mut above) = (Vec::new(), 0, 0);
+    let (mut out, mut end, mut above) = (Vec::<Splice>::new(), 0, 0);
+    let (mut inner, mut quote) = (Vec::<Splice>::new(), 0);
     for (span, _, what) in all {
         if span.lo < end {
+            if span.lo < quote || out.last().is_none_or(|s| s.span.hi != end || s.span.lo == span.lo) {
+                continue;
+            }
+            let Some((place, expr)) = what else {
+                quote = span.hi;
+                continue;
+            };
+            if let Some(i) = inner.last().filter(|i| span.lo < i.span.hi) {
+                if i.span.lo == span.lo {
+                    continue;
+                }
+                inner.pop();
+            }
+            inner.push(Splice { span, place, expr, above: out.last().unwrap().above });
             continue;
         }
         end = span.hi;
@@ -133,7 +156,7 @@ fn find(a: &Ast) -> Vec<Splice> {
             }
         }
     }
-    out
+    if inner.is_empty() { (out, false) } else { (inner, true) }
 }
 
 pub fn used(a: &Ast) -> bool {
@@ -445,7 +468,8 @@ pub fn placed<T>(scopes: &[Scope], mods: &[Source], names: &Interner, (p, m): (S
         return scope(i);
     }
     let short = m.strip_prefix("GHC.Internal.").unwrap_or(&m);
-    let i = find(&|u| u == LIB, short).or_else(|| find(&|_| true, &m));
+    let long = format!("GHC.{short}");
+    let i = find(&|u| u == LIB, short).or_else(|| find(&|u| u == LIB, &long)).or_else(|| find(&|_| true, &m));
     let all = || (0..scopes.len()).filter(|i| mods[*i].unit == LIB).find_map(|i| get(&scopes[i].tops));
     i.and_then(scope).or_else(all)
 }
@@ -817,7 +841,7 @@ impl Loader<'_> {
             Some(t) => Some(self.parse("<splice>", &format!("{{-#SPLICE#-}}type Q = Q {}", dec(t)))?),
             None => None,
         };
-        reify::Asked::new(&a.out, a.checked.as_ref().map(|c| &c.t), self.names, &self.mods).answer(what, words, ty.as_ref())
+        reify::Asked::new(&a.out, a.checked.as_ref().or(self.progress.checked.as_ref()).map(|c| &c.t), self.names, &self.mods).answer(what, words, ty.as_ref())
     }
 }
 

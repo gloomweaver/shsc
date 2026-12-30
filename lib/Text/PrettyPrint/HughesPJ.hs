@@ -1,9 +1,11 @@
 -- | John Hughes's and Simon Peyton Jones's pretty printer combinators.
 module Text.PrettyPrint.HughesPJ (Doc, TextDetails (..), char, text, ptext, sizedText, zeroWidthText, int, integer, float, double, rational, semi, comma, colon, space, equals, lparen, rparen, lbrack, rbrack, lbrace, rbrace, parens, brackets, braces, quotes, doubleQuotes, maybeParens, maybeBrackets, maybeBraces, maybeQuotes, maybeDoubleQuotes, empty, (<>), (<+>), hcat, hsep, ($$), ($+$), vcat, sep, cat, fsep, fcat, nest, hang, punctuate, isEmpty, render, Style (..), style, renderStyle, Mode (..), fullRender, txtPrinter) where
 
+import Data.Semigroup qualified as S
 import Data.String (IsString (..))
+import Prelude hiding ((<>))
 
-infixl 6 <+>
+infixl 6 <>, <+>
 
 infixl 5 $$, $+$
 
@@ -21,7 +23,14 @@ data Doc
   | Beside Doc Bool Doc
   | Above Doc Bool Doc
 
-instance Semigroup Doc where p <> q = beside_ p False q
+-- | Beside, as `Data.Semigroup.<>`, but with the precedence of `<+>`.
+(<>) :: Doc -> Doc -> Doc
+p <> q = beside_ p False q
+
+instance Semigroup Doc where (<>) = beside'
+
+beside' :: Doc -> Doc -> Doc
+beside' p q = beside_ p False q
 
 instance Monoid Doc where mempty = Empty
 

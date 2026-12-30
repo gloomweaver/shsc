@@ -34,5 +34,5 @@ if __name__ == "__main__":
         r = list(ex.map(one, names))
     shutil.rmtree(R)
     for n, what, why in r:
-        print(f"{n:24}{what:8}{why[:230]}".replace(os.path.expanduser("~/.shsc/store/"), ""))
+        print(f"{n:24}{what:8}{why[:int(os.environ.get("SHSC_WHY", "230"))]}".replace(os.path.expanduser("~/.shsc/store/"), ""))
     print(dict(collections.Counter(x[1] for x in r)))

@@ -3,6 +3,7 @@ module GHC.RTS.Flags (RtsTime, CCFlags (..), ConcFlags (..), DebugFlags (..), Do
 
 import Data.Word
 import GHC.Generics (Generic)
+import GHC.IO.SubSystem (IoSubSystem (..))
 
 -- | Nanoseconds.
 type RtsTime = Word64
@@ -24,8 +25,6 @@ data GCFlags = GCFlags {statsFile :: Maybe FilePath, giveStats :: GiveGCStats, m
 data GiveGCStats = NoGCStats | CollectGCStats | OneLineGCStats | SummaryGCStats | VerboseGCStats deriving (Show, Generic)
 
 data HpcFlags = HpcFlags {writeTixFile :: Bool} deriving (Show, Generic)
-
-data IoSubSystem = IoPOSIX | IoNative deriving (Show, Generic)
 
 data MiscFlags = MiscFlags {tickInterval :: RtsTime, installSignalHandlers :: Bool, installSEHHandlers :: Bool, generateCrashDumpFile :: Bool, generateStackTrace :: Bool, machineReadable :: Bool, disableDelayedOsMemoryReturn :: Bool, internalCounters :: Bool, linkerAlwaysPic :: Bool, linkerMemBase :: Word, ioManager :: IoSubSystem, numIoWorkerThreads :: Word32} deriving (Show, Generic)
 

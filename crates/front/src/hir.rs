@@ -283,6 +283,8 @@ pub struct Module {
     pub general: bool,
     /// With DeepSubsumption.
     pub deep: bool,
+    /// PolyKinds: a kind of which nothing is known is any kind, not `Type`.
+    pub poly: bool,
     /// The modules that it needs.
     pub deps: Vec<u32>,
     /// Of a C header.
@@ -534,16 +536,17 @@ save_struct! {
 /// Without what only modules of the prompt and C headers have; those are never saved.
 impl syntax::save::Save for Module {
     fn put(&self, o: &mut syntax::save::Out) {
-        let Module { name, file, src, repl, general, deep, deps, c } = self;
+        let Module { name, file, src, repl, general, deep, poly, deps, c } = self;
         assert!(!repl && c.is_none());
         name.put(o);
         file.put(o);
         src.put(o);
         general.put(o);
         deep.put(o);
+        poly.put(o);
         deps.put(o);
     }
     fn get(i: &mut syntax::save::In) -> Self {
-        Module { name: Sym::get(i), file: String::get(i), src: String::get(i), general: bool::get(i), deep: bool::get(i), deps: Vec::get(i), repl: false, c: None }
+        Module { name: Sym::get(i), file: String::get(i), src: String::get(i), general: bool::get(i), deep: bool::get(i), poly: bool::get(i), deps: Vec::get(i), repl: false, c: None }
     }
 }

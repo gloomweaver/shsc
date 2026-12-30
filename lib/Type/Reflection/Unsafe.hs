@@ -1,13 +1,13 @@
-{-# LANGUAGE MagicHash, PatternSynonyms #-}
+{-# LANGUAGE MagicHash #-}
 
 -- | Making type representations by hand, and their fingerprints. Nothing
 -- checks that a representation made here is the one of its type.
-module Type.Reflection.Unsafe (TypeRep, mkTrApp, mkTrCon, typeRepFingerprint, someTypeRepFingerprint, TyCon, mkTyCon, tyConFingerprint, tyConKindArgs, tyConKindRep, KindRep (.., KindRepTypeLit), TypeLitSort (..)) where
+module Type.Reflection.Unsafe (TypeRep, mkTrApp, mkTrCon, typeRepFingerprint, someTypeRepFingerprint, TyCon, mkTyCon, tyConFingerprint, tyConKindArgs, tyConKindRep, KindRep (..), TypeLitSort (..)) where
 
 import Data.Typeable (TyCon, tyConFingerprint)
 import qualified Data.Typeable as T
 import GHC.Fingerprint (Fingerprint)
-import GHC.Types (RuntimeRep)
+import GHC.Types (KindRep (..), TypeLitSort (..))
 import Shsc.Base (SomeTypeRep)
 import qualified Shsc.Base as B
 import Shsc.Reflection
@@ -36,19 +36,3 @@ tyConKindArgs _ = 0
 
 tyConKindRep :: TyCon -> KindRep
 tyConKindRep _ = KindRepTypeLitD TypeLitSymbol "unknown"
-
--- | A kind as data.
-data KindRep
-  = KindRepTyConApp TyCon [KindRep]
-  | KindRepVar Int
-  | KindRepApp KindRep KindRep
-  | KindRepFun KindRep KindRep
-  | KindRepTYPE RuntimeRep
-  | KindRepTypeLitD TypeLitSort String
-
-pattern KindRepTypeLit :: TypeLitSort -> String -> KindRep
-pattern KindRepTypeLit s t = KindRepTypeLitD s t
-
-{-# COMPLETE KindRepTyConApp, KindRepVar, KindRepApp, KindRepFun, KindRepTYPE, KindRepTypeLit #-}
-
-data TypeLitSort = TypeLitSymbol | TypeLitNat | TypeLitChar

@@ -104,4 +104,9 @@ class Shape a where { area :: a -> Double; name :: a -> String; name _ = "shape"
 instance Shape Int where area = fromIntegral
 name (3 :: Int)
 area (3 :: Int)
+import Data.IORef
+r <- newIORef []
+:t r
+let (n, k) = (Nothing, 3)
+:t n
 interact id

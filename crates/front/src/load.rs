@@ -584,7 +584,8 @@ impl<'a> Loader<'a> {
         if at.is_none() || command.is_some() && who == "base" {
             let rel = self.names.str(name).replace('.', "/");
             if self.known(LIB, name, from).is_some() || self.find(&self.lib.clone(), &rel).is_some() {
-                return self.module(name, from);
+                // Also when a module here has the same name.
+                return self.within(LIB, |l| l.module(name, from));
             }
         }
         if let Some(e) = &here_wrong {
@@ -1120,10 +1121,16 @@ impl<'a> Loader<'a> {
             also.push(self.library(m)?);
             // A splice may run what is only known by an `.hs-boot` file so far.
             self.try_booted();
-            let m = splice::Module { file: &file, src: &src, name, deps: &deps, also: &also, implicit_prelude, repl: &repl };
-            src = self.expand(&m, ast)?;
-            ast = self.parse(&file, &src)?;
-            ast.name = name;
+            loop {
+                let again = splice::nested(&ast);
+                let m = splice::Module { file: &file, src: &src, name, deps: &deps, also: &also, implicit_prelude, repl: &repl };
+                src = self.expand(&m, ast)?;
+                ast = self.parse(&file, &src)?;
+                ast.name = name;
+                if !again {
+                    break;
+                }
+            }
         }
         // An editor does not run them, as that would run code of whoever wrote the file.
         ast.unrun = (self.recover || !self.splices) && splice::used(&ast);

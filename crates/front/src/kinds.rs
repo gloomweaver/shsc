@@ -130,10 +130,18 @@ impl Checker<'_> {
                 fams.entry(f.class).or_default().push(TyConId(i as u32));
             }
         }
+        // Equations of closed families, which say the kinds of parameters.
+        let mut eqns: FxMap<TyConId, Vec<usize>> = FxMap::default();
+        for (i, e) in h.eqns.iter().enumerate().filter(|(_, e)| e.fam.0 as usize >= tycons) {
+            let c = h.tycon(e.fam);
+            if c.family.is_some_and(|f| f.closed) && (missing(&c.kinds) || c.kind == Kind::Unknown) {
+                eqns.entry(e.fam).or_default().push(i);
+            }
+        }
         let mut decls: Vec<Decl> = Vec::new();
         for (i, c) in h.tycons.iter().enumerate().skip(tycons) {
             let plain = c.family.is_none() && !matches!(c.kind, Kind::Data(_));
-            if plain && (c.synonym.is_some() || !c.cons.is_empty() && (missing(&c.kinds) || c.kinds.len() < c.vars.len())) {
+            if eqns.contains_key(&TyConId(i as u32)) || plain && (c.synonym.is_some() || !c.cons.is_empty() && (missing(&c.kinds) || c.kinds.len() < c.vars.len())) {
                 decls.push(Decl::Ty(TyConId(i as u32)));
             }
         }
@@ -147,7 +155,7 @@ impl Checker<'_> {
             .iter()
             .map(|d| {
                 let mut out = Vec::new();
-                self.parts(*d, &mut |t| self.uses(t, &at, &mut out));
+                self.parts(*d, &eqns, &mut |t| self.uses(t, &at, &mut out));
                 out.sort_unstable();
                 out.dedup();
                 out
@@ -156,15 +164,22 @@ impl Checker<'_> {
         let all: Vec<usize> = (0..decls.len()).collect();
         for group in crate::rename::scc(&edges, &all) {
             let group: Vec<Decl> = group.into_iter().map(|i| decls[i]).collect();
-            self.infer_group(&group, &fams);
+            self.infer_group(&group, &fams, &eqns);
         }
     }
 
     /// All types in a declaration.
-    fn parts(&self, d: Decl, f: &mut dyn FnMut(TId)) {
+    fn parts(&self, d: Decl, eqns: &FxMap<TyConId, Vec<usize>>, f: &mut dyn FnMut(TId)) {
         let h = self.h;
         match d {
             Decl::Ty(c) => {
+                for e in eqns.get(&c).into_iter().flatten() {
+                    let e = &h.eqns[*e];
+                    e.lhs.iter().copied().for_each(&mut *f);
+                    if let EqnRhs::Ty(t) = e.rhs {
+                        f(t);
+                    }
+                }
                 let c = h.tycon(c);
                 c.synonym.into_iter().for_each(&mut *f);
                 for k in &c.cons {
@@ -200,7 +215,7 @@ impl Checker<'_> {
         }
     }
 
-    fn infer_group(&mut self, group: &[Decl], fams: &FxMap<ClassId, Vec<TyConId>>) {
+    fn infer_group(&mut self, group: &[Decl], fams: &FxMap<ClassId, Vec<TyConId>>, eqns: &FxMap<TyConId, Vec<usize>>) {
         let h = self.h;
         let mut s = Infer::default();
         let star = self.type_kind();
@@ -229,6 +244,28 @@ impl Checker<'_> {
             s.env.clear();
             let (ps, r) = s.group[d].clone();
             match *d {
+                Decl::Ty(c) if h.tycon(c).family.is_some_and(|f| f.class == ClassId::NONE) => {
+                    for e in eqns.get(&c).into_iter().flatten() {
+                        let e = &h.eqns[*e];
+                        s.env.clear();
+                        s.own.clear();
+                        for (v, kind) in &e.kinds {
+                            let mut own = std::mem::take(&mut s.own);
+                            let kind = self.kind(*kind, &mut own);
+                            s.own = own;
+                            let kind = self.kind_node(&mut s, kind);
+                            s.env.push((*v, kind));
+                        }
+                        for (t, p) in e.lhs.iter().zip(&ps) {
+                            let k = self.kind_in(&mut s, *t);
+                            s.unify(*p, k);
+                        }
+                        if let EqnRhs::Ty(t) = e.rhs {
+                            let k = self.kind_in(&mut s, t);
+                            s.unify(r, k);
+                        }
+                    }
+                }
                 Decl::Ty(c) if h.tycon(c).family.is_some() => {
                     // Its parameters that are the class's.
                     let class = h.tycon(c).family.unwrap().class;
@@ -285,6 +322,19 @@ impl Checker<'_> {
                         self.kind_in(&mut s, *t);
                         s.env.truncate(n);
                     }
+                }
+            }
+        }
+        // Without PolyKinds what nothing is known of is `Type`.
+        let module = match group[0] {
+            Decl::Ty(c) => h.tycon(c).module,
+            Decl::Class(c) => h.classes[c.0 as usize].module,
+        };
+        if !h.modules[module.0 as usize].poly {
+            let named: Vec<u32> = named.values().flat_map(|l| l.values()).map(|n| s.root(*n)).collect();
+            for n in 0..s.nodes.len() as u32 {
+                if matches!(s.nodes[n as usize], K::Open) && !named.contains(&n) {
+                    s.nodes[n as usize] = K::Same(s.star);
                 }
             }
         }
@@ -543,7 +593,8 @@ impl Checker<'_> {
         let l = if args.is_empty() { self.kind_use(&mut s, Decl::Ty(fam)) } else { self.kind_use_at(&mut s, fam, args, scope) };
         let l = self.kind_args(&mut s, l, lhs.to_vec(), &mut env, &mut order);
         // As it is written, with synonyms, which can ask for more than what they are for.
-        s.env = env.iter().map(|(v, n)| (self.t.tys.tv_names[v.0 as usize], *n)).collect();
+        // Those of `_` have a name too, which may be that of another.
+        s.env = self.tvs.iter().filter_map(|(s, v)| Some((*s, *env.get(v)?))).collect();
         let r = self.kind_in(&mut s, rhs);
         s.unify(l, r);
         let mut names = self.kinds_named(&s);

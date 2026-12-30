@@ -593,7 +593,7 @@ const HEADERS: &[&str] = &[
     "stddef.h", "stdint.h", "stdio.h", "stdlib.h", "string.h", "strings.h", "limits.h", "errno.h", "math.h", "time.h", "signal.h", "fcntl.h", "unistd.h", "dirent.h", "dlfcn.h", "grp.h", "pwd.h",
     "spawn.h", "poll.h", "pthread.h", "sched.h", "semaphore.h", "termios.h", "utime.h", "pty.h", "util.h", "libutil.h", "stropts.h", "netdb.h", "syslog.h", "sys/types.h", "sys/stat.h",
     "sys/time.h", "sys/times.h", "sys/param.h", "sys/resource.h", "sys/wait.h", "sys/mman.h", "sys/file.h", "sys/ioctl.h", "sys/select.h", "sys/socket.h", "sys/uio.h", "sys/un.h",
-    "sys/utsname.h", "sys/sysmacros.h", "sys/sendfile.h", "sys/statvfs.h", "sys/eventfd.h", "sys/epoll.h", "sys/event.h", "sys/xattr.h", "sys/random.h", "sys/syscall.h", "sys/sysctl.h",
+    "sys/utsname.h", "sys/sysmacros.h", "sys/sendfile.h", "sys/statvfs.h", "sys/eventfd.h", "sys/epoll.h", "sys/inotify.h", "sys/event.h", "sys/xattr.h", "sys/random.h", "sys/syscall.h", "sys/sysctl.h",
     "netinet/in.h", "netinet/tcp.h", "arpa/inet.h", "net/if.h", "langinfo.h", "locale.h", "wchar.h", "wctype.h", "iconv.h", "getopt.h",
 ];
 const SYSTEM: &[&str] = &["_ALL_SOURCE", "_GNU_SOURCE", "_DARWIN_C_SOURCE", "_NETBSD_SOURCE", "_OPENBSD_SOURCE", "_POSIX_PTHREAD_SEMANTICS", "_TANDEM_SOURCE", "__EXTENSIONS__"];

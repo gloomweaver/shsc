@@ -77,4 +77,6 @@ shsci> unW :: W a -> a
 shsci> shsci> 3 hi
 shsci> shsci> shsci> "shape"
 shsci> 3.0
+shsci> shsci> shsci> r :: IORef [()]
+shsci> shsci> n :: Maybe a
 shsci> shsci> 

@@ -35,6 +35,7 @@ struct Known {
     role: Sym,
     percent: Sym,
     heq: Sym,
+    tilde: Sym,
     /// With MonadComprehensions.
     monads: bool,
     /// With LexicalNegation (true) or NegativeLiterals.
@@ -130,6 +131,7 @@ fn run(lexed: &mut Lexed, names: &mut Interner, recover: bool, trace: bool) -> P
         role: i("role"),
         percent: i("%"),
         heq: i("~~"),
+        tilde: i("~"),
         monads: false,
         negative: None,
         no_star: false,
@@ -417,7 +419,13 @@ impl<'a> Parser<'a> {
             Tok::Backquote | Tok::ConSym | Tok::QVarSym | Tok::QConSym => true,
             Tok::VarSym => self.cur().val != self.known.minus.0 && !self.prefix_occurrence(),
             // Not `deriving instance` in `[d| .. |]`.
-            Tok::Deriving => self.l.depth() > 1 && !(0..2).any(|i| self.l.peek_at(i).kind == Tok::Instance),
+            // The next item may be an instance: `deriving Eq instance ..` is two of them.
+            Tok::Deriving => {
+                let first = self.l.peek_at(0);
+                let how = first.kind == Tok::Newtype || first.kind == Tok::VarId;
+                let via = first.kind == Tok::VarId && Sym(first.val) == self.known.via;
+                self.l.depth() > 1 && !via && first.kind != Tok::Instance && !(how && self.l.peek_at(1).kind == Tok::Instance)
+            }
             _ => false,
         }
     }
@@ -552,7 +560,7 @@ impl<'a> Parser<'a> {
                     self.expect(Tok::RParen, "`)'")?;
                 }
                 // Equality of types is built in.
-                if t.kind == Tok::Tilde || typ && t.kind == Tok::VarSym && Sym(t.val) == self.known.heq {
+                if t.kind == Tok::Tilde || typ && matches!(t.kind, Tok::VarSym | Tok::QVarSym) && self.qual(t).n == self.known.heq || typ && t.kind == Tok::QVarSym && self.qual(t).n == self.known.tilde {
                     if !self.eat(Tok::Comma) {
                         self.expect(Tok::RParen, "`,' or `)'")?;
                         return Ok(());
@@ -582,7 +590,10 @@ impl<'a> Parser<'a> {
                             if self.at_word(self.known.pattern) && !matches!(self.l.peek_raw().kind, Tok::Comma | Tok::RParen) {
                                 self.next();
                             }
-                            let s = if self.at(Tok::ConId) || self.l.peek_raw().kind == Tok::ConSym {
+                            let s = if matches!(self.cur().kind, Tok::QVarId | Tok::QConId) {
+                                let t = self.next();
+                                self.qual(t).n
+                            } else if self.at(Tok::ConId) || self.l.peek_raw().kind == Tok::ConSym {
                                 self.con_name()?
                             } else {
                                 self.var()?

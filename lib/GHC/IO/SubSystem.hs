@@ -2,10 +2,11 @@
 module GHC.IO.SubSystem (IoSubSystem (..), conditional, (<!>), isWindowsNativeIO, ioSubSystem, whenIoSubSystem, withIoSubSystem, withIoSubSystem') where
 
 import Control.Monad (when)
+import GHC.Generics (Generic)
 
 infixl 7 <!>
 
-data IoSubSystem = IoPOSIX | IoNative deriving (Eq, Show, Enum)
+data IoSubSystem = IoPOSIX | IoNative deriving (Eq, Show, Enum, Generic)
 
 -- | The first for POSIX, the second for Windows.
 conditional, (<!>) :: a -> a -> a

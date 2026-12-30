@@ -220,6 +220,10 @@ impl Types {
                 }
             }
             for v in self.fams.map[&c].eqs[i].kvars.clone() {
+                let me = self.var(v);
+                if !self.mentions(rhs, me) {
+                    continue;
+                }
                 let t = self.from_kinds(v, &s)?;
                 s.push((v, t));
             }
@@ -236,6 +240,9 @@ impl Types {
         for (w, t) in s {
             let Some(k) = self.tv_kinds.get(w).copied().filter(|k| self.mentions(*k, me)) else { continue };
             let j = self.kind_of(*t);
+            if k == me {
+                return (Some(j) != self.any).then_some(j);
+            }
             let mut b = Vec::new();
             self.unifiable(k, j, &mut b);
             let r = self.resolve(me, &b, &mut 1000);

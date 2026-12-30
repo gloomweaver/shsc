@@ -462,7 +462,18 @@ impl<'a> Asked<'a> {
         }
     }
     fn params(&self, t: Named, vs: &[Sym]) -> String {
+        // What the type checker found, for modules that it has seen.
+        let known = self.typed.and_then(|c| {
+            let l = match t {
+                Named::Con(x) => &c.tys.con_kinds.get(x.0 as usize)?.0,
+                Named::Class(x) => &c.tys.class_kinds.get(x.0 as usize)?.0,
+            };
+            (l.len() == vs.len() && !l.iter().any(|k| c.tys.any.is_some_and(|a| c.tys.mentions(*k, a)))).then_some((c, l))
+        });
         let one = |(i, v): (usize, &Sym)| {
+            if let Some((c, l)) = known {
+                return format!("k {} {}", self.local(*v), self.found(c, l[i]));
+            }
             let n = self.takes(t, i, &mut Vec::new());
             let k = (0..n).fold(String::from("star"), |k, _| format!("app app fun star {k}"));
             format!("k {} {k}", self.local(*v))

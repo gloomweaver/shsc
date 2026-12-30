@@ -149,7 +149,7 @@ pub fn instances<'a>(a: &'a Ast, names: &Interner, other: impl Fn(Name, TypeId) 
     }
     for (s, t, d) in standalone {
         let (ctx, head) = match a[t] {
-            Type::Qual(c, h) => (a.list(c).map(|t| ty(a, names, t)).collect(), h),
+            Type::Qual(c, h) => (a.list(c).map(|t| ty_kinds(a, names, t)).collect(), h),
             _ => (vec![], t),
         };
         let Type::App(cls, args) = a[head] else { unreachable!() };
@@ -163,7 +163,7 @@ pub fn instances<'a>(a: &'a Ast, names: &Interner, other: impl Fn(Name, TypeId) 
         let args: Vec<TypeId> = a.list(args).collect();
         let class = args[..args.len() - 1].iter().map(|t| ty(a, names, *t)).collect::<Vec<_>>().join(" ");
         from.push((out.len() as u32, a.type_span(head)));
-        emit(&mut out, a, names, (d.0, d.1, &d.2), (s.0 as u32, s.1), cls, Some((ctx, class, ty(a, names, arg), given)), syn)?;
+        emit(&mut out, a, names, (d.0, d.1, &d.2), (s.0 as u32, s.1), cls, Some((ctx, class, ty_kinds(a, names, arg), given)), syn)?;
     }
     Ok((out, from))
 }
@@ -208,11 +208,15 @@ fn subject(a: &Ast, head: TypeId) -> Option<Name> {
 }
 
 fn ty(a: &Ast, names: &Interner, t: TypeId) -> String {
-    ty_in(a, names, t, &[])
+    ty_in(a, names, t, &[], false)
+}
+/// With the kinds that are written in it.
+fn ty_kinds(a: &Ast, names: &Interner, t: TypeId) -> String {
+    ty_in(a, names, t, &[], true)
 }
 /// With other types for some variables.
-fn ty_in(a: &Ast, names: &Interner, t: TypeId, s: &[(Sym, String)]) -> String {
-    let go = |t| ty_in(a, names, t, s);
+fn ty_in(a: &Ast, names: &Interner, t: TypeId, s: &[(Sym, String)], kinds: bool) -> String {
+    let go = |t| ty_in(a, names, t, s, kinds);
     let many = |l: List<TypeId>, sep: &str| a.list(l).map(go).collect::<Vec<_>>().join(sep);
     match a[t] {
         Type::Var(v) => s.iter().find(|x| x.0 == v).map_or_else(|| names.str(v).to_string(), |x| x.1.clone()),
@@ -225,6 +229,7 @@ fn ty_in(a: &Ast, names: &Interner, t: TypeId, s: &[(Sym, String)]) -> String {
         Type::ListCon => "[]".into(),
         Type::FunCon => "(->)".into(),
         Type::TupleCon(n) => format!("({})", ",".repeat(n.saturating_sub(1) as usize)),
+        Type::Kinded(t, k) if kinds => format!("({} :: {})", go(t), go(k)),
         Type::Kinded(t, _) | Type::Bang(t) => go(t),
         Type::Forall(vs, t) => format!("(forall {}. {})", many(vs, " "), go(t)),
         Type::Qual(c, t) => format!("(({}) => {})", many(c, ", "), go(t)),
@@ -915,7 +920,7 @@ fn field(w: &mut Walk, names: &Interner, t: TypeId, v: Option<Sym>, x: &str, sub
     if let Type::Kinded(t, _) | Type::Bang(t) = a[t] {
         return field(w, names, t, v, x, sub, functors);
     }
-    let shown = ty_in(a, names, t, sub);
+    let shown = ty_in(a, names, t, sub, false);
     if v.is_none() || !w.has(t) {
         let raw = match shown.trim_end_matches('#') {
             _ if !shown.ends_with('#') => None,
@@ -954,7 +959,7 @@ fn field(w: &mut Walk, names: &Interner, t: TypeId, v: Option<Sym>, x: &str, sub
             for (x, y) in a.list(vars).zip(a.list(l)) {
                 let x = name(x)?;
                 if !w.has(y) {
-                    more.push((x, ty_in(a, names, y, sub)));
+                    more.push((x, ty_in(a, names, y, sub, false)));
                 } else if inner.is_some() || name(y) != v {
                     return None;
                 } else {
@@ -968,20 +973,20 @@ fn field(w: &mut Walk, names: &Interner, t: TypeId, v: Option<Sym>, x: &str, sub
     // The last argument has the parameter.
     let (f, arg) = match a[t] {
         Type::List(y) => ("[]".to_string(), y),
-        Type::Fun(p, y) if !w.has(p) => (format!("((->) {})", ty_in(a, names, p, sub)), y),
+        Type::Fun(p, y) if !w.has(p) => (format!("((->) {})", ty_in(a, names, p, sub, false)), y),
         Type::Tuple(l) => {
             let l: Vec<TypeId> = a.list(l).collect();
             let (y, rest) = l.split_last()?;
             if rest.iter().any(|t| w.has(*t)) {
                 return None;
             }
-            let rest: Vec<String> = rest.iter().map(|t| ty_in(a, names, *t, sub)).collect();
+            let rest: Vec<String> = rest.iter().map(|t| ty_in(a, names, *t, sub, false)).collect();
             (format!("(({}) {})", ",".repeat(rest.len()), rest.join(" ")), *y)
         }
         Type::App(g, l) => {
             let y = w.inner(t)?;
-            let l: Vec<String> = a.list(l).take(l.len as usize - 1).map(|t| ty_in(a, names, t, sub)).collect();
-            (format!("({} {})", ty_in(a, names, g, sub), l.join(" ")), y)
+            let l: Vec<String> = a.list(l).take(l.len as usize - 1).map(|t| ty_in(a, names, t, sub, false)).collect();
+            (format!("({} {})", ty_in(a, names, g, sub, false), l.join(" ")), y)
         }
         _ => return None,
     };
