@@ -35,16 +35,25 @@ pub(crate) const PASSES: [(&str, fn(&mut Core)); 7] = [
     }),
 ];
 
+/// What an `INLINE` pragma asks for, without the rest of what lambda sets are good for.
+pub(crate) const PRAGMAS: (&str, fn(&mut Core)) = ("pragmas", |c| {
+    if lambdas::lambdas(c, false) {
+        simplify::simplify(c, 1)
+    }
+});
+
 /// The optimisation pipeline. With `check`, Core is checked between passes and
 /// the first problems found are returned. `release` adds what takes longer than
 /// it saves in a program that is built often.
 pub fn optimise(c: &mut Core, release: bool, check: bool) -> Vec<String> {
     let mut passes: Vec<(&str, fn(&mut Core))> = vec![("unpack", unpack::unpack)];
     passes.extend(PASSES);
-    if release {
+    if !release {
+        passes.push(PRAGMAS);
+    } else {
         no_assertions(c);
         passes.push(("lambda sets", |c| {
-            if lambdas::lambdas(c) {
+            if lambdas::lambdas(c, true) {
                 simplify::simplify(c, 2)
             }
         }));

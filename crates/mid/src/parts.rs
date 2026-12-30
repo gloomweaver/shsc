@@ -11,7 +11,7 @@
 //! equal bytes give an equal part.
 use crate::core::*;
 use crate::prim::Op;
-use crate::{compact, constants, lint, occur, simplify, strict, unpack, PASSES};
+use crate::{compact, constants, lint, occur, simplify, strict, unpack, PASSES, PRAGMAS};
 use front::families::{Equation, Family};
 use front::hir::{ClassId, Hir, TyConId};
 use front::types::*;
@@ -1229,7 +1229,7 @@ impl<'h> Parts<'h> {
             l => Err(l.into_iter().map(|e| format!("after {name}: {e}")).collect::<Vec<_>>().join("\n")),
         };
         checked(&mut c, "splitting")?;
-        for (name, f) in PASSES {
+        for (name, f) in PASSES.into_iter().chain([PRAGMAS]) {
             compact::compact(&mut c);
             f(&mut c);
             checked(&mut c, name)?;

@@ -14,6 +14,8 @@ use syntax::intern::{FxMap, FxSet};
 /// The largest function that is copied, copies of one function, and variables that a
 /// closure may capture.
 const LARGEST: u32 = 200;
+/// The same for functions with an `INLINE` pragma: ghc copies those of any size.
+const PRAGMA: u32 = 1200;
 const COPIES: usize = 12;
 const CAPTURED: usize = 4;
 
@@ -42,16 +44,20 @@ struct Spec<'a, 'b> {
     local: FxMap<V, E>,
     lifted: FxMap<V, Option<Known>>,
     made: FxMap<Key, Option<V>>,
+    applied: FxMap<Key, V>,
     count: FxMap<V, usize>,
     ren: FxMap<V, V>,
     tys: Vec<(TvId, Ty)>,
     tops: Vec<(V, E)>,
     todo: Vec<(V, E)>,
     budget: i64,
+    all: bool,
 }
 
-/// True if there was something to do.
-pub fn lambdas(c: &mut Core) -> bool {
+/// True if there was something to do. `all`: otherwise only functions with an `INLINE` pragma,
+/// which may rely on it: with `const` for a function that is not known, `unionWith` leaves
+/// something to evaluate for each element, and that keeps both sets in memory.
+pub fn lambdas(c: &mut Core, all: bool) -> bool {
     let tops = std::mem::take(&mut c.tops);
     let mut s = Spec {
         c,
@@ -60,18 +66,26 @@ pub fn lambdas(c: &mut Core) -> bool {
         local: FxMap::default(),
         lifted: FxMap::default(),
         made: FxMap::default(),
+        applied: FxMap::default(),
         count: FxMap::default(),
         ren: FxMap::default(),
         tys: vec![],
         tops: vec![],
         todo: vec![],
         budget: 0,
+        all,
     };
     for (v, e) in &tops {
         s.learn(*v, *e);
     }
     s.budget = s.budget / 3 + 2000;
-    s.usable(&tops);
+    // What other parts of the program show of theirs can be known, and copied, as well.
+    let mut all = tops.clone();
+    all.extend(s.c.ext.iter().filter_map(|x| Some((x.v, x.body?))));
+    for (v, e) in &all[tops.len()..] {
+        s.learn(*v, *e);
+    }
+    s.usable(&all);
     for (v, e) in tops {
         let e = s.walk(e);
         s.tops.push((v, e));
@@ -97,7 +111,7 @@ impl Spec<'_, '_> {
         }
     }
     fn size(&self, e: E, n: &mut u32) {
-        if *n <= LARGEST {
+        if *n <= PRAGMA {
             *n += !matches!(self.c.at(e), CE::Var(_) | CE::Lit(..)) as u32;
             self.c.children(e, &mut |x| self.size(x, n));
         }
@@ -111,7 +125,7 @@ impl Spec<'_, '_> {
             return;
         }
         let good = ps.iter().map(|p| self.is_fun(*p)).collect();
-        self.funs.insert(v, Fun { tvs, ps, body, good, small: n <= LARGEST });
+        self.funs.insert(v, Fun { tvs, ps, body, good, small: if self.c.vars[v.0 as usize].inline > 0 { n <= PRAGMA } else { self.all && n <= LARGEST } });
     }
     fn is_fun(&mut self, p: V) -> bool {
         let t = self.c.vars[p.0 as usize].ty;
@@ -267,6 +281,9 @@ impl Spec<'_, '_> {
                     return None;
                 }
                 let l = self.c.vec(l);
+                if let Some(k) = self.closed(&k, &l) {
+                    return Some(k);
+                }
                 for x in &l {
                     if !matches!(self.c.at(*x), CE::Var(_)) {
                         let t = self.c.type_of(*x);
@@ -289,6 +306,44 @@ impl Spec<'_, '_> {
             }
             _ => None,
         }
+    }
+    /// A function applied to nothing but known functions, such as `const const`, as one that
+    /// captures nothing: otherwise only the outer one would be known.
+    fn closed(&mut self, k: &Known, l: &[E]) -> Option<Known> {
+        if !k.args.is_empty() {
+            return None;
+        }
+        let mut none = Vec::new();
+        let mut args = Vec::new();
+        for x in l {
+            let head = if let CE::TyApp(f, _) = self.c.at(*x) { f } else { *x };
+            if !matches!(self.c.at(head), CE::Var(_)) {
+                return None;
+            }
+            args.push(self.resolve(*x, &mut none).filter(|a| a.args.is_empty())?);
+        }
+        let key: Key = (k.f, k.tys.clone(), args.iter().map(|a| Some((a.f, a.tys.clone()))).collect());
+        if let Some(f) = self.applied.get(&key) {
+            return Some(Known { f: *f, tys: vec![], args: vec![] });
+        }
+        let fun = &self.funs[&k.f];
+        let sub: Vec<(TvId, Ty)> = fun.tvs.iter().copied().zip(k.tys.iter().copied()).collect();
+        let mut ps = Vec::new();
+        for p in fun.ps[l.len()..].to_vec() {
+            let Var { name, ty, .. } = self.c.vars[p.0 as usize];
+            let t = self.c.tys.subst(ty, &sub);
+            let t = self.close(t);
+            ps.push(self.c.new_var(name, t));
+        }
+        let mut all: Vec<E> = args.iter().map(|a| self.partial(a)).collect();
+        for p in &ps {
+            all.push(self.c.var(*p));
+        }
+        let f = self.partial(k);
+        let body = self.c.app(f, &all);
+        let f = self.global("lam", ps, body);
+        self.applied.insert(key, f);
+        Some(Known { f, tys: vec![], args: vec![] })
     }
     /// A function at the top level that takes what the one here captures as well.
     fn lift(&mut self, e: E) -> Option<Known> {
@@ -415,6 +470,33 @@ impl Spec<'_, '_> {
 
     // ----- copies -----
 
+    /// How many parameters the function has that `e` gives without doing any work.
+    fn gives(&self, mut e: E) -> usize {
+        let mut funs: FxMap<V, usize> = FxMap::default();
+        let params = |e: E| if let CE::Lam(vs, _) = self.c.at(e) { Some(vs.len as usize) } else { None };
+        loop {
+            match self.c.at(e) {
+                CE::Let(v, r, b) => {
+                    let Some(n) = params(r) else { return 0 };
+                    funs.insert(v, n);
+                    e = b;
+                }
+                CE::Rec(vs, rs, b) => {
+                    for (v, r) in self.c.list(vs).zip(self.c.list(rs)) {
+                        let Some(n) = params(r) else { return 0 };
+                        funs.insert(v, n);
+                    }
+                    e = b;
+                }
+                CE::Var(v) => return funs.get(&v).copied().unwrap_or(0),
+                CE::App(f, l) if self.c.list(l).all(|x| matches!(self.c.at(x), CE::Var(_) | CE::Lit(..))) => {
+                    let CE::Var(v) = self.c.at(f) else { return 0 };
+                    return funs.get(&v).map_or(0, |n| n.saturating_sub(l.len as usize));
+                }
+                _ => return params(e).unwrap_or(0),
+            }
+        }
+    }
     /// The copy of `g` for these functions.
     fn make(&mut self, g: V, tys: Vec<Ty>, ks: &[Option<Known>]) -> Option<V> {
         let key: Key = (g, tys.clone(), ks.iter().map(|k| k.as_ref().map(|k| (k.f, k.tys.clone()))).collect());
@@ -459,11 +541,20 @@ impl Spec<'_, '_> {
             lets.push((v, e));
             self.known.insert(v, k);
         }
+        let mut body = self.copy(body);
+        // Nothing of its own is left to take, so it takes what the call gives to its result.
+        for _ in ps.len()..if params.is_empty() { ks.len() } else { 0 } {
+            let t = self.c.type_of(body);
+            let Some((t, _)) = self.c.as_fun(t) else { break };
+            let v = self.c.fresh("x", t);
+            params.push(v);
+            let x = self.c.var(v);
+            body = self.c.app(body, &[x]);
+        }
         if params.is_empty() {
             self.made.insert(key, None);
             return None;
         }
-        let mut body = self.copy(body);
         for (v, e) in lets.into_iter().rev() {
             body = self.c.e(CE::Let(v, e, body));
         }
@@ -513,12 +604,17 @@ impl Spec<'_, '_> {
         }
         let args = self.c.vec(l);
         let mut lets = Vec::new();
-        let ks: Vec<Option<Known>> =
+        let mut ks: Vec<Option<Known>> =
             (0..n).map(|i| if good[i] { self.resolve(args[i], &mut lets) } else { None }).collect();
         if ks.iter().all(|k| k.is_none()) {
             return None;
         }
         let tys = tys.into_iter().map(|t| self.close(t)).collect();
+        if ks.iter().all(|k| k.as_ref().is_some_and(|k| k.args.is_empty())) {
+            // If it only gives a function, no work is done more than once by asking for all.
+            let all = self.gives(self.funs[&g].body);
+            ks.resize(args.len().max(n + all), None);
+        }
         let w = self.make(g, tys, &ks)?;
         let mut out = Vec::new();
         for (i, x) in args.iter().enumerate() {
