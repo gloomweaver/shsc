@@ -127,14 +127,15 @@ This puts `shsc` and `shsci` into `~/.local/bin`. Without installing,
 shsc init hello && cd hello && shsc run
 ```
 
-This makes `src/Main.hs`, a `.gitignore` and a `shsc.yaml` with comments on what else can be
+This makes `src/Main.hs`, a `.gitignore` and a `shsc.toml` with comments on what else can be
 set. `shsc init .` does the same in the current folder. `shsc install split` adds a package,
 and `shsc.lock` records the exact versions:
 
-```yaml
-name: hello
-dependencies:
-  split: ^>=0.2.5
+```toml
+name = "hello"
+
+[dependencies]
+split = "^>=0.2.5"
 ```
 
 A program of one file needs no project. Its imports can name packages, and `shsc run` gets
@@ -144,7 +145,7 @@ them:
 import "split@0.2.5" Data.List.Split
 ```
 
-In a project of Cabal or Stack, `shsc init` makes `shsc.yaml` from what is there, and says
+In a project of Cabal or Stack, `shsc init` makes `shsc.toml` from what is there, and says
 what shsc cannot compile yet.
 
 More in [docs/packages.md](docs/packages.md).

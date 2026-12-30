@@ -18,9 +18,9 @@
 
 Modules are looked for next to the file, in the folder its module name implies, in
 the `hs-source-dirs` of the nearest `.cabal` file, and in folders given with `-iDIR`.
-In a project with a `shsc.yaml` also in its packages, once `shsc install` has fetched them.
+In a project with a `shsc.toml` also in its packages, once `shsc install` has fetched them.
 
-A file belongs to the project of the nearest `shsc.yaml` above it. This does not depend on
+A file belongs to the project of the nearest `shsc.toml` above it. This does not depend on
 what the editor has open: it may be the project, a folder in it, or one with several projects.
 Changes to other files on disk are noticed after a second.
 
@@ -30,7 +30,7 @@ A name that is not in scope is offered while you type, and accepting it adds the
 For a name that is there already, the quick fix does the same: `Import forM_ from
 Control.Monad`, one for each module that has it, the most likely one first.
 
-- Names come from the standard library, your own modules and the packages in `shsc.yaml`.
+- Names come from the standard library, your own modules and the packages in `shsc.toml`.
   A module that imports the file you are in is left out, as that would be a circle.
 - `Map.lookup`, `L.sortOn` or `T.pack` without the import gives `import Data.Map qualified
   as Map`, or `import qualified` if that is how the file does it.

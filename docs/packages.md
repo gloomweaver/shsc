@@ -4,7 +4,7 @@
 shsc init [FOLDER]                     start a project here, or in a new folder
 shsc install                           fetch the packages in shsc.lock
 shsc install --locked                  the same, but fail if shsc.lock would have to change
-shsc install --update    or  -u        ignore shsc.lock, take the newest that shsc.yaml allows
+shsc install --update    or  -u        ignore shsc.lock, take the newest that shsc.toml allows
 shsc install split                     add the newest version from Hackage
 shsc install split@0.2.3    or  "split@>=0.2 && <1"   a version, or a range
 shsc install https://hackage.haskell.org/package/split-0.2.5
@@ -25,7 +25,7 @@ shsc pkg list | why P | modules P | verify | update | clean
 
 ```
 hello/
-  shsc.yaml        the settings, with the less common ones as comments
+  shsc.toml        the settings, with the less common ones as comments
   src/Main.hs      a program that says hello
   .gitignore       for what `shsc build` writes
 ```
@@ -34,11 +34,11 @@ hello/
 works too. The project gets the name of the folder, with `-` for characters that a
 package cannot have.
 
-Files that exist are never changed. If there is Haskell code already, `shsc.yaml` lists the
+Files that exist are never changed. If there is Haskell code already, `shsc.toml` lists the
 programs and module folders that shsc finds in the folder itself, `src`, `app`, `exe` and
 `lib`, and no `Main.hs` is added. If there is a project of Cabal or Stack, see below.
 
-`shsc install PACKAGE` in a directory without a project writes only `shsc.yaml`.
+`shsc install PACKAGE` in a directory without a project writes only `shsc.toml`.
 
 ## Single files
 
@@ -63,7 +63,7 @@ tag, branch or commit.
   this machine. There is no lockfile, and nothing is written next to the file. On another
   machine, versions that the file does not name can be others.
 - `shsc fetch script.hs` only fetches, and with `--update` it chooses versions again.
-- In a project `shsc.yaml` decides. An import that asks for another version, or for a
+- In a project `shsc.toml` decides. An import that asks for another version, or for a
   package that is not listed, is an error.
 - At the prompt such imports work as well. Editors and `shsc lint` do not fetch anything;
   editors offer to do it.
@@ -71,14 +71,14 @@ tag, branch or commit.
 ## From Cabal or Stack
 
 In a folder with `cabal.project`, `stack.yaml`, `package.yaml` or a `.cabal` file,
-`shsc init` writes `shsc.yaml` from them. It only reads those files, so Cabal and Stack
+`shsc init` writes `shsc.toml` from them. It only reads those files, so Cabal and Stack
 work as before.
 
 - **Taken over**: name, version, module folders, programs with their own folders and
   extensions, default extensions, dependencies with their ranges, `cpp-options`,
   `include-dirs`, `data-dir`, flags, C sources, `extra-libraries` and `pkgconfig-depends`, and
   `source-repository-package`, `extra-deps`, `allow-newer` and `index-state` of the whole project.
-- **Several packages**: each gets its own `shsc.yaml` and `shsc.lock`, and those that need
+- **Several packages**: each gets its own `shsc.toml` and `shsc.lock`, and those that need
   each other do so by `path`. Start `shsc init` in the folder with the project file.
 - **Versions**: those in `cabal.project.freeze`, `stack.yaml` and its Stackage snapshot
   are tried first. It says which it could not keep. `base` is always the one of shsc. If
@@ -89,70 +89,74 @@ work as before.
   no commit for half a year, `shsc init` sets `index-state` to the day of the last commit.
   Where versions of then do not allow the `base` of shsc, it takes newer ones, unless the
   project's own code only compiles with the old ones. In the same way it asks for `mtl`
-  before 2.3 if the code needs that. It says what it did, and all of it is in `shsc.yaml`.
-- **Settled once**: `shsc.yaml` has no conditions. Those on the system, the compiler and
+  before 2.3 if the code needs that. It says what it did, and all of it is in `shsc.toml`.
+- **Settled once**: `shsc.toml` has no conditions. Those on the system, the compiler and
   flags are decided for this machine and listed.
 - **Not taken over**: test suites, benchmarks, code made by `Setup.hs`
   or c2hs, and options for GHC. What there is of this is listed.
 
 At the end shsc checks all modules and lists the packages that it cannot compile yet, with
-the first reason for each. An existing `shsc.yaml` is kept.
+the first reason for each. An existing `shsc.toml` is kept.
 
-## shsc.yaml
+## shsc.toml
 
 People write this file. `shsc install PACKAGE` only touches the entry of that package;
 comments and order stay. Only `name` has to be there.
 
-```yaml
-name: hello
-version: 0.1.0
-source: src                      # folder with modules, or a list; if not src and the top one
-extensions: [LambdaCase, CPP]    # on in every module
-cpp-options: [-DDEBUG=1]         # only -D
-include-dirs: [include]          # for #include with CPP
-data-dir: data                   # where `getDataFileName` of Paths_hello looks; if not the top folder
+```toml
+name = "hello"
+version = "0.1.0"
+source = "src"                   # folder with modules, or a list; if not src and the top one
+extensions = ["LambdaCase", "CPP"]  # on in every module
+cpp-options = ["-DDEBUG=1"]      # only -D
+include-dirs = ["include"]       # for #include with CPP
+data-dir = "data"                # where `getDataFileName` of Paths_hello looks; if not the top folder
 
-bins:                            # if not Main.hs, app/Main.hs or src/Main.hs
-  - name: server
-    main: app/Server.hs
-  - name: cli
-    main: app/Cli.hs
-    source: cli                  # more module folders, only for this program
-    extensions: [GADTs]          # instead of those above, in its own modules
+allow-newer = ["text", "aeson:base"]  # no upper bounds for text, and for base in aeson
+index-state = 2018-05-01         # only versions that were on Hackage then
 
-dependencies:
-  split: ^>=0.2.5                # a version range as in .cabal files
-  random: ">=1.2 && <1.4"        # YAML needs quotes around what begins with > or *
-  github.com/user/repo: v1.2     # a tag, branch or commit
-  core: {path: ../core}          # a folder with a shsc.yaml, package.yaml or .cabal file
+[[bins]]                         # if not Main.hs, app/Main.hs or src/Main.hs
+name = "server"
+main = "app/Server.hs"
 
-allow-newer: ["text", "aeson:base"]  # no upper bounds for text, and for base in aeson
-index-state: 2018-05-01          # only versions that were on Hackage then
+[[bins]]
+name = "cli"
+main = "app/Cli.hs"
+source = "cli"                   # more module folders, only for this program
+extensions = ["GADTs"]           # instead of those above, in its own modules
 
-flags:                           # cabal flags of packages, direct or not
-  split: {fast: true}
+[dependencies]
+split = "^>=0.2.5"               # a version range as in .cabal files
+random = ">=1.2 && <1.4"
+"github.com/user/repo" = "v1.2"  # a tag, branch or commit
+core = {path = "../core"}        # a folder with a shsc.toml, package.yaml or .cabal file
 
-c-libs:                          # C libraries of the system, for `import C`
-  sqlite3: ">=3.40"
-  raylib: "*"                    # any version
-  mine:                          # not looked for, but where this says
-    cflags: -I/opt/mine/include
-    libs: -L/opt/mine/lib -lmine
-  vec: {sources: [cbits/vec.c]}  # built from source, see c.md
-  geo: {path: vendor/geo}
-  github.com/raysan5/raylib:     # or only `github.com/raysan5/raylib: "5.5"`
-    ref: "5.5"
-    cmake: {PLATFORM: Desktop}   # or meson, configure, make, commands, see c.md
+[flags]                          # cabal flags of packages, direct or not
+split = {fast = true}
 
-profiles:                        # these are the defaults
-  dev:
-    optimize: false
-  release:
-    optimize: true
+[c-libs]                         # C libraries of the system, for `import C`
+sqlite3 = ">=3.40"
+raylib = "*"                     # any version
+vec = {sources = ["cbits/vec.c"]}  # built from source, see c.md
+geo = {path = "vendor/geo"}
+
+[c-libs.mine]                    # not looked for, but where this says
+cflags = "-I/opt/mine/include"
+libs = "-L/opt/mine/lib -lmine"
+
+[c-libs."github.com/raysan5/raylib"]  # or, above, `"github.com/raysan5/raylib" = "5.5"`
+ref = "5.5"
+cmake = {PLATFORM = "Desktop"}   # or meson, configure, make, commands, see c.md
+
+[profiles.dev]                   # these are the defaults
+optimize = false
+
+[profiles.release]
+optimize = true
 ```
 
-An unknown key or a wrong value is an error with its line. Values are read as text, so
-`version: 1.10` stays 1.10. Anchors, tags and texts over several lines are not supported.
+The file is [TOML](https://toml.io). Settings without a table, such as `extensions`, have to
+come before the first `[table]`. An unknown key or a wrong value is an error with its line.
 
 ## Programs and profiles
 
@@ -172,19 +176,19 @@ Passes before code generation are the same in both.
 shsc writes this file, in the shape of `Cargo.lock`: one entry for every package, direct
 or not, sorted by name.
 
-```yaml
-version: 1
+```toml
+version = 1
+dependencies = [                 # what shsc.toml asks for
+  "split",
+]
 
-dependencies:                    # what shsc.yaml asks for
-  - split
-
-packages:
-  - name: split
-    version: 0.2.5
-    source: hackage
-    checksum: 52bb…              # SHA-256 of the archive
-    revision: 1                  # of the .cabal file on Hackage, with its hash
-    cabal-checksum: 3b6d…
+[[packages]]
+name = "split"
+version = "0.2.5"
+source = "hackage"
+checksum = "52bb…"               # SHA-256 of the archive
+revision = 1                     # of the .cabal file on Hackage, with its hash
+cabal-checksum = "3b6d…"
 ```
 
 Those in folders have `source: path` and no checksum: what is there now counts.
@@ -193,13 +197,16 @@ also have `flags` and `dependencies` where there are any. Keep both files in ver
 control.
 
 `install`, `build` and `run` start the same way. If the locked versions are ones that
-`shsc.yaml` accepts, they are used as they are, without an index or any decision. If
+`shsc.toml` accepts, they are used as they are, without an index or any decision. If
 not, or without a lockfile, versions are chosen, those in the lockfile are kept where
 possible, and shsc says what it changed and why. With `--locked` it fails instead,
 which is meant for CI.
 
-A project from before, with `shsc.mod`, gets a `shsc.yaml` from it the first time, and
-its lockfile is written again with the same versions.
+Up to version 0.3.6 the file was `shsc.yaml`. In such a project, the first `shsc install`,
+`build`, `run` or other command that needs it writes a `shsc.toml` with the same settings
+and comments, and the lockfile again with the same versions. The old file stays; delete it
+when you have seen the new one. While both are there, `shsc.toml` counts, and shsc says so.
+Packages that still have only a `shsc.yaml` can be used as they are.
 
 ### C libraries
 
@@ -207,27 +214,31 @@ shsc cannot install libraries of the system, so machines differ. The lockfile on
 records what the project was linked with. Those built from GitHub are pinned like
 packages, and those in the project itself are not listed.
 
-```yaml
-c-libs:
-  - name: raylib
-    version: unknown             # pkg-config does not know it
-    source: linker
-  - name: sqlite3
-    version: 3.45.1
-    source: pkg-config           # or `linker', or `flags' for those given by hand
-  - name: raymath
-    source: github.com/user/raymath
-    ref: v1.2
-    commit: c1ab645c…
-    checksum: 9d1bbce5…          # of all files, with those of submodules
-    submodules:                  # if it has any
-      deps/x: github.com/user/x@4ef89209…
+```toml
+[[c-libs]]
+name = "raylib"
+version = "unknown"              # pkg-config does not know it
+source = "linker"
+
+[[c-libs]]
+name = "sqlite3"
+version = "3.45.1"
+source = "pkg-config"            # or `linker', or `flags' for those given by hand
+
+[[c-libs]]
+name = "raymath"
+source = "github.com/user/raymath"
+ref = "v1.2"
+commit = "c1ab645c…"
+checksum = "9d1bbce5…"           # of all files, with those of submodules
+[c-libs.submodules]              # if it has any
+"deps/x" = "github.com/user/x@4ef89209…"
 ```
 
 - If this machine has another version, that is a note, also with `--locked`, and the
   lockfile stays as it is. `shsc link sqlite3` and `shsc install --update` write down
   the version that is here.
-- The range in `shsc.yaml` is enforced: `build`, `run` and `install` fail if the version
+- The range in `shsc.toml` is enforced: `build`, `run` and `install` fail if the version
   does not fit, or if there is a range and the version is unknown.
 - Ranges are `>=`, `>`, `<=`, `<` and `==`, joined with `&&`. Versions are compared the way
   pkg-config does, so 1.1.1w is newer than 1.1.1k.
@@ -264,7 +275,7 @@ does no harm. `shsc pkg verify` hashes everything again.
 
 A module can be written as `Lexer.x` for alex, or as `Parser.y` or `Parser.ly` for happy. shsc
 runs these two when a project or a package has such a file; nothing has to be installed or
-listed in `shsc.yaml`.
+listed in `shsc.toml`.
 
 - Always the same releases are used, alex 3.5.4.0 and happy 2.1.7. Their hashes, and those of
   everything that they are made of, are part of shsc. A version that a package asks for is

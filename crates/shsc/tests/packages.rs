@@ -299,7 +299,7 @@ fn yaml_becomes_toml() {
     assert!(text(&w.shsc(&["init"])).contains("there is a shsc.yaml here; `shsc install' makes a shsc.toml from it"));
     let o = text(&w.shsc(&["install", "--locked"]));
     assert!(o.contains("shsc.toml from shsc.yaml, which is not used any more; you can delete that"), "{o}");
-    assert_eq!(fs::read_to_string(file("shsc.toml")).unwrap(), "# mine\nname = \"demo\"\n\n[dependencies]\ntwo = \"==2.0\" # why\n");
+    assert_eq!(fs::read_to_string(file("shsc.toml")).unwrap(), "# mine\nname = \"demo\"\n\n[dependencies]\ntwo = \"==2.0\"  # why\n");
     let new = fs::read_to_string(file("shsc.lock")).unwrap();
     assert!(new.contains("\nversion = 1\n") && new.contains("[[packages]]\nname = \"one\"\nversion = \"1.2.3\"\n"), "{new}");
     // The old one stays, and is not passed over in silence.
@@ -761,7 +761,9 @@ fn as_of_a_date() {
     let o = text(&w.shsc(&["install"]));
     assert!(o.contains("abc exists as nothing that may be used") && o.contains("up to 2009-01-01"), "{o}");
     toml("index-state = 2018-02-30\n");
-    assert!(run().contains("shsc.toml:2:  such as 2018-05-01"), "{}", run());
+    assert!(run().contains("shsc.toml:2: invalid date"), "{}", run());
+    toml("index-state = \"May\"\n");
+    assert!(run().contains("shsc.toml:2: write a date such as 2018-05-01"), "{}", run());
     // An index that an older shsc has fetched.
     toml("index-state = 2018-05-02\n");
     w.index(&[("abc", "2.0"), ("abc", "1.0")]);
@@ -853,7 +855,7 @@ fn imports() {
     w.write("p/many/cabal.project", "packages: */*.cabal\n  three/\n");
     w.write("p/many/one/one.cabal", "name: one\nversion: 1\nlibrary\n  exposed-modules: One\n  build-depends: base\n");
     w.write("p/many/one/One.hs", "module One where\none :: Int\none = 1\n");
-    w.write("p/many/three/package.toml", "name: three\nversion: 0.3\ndependencies: [base, one]\nexecutables:\n  run-three:\n    main: Main.hs\n    source-dirs: src\n");
+    w.write("p/many/three/package.yaml", "name: three\nversion: 0.3\ndependencies: [base, one]\nexecutables:\n  run-three:\n    main: Main.hs\n    source-dirs: src\n");
     w.write("p/many/three/src/Main.hs", "import One\nmain = print (one + 2)\n");
     let o = text(&w.shsc(&["init", "many"]));
     assert!(o.contains("Made many/one/shsc.toml (0 programs, 0 dependencies)\nMade many/three/shsc.toml (1 program, 1 dependency)\n") && o.ends_with("Next: cd many/three && shsc run\n"), "{o}");

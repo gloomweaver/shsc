@@ -15,7 +15,7 @@ Goal: beat GHC's compile times while growing from Haskell 2010 to `GHC2024`.
 | Garbage collector | our own: two generations, mostly copying, in `crates/back/rt/gc.h`. It took the place of bdwgc, which served the early stages | done |
 | Dependencies | none in the compiler apart from a codegen library | rule |
 | Dependencies of the toolchain manager (Stage 3) | exception to the rule: `ureq`, `flate2`, `tar` and `sha2`. HTTP, TLS, tar, gzip and SHA-256 are never hand-written | chosen |
-| Packages | `shsc.yaml` and `shsc.lock` in the project, like Cargo's files but in YAML (read with the crate `saphyr-parser`), one read-only store for the machine, a backtracking resolver because Hackage has upper bounds, no code of a package ever run. See `docs/packages.md` | chosen |
+| Packages | `shsc.toml` and `shsc.lock` in the project, like Cargo's files, in TOML (read and changed with the crate `toml_edit`; `saphyr-parser` reads the YAML of Stack, hpack and older projects), one read-only store for the machine, a backtracking resolver because Hackage has upper bounds, no code of a package ever run. See `docs/packages.md` | chosen |
 | Formatter | The style of Ormolu, without options, on the lexer, layout and parser of the compiler; the result is read back and compared before a file is written. See `docs/fmt.md` | chosen |
 | Lint | A few rules on renamed modules, so names mean what the compiler means; silent when not sure; the same findings in the editors. See `docs/lint.md` | chosen |
 | Reuse of memory in place | Tried with a whole-program analysis instead of reference counts: correct, but nofib stays as fast as before. See `docs/reuse.md` | not used |
@@ -268,7 +268,7 @@ Comments in Haddock's form, `-- |` before and `-- ^` after, also in `lib/`.
 
 `import C "x.h" as X` reads a header; `shsc link LIB` says where libraries are.
 `crates/cimport` holds the first, `pkg::clib` the second. `docs/c.md` has the names and
-types; `c-libs` in `shsc.yaml` and `shsc.lock` is in `docs/packages.md`. There are no
+types; `c-libs` in `shsc.toml` and `shsc.lock` is in `docs/packages.md`. There are no
 pragmas for linking. In a project the source files do not say where a library is; a program of
 one file can, in the import.
 
@@ -287,7 +287,7 @@ one file can, in the import.
 - **From source** (`pkg::cbuild`): `import C "x.c"` puts the file itself into the helpers.
   Files and folders in `c-libs` are compiled one by one, with the headers that `cc -MMD`
   names as inputs. Projects with a build system (`pkg::ctools`: cmake, Meson, autotools,
-  make, or commands from `shsc.yaml`) make a static library; its `.pc` files say how to use
+  make, or commands from `shsc.toml`) make a static library; its `.pc` files say how to use
   it. An archive does not say which libraries of the system it needs: cmake's graph of
   targets does, and for the others a test link with what the project itself linked. Results
   are in `~/.shsc/c`, keyed by source, options and compiler.

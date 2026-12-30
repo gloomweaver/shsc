@@ -24,7 +24,7 @@ This needs clang, which reads the header.
 
 | | |
 | --- | --- |
-| `shsc link raylib` | find the library and add it to `c-libs` in `shsc.yaml` |
+| `shsc link raylib` | find the library and add it to `c-libs` in `shsc.toml` |
 | `shsc link "sqlite3@>=3.40"` | with the versions that will do; `@*` for any |
 | `shsc link mine --cflags -I/opt/mine/include --libs "-L/opt/mine/lib -lmine"` | say where it is |
 | `shsc link` | show what is linked and how it was found |
@@ -33,12 +33,12 @@ This needs clang, which reads the header.
 shsc asks `pkg-config`. If that does not know the library, it tries to link with
 `-lNAME` in the usual places: `/usr`, `/usr/local` and `/opt/homebrew`. If that fails
 too, nothing changes: `Could not find C library 'raylib' via pkg-config or -lraylib`.
-The search is done again on every machine, so `shsc.yaml` holds no paths unless you
+The search is done again on every machine, so `shsc.toml` holds no paths unless you
 give flags yourself. Relative paths in those start at the project.
 
 What is part of every system, such as `math.h`, needs no `shsc link`.
 
-`shsc.yaml` and `shsc.lock` are described in [packages.md](packages.md).
+`shsc.toml` and `shsc.lock` are described in [packages.md](packages.md).
 
 ## In a single file
 
@@ -65,7 +65,7 @@ share it. `examples/snake.hs` is a small game made like this: `shsc run snake.hs
   machine a tag means what it means there; a commit is always the same.
 - **One program has one version** of a library. If two of its files name different ones, the
   error shows both places.
-- **In a project** `shsc.yaml` decides. The import may still name the library, but it has to be
+- **In a project** `shsc.toml` decides. The import may still name the library, but it has to be
   linked there with the same `REF`; if it is not, the error gives the `shsc link` command.
 - Options for the build, such as those below, need a project.
 
@@ -88,7 +88,7 @@ With a header, or with several files, import the header and link the C:
 shsc link ./cbits/vec.c
 ```
 
-That writes `vec: {sources: [cbits/vec.c]}` under `c-libs`. Files given together make one
+That writes `vec = {sources = ["cbits/vec.c"]}` under `c-libs`. Files given together make one
 library. `shsc link ./cbits` takes a folder: all C files in it and in its `src`, also
 those added later, without files that have a `main`. `shsc build`, `shsc run` and
 `shsci` compile what changed, headers included, with `cc -O2`. Files that end in `.cpp`,
@@ -128,28 +128,27 @@ so nothing is written to your folder; paths that lead out of it do not work ther
 
 ### Options
 
-| | in `shsc.yaml` | |
+| | in `shsc.toml` | |
 | --- | --- | --- |
-| `--build make` | `build: make` | another build system than the first: `cmake`, `meson`, `autotools`, `make` or `files` |
-| `-DTESTS=OFF` | `cmake: {TESTS: "OFF"}` or `meson: {...}` | an option for cmake or meson |
-| `--configure "--disable-asm"` | `configure: --disable-asm` | options for `configure` |
-| `--make "lib CFLAGS=-O3"` | `make: lib CFLAGS=-O3` | targets and variables for make |
-| `--library src/libx.a` | `library: [src/libx.a]` | the file to link with, if the build makes several |
-| `--include src` | `include: [src]` | the folder with the headers |
-| `--sources "sds.c"` | `sources: [sds.c]` | compile these files and leave out what else the project has |
+| `--build make` | `build = "make"` | another build system than the first: `cmake`, `meson`, `autotools`, `make` or `files` |
+| `-DTESTS=OFF` | `cmake = {TESTS = "OFF"}` or `meson = {...}` | an option for cmake or meson |
+| `--configure "--disable-asm"` | `configure = "--disable-asm"` | options for `configure` |
+| `--make "lib CFLAGS=-O3"` | `make = "lib CFLAGS=-O3"` | targets and variables for make |
+| `--library src/libx.a` | `library = ["src/libx.a"]` | the file to link with, if the build makes several |
+| `--include src` | `include = ["src"]` | the folder with the headers |
+| `--sources "sds.c"` | `sources = ["sds.c"]` | compile these files and leave out what else the project has |
 | `--cflags`, `--libs` | the same | more flags, for compiling it and for linking with it |
 
 Options for one build system also choose it. For everything else there are commands, which
 a shell runs in a copy of the project. They can install to `$PREFIX`, or you name the
 results:
 
-```yaml
-c-libs:
-  github.com/user/odd:
-    ref: v1.0
-    commands: [scons static=1]
-    library: [build/libodd.a]
-    include: [include]
+```toml
+[c-libs."github.com/user/odd"]
+ref = "v1.0"
+commands = ["scons static=1"]
+library = ["build/libodd.a"]
+include = ["include"]
 ```
 
 On the command line that is `--command "scons static=1"`, once for each command.
@@ -270,11 +269,11 @@ gets and builds it. The editor never does that by itself.
 
 ## What is trusted
 
-- Only the project's own `shsc.yaml` gives extra flags to the compiler and the linker. If a
+- Only the project's own `shsc.toml` gives extra flags to the compiler and the linker. If a
   package needs a C library, `shsc install` says so and names it, and you decide:
   `foo needs the C library bar; add it with 'shsc link bar'`.
 - All build systems run scripts of the project that they build, with your rights. So only
-  what your own `shsc.yaml` lists or your own files import is built, never what a package asks
+  what your own `shsc.toml` lists or your own files import is built, never what a package asks
   for: a package that imports a header by its address is refused. An editor fetches and
   builds only when you choose that. Before you run a file from somebody else, look at its
   imports as you would look at the rest of it. `commands` go to a shell, and nothing else does.
@@ -285,7 +284,7 @@ gets and builds it. The editor never does that by itself.
   in packages. See [Splices run code while compiling](splices.md#splices-run-code-while-compiling).
 - Only flags that shsc knows are accepted in `cflags` and `libs`: those that say where things are
   and how the code is to be read. Others, such as `-fplugin` or `-o`, could load code into the
-  compiler or write files, and are refused, also when they come from `shsc.yaml`. An editor uses them too.
+  compiler or write files, and are refused, also when they come from `shsc.toml`. An editor uses them too.
 - clang, pkg-config and the linker are started without a shell.
 - A header is only parsed when a file is opened in an editor. A library's code runs
   when your program does, and in `shsci`.
