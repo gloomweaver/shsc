@@ -108,11 +108,21 @@ pub struct Simp<'a, 'b> {
     /// With the number of dictionaries at the end.
     specs: FxMap<Box<[u32]>, (V, usize)>,
     pending: Vec<(V, E)>,
+    /// What the round before left of each definition, as `KNOWN` and so on.
+    left: Vec<u8>,
     /// Last round: no more copying, just clean up.
     last: bool,
     /// How often this round put a larger function in place because of a pragma.
     large: u32,
 }
+
+/// Was there already.
+const KNOWN: u8 = 1;
+/// Came out as it went in.
+const SAME: u8 = 2;
+const BREAKER: u8 = 4;
+/// Had one use.
+const ONCE: u8 = 8;
 
 const SMALL: u32 = 12;
 /// Largest function that an INLINE pragma puts in place of its calls.
@@ -135,6 +145,7 @@ pub fn simplify(c: &mut Core, rounds: u32) {
         depth: 0,
         specs: FxMap::default(),
         pending: vec![],
+        left: vec![],
         last: false,
         large: 0,
     };
@@ -181,6 +192,13 @@ impl Simp<'_, '_> {
             };
         }
         self.def = def;
+        let mut left = vec![0; self.c.vars.len()];
+        for (i, l) in self.left.iter().enumerate().filter(|x| *x.1 != 0) {
+            if let Some(v) = m.var(V(i as u32)) {
+                left[v.0 as usize] = *l;
+            }
+        }
+        self.left = left;
         self.specs = std::mem::take(&mut self.specs)
             .into_iter()
             .filter_map(|(mut k, (v, dicts))| {
@@ -223,13 +241,42 @@ impl Simp<'_, '_> {
         }
         let (order, breaker) = occur::order(&a.refs, |i| costs[i as usize]);
         self.c.tops.clear();
+        // A definition that came out as it went in does so again, unless
+        // something that it uses is another one now.
+        self.left.resize(self.c.vars.len(), 0);
+        let mut left = vec![0; self.c.vars.len()];
+        let mut news: Vec<bool> = Vec::with_capacity(tops.len());
+        for (i, (v, _)) in tops.iter().enumerate() {
+            let now = KNOWN | if breaker[i] { BREAKER } else { 0 } | if self.occ(*v).n == 1 { ONCE } else { 0 };
+            left[v.0 as usize] = now;
+            news.push(self.left[v.0 as usize] != now | SAME);
+        }
+        let old = news.clone();
         for i in order {
-            let (v, e) = tops[i as usize];
-            self.top(v, e, breaker[i as usize]);
+            let (i, (v, e)) = (i as usize, tops[i as usize]);
+            if !old[i] && !a.refs[i].iter().any(|r| news[*r as usize]) {
+                self.add_top(v, e, breaker[i]);
+                left[v.0 as usize] |= SAME;
+                continue;
+            }
+            let before = self.c.tops.len();
+            self.top(v, e, breaker[i]);
+            let same = self.c.tops.len() == before + 1 && self.pending.is_empty() && self.same(e, self.c.tops[before].1);
+            news[i] = !same || left[v.0 as usize] != self.left[v.0 as usize] & !SAME;
+            if same {
+                left[v.0 as usize] |= SAME;
+            }
             while let Some((v, e)) = self.pending.pop() {
                 self.top(v, e, false);
             }
         }
+        self.left = left;
+    }
+    /// Whether they are written alike, apart from the names of what they bind:
+    /// `b` was made from `a`, and may have bound something anew.
+    fn same(&mut self, a: E, b: E) -> bool {
+        let mut names = FxMap::default();
+        Same { c: self.c, names: &mut names }.go(a, b)
     }
     fn sizes(&mut self) {
         let n = self.c.vars.len();
@@ -2391,6 +2438,55 @@ impl Simp<'_, '_> {
             Op::DoubleMul => d(dbl(0)? * dbl(1)?),
             Op::DoubleDiv => d(dbl(0)? / dbl(1)?),
             _ => None,
+        }
+    }
+}
+
+struct Same<'a, 'b> {
+    c: &'a Core<'b>,
+    /// What stands for a variable of the first one in the second.
+    names: &'a mut FxMap<V, V>,
+}
+impl Same<'_, '_> {
+    fn var(&self, v: V, w: V) -> bool {
+        v == w || self.names.get(&v) == Some(&w)
+    }
+    fn bind(&mut self, v: V, w: V) -> bool {
+        if v != w {
+            self.names.insert(v, w);
+        }
+        self.c.vars[v.0 as usize].ty == self.c.vars[w.0 as usize].ty
+    }
+    fn binds(&mut self, l: List<V>, m: List<V>) -> bool {
+        l.len == m.len && (0..l.len as usize).all(|i| self.bind(self.c.nth(l, i), self.c.nth(m, i)))
+    }
+    fn list(&mut self, l: List<E>, m: List<E>) -> bool {
+        l.len == m.len && (0..l.len as usize).all(|i| self.go(self.c.nth(l, i), self.c.nth(m, i)))
+    }
+    fn tys<T: From<u32> + PartialEq>(&self, l: List<T>, m: List<T>) -> bool {
+        self.c.list(l).eq(self.c.list(m))
+    }
+    fn go(&mut self, a: E, b: E) -> bool {
+        match (self.c.at(a), self.c.at(b)) {
+            (CE::Var(v), CE::Var(w)) => self.var(v, w),
+            (CE::Lit(l, t), CE::Lit(m, u)) => l == m && t == u,
+            (CE::App(f, l), CE::App(g, m)) => self.go(f, g) && self.list(l, m),
+            (CE::TyApp(f, l), CE::TyApp(g, m)) => self.tys(l, m) && self.go(f, g),
+            (CE::Lam(l, f), CE::Lam(m, g)) => self.binds(l, m) && self.go(f, g),
+            (CE::TyLam(l, f), CE::TyLam(m, g)) => self.tys(l, m) && self.go(f, g),
+            (CE::Con(k, t, l), CE::Con(j, u, m)) => k == j && self.tys(t, u) && self.list(l, m),
+            (CE::Prim(k, t, l), CE::Prim(j, u, m)) => k == j && self.tys(t, u) && self.list(l, m),
+            (CE::Let(v, r, f), CE::Let(w, s, g)) => self.bind(v, w) && self.go(r, s) && self.go(f, g),
+            (CE::Rec(v, r, f), CE::Rec(w, s, g)) => self.binds(v, w) && self.list(r, s) && self.go(f, g),
+            (CE::Case(s, v, t, l), CE::Case(r, w, u, m)) => {
+                self.bind(v, w) && t == u && l.len == m.len && self.go(s, r) && {
+                    let (l, m) = (self.c.alts(l), self.c.alts(m));
+                    l.iter().zip(m).all(|(a, b)| a.con == b.con && self.tys(a.tvs, b.tvs) && self.binds(a.vars, b.vars) && self.go(a.body, b.body))
+                }
+            }
+            (CE::Join(j, v, r, f, x), CE::Join(k, w, s, g, y)) => x == y && self.bind(j, k) && self.binds(v, w) && self.go(r, s) && self.go(f, g),
+            (CE::Jump(j, l, t), CE::Jump(k, m, u)) => self.var(j, k) && t == u && self.list(l, m),
+            _ => false,
         }
     }
 }

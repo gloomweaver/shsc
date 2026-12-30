@@ -112,7 +112,11 @@ pub fn patterns(c: &mut Core) -> bool {
             if s.mentions(*e, g.f) {
                 s.groups.push(Group { copies: vec![], calls: vec![], ps: g.ps.clone(), ..g });
                 let group = s.groups.last_mut().unwrap();
-                group.copies = g.copies.iter().map(|k| Copy { pats: k.pats.clone(), params: vec![], lets: vec![], ..*k }).collect();
+                group.copies = g
+                    .copies
+                    .iter()
+                    .map(|k| Copy { pats: k.pats.clone(), params: vec![], lets: vec![], ..*k })
+                    .collect();
                 *e = s.redirect(*e);
                 s.groups.pop();
             }
@@ -137,7 +141,11 @@ impl Spec<'_, '_> {
     fn function(&mut self, tvs: List<TvId>, ps: &[V], body: E) -> E {
         let l = self.c.mk(ps);
         let e = self.c.e(CE::Lam(l, body));
-        if tvs.len > 0 { self.c.e(CE::TyLam(tvs, e)) } else { e }
+        if tvs.len > 0 {
+            self.c.e(CE::TyLam(tvs, e))
+        } else {
+            e
+        }
     }
     fn wrapped(&mut self, k: &Copy) -> E {
         k.lets.iter().rev().fold(k.body, |b, (v, x)| self.c.e(CE::Let(*v, *x, b)))
@@ -267,15 +275,17 @@ impl Spec<'_, '_> {
         let mut g = self.groups.pop().unwrap();
         let mut live = vec![false; refs.len()];
         let mut todo = std::mem::take(&mut g.calls);
+        if join {
+            let e = self.nest(&g, generic, &refs, &todo, scope)?;
+            self.found = true;
+            return Some(e);
+        }
         while let Some(i) = todo.pop() {
             if !std::mem::replace(&mut live[i as usize], true) {
                 todo.extend(&refs[i as usize]);
             }
         }
         let sets = occur::sccs(&refs, &live);
-        if join && sets.iter().any(|s| s.len() > 1) {
-            return None;
-        }
         self.found = true;
         let mut e = scope;
         // Those that are called are bound outside of their callers.
@@ -290,20 +300,60 @@ impl Spec<'_, '_> {
                         (k.var, k.params.clone(), self.wrapped(k))
                     }
                 };
-                if join {
-                    let ps = self.c.mk(&ps);
-                    e = self.c.e(CE::Join(v, ps, b, e, refs[*i as usize].contains(i)));
-                    continue;
-                }
                 vs.push(v);
                 rs.push(self.function(g.tvs, &ps, b));
             }
             if vs.len() == 1 && !refs[set[0] as usize].contains(&set[0]) {
                 e = self.c.e(CE::Let(vs[0], rs[0], e));
-            } else if !join {
+            } else {
                 let (vs, rs) = (self.c.mk(&vs), self.c.mk(&rs));
                 e = self.c.e(CE::Rec(vs, rs, e));
             }
+        }
+        Some(e)
+    }
+
+    /// Join points around `e`, which calls `from`. A join point knows only those outside of it
+    /// and itself, so loops that call each other become one inside of the other. That works if
+    /// all calls from elsewhere go to the same one.
+    fn nest(&mut self, g: &Group, generic: E, refs: &[Vec<u32>], from: &[u32], mut e: E) -> Option<E> {
+        let mut live = vec![false; refs.len()];
+        let mut todo = from.to_vec();
+        while let Some(i) = todo.pop() {
+            if !std::mem::replace(&mut live[i as usize], true) {
+                todo.extend(&refs[i as usize]);
+            }
+        }
+        for set in occur::sccs(refs, &live).iter().rev() {
+            let outside = |i: &u32| {
+                from.contains(i)
+                    || (0..refs.len() as u32)
+                        .any(|j| live[j as usize] && !set.contains(&j) && refs[j as usize].contains(i))
+            };
+            let mut entries = set.iter().copied().filter(outside);
+            let i = entries.next()?;
+            if entries.next().is_some() {
+                return None;
+            }
+            let (v, ps, mut b) = match i {
+                0 => (g.f, g.ps.clone(), generic),
+                i => {
+                    let k = &g.copies[i as usize - 1];
+                    (k.var, k.params.clone(), k.body)
+                }
+            };
+            if set.len() > 1 {
+                let without =
+                    |l: &Vec<u32>| l.iter().copied().filter(|j| *j != i && set.contains(j)).collect::<Vec<u32>>();
+                let inner: Vec<Vec<u32>> = refs.iter().map(without).collect();
+                b = self.nest(g, generic, &inner, &inner[i as usize], b)?;
+            }
+            if i > 0 {
+                let lets = &g.copies[i as usize - 1].lets;
+                b = lets.iter().rev().fold(b, |b, (v, x)| self.c.e(CE::Let(*v, *x, b)));
+            }
+            let ps = self.c.mk(&ps);
+            e = self.c.e(CE::Join(v, ps, b, e, set.len() > 1 || refs[i as usize].contains(&i)));
         }
         Some(e)
     }
@@ -516,7 +566,9 @@ impl Spec<'_, '_> {
         let Pat::Con(k, ps) = p else { return true };
         match self.c.at(x) {
             CE::Con(c, _, l) => {
-                c == *k && self.c.list(l).all(|x| self.movable(x)) && self.c.list(l).zip(ps).all(|(x, p)| self.fits(x, p))
+                c == *k
+                    && self.c.list(l).all(|x| self.movable(x))
+                    && self.c.list(l).zip(ps).all(|(x, p)| self.fits(x, p))
             }
             CE::Var(v) => self.fits_var(v, p),
             _ => false,
@@ -539,39 +591,79 @@ impl Spec<'_, '_> {
             return e;
         }
         if let Some(args) = self.call(e, f) {
-            let args: Vec<E> = args.into_iter().map(|x| self.redirect(x)).collect();
-            let which = self.choose(&args);
-            let g = self.groups.last_mut().unwrap();
-            g.calls.push(which);
-            let Some(i) = (which as usize).checked_sub(1) else {
-                let l = self.c.mk(&args);
-                let n = match self.c.at(e) {
-                    CE::App(g, _) => CE::App(g, l),
-                    CE::Jump(j, _, t) => CE::Jump(j, l, t),
-                    _ => unreachable!(),
-                };
-                return self.c.e(n);
-            };
-            let (var, pats) = (g.copies[i].var, g.copies[i].pats.clone());
-            let mut out = Vec::new();
-            for (x, p) in args.iter().zip(&pats) {
-                self.parts(*x, p, &mut out);
+            let mut args: Vec<E> = args.into_iter().map(|x| self.redirect(x)).collect();
+            let mut before = Vec::new();
+            for x in &mut args {
+                *x = self.ahead(*x, &mut before);
             }
-            out.extend(&args[pats.len()..]);
-            let l = self.c.mk(&out);
+            let e = self.send(e, args);
+            return before.into_iter().rev().fold(e, |e, (s, b)| {
+                let t = self.c.type_of(e);
+                let alts = self.c.mk_alts(&[Alt {
+                    con: AltCon::Default,
+                    tvs: List::new(0, 0),
+                    vars: List::new(0, 0),
+                    body: e,
+                }]);
+                self.c.e(CE::Case(s, b, t, alts))
+            });
+        }
+        self.inside(e)
+    }
+    /// `case a +# 1# of b -> (I# b, c)`: the constructor. What comes before it can be done
+    /// before the call, as it takes next to no time and cannot fail.
+    fn ahead(&self, x: E, before: &mut Vec<(E, V)>) -> E {
+        let (mut y, mut found) = (x, Vec::new());
+        while let CE::Case(s, b, _, alts) = self.c.at(y) {
+            let CE::Prim(_, _, l) = self.c.at(s) else { return x };
+            let plain = self.c.list(l).all(|a| matches!(self.c.at(a), CE::Var(_) | CE::Lit(..)));
+            if alts.len != 1 || self.c.alts(alts)[0].con != AltCon::Default || !plain || !self.movable(s) {
+                return x;
+            }
+            found.push((s, b));
+            y = self.c.alts(alts)[0].body;
+        }
+        if !matches!(self.c.at(y), CE::Con(..)) {
+            return x;
+        }
+        before.extend(found);
+        y
+    }
+    /// The call `e` with these arguments, to the copy that fits them best.
+    fn send(&mut self, e: E, args: Vec<E>) -> E {
+        let which = self.choose(&args);
+        let g = self.groups.last_mut().unwrap();
+        g.calls.push(which);
+        let Some(i) = (which as usize).checked_sub(1) else {
+            let l = self.c.mk(&args);
             let n = match self.c.at(e) {
-                CE::Jump(_, _, t) => CE::Jump(var, l, t),
-                CE::App(g, _) => {
-                    let mut h = self.c.var(var);
-                    if let CE::TyApp(_, tys) = self.c.at(g) {
-                        h = self.c.e(CE::TyApp(h, tys));
-                    }
-                    CE::App(h, l)
-                }
+                CE::App(g, _) => CE::App(g, l),
+                CE::Jump(j, _, t) => CE::Jump(j, l, t),
                 _ => unreachable!(),
             };
             return self.c.e(n);
+        };
+        let (var, pats) = (g.copies[i].var, g.copies[i].pats.clone());
+        let mut out = Vec::new();
+        for (x, p) in args.iter().zip(&pats) {
+            self.parts(*x, p, &mut out);
         }
+        out.extend(&args[pats.len()..]);
+        let l = self.c.mk(&out);
+        let n = match self.c.at(e) {
+            CE::Jump(_, _, t) => CE::Jump(var, l, t),
+            CE::App(g, _) => {
+                let mut h = self.c.var(var);
+                if let CE::TyApp(_, tys) = self.c.at(g) {
+                    h = self.c.e(CE::TyApp(h, tys));
+                }
+                CE::App(h, l)
+            }
+            _ => unreachable!(),
+        };
+        self.c.e(n)
+    }
+    fn inside(&mut self, e: E) -> E {
         let list = |s: &mut Self, l: List<E>| {
             let v: Vec<E> = s.c.vec(l).into_iter().map(|x| s.redirect(x)).collect();
             s.c.mk(&v)
@@ -651,7 +743,11 @@ impl Spec<'_, '_> {
             let ts: Vec<Ty> = params.iter().map(|v| self.c.vars[v.0 as usize].ty).collect();
             let t = self.c.tys.funcs(&ts, result);
             let tvs = self.c.vec(tvs);
-            if tvs.is_empty() { t } else { self.c.tys.forall(&tvs, &[], t) }
+            if tvs.is_empty() {
+                t
+            } else {
+                self.c.tys.forall(&tvs, &[], t)
+            }
         };
         let w = self.c.new_var(var.name, t);
         self.c.vars[w.0 as usize].own = var.own;

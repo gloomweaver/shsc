@@ -1,5 +1,7 @@
 # Results
 
+How the run time came down in December 2026, idea by idea: [speed.md](speed.md).
+
 ## Large programs, version 0.3.3, 2026-12-30
 
 A build after an edit in the program's own module, in the same VM with other work in it.
