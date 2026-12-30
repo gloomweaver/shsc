@@ -192,6 +192,17 @@ fn object(f: impl FnOnce(&mut dyn Module, &dyn TargetIsa) -> Vec<(String, FuncId
     let mut m = ObjectModule::new(builder);
     let also = f(&mut m, &*isa);
     let mut o = m.finish();
+    if cfg!(target_os = "macos") {
+        // Objects that only this file knows go without a name: there are very many. The linker
+        // leaves out names that begin with `l`, where the others have `_`.
+        let own: Vec<_> = o.data_objects.values().filter_map(|d| d.filter(|d| d.1)).map(|d| d.0).collect();
+        for s in own {
+            let s = o.object.symbol_mut(s);
+            if s.scope == SymbolScope::Compilation && s.name.first() == Some(&b'_') {
+                s.name[0] = b'l';
+            }
+        }
+    }
     for (name, f) in also {
         let s = o.object.symbol(o.function_symbol(f));
         let new = cranelift_object::object::write::Symbol {
