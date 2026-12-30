@@ -12,9 +12,10 @@
 //!
 //! The collector finds objects through words on the stack that point to or into
 //! them. So the address of each object of a group is made opaque (`HIDE`), or
-//! clang would compute it from the first one after a call. Arrays are kept
-//! (`KEEP`) until after each access, as addresses of elements may be computed
-//! from something that lies outside.
+//! clang would compute it from the first one after a call. This is `volatile`, or
+//! clang may move it to where the address is used, which is after the call too.
+//! Arrays are kept (`KEEP`) until after each access, as addresses of elements may
+//! be computed from something that lies outside.
 use crate::clif::{header, pap_header, BLACKHOLE, BYTES, CON, FUN, IND, MOST, THUNK, WIDE};
 use crate::stg::*;
 use mid::core::{AltCon, ConId, Lit, V};
@@ -42,7 +43,7 @@ typedef long W;
 typedef unsigned long U;
 typedef W *P;
 #define likely(x) __builtin_expect(!!(x), 1)
-#define HIDE(x) __asm__("" : "+r"(x))
+#define HIDE(x) __asm__ volatile("" : "+r"(x))
 #define KEEP(x) __asm__ volatile("" : : "r"(x))
 // No value at all: registers that a call does not use are left as they are.
 static inline __attribute__((always_inline)) W any(void) { W x; return x; }
