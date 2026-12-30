@@ -72,6 +72,10 @@ impl C {
     }
 }
 
+/// Finds what a name stands for in a module, if it is a type synonym: the module that has
+/// it, its parameters and the type.
+pub type Synonyms<'a> = &'a dyn Fn(&'a Ast, Name) -> Option<(&'a Ast, List<TypeId>, TypeId)>;
+
 /// Whether the class is one that the compiler writes instances for.
 fn stock(a: &Ast, names: &Interner, head: TypeId) -> bool {
     let Type::App(c, _) = a[head] else { return false };
@@ -84,10 +88,10 @@ fn stock(a: &Ast, names: &Interner, head: TypeId) -> bool {
 /// recognises by the marker method `newtype'deriving`.
 /// Also says where each instance starts in the text and where it was asked for.
 /// `other` finds a data type of another module.
-pub fn instances<'a>(a: &'a Ast, names: &Interner, other: impl Fn(Name, TypeId) -> Option<(&'a Ast, DataDecl)>) -> Result<(String, Vec<(u32, Span)>), Box<Diag>> {
+pub fn instances<'a>(a: &'a Ast, names: &Interner, other: impl Fn(Name, TypeId) -> Option<(&'a Ast, DataDecl)>, syn: Synonyms<'a>) -> Result<(String, Vec<(u32, Span)>), Box<Diag>> {
     let mut out = String::new();
     let mut from = Vec::new();
-    let mut standalone: Vec<((Strategy, u32), TypeId, (Sym, &Ast, DataDecl))> = Vec::new();
+    let mut standalone: Vec<((Strategy, u32), TypeId, (Sym, &'a Ast, DataDecl))> = Vec::new();
     // Instances of data families may be in class instances.
     let inner = a.inst.iter().flat_map(|i| a.list(i.decls)).filter(|d| matches!(a[*d], Decl::DataInst(_)));
     let all: Vec<DeclId> = a.decls.iter().copied().chain(inner).collect();
@@ -97,7 +101,7 @@ pub fn instances<'a>(a: &'a Ast, names: &Interner, other: impl Fn(Name, TypeId) 
                 let data = a.data[i as usize];
                 for c in a.raw(data.deriv).to_vec().chunks(3) {
                     from.push((out.len() as u32, a.type_span(TypeId(c[1]))));
-                    emit(&mut out, a, names, (Sym(0), a, &data), (c[0], c[2]), TypeId(c[1]), None)?;
+                    emit(&mut out, a, names, (Sym(0), a, &data), (c[0], c[2]), TypeId(c[1]), None, syn)?;
                 }
             }
             Decl::Deriving(s, t, v) => {
@@ -159,7 +163,7 @@ pub fn instances<'a>(a: &'a Ast, names: &Interner, other: impl Fn(Name, TypeId) 
         let args: Vec<TypeId> = a.list(args).collect();
         let class = args[..args.len() - 1].iter().map(|t| ty(a, names, *t)).collect::<Vec<_>>().join(" ");
         from.push((out.len() as u32, a.type_span(head)));
-        emit(&mut out, a, names, (d.0, d.1, &d.2), (s.0 as u32, s.1), cls, Some((ctx, class, ty(a, names, arg), given)))?;
+        emit(&mut out, a, names, (d.0, d.1, &d.2), (s.0 as u32, s.1), cls, Some((ctx, class, ty(a, names, arg), given)), syn)?;
     }
     Ok((out, from))
 }
@@ -255,15 +259,17 @@ fn ty_in(a: &Ast, names: &Interner, t: TypeId, s: &[(Sym, String)]) -> String {
     }
 }
 
-fn emit(
+#[allow(clippy::too_many_arguments)]
+fn emit<'a>(
     out: &mut String,
     a: &Ast,
     names: &Interner,
     // The data type, the module it is from and how that is written here.
-    (qual, b, d): (Sym, &Ast, &DataDecl),
+    (qual, b, d): (Sym, &'a Ast, &DataDecl),
     (strategy, via): (u32, u32),
     class: TypeId,
     head: Option<(String, String, String, Vec<String>)>,
+    syn: Synonyms<'a>,
 ) -> Result<(), Box<Diag>> {
     // `C t` of a class with several parameters.
     let head_con = if let Type::App(f, _) = a[class] { f } else { class };
@@ -364,7 +370,7 @@ fn emit(
             });
             let own = own.collect();
             let fields: Vec<Vec<TypeId>> = b.list(d.cons).map(|c| b.list(b[c].args).collect()).collect();
-            let mut w = Walk { a: b, v, own, next: 0, frames: vec![], at: 0 };
+            let mut w = Walk { a: b, syn, v, own, next: 0, frames: vec![], at: 0 };
             let bad = match cname {
                 "Functor" => w.functor(out, &cons, &fields),
                 "Foldable" => w.foldable(out, &cons, &fields),
@@ -387,7 +393,7 @@ fn emit(
                 _ => return Err(Box::new(Diag::new(a.type_span(class), "cannot derive `Generic1' for a type without parameters"))),
             };
             let mut functors = Vec::new();
-            if generic(out, b, names, d, &cons, module, &t, v, &sub, &mut functors).is_none() {
+            if generic(out, b, names, d, &cons, module, &t, v, &sub, &mut functors, syn).is_none() {
                 return Err(Box::new(Diag::new(a.type_span(class), format!("cannot derive `{cname}' for this type"))));
             }
             if !standalone {
@@ -420,53 +426,54 @@ fn emit(
 
 /// Code that follows the structure of field types to the last parameter.
 struct Walk<'a> {
+    /// The module that the types at hand are from.
     a: &'a Ast,
+    syn: Synonyms<'a>,
     v: Sym,
     own: Vec<Sym>,
     next: u32,
     /// Type synonyms that the walk is in: what their parameters are, and the place where
-    /// that was said.
-    frames: Vec<(Vec<(Sym, TypeId)>, usize)>,
+    /// that was said, with its module.
+    frames: Vec<(Vec<(Sym, TypeId)>, usize, &'a Ast)>,
     at: usize,
 }
 impl Walk<'_> {
-    /// What a type of this module's synonyms stands for, or a parameter of one. The caller
+    /// What a type synonym with its arguments stands for, or a parameter of one. The caller
     /// goes back to the old place.
     fn step(&mut self, t: TypeId) -> Option<TypeId> {
-        let a = self.a;
-        let (n, args): (Name, Vec<TypeId>) = match a[t] {
+        let from = self.a;
+        let (n, args): (Name, Vec<TypeId>) = match from[t] {
             Type::Var(v) if self.at > 0 => {
-                let (l, outer) = &self.frames[self.at - 1];
+                let (l, outer, a) = &self.frames[self.at - 1];
                 let t = l.iter().find(|x| x.0 == v)?.1;
                 self.at = *outer;
+                self.a = a;
                 return Some(t);
             }
-            Type::App(f, l) => match a[f] {
-                Type::Con(n) => (n, a.list(l).collect()),
+            Type::App(f, l) => match from[f] {
+                Type::Con(n) => (n, from.list(l).collect()),
                 _ => return None,
             },
             _ => return None,
         };
-        let (vars, to) = a.decls.iter().find_map(|d| match a[*d] {
-            Decl::TypeSyn(s, vars, to) if n.q == Sym(0) && s == n.n && vars.len as usize == args.len() => Some((vars, to)),
-            _ => None,
-        })?;
+        let (a, vars, to) = (self.syn)(from, n).filter(|s| s.1.len as usize == args.len())?;
         let vars = a.list(vars).map(|v| match a[v] {
             Type::Var(v) => v,
             Type::Kinded(v, _) => if let Type::Var(v) = a[v] { v } else { Sym(0) },
             _ => Sym(0),
         });
-        self.frames.push((vars.zip(args).collect(), self.at));
+        self.frames.push((vars.zip(args).collect(), self.at, from));
         self.at = self.frames.len();
+        self.a = a;
         Some(to)
     }
     /// `f` in what `t` stands for.
     fn through<T>(&mut self, t: TypeId, f: impl FnOnce(&mut Self, TypeId) -> T) -> Option<T> {
-        let old = (self.at, self.frames.len());
+        let old = (self.at, self.frames.len(), self.a);
         let u = self.step(t)?;
         let r = f(self, u);
         self.frames.truncate(old.1);
-        self.at = old.0;
+        (self.at, self.a) = (old.0, old.2);
         Some(r)
     }
     fn fresh(&mut self) -> String {
@@ -508,14 +515,15 @@ impl Walk<'_> {
                 let r = self.map(y, &format!("({e} {arg})"), contra)?;
                 format!("(\\{v} -> {r})")
             }
-            Type::Tuple(l) => {
+            Type::Tuple(l) | Type::Unboxed(l) => {
                 let ts: Vec<TypeId> = a.list(l).collect();
                 let vs: Vec<String> = ts.iter().map(|_| self.fresh()).collect();
                 let mut rs = Vec::new();
                 for (t, v) in ts.iter().zip(&vs) {
                     rs.push(self.map(*t, v, contra)?);
                 }
-                format!("(case {e} of {{ ({}) -> ({}) }})", vs.join(", "), rs.join(", "))
+                let (l, r) = if matches!(a[t], Type::Unboxed(_)) { ("(#", "#)") } else { ("(", ")") };
+                format!("(case {e} of {{ {l} {} {r} -> {l} {} {r} }})", vs.join(", "), rs.join(", "))
             }
             Type::Kinded(x, _) | Type::Bang(x) | Type::Forall(_, x) | Type::Qual(_, x) => self.map(x, e, contra)?,
             _ => {
@@ -547,14 +555,15 @@ impl Walk<'_> {
         }
         Some(match self.a[t] {
             Type::Var(_) => format!("(f {e} {z})"),
-            Type::Tuple(l) => {
+            Type::Tuple(l) | Type::Unboxed(l) => {
                 let ts: Vec<TypeId> = self.a.list(l).collect();
                 let vs: Vec<String> = ts.iter().map(|_| self.fresh()).collect();
                 let mut r = z.to_string();
                 for (t, v) in ts.iter().zip(&vs).rev() {
                     r = self.fold(*t, v, &r)?;
                 }
-                format!("(case {e} of {{ ({}) -> {r} }})", vs.join(", "))
+                let (a, b) = if matches!(self.a[t], Type::Unboxed(_)) { ("(#", "#)") } else { ("(", ")") };
+                format!("(case {e} of {{ {a} {} {b} -> {r} }})", vs.join(", "))
             }
             Type::Kinded(x, _) | Type::Bang(x) => self.fold(x, e, z)?,
             _ => {
@@ -952,7 +961,7 @@ fn field(w: &mut Walk, names: &Interner, t: TypeId, v: Option<Sym>, x: &str, sub
                     inner = Some(x);
                 }
             }
-            let mut w = Walk { a, v: inner?, own: vec![], next: 0, frames: vec![], at: 0 };
+            let mut w = Walk { a, syn: w.syn, v: inner?, own: vec![], next: 0, frames: vec![], at: 0 };
             return field(&mut w, names, to, inner, x, &more, functors);
         }
     }
@@ -994,8 +1003,8 @@ fn field(w: &mut Walk, names: &Interner, t: TypeId, v: Option<Sym>, x: &str, sub
 
 /// `v` is the last parameter for `Generic1`.
 #[allow(clippy::too_many_arguments)]
-fn generic(o: &mut String, a: &Ast, names: &Interner, d: &DataDecl, cons: &[C], module: &str, t: &str, v: Option<Sym>, sub: Subst, functors: &mut Vec<String>) -> Option<()> {
-    let mut w = Walk { a, v: v.unwrap_or(Sym(0)), own: vec![], next: 0, frames: vec![], at: 0 };
+fn generic<'a>(o: &mut String, a: &'a Ast, names: &Interner, d: &DataDecl, cons: &[C], module: &str, t: &str, v: Option<Sym>, sub: Subst, functors: &mut Vec<String>, syn: Synonyms<'a>) -> Option<()> {
+    let mut w = Walk { a, syn, v: v.unwrap_or(Sym(0)), own: vec![], next: 0, frames: vec![], at: 0 };
     let one = if v.is_some() { "1" } else { "" };
     let mut sums = Vec::new();
     let (mut from, mut to) = (String::new(), String::new());

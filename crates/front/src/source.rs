@@ -202,6 +202,14 @@ impl Cpp {
                             self.macros.insert(k.to_string(), (None, v.to_string()));
                         }
                     }
+                    if name == "ghcplatform.h" || name == "ghcconfig.h" {
+                        for (what, of) in PLATFORM {
+                            for on in ["BUILD", "HOST"] {
+                                self.macros.insert(format!("{of}_{on}_{what}"), (None, "1".into()));
+                                self.macros.insert(format!("{on}_{what}"), (None, format!("\"{of}\"")));
+                            }
+                        }
+                    }
                     // Headers of GHC only define what is built in here.
                     if !matches!(name, "MachDeps.h" | "ghcautoconf.h" | "ghcplatform.h" | "ghcconfig.h") {
                         self.depth += 1;
@@ -312,6 +320,13 @@ impl Cpp {
         if p.i < p.s.len() { Err(format!("cannot understand the condition `{s}'")) } else { Ok(v != 0) }
     }
 }
+
+/// What this runs on, and what it makes programs for, which is the same.
+const PLATFORM: [(&str, &str); 3] = [
+    ("ARCH", if cfg!(target_arch = "aarch64") { "aarch64" } else { "x86_64" }),
+    ("OS", if cfg!(target_os = "macos") { "darwin" } else { "linux" }),
+    ("VENDOR", if cfg!(target_os = "macos") { "apple" } else { "unknown" }),
+];
 
 /// Sizes and alignments of the types of `Foreign.Storable`.
 const MACH_DEPS: [(&str, &str); 33] = [

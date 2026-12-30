@@ -155,6 +155,8 @@ pub struct Checker<'a> {
     pub active: Vec<TvId>,
     /// What stuck family applications equal in the current scope.
     pub fam_is: Vec<(Ty, Ty)>,
+    /// The same for types that can never be equal: see `Scope::never`.
+    pub never: Vec<(Ty, Ty)>,
     /// Where the types that are being compared come from.
     pub span: Span,
     /// Converting the left side of an equation: `_` is any type.
@@ -287,10 +289,11 @@ pub fn resume_splices(done: Option<Checked>, h: &Hir, names: &mut Interner, main
         step_hidden: FxSet::default(),
         active: Vec::new(),
         fam_is: Vec::new(),
+        never: Vec::new(),
         span: Span::default(),
         wild: false,
         scope: ScopeId(0),
-        scopes: vec![Scope { parent: ScopeId(0), givens: Vec::new(), eqs: Vec::new(), fams: Vec::new(), closed_to: 0, any_eq: false, open: false, quantified: false, local: false, late: Vec::new() }],
+        scopes: vec![Scope { parent: ScopeId(0), givens: Vec::new(), eqs: Vec::new(), fams: Vec::new(), closed_to: 0, any_eq: false, open: false, quantified: false, local: false, late: Vec::new(), never: Vec::new() }],
         late: Vec::new(),
         any_late: false,
         heads: false,
@@ -571,7 +574,7 @@ impl<'a> Checker<'a> {
                     self.unify(l[0], w) && self.unify(l[1], r[0])
                 }
             }
-            (TyNode::Con(c, _), TyNode::Con(d, _)) if c != d => self.waits() && self.defer(a, b),
+            (TyNode::Con(c, _), TyNode::Con(d, _)) if c != d => self.said(a, b) || self.waits() && self.defer(a, b),
             (TyNode::Con(_, xs), TyNode::Con(_, ys)) => {
                 xs.len == ys.len && {
                     let (xs, ys) = (self.t.tys.vec(xs), self.t.tys.vec(ys));
@@ -631,8 +634,15 @@ impl<'a> Checker<'a> {
                 self.level -= 1;
                 ok
             }
-            _ => self.waits() && self.defer(a, b),
+            _ => self.said(a, b) || self.waits() && self.defer(a, b),
         }
+    }
+    /// Whether a pattern around says that these two are equal, which they never are.
+    fn said(&mut self, a: Ty, b: Ty) -> bool {
+        self.never.clone().into_iter().any(|(x, y)| {
+            let (x, y) = (self.norm(x), self.norm(y));
+            [(x, y), (y, x)].contains(&(self.norm(a), self.norm(b)))
+        })
     }
 
     /// `x + 2 ~ 5` says what `x` is, and `x + z ~ y + z` that `x` is `y`.
@@ -1904,7 +1914,7 @@ impl<'a> Checker<'a> {
     /// have their quantifiers in front, so those that nothing settled are put back.
     fn view_result(&mut self, e: EId, p: PId, scrutinee: Ty, r: Ty) -> Ty {
         let (HExpr::Var(f), HPat::Var(_)) = (self.h.exprs[e.0 as usize], self.h.pats[p.0 as usize]) else { return r };
-        let TyNode::Forall(vs, ..) = self.t.tys.node(self.t.var_ty.get(f.0 as usize).copied().unwrap_or(r)) else { return r };
+        let TyNode::Forall(vs, ..) = self.t.tys.node(self.t.var_ty.get(f.0 as usize).copied().filter(|t| t.0 != NO_TY).unwrap_or(r)) else { return r };
         let vs = self.t.tys.vec(vs);
         let steps = match self.t.insts.get(&e) {
             Some(l) if l.iter().all(|s| s.evs.is_empty()) => l,

@@ -70,6 +70,7 @@ import Data.Word
 import Foreign.ForeignPtr (ForeignPtr)
 import Foreign.Ptr (Ptr)
 import Numeric.Natural (Natural)
+import Shsc.Annotation (SpecConstrAnnotation (..))
 
 -- | Types whose values can be taken apart and built again child by child.
 -- A definition needs at least `gunfold`, `toConstr` and `dataTypeOf`, and
@@ -572,6 +573,8 @@ deriving instance Data Ordering
 deriving instance Data Void
 
 deriving instance Data Version
+
+deriving instance Data SpecConstrAnnotation
 
 deriving instance Data All
 

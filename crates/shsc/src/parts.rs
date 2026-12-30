@@ -2,7 +2,7 @@
 //! that was made before is not made again.
 use back::stg::{lower, Atom};
 use front::load::{Source, Unit};
-use front::saved::Place;
+use front::saved::{Held, Place};
 use mid::core::{Core, Form};
 use mid::parts::{show, split, Item, Parts, Shown};
 use std::path::{Path, PathBuf};
@@ -36,6 +36,8 @@ pub struct Objects {
     /// How many parts there are, and how many had to be made.
     pub parts: usize,
     pub new: usize,
+    /// Keeps `files` in place until they are linked.
+    pub _held: Option<Held>,
 }
 
 /// Compiles `c`. Nothing is done if `there` says that the program exists, by what stands for
@@ -63,6 +65,7 @@ fn all(parts: &Parts, place: Option<&Place>, check: bool, exports: Vec<(usize, S
     let ready = (0..n).filter(|i| waits[*i] == 0).collect();
     let work = Mutex::new(Work { ready, waits, left: n, done: (0..n).map(|_| None).collect(), new: 0, error: None });
     let (more, shown) = (Condvar::new(), RwLock::new(Shown::default()));
+    let held = place.map(|p| p.hold());
     let run = || loop {
         let p = {
             let mut w = work.lock().unwrap();
@@ -76,7 +79,7 @@ fn all(parts: &Parts, place: Option<&Place>, check: bool, exports: Vec<(usize, S
                 w = more.wait(w).unwrap();
             }
         };
-        let r = one(parts, p, &shown, place, check);
+        let r = one(parts, p, &shown, place.zip(held.as_ref()), check);
         let mut w = work.lock().unwrap();
         match r {
             Ok((m, new)) => {
@@ -114,7 +117,7 @@ fn all(parts: &Parts, place: Option<&Place>, check: bool, exports: Vec<(usize, S
     let symbol = |l| shown[l].0.symbol.clone();
     let exports: Vec<_> = exports.into_iter().map(|(at, name, kinds)| (symbol(&parts.keep[at]), name, kinds)).collect();
     let most = work.done.iter().flatten().map(|d| d.1).max().unwrap_or(0);
-    let mut o = Objects { code: vec![back::clif::glue(&symbol(&parts.main), &exports, most)], files: vec![], parts: n, new: work.new };
+    let mut o = Objects { code: vec![back::clif::glue(&symbol(&parts.main), &exports, most)], files: vec![], parts: n, new: work.new, _held: held };
     for (d, _) in work.done.into_iter().flatten() {
         match d {
             Object::File(f) => o.files.push(f),
@@ -128,10 +131,10 @@ fn all(parts: &Parts, place: Option<&Place>, check: bool, exports: Vec<(usize, S
 }
 
 /// Makes a part, unless it is there. Also tells whether it had to.
-fn one(parts: &Parts, p: usize, shown: &RwLock<Shown>, place: Option<&Place>, check: bool) -> Result<(Made, bool), String> {
+fn one(parts: &Parts, p: usize, shown: &RwLock<Shown>, place: Option<(&Place, &Held)>, check: bool) -> Result<(Made, bool), String> {
     let input = parts.input(p, &shown.read().unwrap());
     let key = input.key;
-    if let Some((b, file)) = place.and_then(|x| x.part(key)) {
+    if let Some((b, file)) = place.and_then(|x| x.0.part(key)).and_then(|(b, f)| Some((b, place?.1.keep(&f)?))) {
         let mut i = In::new(&b);
         return Ok((Made { items: Save::get(&mut i), most: u32::get(&mut i), object: Object::File(file) }, false));
     }
@@ -151,7 +154,7 @@ fn one(parts: &Parts, p: usize, shown: &RwLock<Shown>, place: Option<&Place>, ch
     let mut o = Out::default();
     items.put(&mut o);
     most.put(&mut o);
-    let object = match place.and_then(|x| x.keep_part(key, &o.bytes, &code)) {
+    let object = match place.and_then(|x| x.1.keep(&x.0.keep_part(key, &o.bytes, &code)?)) {
         Some(f) => Object::File(f),
         None => Object::Code(code),
     };

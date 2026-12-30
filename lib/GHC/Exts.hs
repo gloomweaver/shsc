@@ -44,8 +44,9 @@ import GHC.IsList
 import GHC.List (augment, build)
 import GHC.Magic
 import GHC.Prim
-import GHC.Types
+import GHC.Types hiding (IO, KindBndr, Module, Total, TrName, Type, TypeLitSort)
 import Shsc.Foreign (FunPtr (..), Ptr (..))
+import Shsc.Annotation (SpecConstrAnnotation (..))
 import Shsc.Std hiding (toList)
 
 maxTupleSize :: Int
@@ -60,7 +61,6 @@ breakpointCond _ r = r
 traceEvent :: String -> IO ()
 traceEvent _ = return ()
 
-data SpecConstrAnnotation = NoSpecConstr | ForceSpecConstr deriving (Eq)
 
 currentCallStack :: IO [String]
 currentCallStack = return []

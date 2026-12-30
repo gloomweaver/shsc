@@ -118,6 +118,8 @@ pub struct Simp<'a, 'b> {
     large: u32,
     /// Finished loops that go through a list or the like.
     walks: FxMap<V, Walk>,
+    /// By first field: what was taken apart to get it, and the constructor with its fields.
+    boxes: FxMap<V, (V, E)>,
     /// Size of the rounds of such loops that are being written out.
     written: u32,
 }
@@ -218,6 +220,7 @@ impl<'a, 'b> Simp<'a, 'b> {
             last: false,
             large: 0,
             walks: FxMap::default(),
+            boxes: FxMap::default(),
             written: 0,
         }
     }
@@ -272,6 +275,7 @@ impl<'a, 'b> Simp<'a, 'b> {
         self.unf.clear();
         self.ren.clear();
         self.walks.clear();
+        self.boxes.clear();
     }
 
     fn round(&mut self) {
@@ -904,6 +908,83 @@ impl<'a, 'b> Simp<'a, 'b> {
         self.t.local(self.c, call);
         call
     }
+    /// The body of a function: `let k = \x -> a in \y -> b` becomes `\y -> let k = .. in b`, so
+    /// that calls with all arguments build no function in between. Only behind bindings
+    /// that cost no more than their memory, and `case` of variables.
+    fn parameters_first(&mut self, e: E) -> E {
+        let mut path = Vec::new();
+        let mut at = e;
+        let end = loop {
+            at = match self.c.at(at) {
+                CE::Let(_, r, b) if self.only_memory(r) => b,
+                CE::Rec(_, rs, b) if self.c.list(rs).all(|r| self.only_memory(r)) => b,
+                CE::Case(s, _, _, alts) if alts.len == 1 && matches!(self.c.at(s), CE::Var(_)) => {
+                    let a = self.c.alts(alts)[0];
+                    if a.tvs.len > 0 {
+                        return e;
+                    }
+                    a.body
+                }
+                CE::App(..) | CE::TyApp(..) if !path.is_empty() => {
+                    let x = self.saturate(at);
+                    if x == at {
+                        return e;
+                    }
+                    break x;
+                }
+                CE::Lam(..) | CE::TyLam(..) if !path.is_empty() => break at,
+                _ => return e,
+            };
+            path.push(at);
+        };
+        if self.params(end) == 0 {
+            return e;
+        }
+        // The nodes on the way, from the outside: `e` and all but the last of `path`.
+        let last = path.len() - 1;
+        let mut heads = Vec::new();
+        let mut b = end;
+        while let CE::Lam(..) | CE::TyLam(..) = self.c.at(b) {
+            heads.push(b);
+            b = match self.c.at(b) {
+                CE::Lam(_, x) | CE::TyLam(_, x) => x,
+                _ => unreachable!(),
+            };
+        }
+        for i in (0..=last).rev() {
+            let node = if i == 0 { e } else { path[i - 1] };
+            b = match self.c.at(node) {
+                CE::Let(v, r, _) => self.c.e(CE::Let(v, r, b)),
+                CE::Rec(vs, rs, _) => self.c.e(CE::Rec(vs, rs, b)),
+                CE::Case(s, w, _, alts) => {
+                    let a = self.c.alts(alts)[0];
+                    let t = self.c.type_of(b);
+                    self.c.case(s, w, t, &[Alt { body: b, ..a }])
+                }
+                _ => unreachable!(),
+            };
+        }
+        for h in heads.into_iter().rev() {
+            b = match self.c.at(h) {
+                CE::Lam(vs, _) => {
+                    let vs = self.c.vec(vs);
+                    self.c.lam(&vs, b)
+                }
+                CE::TyLam(vs, _) => self.c.e(CE::TyLam(vs, b)),
+                _ => unreachable!(),
+            };
+        }
+        b
+    }
+    fn only_memory(&self, e: E) -> bool {
+        match self.c.at(e) {
+            CE::Lam(..) => true,
+            CE::TyLam(_, b) => self.only_memory(b),
+            CE::Con(_, _, l) => self.c.list(l).all(|a| self.trivial(a) || self.only_memory(a)),
+            CE::App(_, l) => self.spine(e).is_some_and(|(v, n)| self.arity(v) > n) && self.c.list(l).all(|a| self.trivial(a) || self.only_memory(a)),
+            _ => self.trivial(e),
+        }
+    }
     /// Names the arguments of a partial application that take work, so that
     /// the application itself can be repeated freely.
     fn share(&mut self, e: E, wraps: &mut Vec<Wrap>) -> E {
@@ -1042,6 +1123,11 @@ impl<'a, 'b> Simp<'a, 'b> {
                     return self.known_con(c, tys, args, b, alts, dup, n);
                 }
                 let args: Vec<E> = self.c.vec(l).into_iter().map(|a| self.arg(a)).collect();
+                if let Some(v) = self.taken_apart(c, tys, &args) {
+                    // A use that was not there before: the binder has to stay.
+                    self.t.occ[v.0 as usize] = occur::Occ { n: 2, in_lam: true, tail: u32::MAX };
+                    return self.c.var(v);
+                }
                 let l = self.c.mk(&args);
                 self.c.e(CE::Con(c, tys, l))
             }
@@ -1063,6 +1149,14 @@ impl<'a, 'b> Simp<'a, 'b> {
                 self.jump(j, l, t, k)
             }
         }
+    }
+    /// `case x of b { K u -> .. K u .. }`: the second `K u` is `b`.
+    fn taken_apart(&self, c: ConId, tys: List<Ty>, args: &[E]) -> Option<V> {
+        let CE::Var(u) = self.c.at(*args.first()?) else { return None };
+        let (b, x) = *self.boxes.get(&u)?;
+        let CE::Con(k, ts, l) = self.c.at(x) else { return None };
+        let same = |(a, b): (&E, E)| matches!((self.c.at(*a), self.c.at(b)), (CE::Var(v), CE::Var(w)) if v == w);
+        (k == c && self.c.list(ts).eq(self.c.list(tys)) && l.len as usize == args.len() && args.iter().zip(self.c.list(l)).all(same)).then_some(b)
     }
     /// Do the type arguments of `f` use any of the variables?
     fn free_in(&self, vs: List<TvId>, mut f: E) -> bool {
@@ -1143,6 +1237,7 @@ impl<'a, 'b> Simp<'a, 'b> {
             }
             let body = self.simp(b, STOP);
             let body = self.eta(body, true);
+            let body = self.parameters_first(body);
             let e = self.c.lam(&vs[i..], body);
             self.rebuild(e, k)
         };
@@ -1766,7 +1861,15 @@ impl<'a, 'b> Simp<'a, 'b> {
                 for a in self.c.alts(alts).to_vec() {
                     let vs = self.c.vec(a.vars);
                     self.alt_def(&a, b, bt, None);
+                    if let (false, Some(u)) = (bocc, vs.first()) {
+                        // The join point gets the fields only.
+                        self.boxes.remove(u);
+                    }
                     let body = self.simp(a.body, n);
+                    if let Some(u) = vs.first() {
+                        // It has another name for `b`, should it be looked at again.
+                        self.boxes.remove(u);
+                    }
                     if self.size(body, 6) <= 3 && !bocc {
                         out.push(Alt { body, ..a });
                         continue;
@@ -1874,7 +1977,11 @@ impl<'a, 'b> Simp<'a, 'b> {
                     tys.extend(self.c.vec(a.tvs).into_iter().map(|v| self.c.tys.var(v)));
                     let args: Vec<E> = vs.iter().map(|v| self.c.var(*v)).collect();
                     let (tys, args) = (self.c.mk_tys(&tys), self.c.mk(&args));
-                    Def::Value(self.c.e(CE::Con(k, tys, args)))
+                    let e = self.c.e(CE::Con(k, tys, args));
+                    if let Some(u) = vs.first() {
+                        self.boxes.insert(*u, (b, e));
+                    }
+                    Def::Value(e)
                 } else {
                     Def::Evaluated
                 }
@@ -1898,6 +2005,10 @@ impl<'a, 'b> Simp<'a, 'b> {
         // The fields as variables, then the constructor itself if it is used.
         let mut wraps = Vec::new();
         let mut fields = self.c.vec(a.vars);
+        if let Some(u) = fields.first() {
+            // The case may have been looked at before, when it had a box to offer.
+            self.boxes.remove(u);
+        }
         if a.con == AltCon::Default {
             if self.occ(b).n == 0 {
                 return self.simp(a.body, k);
@@ -2223,6 +2334,16 @@ impl<'a, 'b> Simp<'a, 'b> {
             }
         }
         if let Some(u) = self.unf[v.0 as usize] {
+            // A method that only gets its dictionaries here, as in the dictionary of an
+            // instance: a copy under a name of its own keeps the INLINE pragma. As long as
+            // the dictionaries are not known it stays a call.
+            if self.c.vars[v.0 as usize].inline > 1 && self.only_dicts(&u, k) {
+                if let Some((w, k)) = self.specialise(v, &u, k) {
+                    return self.call(w, k);
+                }
+                let e = self.c.var(v);
+                return self.rebuild(e, k);
+            }
             if self.wants_inline(v, &u, k) {
                 self.depth += 1;
                 self.large += (u.size > SMALL && self.c.vars[v.0 as usize].inline > 0) as u32;
@@ -2376,7 +2497,8 @@ impl<'a, 'b> Simp<'a, 'b> {
         if u.arity == 0 {
             // Constants keep their identity; aliases do not.
             return self.trivial(u.rhs) && !matches!(self.c.at(u.rhs), CE::Con(..))
-                || matches!(self.c.at(u.rhs), CE::TyLam(..)) && self.trivial(self.peel(u.rhs).2);
+                || matches!(self.c.at(u.rhs), CE::TyLam(..)) && self.trivial(self.peel(u.rhs).2)
+                || n > 0 && self.partial(self.peel(u.rhs).2);
         }
         let inline = self.c.vars[v.0 as usize].inline;
         if n < u.arity {
@@ -2410,6 +2532,20 @@ impl<'a, 'b> Simp<'a, 'b> {
         let looked_at = matches!(self.ks[after.0 as usize], K::Sel(..));
         let gain = if u.builds && looked_at { BUILDS } else if sel { 6 } else { 0 } + self.gain(u, k);
         u.size <= SMALL + gain
+    }
+    fn only_dicts(&self, u: &Unf, k: KId) -> bool {
+        if u.rhs.0 == NONE {
+            // The function of another part.
+            return false;
+        }
+        let (_, ps, _) = self.peel(u.rhs);
+        let n = self.args_in(k).0;
+        n > 0 && n <= ps.len && self.c.list(ps).take(n as usize).all(|p| self.c.var_rep(p) == Rep::Dict)
+    }
+    /// `f = g x` for a `g` that takes more: `f y` is `g x y`.
+    fn partial(&self, e: E) -> bool {
+        matches!(self.c.at(e), CE::App(_, l) if self.c.list(l).all(|a| self.trivial(a)))
+            && self.spine(e).is_some_and(|(g, m)| self.arity(g) > m)
     }
     /// How much is known about arguments that matter.
     fn gain(&self, u: &Unf, k: KId) -> u32 {

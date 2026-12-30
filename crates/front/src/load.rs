@@ -923,7 +923,33 @@ impl<'a> Loader<'a> {
     }
 
     /// A data type by name in these modules or in what they import.
-    fn data_type(&self, ast: &Ast, deps: &[usize], Name { q, n }: Name, head: syntax::ast::TypeId) -> Option<(&Ast, syntax::ast::DataDecl)> {
+    fn data_type(&self, ast: &Ast, deps: &[usize], n: Name, head: syntax::ast::TypeId) -> Option<(&Ast, syntax::ast::DataDecl)> {
+        self.declared(ast, deps, n, |b, d| match b[d] {
+            syntax::ast::Decl::Data(i) if b.data[i as usize].name == n.n => Some(b.data[i as usize]),
+            syntax::ast::Decl::DataInst(i) if b.data[i as usize].name == n.n && derive::same_args(ast, self.names, head, b, &b.data[i as usize]) => {
+                Some(b.data[i as usize])
+            }
+            _ => None,
+        })
+    }
+    /// The type synonym that a name in module `at` means. `ast` is the one that is being
+    /// loaded and imports `deps`.
+    fn synonym<'b>(&'b self, ast: &'b Ast, deps: &'b [usize], at: &'b Ast, n: Name) -> Option<(&'b Ast, syntax::ast::List<syntax::ast::TypeId>, syntax::ast::TypeId)> {
+        // Another type of the name ends the search.
+        let find = |b: &Ast, d: syntax::ast::DeclId| match b[d] {
+            syntax::ast::Decl::TypeSyn(s, vars, to) if s == n.n => Some(Some((vars, to))),
+            syntax::ast::Decl::Data(i) if b.data[i as usize].name == n.n => Some(None),
+            _ => None,
+        };
+        if let Some(own) = (n.q == Sym(0)).then(|| at.decls.iter().find_map(|d| find(at, *d))).flatten() {
+            return own.map(|(vars, to)| (at, vars, to));
+        }
+        let deps = if std::ptr::eq(at, ast) { deps } else { &self.mods.iter().find(|m| std::ptr::eq(&m.ast, at))?.deps };
+        let (b, s) = self.declared(at, deps, n, find)?;
+        s.map(|(vars, to)| (b, vars, to))
+    }
+    /// The first declaration that `pick` takes in the modules that a name can be from.
+    fn declared<T>(&self, ast: &Ast, deps: &[usize], Name { q, n }: Name, pick: impl Fn(&Ast, syntax::ast::DeclId) -> Option<T>) -> Option<(&Ast, T)> {
         // Imports that bring the name into scope, then the implicit Prelude.
         let has = |i: &syntax::ast::Import| {
             (if q == Sym(0) { !i.qualified } else { i.alias.unwrap_or(i.module) == q })
@@ -937,13 +963,8 @@ impl<'a> Loader<'a> {
                 continue;
             }
             let m = &self.mods[m];
-            for d in &m.ast.decls {
-                let i = match m.ast[*d] {
-                    syntax::ast::Decl::Data(i) if m.ast.data[i as usize].name == n => i,
-                    syntax::ast::Decl::DataInst(i) if m.ast.data[i as usize].name == n && derive::same_args(ast, self.names, head, &m.ast, &m.ast.data[i as usize]) => i,
-                    _ => continue,
-                };
-                return Some((&m.ast, m.ast.data[i as usize]));
+            if let Some(d) = m.ast.decls.iter().find_map(|d| pick(&m.ast, *d)) {
+                return Some((&m.ast, d));
             }
             todo.extend(&m.deps);
         }
@@ -952,7 +973,7 @@ impl<'a> Loader<'a> {
 
     /// The instances that `deriving` asks for, as a module's second part.
     pub fn derived(&mut self, file: &str, src: &str, ast: &Ast, deps: &[usize], also: &mut Vec<usize>) -> Result<Option<Ast>, String> {
-        Ok(match derive::instances(ast, self.names, |n, t| self.data_type(ast, deps, n, t)) {
+        Ok(match derive::instances(ast, self.names, |n, t| self.data_type(ast, deps, n, t), &|at, n| self.synonym(ast, deps, at, n)) {
             Err(e) if self.recover => {
                 self.errors.push((file.to_string(), *e));
                 None
@@ -960,9 +981,13 @@ impl<'a> Loader<'a> {
             Err(e) => return Err(e.show(file, src)),
             Ok((text, _)) if text.is_empty() => None,
             Ok((text, from)) => {
-                let quotes = ["TemplateHaskellQuotes", "MagicHash"].map(String::from);
-                let exts = if text.contains("[|") { &quotes[..] } else { &quotes[1..] };
-                let mut lexed = lexer::lex_with(&text, self.names, &self.reserved, exts);
+                let mut exts = vec!["MagicHash".to_string()];
+                for (part, ext) in [("[|", "TemplateHaskellQuotes"), ("(# ", "UnboxedTuples")] {
+                    if text.contains(part) {
+                        exts.push(ext.into());
+                    }
+                }
+                let mut lexed = lexer::lex_with(&text, self.names, &self.reserved, &exts);
                 match parser::parse(&mut lexed, self.names) {
                     Err(_) if self.recover => None,
                     Err(e) => return Err(format!("internal error in derived code: {}", e.render(file, &text))),
