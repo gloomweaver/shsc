@@ -2246,6 +2246,16 @@ impl<'a, 'b> Simp<'a, 'b> {
             }
         }
         if let Some(u) = self.unf[v.0 as usize] {
+            // A method that only gets its dictionaries here, as in the dictionary of an
+            // instance: a copy under a name of its own keeps the INLINE pragma. As long as
+            // the dictionaries are not known it stays a call.
+            if self.c.vars[v.0 as usize].inline > 1 && self.only_dicts(&u, k) {
+                if let Some((w, k)) = self.specialise(v, &u, k) {
+                    return self.call(w, k);
+                }
+                let e = self.c.var(v);
+                return self.rebuild(e, k);
+            }
             if self.wants_inline(v, &u, k) {
                 self.depth += 1;
                 self.large += (u.size > SMALL && self.c.vars[v.0 as usize].inline > 0) as u32;
@@ -2434,6 +2444,11 @@ impl<'a, 'b> Simp<'a, 'b> {
         let looked_at = matches!(self.ks[after.0 as usize], K::Sel(..));
         let gain = if u.builds && looked_at { BUILDS } else if sel { 6 } else { 0 } + self.gain(u, k);
         u.size <= SMALL + gain
+    }
+    fn only_dicts(&self, u: &Unf, k: KId) -> bool {
+        let (_, ps, _) = self.peel(u.rhs);
+        let n = self.args_in(k).0;
+        n > 0 && n <= ps.len && self.c.list(ps).take(n as usize).all(|p| self.c.var_rep(p) == Rep::Dict)
     }
     /// `f = g x` for a `g` that takes more: `f y` is `g x y`.
     fn partial(&self, e: E) -> bool {
