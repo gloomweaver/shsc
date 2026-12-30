@@ -3014,6 +3014,11 @@ impl<'a> Renamer<'a> {
         let mut typed: Vec<Vec<usize>> = Vec::with_capacity(raw.len());
         // Which ones use a variable from outside that is not closed.
         let mut open = vec![false; raw.len()];
+        if self.mono && !top {
+            // Known here already for what is defined inside of these.
+            let h = &self.h;
+            self.closed.extend(vars.iter().filter(|v| h.sigs.contains_key(v)));
+        }
         for (i, b) in raw.iter().enumerate() {
             let mark = self.uses.len();
             ids.push(match b {

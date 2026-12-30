@@ -1090,7 +1090,10 @@ fn data(o: &mut String, a: &Ast, names: &Interner, d: &DataDecl, cons: &[C], mod
         let e = vs.iter().fold(format!("z' {}", c.head), |e, v| format!("k' ({e}) {v}"));
         let _ = writeln!(o, "{}gfoldl k' z' {} = {e}", if i == 0 { "" } else { "; " }, c.pat("a"));
     }
-    if !cons.is_empty() {
+    if let [c] = cons {
+        // A newtype has no tag of its own.
+        let _ = writeln!(o, "; toConstr x'@{} = D'.indexConstr (D'.dataTypeOf x') 1", c.pat("_a"));
+    } else if !cons.is_empty() {
         let _ = writeln!(o, "; toConstr x' = D'.indexConstr (D'.dataTypeOf x') (B'.tagOf x' B'.+ 1)");
     }
     let _ = write!(o, "; gunfold k' z' c' = case D'.constrIndex c' of {{ ");

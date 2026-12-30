@@ -32,6 +32,8 @@ pub enum Ev {
     Inst(InstId, Vec<Ty>, Vec<EvId>),
     /// `Typeable` of a constructor applied to arguments with their evidence.
     Typeable(TyConId, Vec<EvId>),
+    /// `Typeable` of a constraint.
+    TypeableClass(ClassId, Vec<EvId>),
     /// `Typeable` of an application, from both parts.
     TypeableApp(EvId, EvId),
     /// `Typeable` of an unknown literal, from its `KnownNat` or the like.
@@ -2539,7 +2541,7 @@ syntax::save_plain!(EvId, DictVar, ScopeId, Meta);
 syntax::save_enum! {
     Ev {
         0 Unsolved, 1 Given(a), 2 Super(a, b), 3 Inst(a, b, c), 4 Typeable(a, b), 5 TypeableApp(a, b), 6 Lit(a), 7 WithDict(a),
-        8 Abs(a, b, c), 9 App(a, b, c, d), 10 Cast(a, b), 11 Coercible(a), 12 Same(a), 13 Field(a, b, c), 14 TypeableKnown(a, b),
+        8 Abs(a, b, c), 9 App(a, b, c, d), 10 Cast(a, b), 11 Coercible(a), 12 Same(a), 13 Field(a, b, c), 14 TypeableKnown(a, b), 15 TypeableClass(a, b),
     }
 }
 syntax::save_struct! {

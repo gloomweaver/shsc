@@ -845,7 +845,7 @@ impl Ds<'_> {
                 }
                 self.shared(e)
             }
-            Ev::Typeable(..) | Ev::TypeableApp(..) | Ev::TypeableKnown(..) | Ev::Lit(_) | Ev::WithDict(_) | Ev::Field(..) => self.shared(e),
+            Ev::Typeable(..) | Ev::TypeableApp(..) | Ev::TypeableClass(..) | Ev::TypeableKnown(..) | Ev::Lit(_) | Ev::WithDict(_) | Ev::Field(..) => self.shared(e),
             Ev::Coercible(p) => {
                 let p = self.ty(p);
                 let TyNode::Dict(cls, l) = self.c.tys.node(p) else { unreachable!() };
@@ -875,7 +875,7 @@ impl Ds<'_> {
         let b = match self.t.evs[e.0 as usize].clone() {
             Ev::Given(_) | Ev::Abs(..) | Ev::App(..) => true,
             Ev::Super(e, _) | Ev::Same(e) | Ev::Cast(e, _) | Ev::TypeableKnown(e, _) => self.by_given(e),
-            Ev::Inst(_, _, es) | Ev::Typeable(_, es) => es.into_iter().any(|e| self.by_given(e)),
+            Ev::Inst(_, _, es) | Ev::Typeable(_, es) | Ev::TypeableClass(_, es) => es.into_iter().any(|e| self.by_given(e)),
             Ev::TypeableApp(a, b) => self.by_given(a) || self.by_given(b),
             Ev::Lit(_) | Ev::WithDict(_) | Ev::Field(..) | Ev::Coercible(_) | Ev::Unsolved => false,
         };
@@ -949,6 +949,13 @@ impl Ds<'_> {
                 let args: Vec<E> = evs.into_iter().map(|e| self.type_rep(e)).collect();
                 // Types of the same name in two modules are not the same.
                 let t = self.h.tycon(tc);
+                let name = format!("{}|{}", self.c.names.str(self.h.modules[t.module.0 as usize].name), self.c.names.str(t.name));
+                let r = self.con_rep(&name, &args);
+                self.typeable_dict(e, r)
+            }
+            Ev::TypeableClass(c, evs) => {
+                let args: Vec<E> = evs.into_iter().map(|e| self.type_rep(e)).collect();
+                let t = self.h.class(c);
                 let name = format!("{}|{}", self.c.names.str(self.h.modules[t.module.0 as usize].name), self.c.names.str(t.name));
                 let r = self.con_rep(&name, &args);
                 self.typeable_dict(e, r)
@@ -1114,14 +1121,19 @@ impl Ds<'_> {
                 let args: Vec<Ty> = args.into_iter().map(|a| self.c.tys.subst(a, &s)).collect();
                 self.c.tys.dict(self.h.insts[i.0 as usize].class, &args)
             }
-            Ev::Typeable(tc, evs) => {
+            ev @ (Ev::Typeable(..) | Ev::TypeableClass(..)) => {
+                let (Ev::Typeable(_, evs) | Ev::TypeableClass(_, evs)) = &ev else { unreachable!() };
                 let mut args = Vec::new();
                 for e in evs {
-                    let p = self.ev_ty(e);
+                    let p = self.ev_ty(*e);
                     let TyNode::Dict(_, l) = self.c.tys.node(p) else { unreachable!() };
                     args.push(self.c.tys.vec(l)[0]);
                 }
-                let t = self.c.tys.con(tc, &args);
+                let t = match ev {
+                    Ev::TypeableClass(c, _) => self.c.tys.dict(c, &args),
+                    Ev::Typeable(tc, _) => self.c.tys.con(tc, &args),
+                    _ => unreachable!(),
+                };
                 self.c.tys.dict(self.h.known.c_typeable, &[t])
             }
             Ev::TypeableApp(f, x) => {

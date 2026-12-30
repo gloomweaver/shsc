@@ -1246,6 +1246,12 @@ impl Checker<'_> {
             return Outcome::Done;
         }
         match self.t.tys.node(t) {
+            // A constraint used as a type.
+            TyNode::Dict(d, l) => {
+                let evs = self.t.tys.vec(l).into_iter().map(|a| self.want_class(c, a, w.span)).collect();
+                self.t.evs[w.ev.0 as usize] = Ev::TypeableClass(d, evs);
+                Outcome::Done
+            }
             TyNode::Lit(_) => {
                 self.t.evs[w.ev.0 as usize] = Ev::Lit(self.t.tys.dict(c, &[t]));
                 Outcome::Done
@@ -1812,12 +1818,12 @@ impl Checker<'_> {
             }
             if is_data {
                 let kinds = &self.h.tycon(tc).kinds;
-                for (i, t) in targs.iter().enumerate() {
-                    // Not for `s` of `T (s :: Scheme)`.
-                    if kinds.get(i).is_some_and(|k| matches!(self.plain_kind(*k), crate::hir::Kind::Con(_))) {
-                        continue;
-                    }
-                    if matches!(self.t.tys.node(*t), TyNode::Var(_)) && !heads.contains(t) {
+                // Not when one of them is no type, like `s` of `T (s :: Scheme)`.
+                let other = targs.iter().enumerate().any(|(i, t)| {
+                    heads.contains(t) || kinds.get(i).is_some_and(|k| !matches!(self.plain_kind(*k), Kind::Unknown | Kind::Type))
+                });
+                for t in targs.iter().filter(|_| !other) {
+                    if matches!(self.t.tys.node(*t), TyNode::Var(_)) {
                         preds.push(self.t.tys.dict(inst.class, &[*t]));
                     }
                 }
