@@ -491,6 +491,22 @@ struct Made {
     relocs: Vec<ModuleReloc>,
 }
 
+/// Returns by a jump, as `frames::RETURN` does and for the same reason.
+fn far_returns(mut code: Vec<u8>) -> Vec<u8> {
+    /// ldp x29, x30, [sp], #16 and ret.
+    const END: [u8; 8] = [0xfd, 0x7b, 0xc1, 0xa8, 0xc0, 0x03, 0x5f, 0xd6];
+    /// br x30
+    const JUMP: [u8; 4] = [0xc0, 0x03, 0x1f, 0xd6];
+    if cfg!(target_arch = "aarch64") {
+        for i in (4..code.len().saturating_sub(3)).step_by(4) {
+            if code[i - 4..i + 4] == END {
+                code[i..i + 4].copy_from_slice(&JUMP);
+            }
+        }
+    }
+    code
+}
+
 fn make(
     p: &Program,
     ids: &Ids,
@@ -561,7 +577,7 @@ fn make(
     let code = ctx.compiled_code().unwrap();
     let relocs =
         code.buffer.relocs().iter().map(|r| ModuleReloc::from_mach_reloc(r, &ctx.func, func)).collect();
-    Made { func, align: code.buffer.min_alignment as u64, bytes: code.code_buffer().to_vec(), relocs }
+    Made { func, align: code.buffer.min_alignment as u64, bytes: far_returns(code.code_buffer().to_vec()), relocs }
 }
 
 /// Where the value of an expression goes.

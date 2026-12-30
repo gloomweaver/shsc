@@ -15,7 +15,13 @@ use std::fmt::Write;
 /// Labels that end up in no symbol table. Those for macOS must be known to the
 /// linker, as another section refers to them.
 const LOCAL: &str = if cfg!(target_os = "macos") { "l" } else { ".L" };
-const SECTION: &str = if cfg!(target_os = "macos") { "__DATA,__hs_frames,regular,live_support" } else { "hs_frames,\"a\",@progbits" };
+const SECTION: &str =
+    if cfg!(target_os = "macos") { "__DATA,__hs_frames,regular,live_support" } else { "hs_frames,\"a\",@progbits" };
+
+/// How functions return. Processors predict where `ret` goes from the last few dozen
+/// calls. Lazy evaluation is often nested deeper than that, and then every return is
+/// a wrong guess. The prediction of other jumps has no such limit.
+const RETURN: &str = "\tbr\tx30";
 
 pub fn annotate(asm: &str) -> String {
     let mut o = String::with_capacity(asm.len() + asm.len() / 8);
@@ -42,7 +48,7 @@ pub fn annotate(asm: &str) -> String {
         let body = &lines[i..i + end];
         let mut dead = dead_words(body).unwrap_or_default().into_iter().peekable();
         for (k, l) in body.iter().enumerate() {
-            o.push_str(l);
+            o.push_str(if *l == "\tret" { RETURN } else { l });
             o.push('\n');
             if let Some((_, d)) = dead.next_if(|d| d.0 == k) {
                 if cfg!(target_os = "macos") {
@@ -158,11 +164,7 @@ fn insn<'a>(line: &'a str, size: i64, tables: bool) -> Option<Insn<'a>> {
     }
     // Making and removing the frame.
     let saves = size;
-    let made = [
-        format!("sp, sp, #{}", size + 16),
-        format!("x29, x30, [sp, #{saves}]"),
-        format!("x29, sp, #{saves}"),
-    ];
+    let made = [format!("sp, sp, #{}", size + 16), format!("x29, x30, [sp, #{saves}]"), format!("x29, sp, #{saves}")];
     if made.iter().any(|m| m == args) && matches!(op, "sub" | "add" | "stp" | "ldp") {
         return Some(x);
     }

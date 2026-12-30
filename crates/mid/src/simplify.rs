@@ -114,6 +114,22 @@ pub struct Simp<'a, 'b> {
     last: bool,
     /// How often this round put a larger function in place because of a pragma.
     large: u32,
+    /// Finished loops that go through a list or the like.
+    walks: FxMap<V, Walk>,
+    /// Size of the rounds of such loops that are being written out.
+    written: u32,
+}
+
+/// A loop that takes apart one of its arguments first and calls itself only with
+/// a field of that, always the same one.
+#[derive(Clone, Copy)]
+struct Walk {
+    /// The function; for a join point its parameters and body.
+    fun: E,
+    size: u32,
+    at: usize,
+    con: ConId,
+    field: usize,
 }
 
 /// Was there already.
@@ -129,6 +145,10 @@ const SMALL: u32 = 12;
 const INLINE: u32 = 70;
 /// How many more rounds there may be because of them.
 const EXTRA: u32 = 4;
+/// Longest list written out in the program whose loops are written out too, and how
+/// large that may get.
+const ITEMS: u32 = 16;
+const WRITTEN: u32 = 160;
 
 pub fn simplify(c: &mut Core, rounds: u32) {
     let mut s = Simp {
@@ -148,6 +168,8 @@ pub fn simplify(c: &mut Core, rounds: u32) {
         left: vec![],
         last: false,
         large: 0,
+        walks: FxMap::default(),
+        written: 0,
     };
     s.start();
     // What an INLINE pragma brings in takes a few rounds to come apart.
@@ -215,6 +237,7 @@ impl Simp<'_, '_> {
         self.sub.clear();
         self.unf.clear();
         self.ren.clear();
+        self.walks.clear();
     }
 
     fn round(&mut self) {
@@ -232,7 +255,11 @@ impl Simp<'_, '_> {
                 // Dictionaries and their builders should stay transparent.
                 let (_, _, b) = self.peel(*e);
                 let n = self.size(*e, 500);
-                if self.is_dict(b) { 0 } else { n + 1 }
+                if self.is_dict(b) {
+                    0
+                } else {
+                    n + 1
+                }
             })
             .collect();
         for r in &mut a.refs {
@@ -376,6 +403,9 @@ impl Simp<'_, '_> {
         // Copies of it need occurrence counts that are right.
         self.t.local(self.c, e);
         self.unf[v.0 as usize] = Some(unf);
+        if breaker {
+            self.walk(v, e);
+        }
     }
     fn lifted(&mut self, e: E) -> bool {
         let t = self.c.type_of(e);
@@ -519,7 +549,11 @@ impl Simp<'_, '_> {
     }
     fn cv(&self, v: V) -> V {
         let (e, w) = self.ren[v.0 as usize];
-        if e == self.epoch { w } else { v }
+        if e == self.epoch {
+            w
+        } else {
+            v
+        }
     }
     fn bind_copy(&mut self, v: V, tvs: &[(TvId, Ty)]) -> V {
         let var = self.c.vars[v.0 as usize];
@@ -665,7 +699,9 @@ impl Simp<'_, '_> {
             return e;
         }
         let mut wraps = Vec::new();
-        let e = if under { e } else {
+        let e = if under {
+            e
+        } else {
             let x = self.share(e, &mut wraps);
             if x == e && !self.cheap(e) {
                 return e;
@@ -909,7 +945,10 @@ impl Simp<'_, '_> {
                 if let CE::TyApp(f, ts) = self.c.at(b) {
                     let same = |s: &Self| {
                         ts.len == vs.len
-                            && s.c.list(ts).zip(s.c.list(vs)).all(|(t, v)| matches!(s.c.tys.node(t), TyNode::Var(w) if w == v))
+                            && s.c
+                                .list(ts)
+                                .zip(s.c.list(vs))
+                                .all(|(t, v)| matches!(s.c.tys.node(t), TyNode::Var(w) if w == v))
                     };
                     if self.trivial(f) && same(self) && !self.free_in(vs, f) {
                         return match self.c.at(f) {
@@ -962,7 +1001,11 @@ impl Simp<'_, '_> {
     /// An argument on its own.
     fn arg(&mut self, a: E) -> E {
         let x = self.simp(a, STOP);
-        if self.trivial(x) { x } else { self.eta(x, false) }
+        if self.trivial(x) {
+            x
+        } else {
+            self.eta(x, false)
+        }
     }
 
     fn wrap(&mut self, ws: Vec<Wrap>, mut e: E) -> E {
@@ -1130,6 +1173,20 @@ impl Simp<'_, '_> {
                 Def::Fun(r)
             }
             CE::Lam(..) => Def::Arity(self.params(r)),
+            // `let p = f x` for an `f` that takes more: `p y` is `f x y`.
+            CE::App(f, l)
+                if matches!(self.c.at(self.head(f)), CE::Var(_))
+                    && self.c.list(l).all(|a| self.trivial(a))
+                    && self.spine(r).is_some_and(|(f, n)| self.arity(f) > n) =>
+            {
+                let e = self.saturate(r);
+                if !matches!(self.c.at(e), CE::Lam(..)) || self.size(e, SMALL + 1) > SMALL {
+                    Def::None
+                } else {
+                    self.t.local(self.c, e);
+                    Def::Fun(e)
+                }
+            }
             _ => Def::None,
         };
     }
@@ -1215,6 +1272,9 @@ impl Simp<'_, '_> {
                     self.def[vs[*i].0 as usize] = Def::Value(r);
                 }
             }
+        }
+        if let [i] = live[..] {
+            self.walk(vs[i], out[0]);
         }
         let names: Vec<V> = live.iter().map(|i| vs[*i]).collect();
         wraps.push(Wrap::Rec(names, out));
@@ -1410,6 +1470,10 @@ impl Simp<'_, '_> {
             let e = self.simp(b, k);
             return self.wrap(wraps, e);
         }
+        if rec {
+            let l = self.c.e(CE::Lam(vs, r));
+            self.walk(j, l);
+        }
         let b = self.simp(b, k);
         self.ks.truncate(mark);
         let e = self.c.e(CE::Join(j, vs, r, b, rec));
@@ -1449,7 +1513,8 @@ impl Simp<'_, '_> {
         let nw = self.nv(self.c.vars[w.0 as usize].name, bt);
         for a in self.c.alts(alts).to_vec() {
             let fields = self.c.vec(a.vars);
-            let olds: Vec<V> = others.iter().copied().chain(fields.iter().copied().filter(|v| self.occ(*v).n > 0)).collect();
+            let olds: Vec<V> =
+                others.iter().copied().chain(fields.iter().copied().filter(|v| self.occ(*v).n > 0)).collect();
             // The parameters of the new join point.
             self.epoch += 1;
             self.sizes();
@@ -1472,7 +1537,8 @@ impl Simp<'_, '_> {
             let ps = self.c.mk(&params);
             wraps.push(Wrap::Join(jk, ps, body));
             // The alternative that is left at the jumps.
-            let nvs: Vec<V> = fields.iter().map(|v| self.nv(self.c.vars[v.0 as usize].name, self.c.vars[v.0 as usize].ty)).collect();
+            let nvs: Vec<V> =
+                fields.iter().map(|v| self.nv(self.c.vars[v.0 as usize].name, self.c.vars[v.0 as usize].ty)).collect();
             let mut args = Vec::new();
             for v in &olds {
                 let x = fields.iter().position(|f| f == v).map_or(*v, |i| nvs[i]);
@@ -1524,6 +1590,18 @@ impl Simp<'_, '_> {
                 self.simp(e, k)
             }
             _ => {
+                if let Some(w) = self.walks.get(&j).copied() {
+                    if l.len as usize > w.at && self.written_out(&w, self.c.nth(l, w.at)) {
+                        // The body is finished, context included.
+                        let mut k = STOP;
+                        for a in self.c.vec(l).into_iter().rev() {
+                            k = self.k(K::App(a, false, k));
+                        }
+                        let CE::Lam(vs, _) = self.c.at(w.fun) else { unreachable!() };
+                        let s = self.instance(vs, l);
+                        return self.next_round(&w, s, k);
+                    }
+                }
                 let args: Vec<E> = self.c.vec(l).into_iter().map(|a| self.arg(a)).collect();
                 let l = self.c.mk(&args);
                 let t = self.result(t, k);
@@ -1905,7 +1983,8 @@ impl Simp<'_, '_> {
                         while let Some(x) = self.c.as_fun(b).filter(|_| n < l.len) {
                             (b, n) = (x.1, n + 1);
                         }
-                        let pos = self.c.tys.list(vs).position(|v| matches!(self.c.tys.node(b), TyNode::Var(w) if v == w));
+                        let pos =
+                            self.c.tys.list(vs).position(|v| matches!(self.c.tys.node(b), TyNode::Var(w) if v == w));
                         if let Some(i) = pos {
                             let mut ts = self.c.vec(ts);
                             ts[i] = r;
@@ -2062,6 +2141,11 @@ impl Simp<'_, '_> {
             }
             _ => {}
         }
+        if let Some(w) = self.walks.get(&v).copied() {
+            if self.arg_at(k, w.at).is_some_and(|a| self.written_out(&w, a)) {
+                return self.next_round(&w, vec![], k);
+            }
+        }
         if let Some(u) = self.unf[v.0 as usize] {
             if self.wants_inline(v, &u, k) {
                 self.depth += 1;
@@ -2077,6 +2161,118 @@ impl Simp<'_, '_> {
         }
         let e = self.c.var(v);
         self.rebuild(e, k)
+    }
+    /// The value argument at a position, if there are as many.
+    fn arg_at(&self, mut k: KId, mut i: usize) -> Option<E> {
+        loop {
+            match self.ks[k.0 as usize] {
+                K::App(a, _, _) if i == 0 => return Some(a),
+                K::App(_, _, r) => {
+                    i -= 1;
+                    k = r;
+                }
+                K::Ty(_, r) => k = r,
+                _ => return None,
+            }
+        }
+    }
+    /// One round of a loop in place of a call. What the round calls is looked at in
+    /// the same way, with a shorter list.
+    fn next_round(&mut self, w: &Walk, tys: Vec<(TvId, Ty)>, k: KId) -> E {
+        self.written += w.size;
+        let f = self.copy(w.fun, tys);
+        let e = self.simp(f, k);
+        self.written -= w.size;
+        e
+    }
+    /// Is this a list with all its cells there, short enough for the loop?
+    fn written_out(&self, w: &Walk, mut e: E) -> bool {
+        let mut n = 0;
+        loop {
+            match self.c.at(e) {
+                CE::Con(c, _, l) if c == w.con => {
+                    n += 1;
+                    if n > ITEMS || self.written + n * w.size > WRITTEN {
+                        return false;
+                    }
+                    e = self.c.nth(l, w.field);
+                }
+                CE::Con(..) => return true,
+                CE::Var(v) => {
+                    e = match (self.sub[v.0 as usize], self.def[v.0 as usize]) {
+                        (Sub::Done(x), _) if x != e => x,
+                        (Sub::Susp(x), _) => x,
+                        (_, Def::Value(x)) => x,
+                        _ => return false,
+                    }
+                }
+                _ => return false,
+            }
+        }
+    }
+    /// Remembers `f` if it is a loop that goes through a list.
+    fn walk(&mut self, f: V, fun: E) {
+        let size = self.size(fun, WRITTEN + 1);
+        if size > WRITTEN {
+            return;
+        }
+        let (_, ps, b) = self.peel(fun);
+        let CE::Case(s, _, _, alts) = self.c.at(b) else { return };
+        let CE::Var(x) = self.c.at(s) else { return };
+        let Some(at) = self.c.list(ps).position(|p| p == x) else { return };
+        let mut found = None;
+        for a in self.c.alts(alts).to_vec() {
+            let fields = self.c.vec(a.vars);
+            let mut ok = true;
+            self.steps(
+                a.body,
+                f,
+                ps.len,
+                at,
+                &mut |e| match self.c.at(e?) {
+                    CE::Var(y) => fields.iter().position(|v| *v == y),
+                    _ => None,
+                },
+                &mut |i| {
+                    let AltCon::Con(c) = a.con else { return ok = false };
+                    match (i, found) {
+                        (Some(i), None) => found = Some((c, i)),
+                        (Some(i), Some(g)) if g == (c, i) => {}
+                        _ => ok = false,
+                    }
+                },
+            );
+            if !ok {
+                return;
+            }
+        }
+        let Some((con, field)) = found else { return };
+        self.t.local(self.c, fun);
+        self.walks.insert(f, Walk { fun, size: size.max(1), at, con, field });
+    }
+    /// Tells `out` about each use of `f`: what `get` makes of the argument at `at`, or
+    /// of nothing if it is no full call.
+    fn steps(
+        &self,
+        e: E,
+        f: V,
+        full: u32,
+        at: usize,
+        get: &mut dyn FnMut(Option<E>) -> Option<usize>,
+        out: &mut dyn FnMut(Option<usize>),
+    ) {
+        match self.c.at(e) {
+            CE::Var(v) if v == f => out(None),
+            CE::App(g, l) if matches!(self.c.at(self.head(g)), CE::Var(v) if v == f) => {
+                out(if l.len >= full { get(Some(self.c.nth(l, at))) } else { None });
+                self.c.list(l).for_each(|a| self.steps(a, f, full, at, get, out));
+            }
+            CE::Jump(j, l, _) if j == f => {
+                out(get(Some(self.c.nth(l, at))));
+                self.c.list(l).for_each(|a| self.steps(a, f, full, at, get, out));
+            }
+            _ => self.c.children(e, &mut |x| self.steps(x, f, full, at, get, out)),
+        }
     }
     /// Number of value arguments waiting, and the context after them.
     fn args_in(&self, mut k: KId) -> (u32, KId) {
@@ -2117,7 +2313,8 @@ impl Simp<'_, '_> {
             }
             return u.size <= SMALL && self.gain(u, k) > 0;
         }
-        let sel = matches!(self.ks[after.0 as usize], K::Sel(_, _, alts, ..) if self.c.alts(alts)[0].con != AltCon::Default);
+        let sel =
+            matches!(self.ks[after.0 as usize], K::Sel(_, _, alts, ..) if self.c.alts(alts)[0].con != AltCon::Default);
         if u.dict_fun {
             return sel;
         }
