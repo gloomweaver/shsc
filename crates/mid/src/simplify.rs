@@ -908,6 +908,83 @@ impl<'a, 'b> Simp<'a, 'b> {
         self.t.local(self.c, call);
         call
     }
+    /// The body of a function: `let k = \x -> a in \y -> b` becomes `\y -> let k = .. in b`, so
+    /// that calls with all arguments build no function in between. Only behind bindings
+    /// that cost no more than their memory, and `case` of variables.
+    fn parameters_first(&mut self, e: E) -> E {
+        let mut path = Vec::new();
+        let mut at = e;
+        let end = loop {
+            at = match self.c.at(at) {
+                CE::Let(_, r, b) if self.only_memory(r) => b,
+                CE::Rec(_, rs, b) if self.c.list(rs).all(|r| self.only_memory(r)) => b,
+                CE::Case(s, _, _, alts) if alts.len == 1 && matches!(self.c.at(s), CE::Var(_)) => {
+                    let a = self.c.alts(alts)[0];
+                    if a.tvs.len > 0 {
+                        return e;
+                    }
+                    a.body
+                }
+                CE::App(..) | CE::TyApp(..) if !path.is_empty() => {
+                    let x = self.saturate(at);
+                    if x == at {
+                        return e;
+                    }
+                    break x;
+                }
+                CE::Lam(..) | CE::TyLam(..) if !path.is_empty() => break at,
+                _ => return e,
+            };
+            path.push(at);
+        };
+        if self.params(end) == 0 {
+            return e;
+        }
+        // The nodes on the way, from the outside: `e` and all but the last of `path`.
+        let last = path.len() - 1;
+        let mut heads = Vec::new();
+        let mut b = end;
+        while let CE::Lam(..) | CE::TyLam(..) = self.c.at(b) {
+            heads.push(b);
+            b = match self.c.at(b) {
+                CE::Lam(_, x) | CE::TyLam(_, x) => x,
+                _ => unreachable!(),
+            };
+        }
+        for i in (0..=last).rev() {
+            let node = if i == 0 { e } else { path[i - 1] };
+            b = match self.c.at(node) {
+                CE::Let(v, r, _) => self.c.e(CE::Let(v, r, b)),
+                CE::Rec(vs, rs, _) => self.c.e(CE::Rec(vs, rs, b)),
+                CE::Case(s, w, _, alts) => {
+                    let a = self.c.alts(alts)[0];
+                    let t = self.c.type_of(b);
+                    self.c.case(s, w, t, &[Alt { body: b, ..a }])
+                }
+                _ => unreachable!(),
+            };
+        }
+        for h in heads.into_iter().rev() {
+            b = match self.c.at(h) {
+                CE::Lam(vs, _) => {
+                    let vs = self.c.vec(vs);
+                    self.c.lam(&vs, b)
+                }
+                CE::TyLam(vs, _) => self.c.e(CE::TyLam(vs, b)),
+                _ => unreachable!(),
+            };
+        }
+        b
+    }
+    fn only_memory(&self, e: E) -> bool {
+        match self.c.at(e) {
+            CE::Lam(..) => true,
+            CE::TyLam(_, b) => self.only_memory(b),
+            CE::Con(_, _, l) => self.c.list(l).all(|a| self.trivial(a) || self.only_memory(a)),
+            CE::App(_, l) => self.spine(e).is_some_and(|(v, n)| self.arity(v) > n) && self.c.list(l).all(|a| self.trivial(a) || self.only_memory(a)),
+            _ => self.trivial(e),
+        }
+    }
     /// Names the arguments of a partial application that take work, so that
     /// the application itself can be repeated freely.
     fn share(&mut self, e: E, wraps: &mut Vec<Wrap>) -> E {
@@ -1158,6 +1235,7 @@ impl<'a, 'b> Simp<'a, 'b> {
             }
             let body = self.simp(b, STOP);
             let body = self.eta(body, true);
+            let body = self.parameters_first(body);
             let e = self.c.lam(&vs[i..], body);
             self.rebuild(e, k)
         };
