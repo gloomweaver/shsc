@@ -2873,14 +2873,14 @@ impl<'a, 'b> Simp<'a, 'b> {
     }
 }
 
-struct Same<'a, 'b> {
-    c: &'a Core<'b>,
+pub(crate) struct Same<'a, 'b> {
+    pub c: &'a Core<'b>,
     /// What stands for a variable of the first one in the second.
-    names: &'a mut FxMap<V, V>,
+    pub names: &'a mut FxMap<V, V>,
 }
 impl Same<'_, '_> {
     fn var(&self, v: V, w: V) -> bool {
-        v == w || self.names.get(&v) == Some(&w)
+        *self.names.get(&v).unwrap_or(&v) == w
     }
     fn bind(&mut self, v: V, w: V) -> bool {
         if v != w {
@@ -2897,7 +2897,7 @@ impl Same<'_, '_> {
     fn tys<T: From<u32> + PartialEq>(&self, l: List<T>, m: List<T>) -> bool {
         self.c.list(l).eq(self.c.list(m))
     }
-    fn go(&mut self, a: E, b: E) -> bool {
+    pub fn go(&mut self, a: E, b: E) -> bool {
         match (self.c.at(a), self.c.at(b)) {
             (CE::Var(v), CE::Var(w)) => self.var(v, w),
             (CE::Lit(l, t), CE::Lit(m, u)) => l == m && t == u,

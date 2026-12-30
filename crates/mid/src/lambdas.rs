@@ -11,6 +11,8 @@ use front::types::*;
 use syntax::ast::List;
 use syntax::intern::{FxMap, FxSet};
 
+mod locals;
+
 /// The largest function that is copied, copies of one function, and variables that a
 /// closure may capture.
 const LARGEST: u32 = 200;
@@ -75,6 +77,7 @@ pub fn lambdas(c: &mut Core, all: bool) -> bool {
         budget: 0,
         all,
     };
+    let inside = s.all && locals::locals(&mut s, &tops);
     for (v, e) in &tops {
         s.learn(*v, *e);
     }
@@ -95,7 +98,7 @@ pub fn lambdas(c: &mut Core, all: bool) -> bool {
         s.tops.push((v, e));
     }
     s.c.tops = std::mem::take(&mut s.tops);
-    s.made.values().any(|m| m.is_some())
+    inside || s.made.values().any(|m| m.is_some())
 }
 
 impl Spec<'_, '_> {
