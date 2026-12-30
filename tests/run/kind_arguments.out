@@ -1,0 +1,12 @@
+type 1
+function 2
+true 3
+proxy of a type 4
+proxy of a function 5
+type 1'x'
+function 1True
+type 2
+plain 7
+(Just "ab",Nothing)
+"ax"
+('a',False)

@@ -71,6 +71,8 @@ struct Unf {
     keen: u64,
     /// Calls with this many arguments never return.
     bottom: u32,
+    /// Always makes a new record with several fields.
+    builds: bool,
 }
 
 /// Calls of a local function: type arguments and dictionaries of each.
@@ -145,6 +147,8 @@ const SMALL: u32 = 12;
 const INLINE: u32 = 70;
 /// How many more rounds there may be because of them.
 const EXTRA: u32 = 4;
+/// How much larger a function may be that builds a record which is then taken apart.
+const BUILDS: u32 = 24;
 /// Longest list written out in the program whose loops are written out too, and how
 /// large that may get.
 const ITEMS: u32 = 16;
@@ -393,6 +397,7 @@ impl Simp<'_, '_> {
             dict_fun: (vs.len > 0 || tys > 0) && self.is_dict(b),
             keen: 0,
             bottom: 0,
+            builds: vs.len > 0 && self.builds(b),
         };
         if self.diverges(b) {
             unf.bottom = vs.len.max(1);
@@ -412,6 +417,15 @@ impl Simp<'_, '_> {
         !matches!(self.c.rep(t), Rep::Int | Rep::Double | Rep::Ptr | Rep::Ret)
     }
     /// Never returns, as far as a glance can tell.
+    /// Does this end in the only constructor of a type?
+    fn builds(&self, e: E) -> bool {
+        match self.c.at(e) {
+            CE::Con(k, _, l) => self.c.con_of(k).family == 1 && l.len > 1,
+            CE::Let(_, _, b) => self.builds(b),
+            CE::Case(_, _, _, alts) if alts.len == 1 => self.builds(self.c.alts(alts)[0].body),
+            _ => false,
+        }
+    }
     fn diverges(&self, e: E) -> bool {
         match self.c.at(e) {
             CE::Prim(p, ..) => self.c.prims[p.0 as usize].op == Op::Raise,
@@ -2332,7 +2346,8 @@ impl Simp<'_, '_> {
         if self.depth > 6 {
             return false;
         }
-        let gain = if sel { 6 } else { 0 } + self.gain(u, k);
+        let looked_at = matches!(self.ks[after.0 as usize], K::Sel(..));
+        let gain = if u.builds && looked_at { BUILDS } else if sel { 6 } else { 0 } + self.gain(u, k);
         u.size <= SMALL + gain
     }
     /// How much is known about arguments that matter.

@@ -1,4 +1,4 @@
-{-# LANGUAGE PatternSynonyms #-}
+{-# LANGUAGE MagicHash, PatternSynonyms #-}
 
 -- | Making type representations by hand, and their fingerprints. Nothing
 -- checks that a representation made here is the one of its type.
@@ -14,11 +14,11 @@ import Shsc.Reflection
 
 -- | A type applied to another.
 mkTrApp :: TypeRep a -> TypeRep b -> TypeRep (a b)
-mkTrApp (Rep (B.MkRep s as)) (Rep b) = Rep (B.MkRep s (as ++ [b]))
+mkTrApp (Rep f) (Rep x) = Rep (B.mkTrApp# f x)
 
 -- | A type constructor. The kinds of its kind variables are not kept.
 mkTrCon :: TyCon -> [SomeTypeRep] -> TypeRep a
-mkTrCon c _ = Rep (B.MkRep (T.tyConKey c) [])
+mkTrCon c _ = Rep (B.mkRep (T.tyConKey c) [])
 
 typeRepFingerprint :: TypeRep a -> Fingerprint
 typeRepFingerprint (Rep r) = T.typeRepFingerprint r

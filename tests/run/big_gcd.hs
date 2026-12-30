@@ -1,3 +1,4 @@
+-- Also with -O.
 -- The greatest common divisor of large numbers, and fractions that need it.
 module Main where
 

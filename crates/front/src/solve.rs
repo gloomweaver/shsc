@@ -253,6 +253,13 @@ impl Checker<'_> {
                 self.guessing = old;
             }
             (TyNode::Var(v), TyNode::Var(w)) => {
+                // Both have the same kind.
+                for (x, y) in [(v, w), (w, v)] {
+                    if self.t.tys.has_kind(x) && !self.t.tys.has_kind(y) {
+                        let k = self.t.tys.tv_kinds[&x];
+                        self.t.tys.tv_kinds.insert(y, k);
+                    }
+                }
                 // The inner one is defined by the outer one.
                 let (v, t) = if self.tv_level[v.0 as usize] >= self.tv_level[w.0 as usize] { (v, b) } else { (w, a) };
                 self.tv_is[v.0 as usize] = Some(t);
@@ -593,7 +600,12 @@ impl Checker<'_> {
                 if found.is_some() {
                     break;
                 }
-                let it = &self.t.inst_tys[self.by_class[c.0 as usize][i].0 as usize];
+                let id = self.by_class[c.0 as usize][i];
+                // One of a later module, which this one cannot see.
+                if h.insts[id.0 as usize].module.0 > self.module.0 {
+                    continue;
+                }
+                let it = &self.t.inst_tys[id.0 as usize];
                 let (tvs, l) = (it.tvs.clone(), it.args.clone());
                 let mut s = Vec::new();
                 if from.iter().all(|i| self.match_ty(l[*i as usize], args[*i as usize], &mut s) == Some(true)) {
@@ -1126,7 +1138,8 @@ impl Checker<'_> {
         let (tvs, ctx) = (it.tvs.clone(), it.ctx.clone());
         for v in &tvs {
             if !s.iter().any(|(w, _)| w == v) {
-                s.push((*v, self.fresh()));
+                let t = self.from_kinds(*v, &s).unwrap_or_else(|| self.fresh());
+                s.push((*v, t));
             }
         }
         let tys: Vec<Ty> = tvs.iter().map(|v| s.iter().find(|(w, _)| w == v).unwrap().1).collect();
@@ -1156,6 +1169,11 @@ impl Checker<'_> {
         while self.scopes[sc.0 as usize].quantified {
             for i in 0..self.scopes[sc.0 as usize].givens.len() {
                 let (g, ev) = self.scopes[sc.0 as usize].givens[i];
+                if !matches!(self.t.tys.node(g), TyNode::Forall(..)) {
+                    continue;
+                }
+                // What was not known when it was noted may be known now.
+                let g = if self.t.tys.has_meta(g) { self.zonk(g) } else { g };
                 let TyNode::Forall(vs, ps, h) = self.t.tys.node(g) else { continue };
                 let (vs, ps) = (self.t.tys.vec(vs), self.t.tys.vec(ps));
                 let mut free = Vec::new();
@@ -1337,6 +1355,10 @@ impl Checker<'_> {
                 self.twins = true;
                 continue;
             }
+            // `a ~ b` and `a ~~ b` are the same here.
+            if same && matches!(args[..], [a] if matches!(self.t.tys.node(a), TyNode::Dict(d, _) if d == self.h.known.c_equal)) {
+                return;
+            }
             if same {
                 let p = self.t.tys.dict(c, &args);
                 let m = format!("duplicate instance declaration for `{}'", self.show(p));
@@ -1348,6 +1370,34 @@ impl Checker<'_> {
         self.by_class[c.0 as usize].push(i);
     }
 
+    /// `k` of `instance Typeable k => C (a :: k)`, from the kind of what `a` is.
+    fn from_kinds(&mut self, v: TvId, s: &[(TvId, Ty)]) -> Option<Ty> {
+        let me = self.t.tys.var(v);
+        for (w, t) in s {
+            let Some(k) = self.t.tys.tv_kinds.get(w).copied() else { continue };
+            let mut free = Vec::new();
+            self.t.tys.free_vars(k, &mut free);
+            if !free.contains(&v) {
+                continue;
+            }
+            let t = self.zonk(*t);
+            let j = self.t.tys.kind_of(t);
+            let mut b = Vec::new();
+            self.t.tys.unifiable(k, j, &mut b);
+            return match self.t.tys.resolve(me, &b, &mut 1000) {
+                // Most often it is that where nothing else is known.
+                r if r == me => self.t.tys.type_kind,
+                r => match (self.t.tys.any, self.t.tys.type_kind) {
+                    (Some(any), Some(k)) => {
+                        let TyNode::Var(any) = self.t.tys.node(any) else { unreachable!() };
+                        Some(self.t.tys.subst(r, &[(any, k)]))
+                    }
+                    _ => Some(r),
+                },
+            };
+        }
+        None
+    }
     fn for_all_types(&self, i: InstId) -> bool {
         self.t.inst_tys[i.0 as usize].args.iter().all(|a| matches!(self.t.tys.node(*a), TyNode::Var(_)))
     }
@@ -1373,8 +1423,9 @@ impl Checker<'_> {
         for (from, to) in &h.class(c).deps {
             for j in self.by_class[c.0 as usize].clone() {
                 let head = |i: InstId| &self.t.inst_tys[i.0 as usize].args;
-                let differ = |a: Ty, b: Ty| matches!(self.t.tys.node(a), TyNode::Var(v) if self.t.tys.unlike(v, b));
-                if from.iter().any(|k| differ(head(i)[*k as usize], head(j)[*k as usize]) || differ(head(j)[*k as usize], head(i)[*k as usize])) {
+                let pairs: Vec<(Ty, Ty)> = from.iter().map(|k| (head(i)[*k as usize], head(j)[*k as usize])).collect();
+                let mut differ = |a: Ty, b: Ty| matches!(self.t.tys.node(a), TyNode::Var(v) if self.t.tys.unlike(v, b));
+                if pairs.into_iter().any(|(a, b)| differ(a, b) || differ(b, a)) {
                     continue;
                 }
                 let [a, b] = [i, j].map(|i| {
@@ -1441,7 +1492,7 @@ impl Checker<'_> {
             (TyNode::Var(v), _) => match s.iter().find(|(w, _)| *w == v) {
                 None if self.t.tys.unlike(v, t) => None,
                 // A variable of any kind is more than one of this kind.
-                None if self.heads && self.t.tys.tv_kinds.contains_key(&v) && matches!(self.t.tys.node(t), TyNode::Var(w) if !self.t.tys.tv_kinds.contains_key(&w)) => None,
+                None if self.heads && self.t.tys.has_kind(v) && matches!(self.t.tys.node(t), TyNode::Var(w) if !self.t.tys.has_kind(w)) => None,
                 None => {
                     s.push((v, t));
                     Some(true)
@@ -1817,10 +1868,11 @@ impl Checker<'_> {
                 }
             }
             if is_data {
-                let kinds = &self.h.tycon(tc).kinds;
+                let kinds = self.t.tys.con_kinds[tc.0 as usize].0.clone();
+                let star = self.t.tys.type_kind;
                 // Not when one of them is no type, like `s` of `T (s :: Scheme)`.
                 let other = targs.iter().enumerate().any(|(i, t)| {
-                    heads.contains(t) || kinds.get(i).is_some_and(|k| !matches!(self.plain_kind(*k), Kind::Unknown | Kind::Type))
+                    heads.contains(t) || kinds.get(i).is_some_and(|k| Some(*k) != star && !matches!(self.t.tys.node(*k), TyNode::Var(_)))
                 });
                 for t in targs.iter().filter(|_| !other) {
                     if matches!(self.t.tys.node(*t), TyNode::Var(_)) {

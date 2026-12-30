@@ -20,7 +20,7 @@ main :: IO ()
   x :: a
   f :: a -> a
   xs :: [a]
-  go :: forall a. Num a => [a] -> [a]
+  go :: [a] -> [a]
   v :: [a]
   x :: a
   n :: Int

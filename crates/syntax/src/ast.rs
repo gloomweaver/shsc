@@ -294,6 +294,8 @@ pub struct FamDecl {
     pub vars: List<TypeId>,
     /// Parameters that only the result kind shows.
     pub more: u32,
+    /// The kind of the result, or `NONE`.
+    pub kind: TypeId,
     pub closed: bool,
     /// Parameters after the arrow of `= r | r -> a b`.
     pub inj: List<Sym>,
@@ -339,6 +341,8 @@ pub struct DataDecl {
     pub vars: List<TypeId>,
     /// Parameters that only the kind signature shows.
     pub more: u32,
+    /// That signature, or `NONE`.
+    pub kind: TypeId,
     pub cons: List<ConId>,
     /// Triples of strategy number, class type and `via` type or `NONE`.
     pub deriv: List<u32>,
@@ -446,6 +450,8 @@ pub struct Ast {
     pub inst: Vec<InstDecl>,
     pub family: Vec<FamDecl>,
     pub patsyn: Vec<PatSyn>,
+    /// `type T :: kind`
+    pub kind_sigs: Vec<(Sym, TypeId)>,
     /// The declarations in quotes, apart from those of the module. Their numbers
     /// start at `QUOTED`.
     pub quoted: Quoted,
@@ -558,7 +564,7 @@ crate::save_struct! {
     Quoted { data, class, inst, family, patsyn }
     Ast {
         name, exports, imports, decls, exts, inline, unpack, lost, do_from, unrun, loose, expr, pat, ty, decl, stmt, alt, rhs, field, con, data, class, inst, family, patsyn,
-        quoted, lits, extra,
+        kind_sigs, quoted, lits, extra,
     }
 }
 impl<T: crate::save::Save> crate::save::Save for Arena<T> {

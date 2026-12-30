@@ -4198,29 +4198,51 @@ class Typeable a where
 
 type TypeRep = SomeTypeRep
 
-data SomeTypeRep = MkRep String [TypeRep]
+-- | The name of a type constructor, what it is applied to, and 128 bits that stand for both.
+data SomeTypeRep = MkRep String [TypeRep] Int# Int#
 
 instance Eq SomeTypeRep where
-  MkRep a as == MkRep b bs = eqString a b && as == bs
+  MkRep _ _ a b == MkRep _ _ c d = isTrue# (a ==# c) && isTrue# (b ==# d)
 
 instance Ord SomeTypeRep where
-  compare (MkRep a as) (MkRep b bs) = compare (a, as) (b, bs)
+  compare (MkRep _ _ a b) (MkRep _ _ c d) = case compare (I# a) (I# c) of EQ -> compare (I# b) (I# d); o -> o
 
-mkTrCon# :: Addr# -> [TypeRep] -> TypeRep
-mkTrCon# s = MkRep (unpackCStringUtf8# s)
+foreign import prim "int_xor" xorRep# :: Int# -> Int# -> Int#
+
+foreign import prim "int_srl" shiftRep# :: Int# -> Int# -> Int#
+
+-- | The compiler gives the bits of the name, by the same rule as 'mkRep'.
+mkTrCon# :: Addr# -> Int# -> Int# -> [TypeRep] -> TypeRep
+mkTrCon# s a b as = applyRep (unpackCStringUtf8# s) as as a b
+
+applyRep :: String -> [TypeRep] -> [TypeRep] -> Int# -> Int# -> TypeRep
+applyRep s all as a b = case as of
+  [] -> MkRep s all a b
+  MkRep _ _ c d : r ->
+    let !x = (a `xorRep#` c) *# 0x5851f42d4c957f2d#
+        !y = (b +# d) *# 0x2545f4914f6cdd1d#
+        !a' = x `xorRep#` shiftRep# x 32#
+     in applyRep s all r a' (y `xorRep#` shiftRep# y 29# `xorRep#` a')
+
+-- | A type constructor by its name, applied to types.
+mkRep :: String -> [TypeRep] -> TypeRep
+mkRep s as = go 0x4bf29ce484222325# 0x62b821756295c58d# s
+  where
+    go a b [] = applyRep s as as (a `xorRep#` shiftRep# a 32#) (b `xorRep#` shiftRep# b 32#)
+    go a b (C# c : r) = go ((a `xorRep#` ord# c) *# 0x100000001b3#) ((b `xorRep#` ord# c) *# 0x369dea0f31a53f85#) r
 
 mkTrApp# :: TypeRep -> TypeRep -> TypeRep
-mkTrApp# (MkRep n as) a = MkRep n (as ++ [a])
+mkTrApp# (MkRep n as a b) x = applyRep n (as ++ [x]) [x] a b
 
 -- The types that are literals, from what `KnownNat` and the like say.
 mkTrNat# :: SNat n -> TypeRep
-mkTrNat# (UnsafeSNat (Natural n)) = MkRep (show n) []
+mkTrNat# (UnsafeSNat (Natural n)) = mkRep (show n) []
 
 mkTrSymbol# :: SSymbol s -> TypeRep
-mkTrSymbol# (UnsafeSSymbol s) = MkRep (show s) []
+mkTrSymbol# (UnsafeSSymbol s) = mkRep (show s) []
 
 mkTrChar# :: SChar c -> TypeRep
-mkTrChar# (UnsafeSChar c) = MkRep (show c) []
+mkTrChar# (UnsafeSChar c) = mkRep (show c) []
 
 -- | `withDict @c @m` gives a dictionary of a class `c` with one method, of type
 -- `m`. Instances come from the compiler.
@@ -4309,12 +4331,12 @@ type family CharToNat (a :: Char) :: Natural
 type family NatToChar (a :: Natural) :: Char
 
 instance Show SomeTypeRep where
-  showsPrec p (MkRep q as) = case as of
+  showsPrec p (MkRep q as _ _) = case as of
     [] -> showString (if name == "->" then "FUN" else name)
     [a] | name == "[]" -> showChar '[' . shows a . showChar ']'
     [a, b] | name == "->" -> showParen (p > 8) (showsPrec 9 a . showString " -> " . showsPrec 8 b)
     _
-      | take 2 name == "(," && length as == length name - 1 -> showTuple (map shows as)
+      | take 2 name == "(," && length as == length name - 1 -> showTuple (map (showsPrec 10) as)
       | otherwise -> showParen (p > 9) (showString name . foldr (\a r -> showChar ' ' . showsPrec 10 a . r) id as)
     where
       name = unqual q

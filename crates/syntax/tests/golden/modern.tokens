@@ -155,299 +155,314 @@
  23:16 Equals
  23:18 VarId x
 >25:1 Type
- 25:6 VarId family
- 25:13 ConId F
- 25:15 VarId a
- 25:17 VarId b
- 25:19 Where
->26:3 ConId F
- 26:5 ConId Int
- 26:9 Tick
- 26:10 LBracket
- 26:11 RBracket
- 26:13 Equals
- 26:15 Tick
- 26:16 ConId True
+ 25:6 ConId T
+ 25:8 DColon
+ 25:11 VarId forall
+ 25:18 VarId k
+ 25:19 VarSym .
+ 25:21 LParen
+ 25:22 VarId k
+ 25:24 RArrow
+ 25:27 ConId Type
+ 25:31 RParen
+ 25:33 RArrow
+ 25:36 VarId k
+ 25:38 RArrow
+ 25:41 ConId Type
+>26:1 Type
+ 26:6 VarId family
+ 26:13 ConId F
+ 26:15 VarId a
+ 26:17 VarId b
+ 26:19 Where
 >27:3 ConId F
- 27:5 LParen
- 27:6 VarId a
- 27:8 ConSym :+:
- 27:12 VarId b
- 27:13 RParen
- 27:15 LParen
- 27:16 VarId x
- 27:18 Tick
- 27:19 ConSym :
- 27:21 VarId xs
- 27:23 RParen
- 27:25 Equals
- 27:27 Tick
- 27:28 LBracket
- 27:29 VarId a
- 27:30 Comma
- 27:32 VarId b
- 27:33 Comma
- 27:35 VarId x
- 27:36 RBracket
+ 27:5 ConId Int
+ 27:9 Tick
+ 27:10 LBracket
+ 27:11 RBracket
+ 27:13 Equals
+ 27:15 Tick
+ 27:16 ConId True
 >28:3 ConId F
- 28:5 Underscore
- 28:7 LBracket
- 28:8 VarId a
- 28:9 Comma
- 28:11 VarId b
- 28:12 RBracket
- 28:14 Equals
- 28:16 Str "text"
->30:1 Type
- 30:6 VarId family
- 30:13 ConId Open
- 30:18 LParen
- 30:19 VarId a
- 30:21 DColon
- 30:24 ConId Type
- 30:28 RParen
- 30:30 Equals
- 30:32 VarId r
- 30:34 Bar
- 30:36 VarId r
- 30:38 RArrow
- 30:41 VarId a
+ 28:5 LParen
+ 28:6 VarId a
+ 28:8 ConSym :+:
+ 28:12 VarId b
+ 28:13 RParen
+ 28:15 LParen
+ 28:16 VarId x
+ 28:18 Tick
+ 28:19 ConSym :
+ 28:21 VarId xs
+ 28:23 RParen
+ 28:25 Equals
+ 28:27 Tick
+ 28:28 LBracket
+ 28:29 VarId a
+ 28:30 Comma
+ 28:32 VarId b
+ 28:33 Comma
+ 28:35 VarId x
+ 28:36 RBracket
+>29:3 ConId F
+ 29:5 Underscore
+ 29:7 LBracket
+ 29:8 VarId a
+ 29:9 Comma
+ 29:11 VarId b
+ 29:12 RBracket
+ 29:14 Equals
+ 29:16 Str "text"
 >31:1 Type
- 31:6 Instance
- 31:15 ConId Open
- 31:20 ConId Int
- 31:24 Equals
- 31:26 ConId Bool
->32:1 Data
- 32:6 VarId family
- 32:13 ConId D
- 32:15 VarId a
- 32:17 DColon
- 32:20 ConId Type
- 32:25 RArrow
- 32:28 ConId Type
+ 31:6 VarId family
+ 31:13 ConId Open
+ 31:18 LParen
+ 31:19 VarId a
+ 31:21 DColon
+ 31:24 ConId Type
+ 31:28 RParen
+ 31:30 Equals
+ 31:32 VarId r
+ 31:34 Bar
+ 31:36 VarId r
+ 31:38 RArrow
+ 31:41 VarId a
+>32:1 Type
+ 32:6 Instance
+ 32:15 ConId Open
+ 32:20 ConId Int
+ 32:24 Equals
+ 32:26 ConId Bool
 >33:1 Data
- 33:6 Instance
- 33:15 ConId D
- 33:17 ConId Int
- 33:21 VarId a
- 33:23 Where
->34:3 ConId DI
- 34:6 DColon
- 34:9 VarId a
- 34:11 RArrow
- 34:14 ConId D
- 34:16 ConId Int
- 34:20 VarId a
->35:1 Newtype
- 35:9 Instance
- 35:18 ConId D
- 35:20 ConId Char
- 35:25 VarId a
- 35:27 Equals
- 35:29 ConId DC
- 35:32 LBrace
- 35:33 VarId unDC
- 35:38 DColon
- 35:41 VarId a
- 35:42 RBrace
->37:1 Type
- 37:6 VarId role
- 37:11 ConId T
- 37:13 VarId nominal
- 37:21 Underscore
+ 33:6 VarId family
+ 33:13 ConId D
+ 33:15 VarId a
+ 33:17 DColon
+ 33:20 ConId Type
+ 33:25 RArrow
+ 33:28 ConId Type
+>34:1 Data
+ 34:6 Instance
+ 34:15 ConId D
+ 34:17 ConId Int
+ 34:21 VarId a
+ 34:23 Where
+>35:3 ConId DI
+ 35:6 DColon
+ 35:9 VarId a
+ 35:11 RArrow
+ 35:14 ConId D
+ 35:16 ConId Int
+ 35:20 VarId a
+>36:1 Newtype
+ 36:9 Instance
+ 36:18 ConId D
+ 36:20 ConId Char
+ 36:25 VarId a
+ 36:27 Equals
+ 36:29 ConId DC
+ 36:32 LBrace
+ 36:33 VarId unDC
+ 36:38 DColon
+ 36:41 VarId a
+ 36:42 RBrace
 >38:1 Type
- 38:6 ConId G
- 38:8 Equals
- 38:10 Tick
- 38:11 LParen
- 38:12 ConId Int
- 38:15 Comma
- 38:17 Int 3
- 38:18 RParen
- 38:20 ConSym :*:
- 38:24 Str "x"
- 38:28 VarSym +
- 38:30 Tick
- 38:31 QConId P.Just
- 38:38 Int 2
+ 38:6 VarId role
+ 38:11 ConId T
+ 38:13 VarId nominal
+ 38:21 Underscore
 >39:1 Type
- 39:6 ConId H
+ 39:6 ConId G
  39:8 Equals
- 39:10 VarId forall
- 39:17 LBrace
- 39:18 VarId k
- 39:19 RBrace
- 39:21 LParen
- 39:22 VarId a
- 39:24 DColon
- 39:27 VarId k
- 39:28 RParen
- 39:29 VarSym .
- 39:31 ConId Proxy
- 39:37 At
- 39:38 VarId k
- 39:40 VarId a
- 39:42 RArrow
- 39:45 VarId a
- 39:47 VarSym %
- 39:48 Int 1
- 39:50 RArrow
- 39:53 LUnboxed
- 39:56 ConId Int
- 39:59 Comma
- 39:61 VarId a
- 39:63 RUnboxed
->41:1 VarId f
- 41:3 DColon
- 41:6 VarId forall
- 41:13 VarId a
- 41:15 VarId b
- 41:16 VarSym .
- 41:18 VarId a
- 41:20 Tilde
- 41:22 VarId b
- 41:24 DArrow
- 41:27 LParen
- 41:28 VarId a
- 41:29 Comma
- 41:31 Char 'A'
- 41:34 RParen
- 41:36 RArrow
- 41:39 Tick
- 41:40 ConId B
+ 39:10 Tick
+ 39:11 LParen
+ 39:12 ConId Int
+ 39:15 Comma
+ 39:17 Int 3
+ 39:18 RParen
+ 39:20 ConSym :*:
+ 39:24 Str "x"
+ 39:28 VarSym +
+ 39:30 Tick
+ 39:31 QConId P.Just
+ 39:38 Int 2
+>40:1 Type
+ 40:6 ConId H
+ 40:8 Equals
+ 40:10 VarId forall
+ 40:17 LBrace
+ 40:18 VarId k
+ 40:19 RBrace
+ 40:21 LParen
+ 40:22 VarId a
+ 40:24 DColon
+ 40:27 VarId k
+ 40:28 RParen
+ 40:29 VarSym .
+ 40:31 ConId Proxy
+ 40:37 At
+ 40:38 VarId k
+ 40:40 VarId a
+ 40:42 RArrow
+ 40:45 VarId a
+ 40:47 VarSym %
+ 40:48 Int 1
+ 40:50 RArrow
+ 40:53 LUnboxed
+ 40:56 ConId Int
+ 40:59 Comma
+ 40:61 VarId a
+ 40:63 RUnboxed
 >42:1 VarId f
- 42:3 LUnboxed
- 42:6 VarId s
- 42:7 Comma
- 42:9 VarId x#
- 42:12 RUnboxed
- 42:15 Equals
- 42:17 Case
- 42:22 VarId g
- 42:24 VarId s
- 42:26 Of
- 42:29 LUnboxed
- 42:32 RUnboxed
- 42:35 RArrow
- 42:38 LUnboxed
- 42:41 VarId s
- 42:42 Comma
- 42:44 Char 'a'
- 42:47 Comma
- 42:49 VarId x#
- 42:52 RUnboxed
->43:1 VarId g
- 43:3 Equals
- 43:5 Backslash
- 43:6 Cases
->44:3 Int 0
- 44:5 LParen
- 44:6 ConId Just
- 44:11 VarId x
- 44:12 RParen
- 44:14 Bar
- 44:16 VarId x
- 44:18 VarSym >
- 44:20 Int 1
- 44:22 RArrow
- 44:25 Char 'x'
->45:14 Bar
- 45:16 ConId True
- 45:21 RArrow
- 45:24 Char 'y'
->46:3 Underscore
- 46:5 Underscore
- 46:7 RArrow
- 46:10 VarId z'
- 46:13 Char '\''
->48:1 Newtype
- 48:9 ConId Age
- 48:13 Equals
- 48:15 ConId Age
- 48:19 ConId Int
->49:3 Deriving
- 49:12 VarId stock
- 49:18 LParen
- 49:19 ConId Show
- 49:23 Comma
- 49:25 ConId Eq
- 49:27 RParen
+ 42:3 DColon
+ 42:6 VarId forall
+ 42:13 VarId a
+ 42:15 VarId b
+ 42:16 VarSym .
+ 42:18 VarId a
+ 42:20 Tilde
+ 42:22 VarId b
+ 42:24 DArrow
+ 42:27 LParen
+ 42:28 VarId a
+ 42:29 Comma
+ 42:31 Char 'A'
+ 42:34 RParen
+ 42:36 RArrow
+ 42:39 Tick
+ 42:40 ConId B
+>43:1 VarId f
+ 43:3 LUnboxed
+ 43:6 VarId s
+ 43:7 Comma
+ 43:9 VarId x#
+ 43:12 RUnboxed
+ 43:15 Equals
+ 43:17 Case
+ 43:22 VarId g
+ 43:24 VarId s
+ 43:26 Of
+ 43:29 LUnboxed
+ 43:32 RUnboxed
+ 43:35 RArrow
+ 43:38 LUnboxed
+ 43:41 VarId s
+ 43:42 Comma
+ 43:44 Char 'a'
+ 43:47 Comma
+ 43:49 VarId x#
+ 43:52 RUnboxed
+>44:1 VarId g
+ 44:3 Equals
+ 44:5 Backslash
+ 44:6 Cases
+>45:3 Int 0
+ 45:5 LParen
+ 45:6 ConId Just
+ 45:11 VarId x
+ 45:12 RParen
+ 45:14 Bar
+ 45:16 VarId x
+ 45:18 VarSym >
+ 45:20 Int 1
+ 45:22 RArrow
+ 45:25 Char 'x'
+>46:14 Bar
+ 46:16 ConId True
+ 46:21 RArrow
+ 46:24 Char 'y'
+>47:3 Underscore
+ 47:5 Underscore
+ 47:7 RArrow
+ 47:10 VarId z'
+ 47:13 Char '\''
+>49:1 Newtype
+ 49:9 ConId Age
+ 49:13 Equals
+ 49:15 ConId Age
+ 49:19 ConId Int
 >50:3 Deriving
- 50:12 LParen
- 50:13 ConId Num
- 50:16 Comma
- 50:18 ConId Ord
- 50:21 RParen
- 50:23 VarId via
- 50:27 ConId Int
->51:1 Deriving
- 51:10 VarId via
- 51:14 LParen
- 51:15 ConId Sum
- 51:19 ConId Int
- 51:22 RParen
- 51:24 Instance
- 51:33 ConId Semigroup
- 51:43 ConId Age
->53:1 VarId pattern
- 53:9 ConId P
- 53:11 DColon
- 53:14 ConId Int
- 53:18 RArrow
- 53:21 ConId T
+ 50:12 VarId stock
+ 50:18 LParen
+ 50:19 ConId Show
+ 50:23 Comma
+ 50:25 ConId Eq
+ 50:27 RParen
+>51:3 Deriving
+ 51:12 LParen
+ 51:13 ConId Num
+ 51:16 Comma
+ 51:18 ConId Ord
+ 51:21 RParen
+ 51:23 VarId via
+ 51:27 ConId Int
+>52:1 Deriving
+ 52:10 VarId via
+ 52:14 LParen
+ 52:15 ConId Sum
+ 52:19 ConId Int
+ 52:22 RParen
+ 52:24 Instance
+ 52:33 ConId Semigroup
+ 52:43 ConId Age
 >54:1 VarId pattern
  54:9 ConId P
- 54:11 VarId x
- 54:13 LArrow
- 54:16 LParen
- 54:17 VarId f
- 54:19 RArrow
- 54:22 VarId x
- 54:23 RParen
- 54:25 Where
->55:3 ConId P
- 55:5 VarId x
- 55:7 Equals
- 55:9 VarId g
+ 54:11 DColon
+ 54:14 ConId Int
+ 54:18 RArrow
+ 54:21 ConId T
+>55:1 VarId pattern
+ 55:9 ConId P
  55:11 VarId x
->56:1 VarId pattern
- 56:9 VarId x
- 56:11 ConSym :>
- 56:14 VarId y
- 56:16 Equals
- 56:18 LParen
- 56:19 VarId x
- 56:20 Comma
- 56:22 VarId y
- 56:23 RParen
+ 55:13 LArrow
+ 55:16 LParen
+ 55:17 VarId f
+ 55:19 RArrow
+ 55:22 VarId x
+ 55:23 RParen
+ 55:25 Where
+>56:3 ConId P
+ 56:5 VarId x
+ 56:7 Equals
+ 56:9 VarId g
+ 56:11 VarId x
 >57:1 VarId pattern
- 57:9 ConId Q
- 57:11 LBrace
- 57:12 VarId a
- 57:13 Comma
- 57:15 VarId b
- 57:16 RBrace
- 57:18 Equals
- 57:20 LParen
- 57:21 VarId a
- 57:22 Comma
- 57:24 VarId b
- 57:25 RParen
->59:1 Foreign
- 59:9 Import
- 59:16 VarId ccall
- 59:22 VarId interruptible
- 59:36 Str "f"
- 59:40 VarId cf
- 59:43 DColon
- 59:46 ConId Int
- 59:50 RArrow
- 59:53 ConId IO
- 59:56 LParen
- 59:57 RParen
->60:1 VarId pattern'
- 60:10 Equals
- 60:12 VarId pattern
- 60:20 Int 1
->61:0 Eof
+ 57:9 VarId x
+ 57:11 ConSym :>
+ 57:14 VarId y
+ 57:16 Equals
+ 57:18 LParen
+ 57:19 VarId x
+ 57:20 Comma
+ 57:22 VarId y
+ 57:23 RParen
+>58:1 VarId pattern
+ 58:9 ConId Q
+ 58:11 LBrace
+ 58:12 VarId a
+ 58:13 Comma
+ 58:15 VarId b
+ 58:16 RBrace
+ 58:18 Equals
+ 58:20 LParen
+ 58:21 VarId a
+ 58:22 Comma
+ 58:24 VarId b
+ 58:25 RParen
+>60:1 Foreign
+ 60:9 Import
+ 60:16 VarId ccall
+ 60:22 VarId interruptible
+ 60:36 Str "f"
+ 60:40 VarId cf
+ 60:43 DColon
+ 60:46 ConId Int
+ 60:50 RArrow
+ 60:53 ConId IO
+ 60:56 LParen
+ 60:57 RParen
+>61:1 VarId pattern'
+ 61:10 Equals
+ 61:12 VarId pattern
+ 61:20 Int 1
+>62:0 Eof

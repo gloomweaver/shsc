@@ -11,9 +11,9 @@ main :: IO ()
   xs :: [Integer]
   even' :: forall a. Num a => Eq a => a -> Bool
   odd' :: forall a. Num a => Eq a => a -> Bool
-  go :: forall a. Integral a => [a] -> [a]
-  v :: [a]
-  x :: a
+  go :: [Integer] -> [Integer]
+  v :: [Integer]
+  x :: Integer
   n :: a
   n :: a
   y :: Integer

@@ -4,14 +4,13 @@ What was tried in December 2026 to make compiled programs faster, what it brough
 was not kept. nofib's programs, side by side in one run of `tools/speed.py`, 70 programs
 over 10 ms, geometric mean of the run time relative to `ghc -O1` (GHC 9.10.3):
 
-| | version 0.3.0 | now |
-| --- | --- | --- |
-| `shsc build` | 1.81 | 1.39 |
-| `shsc build -O` | 1.54 | 1.15 |
+| | version 0.3.0 | four ideas and more | the slowest programs |
+| --- | --- | --- | --- |
+| `shsc build` | 1.81 | 1.38 | 1.29 |
+| `shsc build -O` | 1.54 | 1.15 | 1.04 |
 
-With `-O`, 27 of the 70 are faster than with ghc and 7 take more than twice as long:
-integrate 4.5, gen_regexps 3.9, exact-reals 3.0, cryptarithm2 2.9, x2n1 2.8, primes 2.7,
-dom-lt 2.4.
+With `-O`, 30 of the 70 are faster than with ghc and two take more than twice as long:
+dom-lt 2.6 and cryptarithm2 2.2.
 
 The VM was never idle. CPU time, best of 3 to 5 interleaved runs: a few percent for one
 program mean nothing.
@@ -66,6 +65,45 @@ Programs with packages, CPU time in seconds:
 | aeson, decode to records | 0.99 | 0.56 | 0.26 | |
 | aeson, encode | 0.80 | 0.38 | 0.19 | |
 
+`ghc -O2` is the highest level that ghc has. On the same 70 programs it takes 0.95 of the
+time of `-O1`: 46 are within 5 %, and treejoin (0.63), mate (0.7), kahan and queens (0.8)
+gain most. What it adds is mainly call patterns, which `shsc build -O` does as well.
+Against `-O2`, `shsc build -O` takes 1.10 and is faster in 24 programs. In both cases ghc's
+libraries are the ones that come with it. `HOWS="ghc ghc-O2 ..." tools/speed.py` repeats this.
+
+## The slowest programs
+
+Seven programs took more than twice as long as with ghc. Time with `-O` in seconds:
+
+| | before | now | ghc | what it was |
+| --- | --- | --- | --- | --- |
+| integrate | 0.128 | 0.061 | 0.032 | the sum of a list of nine elements written out in the program |
+| gen_regexps | 0.266 | 0.141 | 0.073 | a call repeated in each round of a loop |
+| exact-reals | 0.095 | 0.059 | 0.031 | greatest common divisors of large integers |
+| x2n1 | 0.140 | 0.047 | 0.053 | complex numbers built on the heap |
+| primes | 0.149 | 0.067 | 0.054 | returns that the processor predicts wrongly |
+| cryptarithm2 | 0.170 | 0.127 | 0.057 | loops over lists of one element, in part |
+| dom-lt | 0.241 | 0.256 | 0.099 | many small calls, open |
+
+- **Returns.** Processors remember the last few dozen calls to predict where `ret` goes.
+  Lazy evaluation often nests deeper: at 20 levels a program with nested filters was as
+  fast as with ghc, at 30 it took 2.5 times as long for the same work. Generated code for
+  AArch64 now returns with `br x30`, which another predictor takes care of. exp3_8, primes
+  and ansi take half the time. Shallow recursion loses a little: tak 1.29, typecheck 1.1.
+  Measured on one kind of processor only, from Apple. Code for x86-64 still uses `ret`.
+- **Written-out lists.** A loop that is called with a list whose cells are all there, up to
+  16, becomes its rounds.
+- **The same in each round** (`hoist.rs`). A call that does not depend on the round moves in
+  front of the loop. ghc does that too and keeps `[1 .. n]` in memory for it; a small test
+  took 362 MB with ghc and 6 MB here. So lists made from numbers stay where they are, and
+  nothing leaves loops with side effects.
+- **Records** that a function of up to 36 nodes builds and the caller takes apart at once:
+  the function is put in place.
+- **`gcd` of large integers** uses Lehmer's algorithm, in the runtime.
+
+None of this costs compile time that could be measured, and programs grow by 0.5 % at
+most. Two large programs run as fast as before.
+
 ## Mistakes worth remembering
 
 - **nofib is too small to show growth.** Its compile time and size did not change while two
@@ -87,5 +125,6 @@ Programs with packages, CPU time in seconds:
 - **Fetching memory ahead in the collector** brought nothing.
 - **Merging the parameters of parser steps** across small local functions brought nothing:
   what stands in between is mostly a call that may be expensive and must not be repeated.
-- Open: results with several fields returned in registers, constants that are never freed,
-  parsers in continuation style (a formatter takes 2.2 times as long as with ghc).
+- Open: results with several fields returned in registers where the function is too large to
+  put in place, constants that are never freed, monads in continuation style (a formatter
+  takes 2.2 times as long as with ghc, dom-lt 2.6 times).

@@ -123,6 +123,14 @@ impl Dumper<'_> {
                 self.items(l);
             }
         }
+        for (n, k) in &a.kind_sigs {
+            self.nl();
+            self.p("(kind ");
+            self.sym(*n);
+            self.p(" :: ");
+            self.ty(*k);
+            self.p(")");
+        }
         for d in &a.decls {
             self.nl();
             self.decl(*d);
@@ -218,8 +226,9 @@ impl Dumper<'_> {
                 self.p(if f.data { "(data family " } else { "(type family " });
                 self.sym(f.name);
                 self.many(f.vars, Self::ty);
-                if f.more > 0 {
-                    self.p(&format!(" +{}", f.more));
+                if f.kind.0 != NONE {
+                    self.p(" :: ");
+                    self.ty(f.kind);
                 }
                 if f.closed {
                     self.p(" closed");

@@ -1,6 +1,7 @@
 module Modern (pattern P, T(.. Q ), +, T2( P C ))
 import Data.Kind (Type)
 import Data.Seq (Seq(.. Empty ), pattern Nil)
+(kind T :: (forall k. (-> (-> k Type) (-> k Type))))
 (fixity Right 5 :+: Has)
 (data :+: f g a
   (con L (f a))
@@ -8,7 +9,7 @@ import Data.Seq (Seq(.. Empty ), pattern Nil)
 (data :*: a b
   (con :*: a b))
 (class Has k v
-  (type family Key k)
+  (type family Key k :: Type)
   (type instance (Key k) = Int)
   (type family Val k)
   (data family Store k)
@@ -26,7 +27,7 @@ import Data.Seq (Seq(.. Empty ), pattern Nil)
   (type instance (F _ ('list a b)) = "text"))
 (type family Open (:: a Type))
 (type instance (Open Int) = Bool)
-(data family D a +1)
+(data family D a :: (-> Type Type))
 (instance (data D Int a
   (con DI a -> (D Int a))))
 (instance (newtype D Char a

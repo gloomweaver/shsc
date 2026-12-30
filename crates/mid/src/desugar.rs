@@ -182,6 +182,7 @@ impl Ds<'_> {
             return self.c.tys.con(self.h.known.world, &[]);
         }
         let i = t.0 as usize;
+        assert!(t.0 != NO_TY, "something has no type");
         if self.memo.len() <= i {
             self.memo.resize(i + 256, NO_TY);
         }
@@ -675,6 +676,8 @@ impl Ds<'_> {
         } else {
             match Op::named(entity) {
                 Some(op) => op,
+                // Only names that ghc makes for such code: another one is a mistake.
+                None if !entity.ends_with("zh") && !entity.starts_with("stg_") => panic!("unknown primitive `{entity}'"),
                 None => {
                     // The code is in a `.cmm' file, which is for the runtime system of ghc. A
                     // program may have such a function and never call it.
@@ -1048,13 +1051,19 @@ impl Ds<'_> {
         let f = self.c.ty_app(f, &[t]);
         self.c.app(f, &[x])
     }
-    /// `mkTrCon# "name" [args]`
+    /// `mkTrCon# "name" bits bits [args]`
     fn con_rep(&mut self, name: &str, args: &[E]) -> E {
         let f = self.global(self.h.known.mk_tr_con);
         let f = self.c.var(f);
-        let t = self.c.type_of(f);
-        let (_, t) = self.c.as_fun(t).unwrap();
-        let (_, rep) = self.c.as_fun(t).unwrap();
+        let mut rep = self.c.type_of(f);
+        let mut bits_ty = rep;
+        for i in 0..4 {
+            let (arg, res) = self.c.as_fun(rep).unwrap();
+            if i == 1 {
+                bits_ty = arg;
+            }
+            rep = res;
+        }
         let (nil, cons) = (ConId(self.h.known.nil.0), ConId(self.h.known.cons.0));
         let rts = self.c.mk_tys(&[rep]);
         let none = self.c.mk::<E>(&[]);
@@ -1063,8 +1072,10 @@ impl Ds<'_> {
             let fs = self.c.mk(&[*r, l]);
             l = self.c.e(CE::Con(cons, rts, fs));
         }
+        let (a, b) = name_bits(name);
+        let [a, b] = [a, b].map(|n| self.c.e(CE::Lit(Lit::Int(n as i64), bits_ty)));
         let name = self.addr(name.as_bytes());
-        self.c.app(f, &[name, l])
+        self.c.app(f, &[name, a, b, l])
     }
     /// The representation in a `Typeable` dictionary.
     fn type_rep(&mut self, ev: EvId) -> E {
@@ -1131,6 +1142,8 @@ impl Ds<'_> {
                 }
                 let t = match ev {
                     Ev::TypeableClass(c, _) => self.c.tys.dict(c, &args),
+                    // The instance's own type, as everywhere else.
+                    Ev::Typeable(tc, _) if self.c.tys.is_data_fam(tc) => self.c.tys.fam(tc, &args),
                     Ev::Typeable(tc, _) => self.c.tys.con(tc, &args),
                     _ => unreachable!(),
                 };
@@ -2321,4 +2334,15 @@ fn convert(s: &str, from: u32, to: u32) -> String {
         }
     }
     out.iter().rev().map(|d| char::from_digit(*d, to).unwrap()).collect()
+}
+
+/// What stands for the name of a type constructor when types are compared, by the rule of
+/// `mkRep` in `Shsc.Base`.
+fn name_bits(name: &str) -> (u64, u64) {
+    let (mut a, mut b) = (0x4bf29ce484222325u64, 0x62b821756295c58du64);
+    for c in name.chars() {
+        a = (a ^ c as u64).wrapping_mul(0x100000001b3);
+        b = (b ^ c as u64).wrapping_mul(0x369dea0f31a53f85);
+    }
+    (a ^ (a >> 32), b ^ (b >> 32))
 }

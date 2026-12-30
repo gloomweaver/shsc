@@ -4,6 +4,7 @@ pub mod families;
 pub mod foreign;
 pub mod hir;
 pub mod hir_dump;
+pub mod kinds;
 pub mod lint;
 pub mod load;
 pub mod named;

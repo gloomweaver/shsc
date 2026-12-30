@@ -1959,56 +1959,67 @@ impl<'a> Renamer<'a> {
         }
         out
     }
-    /// The kind that `t` is, if that is easy to say.
-    fn kind(&self, t: TypeId) -> Kind {
-        match self.a[t] {
-            Type::Star => Kind::Type,
-            Type::Fun(..) => Kind::Arrow,
-            Type::App(f, l) => match self.a[f] {
-                Type::Con(n) if self.names.str(n.n) == "TYPE" => self.a.list(l).next().map_or(Kind::Unknown, |r| self.rep(r)),
-                _ => self.kind(f),
-            },
-            Type::List(_) => Kind::Con(self.h.known.list),
-            Type::Con(n) => match self.find_ty(n)[..] {
-                [Ty::Con(c)] => {
-                    let t = self.h.tycon(c);
-                    let module = self.names.str(self.h.modules[t.module.0 as usize].name);
-                    let builtin = module == "Data.Kind";
-                    match self.names.str(t.name) {
-                        "UnliftedType" if module == "GHC.Types" => Kind::Unlifted,
-                        "ZeroBitType" if module == "GHC.Types" => Kind::Token,
-                        "Type" if builtin => Kind::Type,
-                        "Constraint" if builtin => Kind::Constraint,
-                        _ => Kind::Con(c),
-                    }
+    /// The kind that `t` is. What cannot be understood is not an error: nothing
+    /// is known then.
+    fn kind(&mut self, t: TypeId) -> Kind {
+        if let Type::Con(n) = self.a[t] {
+            if let [Ty::Con(c)] = self.find_ty(n)[..] {
+                let t = self.h.tycon(c);
+                let module = self.names.str(self.h.modules[t.module.0 as usize].name);
+                if module == "GHC.Types" && self.names.str(t.name) == "ZeroBitType" {
+                    return Kind::Token;
                 }
-                _ => Kind::Unknown,
-            },
-            _ => Kind::Unknown,
+            }
         }
-    }
-    /// `TYPE t`.
-    fn rep(&self, t: TypeId) -> Kind {
-        let n = match self.a[t] {
-            Type::Con(n) | Type::Promoted(n) => n.n,
-            Type::App(f, l) => match self.a[f] {
-                Type::Con(n) | Type::Promoted(n) if self.names.str(n.n) == "BoxedRep" => return self.a.list(l).next().map_or(Kind::Unknown, |t| self.rep(t)),
-                Type::Con(n) | Type::Promoted(n) => n.n,
-                _ => return Kind::Unknown,
-            },
-            _ => return Kind::Unknown,
-        };
-        match self.names.str(n) {
-            "LiftedRep" | "Lifted" => Kind::Type,
-            "UnliftedRep" | "Unlifted" => Kind::Unlifted,
-            _ => Kind::Rep(n),
+        let n = self.errors.len();
+        let k = self.ty(t);
+        if self.errors.len() > n {
+            self.errors.truncate(n);
+            return Kind::Unknown;
         }
+        Kind::Of(k)
     }
-    fn param_kinds(&self, vars: List<TypeId>) -> Vec<Kind> {
-        self.a.list(vars).map(|v| if let Type::Kinded(_, k) = self.a[v] { self.kind(k) } else { Kind::Unknown }).collect()
+    fn param_kinds(&mut self, vars: List<TypeId>) -> Vec<Kind> {
+        let vars: Vec<TypeId> = self.a.list(vars).collect();
+        vars.into_iter().map(|v| if let Type::Kinded(_, k) = self.a[v] { self.kind(k) } else { Kind::Unknown }).collect()
+    }
+    /// The first `n` arguments of a kind, as far as there are any, and the rest.
+    fn split_kind(&mut self, mut k: TypeId, n: usize) -> (Vec<Kind>, Kind) {
+        let mut l = Vec::new();
+        loop {
+            match self.a[k] {
+                Type::Forall(_, r) => k = r,
+                Type::Fun(a, r) if l.len() < n => {
+                    l.push(self.kind(a));
+                    k = r;
+                }
+                _ => break,
+            }
+        }
+        (l, self.kind(k))
+    }
+    /// Kinds of parameters and of the whole: from `type T :: kind`, or from the
+    /// parameters and the kind after them.
+    fn decl_kinds(&mut self, name: Sym, vars: List<TypeId>, more: u32, sig: TypeId) -> (Vec<Kind>, Option<Kind>) {
+        let mut kinds = self.param_kinds(vars);
+        let n = kinds.len() + more as usize;
+        let mut res = None;
+        if sig.0 != NONE {
+            let (l, r) = self.split_kind(sig, more as usize);
+            kinds.extend(l);
+            res = Some(r);
+        }
+        kinds.resize(n, Kind::Unknown);
+        if let Some((_, k)) = self.a.kind_sigs.iter().find(|x| x.0 == name).copied() {
+            let (l, r) = self.split_kind(k, n);
+            if l.len() == n {
+                return (l, Some(r));
+            }
+        }
+        (kinds, res)
     }
     /// Variables in `t` that are written with a kind.
-    fn kinded(&self, t: TypeId, out: &mut Vec<(Sym, Kind)>) {
+    fn kinded(&mut self, t: TypeId, out: &mut Vec<(Sym, Kind)>) {
         match self.a[t] {
             Type::Kinded(v, k) => match (self.a[v], self.kind(k)) {
                 (_, Kind::Unknown) => self.kinded(v, out),
@@ -2017,20 +2028,20 @@ impl<'a> Renamer<'a> {
             },
             Type::App(f, l) => {
                 self.kinded(f, out);
-                self.a.list(l).for_each(|t| self.kinded(t, out));
+                self.a.list(l).collect::<Vec<_>>().into_iter().for_each(|t| self.kinded(t, out));
             }
             Type::Fun(a, b) | Type::Equal(a, b) => {
                 self.kinded(a, out);
                 self.kinded(b, out);
             }
             Type::List(t) | Type::Bang(t) => self.kinded(t, out),
-            Type::Tuple(l) | Type::Ops(l) | Type::PromotedList(l) | Type::PromotedTuple(l) => self.a.list(l).for_each(|t| self.kinded(t, out)),
+            Type::Tuple(l) | Type::Ops(l) | Type::PromotedList(l) | Type::PromotedTuple(l) => self.a.list(l).collect::<Vec<_>>().into_iter().for_each(|t| self.kinded(t, out)),
             Type::Forall(vs, t) => {
-                self.a.list(vs).for_each(|t| self.kinded(t, out));
+                self.a.list(vs).collect::<Vec<_>>().into_iter().for_each(|t| self.kinded(t, out));
                 self.kinded(t, out);
             }
             Type::Qual(c, t) => {
-                self.a.list(c).for_each(|t| self.kinded(t, out));
+                self.a.list(c).collect::<Vec<_>>().into_iter().for_each(|t| self.kinded(t, out));
                 self.kinded(t, out);
             }
             _ => {}
@@ -2047,7 +2058,7 @@ impl<'a> Renamer<'a> {
         let tc = &mut self.h.tycons[t.0 as usize];
         tc.fixity = d.fixity;
         tc.kinds = vec![Kind::Unknown; d.strict.len()];
-        tc.kind = Kind::Con(d.tycon);
+        tc.kind = Kind::Data(d.tycon);
         self.promoted.insert(c, t);
         self.t(HTy::Con(t), span)
     }
@@ -2177,9 +2188,14 @@ impl<'a> Renamer<'a> {
             Type::FunCon => return self.known_ty("->", span),
             Type::TupleCon(n) => return self.tuple_ty(n, span),
             Type::Forall(vs, t) => {
-                let vs = self.binder_syms(vs);
-                let vs = self.mk(vs.into_iter().map(|s| s.0));
-                HTy::Forall(vs, self.ty(t))
+                let kinds = self.param_kinds(vs);
+                let own = self.binder_syms(vs);
+                let vs = self.mk(own.iter().map(|s| s.0));
+                let b = self.ty(t);
+                let r = self.t(HTy::Forall(vs, b), span);
+                let known = own.into_iter().zip(kinds).filter(|x| matches!(x.1, Kind::Of(_)));
+                self.h.var_kinds.extend(known.map(|(s, k)| ((r.0, s), k)));
+                return r;
             }
             Type::Qual(c, t) => {
                 let c = self.context(c);
@@ -2188,8 +2204,10 @@ impl<'a> Renamer<'a> {
             }
             Type::Kinded(t, k) => {
                 let r = self.ty(t);
-                if self.kind(k) == Kind::Token {
-                    self.h.tokens.insert(r.0);
+                match (self.kind(k), self.h.tys[r.0 as usize]) {
+                    (Kind::Token, _) => _ = self.h.tokens.insert(r.0),
+                    (k @ Kind::Of(_), HTy::Var(s)) => _ = self.h.var_kinds.insert((r.0, s), k),
+                    _ => {}
                 }
                 return r;
             }
@@ -2338,7 +2356,10 @@ impl<'a> Renamer<'a> {
     fn family_kinds(&mut self, i: u32) {
         let f = self.a.family[i as usize];
         if let Ty::Con(tc) = self.own_type(f.name) {
-            self.h.tycons[tc.0 as usize].kinds = self.param_kinds(f.vars);
+            let (kinds, res) = self.decl_kinds(f.name, f.vars, f.more, f.kind);
+            let t = &mut self.h.tycons[tc.0 as usize];
+            // Without a word about it the result is a type.
+            (t.kinds, t.kind) = (kinds, res.unwrap_or(Kind::Type));
         }
     }
     /// Of a primitive type.
@@ -2349,7 +2370,7 @@ impl<'a> Renamer<'a> {
             "Double#" => "DoubleRep",
             "Float#" => "FloatRep",
             "Addr#" => "AddrRep",
-            "MutVar#" | "MVar#" | "Thread#" | "Array#" | "MutArray#" | "ByteArray#" | "MutByteArray#" => return Kind::Unlifted,
+            "MutVar#" | "MVar#" | "Thread#" | "Array#" | "MutArray#" | "ByteArray#" | "MutByteArray#" => "UnliftedRep",
             _ => return Kind::Unknown,
         };
         Kind::Rep(self.names.intern(rep))
@@ -2361,8 +2382,7 @@ impl<'a> Renamer<'a> {
                 Decl::Data(i) => {
                     let d = self.a.data[i as usize];
                     let Ty::Con(tc) = self.own_type(d.name) else { continue };
-                    let mut kinds = self.param_kinds(d.vars);
-                    kinds.resize(kinds.len() + d.more as usize, Kind::Unknown);
+                    let (kinds, _) = self.decl_kinds(d.name, d.vars, d.more, d.kind);
                     let prim = self.mid().0 == 0 && self.names.str(d.name).ends_with('#');
                     let kind = if prim { self.prim_kind(d.name) } else { Kind::Type };
                     let t = &mut self.h.tycons[tc.0 as usize];
@@ -2557,7 +2577,7 @@ impl<'a> Renamer<'a> {
                         }
                         self.type_inst(d, None, true);
                     }
-                    let kinds = self.param_kinds(c.vars);
+                    let (kinds, _) = self.decl_kinds(c.name, c.vars, 0, TypeId(NONE));
                     let c = &mut self.h.classes[cls.0 as usize];
                     c.supers = supers;
                     // A second class of the same name, which is an error, adds its methods.
@@ -3986,6 +4006,8 @@ impl<'a> Renamer<'a> {
                 }
                 let arms = self.mk(arms);
                 let b = self.new_bind(BindKind::Fun(go, arms));
+                // Nobody wrote it, so it is no `let` whose type is generalised.
+                self.h.mono.insert(b);
                 let g = self.single_group(b, true);
                 let call = self.call(go, &[l], sp);
                 let gs = self.mk([g]);
@@ -4228,7 +4250,7 @@ pub fn location(file: &str, src: &str, span: Span) -> String {
 
 /// Tarjan's algorithm over the nodes in `only`; components come out with
 /// dependencies first, and each lists its nodes in source order.
-fn scc(edges: &[Vec<usize>], only: &[usize]) -> Vec<Vec<usize>> {
+pub fn scc(edges: &[Vec<usize>], only: &[usize]) -> Vec<Vec<usize>> {
     const NEW: u32 = u32::MAX;
     let mut index = vec![NEW; edges.len()];
     let mut low = vec![0u32; edges.len()];

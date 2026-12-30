@@ -15,7 +15,8 @@ module Modern ( pattern P , T ( .. , Q ) , type ( + ) , T2 ( P , C ) ) where
   ‹{› type Key [ a ] = a
   ‹;› newtype Store [ a ] = S a deriving Show
   ‹;› look ( x : _ ) = x
-‹}› ‹;› type family F a b where
+‹}› ‹;› type T :: forall k . ( k -> Type ) -> k -> Type
+‹;› type family F a b where
   ‹{› F Int ' [ ] = ' True
   ‹;› F ( a :+: b ) ( x ' : xs ) = ' [ a , b , x ]
   ‹;› F _ [ a , b ] = "text"

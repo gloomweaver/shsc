@@ -1,41 +1,71 @@
-{-# LANGUAGE DataKinds, KindSignatures, PolyKinds, TypeFamilies, TypeOperators, ScopedTypeVariables, UndecidableInstances, FlexibleInstances #-}
-import Data.Kind
-import Data.Proxy
-import GHC.TypeLits
+{-# LANGUAGE AllowAmbiguousTypes #-}
+{-# LANGUAGE DataKinds #-}
+{-# LANGUAGE PolyKinds #-}
+{-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE StandaloneKindSignatures #-}
+{-# LANGUAGE TypeApplications #-}
+{-# LANGUAGE TypeFamilies #-}
+{-# LANGUAGE UndecidableInstances #-}
 
-data (path :: k) :> (a :: Type)
-infixr 4 :>
-data Capture (s :: Symbol) (a :: Type)
-data Get
+module Main where
 
-class Route a where
-  type Fun a :: Type
-  route :: Proxy a -> String
+import Data.Kind (Type)
+import Data.Proxy (Proxy (..))
 
-instance Route Get where
-  type Fun Get = Int
-  route _ = "get"
--- These three differ only in the kind of what is on the left.
-instance (KnownSymbol s, Route a) => Route (s :> a) where
-  type Fun (s :> a) = Fun a
-  route _ = symbolVal (Proxy :: Proxy s) ++ "/" ++ route (Proxy :: Proxy a)
-instance (KnownNat n, Route a) => Route ((n :: Nat) :> a) where
-  type Fun (n :> a) = Fun a
-  route _ = show (natVal (Proxy :: Proxy n)) ++ "/" ++ route (Proxy :: Proxy a)
-instance Route a => Route ((c :: Type -> Type) :> a) where
-  type Fun (c :> a) = [Fun a]
-  route _ = "*/" ++ route (Proxy :: Proxy a)
-instance (KnownSymbol s, Route a) => Route (Capture s t :> a) where
-  type Fun (Capture s t :> a) = t -> Fun a
-  route _ = ":" ++ symbolVal (Proxy :: Proxy s) ++ "/" ++ route (Proxy :: Proxy a)
+-- Instances that only differ in how many arguments something takes, and of
+-- which kind.
+class Shape (a :: k) where
+  shape :: Proxy a -> String
 
-type API = "users" :> 5 :> Capture "id" Bool :> Maybe :> Get
+instance Shape (a :: Type) where
+  shape _ = "type"
 
-f :: Fun API
-f True = [1, 2]
-f False = []
+instance Shape (f :: Type -> Type) where
+  shape _ = "type -> type"
+
+instance Shape (f :: Type -> Type -> Type) where
+  shape _ = "type -> type -> type"
+
+instance Shape (f :: (Type -> Type) -> Type) where
+  shape _ = "(type -> type) -> type"
+
+instance Shape (f :: Bool -> Type) where
+  shape _ = "bool -> type"
+
+instance Shape (b :: Bool) where
+  shape _ = "bool"
+
+type Flag :: Bool -> Type
+data Flag b = Flag
+
+data Fix (f :: Type -> Type) = Fix
+
+data Two :: Type -> Type -> Type where
+  Two :: a -> b -> Two a b
+
+-- Equations that only differ in kinds.
+type family Count (a :: k) :: Type
+
+type instance Count (a :: Type) = ()
+
+type instance Count (a :: Type -> k) = Maybe (Count (a Int))
+
+class Depth a where
+  depth :: Int
+
+instance Depth () where
+  depth = 0
+
+instance (Depth a) => Depth (Maybe a) where
+  depth = 1 + depth @a
 
 main :: IO ()
 main = do
-  putStrLn (route (Proxy :: Proxy API))
-  print (f True, f False)
+  putStrLn (shape (Proxy :: Proxy Int))
+  putStrLn (shape (Proxy :: Proxy Maybe))
+  putStrLn (shape (Proxy :: Proxy Two))
+  putStrLn (shape (Proxy :: Proxy (Two Int)))
+  putStrLn (shape (Proxy :: Proxy Fix))
+  putStrLn (shape (Proxy :: Proxy Flag))
+  putStrLn (shape (Proxy :: Proxy 'True))
+  print (depth @(Count Int), depth @(Count Maybe), depth @(Count Two))

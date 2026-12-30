@@ -1,0 +1,20 @@
+type Fix :: (Type -> Type) -> Type
+type Compose :: (k -> Type) -> (k1 -> k) -> k1 -> Type
+type Proxy :: k -> Type
+type HFix :: ((k -> Type) -> k -> Type) -> k -> Type
+type Tree :: (Type -> Type) -> Type -> Type
+type Forest :: (Type -> Type) -> Type -> Type
+type Rec :: (k -> Type) -> [k] -> Type
+type Some :: (Type -> Constraint) -> Type
+type Nat :: (k -> Type) -> (k -> Type) -> Type
+type Pair :: (Type -> Type -> k) -> k
+type Both :: (k -> Type) -> (k -> Type) -> k -> Type
+type Below :: ((Type -> Type) -> Type -> Type) -> Type -> Type
+class Trans :: ((Type -> Type) -> Type -> Type) -> Constraint
+class Under :: ((Type -> Type) -> Type -> Type) -> Constraint
+class Cat :: (k -> k -> Type) -> Constraint
+class Empty :: k -> Constraint
+lift :: forall t. Trans t => forall m a. Monad m => m a -> t m a
+under :: forall t. Under t => forall a. t Maybe (Below t a) -> a
+ident :: forall c. Cat c => forall a. c a a
+.> :: forall c. Cat c => forall a b d. c a b -> c b d -> c a d
