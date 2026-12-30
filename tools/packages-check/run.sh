@@ -23,7 +23,7 @@ project() { # NAME PACKAGE...
   if [ -d $p ]; then cp $p/*.hs "$tmp/$p/src/"; else cp $p.hs "$tmp/$p/src/Main.hs"; fi
   for o in "" -O; do (cd "$tmp/$p" && $shsc run $o 2> "$tmp/err" > "$tmp/out"); check $p $o < "$tmp/out"; done
 }
-project web async bytestring http-client http-types wai warp hspec hspec-core QuickCheck
+project web async bytestring http-client http-types wai warp hspec hspec-core QuickCheck zlib
 project splices aeson bytestring http-client http-types servant text wai warp
 project server aeson bytestring http-client http-types servant servant-server text wai warp
 project client aeson http-client servant servant-client servant-server text warp
