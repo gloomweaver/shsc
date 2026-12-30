@@ -362,7 +362,9 @@ fn trim(dir: &Path) {
             }
             None => e.starts_with("part") && age.as_secs() > 3600,
         };
-        if old {
+        // Someone may have used it since the list was made.
+        let still = || std::fs::metadata(&path).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().unwrap_or_default() >= age);
+        if old && still() {
             let _ = std::fs::remove_file(&path);
         }
     }
