@@ -22,6 +22,7 @@ instance Has [a] a where
   newtype Store [a] = S a deriving Show
   look (x : _) = x
 
+type T :: forall k. (k -> Type) -> k -> Type
 type family F a b where
   F Int '[] = 'True
   F (a :+: b) (x ': xs) = '[a, b, x]

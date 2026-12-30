@@ -726,7 +726,10 @@ impl<'a> Parser<'a> {
                 // `type T :: kind`
                 let (_, name, vars) = self.type_head()?;
                 if self.eat(Tok::DColon) {
-                    self.ty_sig()?;
+                    let k = self.ty_sig()?;
+                    if !self.in_quote {
+                        self.a.kind_sigs.push((name, k));
+                    }
                     return Ok(());
                 }
                 self.expect(Tok::Equals, "`='")?;
@@ -887,14 +890,17 @@ impl<'a> Parser<'a> {
     /// After `type family`, `data family`, or `type` and `data` in a class.
     fn family(&mut self, data: bool, top: bool) -> P<Decl> {
         let (_, name, vars) = self.type_head()?;
-        let mut more = 0;
+        let (mut more, mut kind) = (0, TypeId(NONE));
         let m = self.mark();
         let mut right = false;
         if self.eat(Tok::DColon) {
-            let k = self.ty()?;
-            more = self.arity(k);
+            kind = self.ty()?;
+            more = self.arity(kind);
         } else if self.eat(Tok::Equals) {
-            self.atype()?;
+            let r = self.atype()?;
+            if let Type::Kinded(_, k) = self.a[r] {
+                kind = k;
+            }
             if self.eat(Tok::Bar) {
                 while matches!(self.cur().kind, Tok::VarId | Tok::RArrow) {
                     let t = self.next();
@@ -916,7 +922,7 @@ impl<'a> Parser<'a> {
             })?;
         }
         let eqs = self.list(m);
-        let i = put(self.in_quote, &mut self.a.family, &mut self.a.quoted.family, FamDecl { data, name, vars, more, closed, inj, eqs });
+        let i = put(self.in_quote, &mut self.a.family, &mut self.a.quoted.family, FamDecl { data, name, vars, more, kind, closed, inj, eqs });
         Ok(Decl::Family(i))
     }
     /// `F [a] b = t`
@@ -1128,10 +1134,10 @@ impl<'a> Parser<'a> {
     fn data(&mut self, newtype: bool, inst: bool) -> P<Decl> {
         let (ctx, name, vars) = self.type_head()?;
         let qual = std::mem::replace(&mut self.head_qual, Sym(0));
-        let mut more = 0;
+        let (mut more, mut kind) = (0, TypeId(NONE));
         if self.eat(Tok::DColon) {
-            let k = self.ty_sig()?;
-            more = self.arity(k);
+            kind = self.ty_sig()?;
+            more = self.arity(kind);
         }
         let m = self.mark();
         if self.eat(Tok::Equals) {
@@ -1189,7 +1195,7 @@ impl<'a> Parser<'a> {
             }
         }
         let deriv = self.list(m);
-        let i = put(self.in_quote, &mut self.a.data, &mut self.a.quoted.data, DataDecl { newtype, ctx, qual, of: None, name, vars, more, cons, deriv });
+        let i = put(self.in_quote, &mut self.a.data, &mut self.a.quoted.data, DataDecl { newtype, ctx, qual, of: None, name, vars, more, kind, cons, deriv });
         Ok(if inst { Decl::DataInst(i) } else { Decl::Data(i) })
     }
 
@@ -1213,6 +1219,7 @@ impl<'a> Parser<'a> {
                 name: c.name,
                 vars: List::empty(),
                 more: c.args.len,
+                kind: TypeId(NONE),
                 cons: List::empty(),
                 deriv: List::empty(),
             };
