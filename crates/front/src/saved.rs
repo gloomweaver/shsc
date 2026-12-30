@@ -41,7 +41,7 @@ const HEAD: usize = 88;
 const DAYS: u64 = 30;
 /// A file that changed so shortly before it was read could change again without a trace.
 const MARGIN: Duration = Duration::from_millis(50);
-/// Seconds in which nothing is removed for its size: the object files of one large program
+/// Seconds in which no part of a program is removed for its size: the object files of one large program
 /// can take more than the limit, and the next build of it needs them again.
 const IN_USE: u64 = 1200;
 
@@ -358,7 +358,8 @@ fn trim(dir: &Path) {
         let old = match KINDS.iter().position(|k| k.0 == e) {
             Some(k) => {
                 sums[k] += len;
-                age.as_secs() > DAYS * 86400 || age.as_secs() > IN_USE && sums[k] > KINDS[k].1
+                let used = age.as_secs() <= IN_USE && matches!(&*e, "o" | "part");
+                age.as_secs() > DAYS * 86400 || !used && sums[k] > KINDS[k].1
             }
             None => e.starts_with("part") && age.as_secs() > 3600,
         };

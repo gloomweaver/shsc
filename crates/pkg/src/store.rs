@@ -150,15 +150,26 @@ impl Home {
         Ok((n, bad))
     }
 
-    /// Forgets compiled programs that were not used for a month.
+    /// Forgets compiled programs that were not used for a month, and those that were not used
+    /// for longest if they take more than 1 GB. The last one stays, however large it is.
     pub fn trim_builds(&self) {
-        let old = |p: &Path| {
-            let used = fs::metadata(p.with_extension("in")).and_then(|m| m.modified()).ok();
-            used.and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() > 30 * 86400)
-        };
-        for e in fs::read_dir(self.dir.join("build")).into_iter().flatten().flatten() {
-            let p = e.path();
-            if p.extension().is_some_and(|x| x == "in") && old(&p) {
+        let mut all: Vec<_> = fs::read_dir(self.dir.join("build"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "in"))
+            .filter_map(|p| {
+                let used = fs::metadata(&p).and_then(|m| m.modified()).ok()?;
+                let size = fs::metadata(p.with_extension("exe")).map_or(0, |m| m.len());
+                Some((used.elapsed().unwrap_or_default().as_secs(), size, p))
+            })
+            .collect();
+        all.sort();
+        let mut sum = 0;
+        for (i, (age, size, p)) in all.into_iter().enumerate() {
+            sum += size;
+            if age > 30 * 86400 || i > 0 && sum > 1 << 30 {
                 let _ = fs::remove_file(p.with_extension("exe"));
                 let _ = fs::remove_file(&p);
             }
