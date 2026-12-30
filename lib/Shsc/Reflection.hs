@@ -56,12 +56,12 @@ data IsApp t where IsApp :: TypeRep f -> TypeRep x -> IsApp (f x)
 data NoApp t = NoApp | YesApp (IsApp t)
 
 isApp :: TypeRep t -> NoApp t
-isApp (Rep (B.MkRep s as)) = case as of
+isApp (Rep (B.MkRep s as _ _)) = case as of
   [] -> NoApp
-  _ -> YesApp (unsafeCoerce# (IsApp (Rep (B.MkRep s (init as))) (Rep (last as))))
+  _ -> YesApp (unsafeCoerce# (IsApp (Rep (B.mkRep s (init as))) (Rep (last as))))
 
 pattern App :: forall t. () => forall a b. (t ~ a b) => TypeRep a -> TypeRep b -> TypeRep t
-pattern App f x <- (isApp -> YesApp (IsApp f x)) where App (Rep (B.MkRep s as)) (Rep x) = Rep (B.MkRep s (as ++ [x]))
+pattern App f x <- (isApp -> YesApp (IsApp f x)) where App (Rep f) (Rep x) = Rep (B.mkTrApp# f x)
 
 data IsFun t where IsFun :: TypeRep a -> TypeRep b -> IsFun (a -> b)
 

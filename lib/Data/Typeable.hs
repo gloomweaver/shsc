@@ -72,32 +72,32 @@ tyConFingerprint :: TyCon -> Fingerprint
 tyConFingerprint (TyCon s) = fingerprintString s
 
 typeRepFingerprint :: TypeRep -> Fingerprint
-typeRepFingerprint (MkRep s as) = fingerprintFingerprints (fingerprintString s : map typeRepFingerprint as)
+typeRepFingerprint (MkRep _ _ a b) = Fingerprint (fromIntegral (I# a)) (fromIntegral (I# b))
 
 rnfTypeRep :: TypeRep -> ()
-rnfTypeRep (MkRep s as) = rnfString s `seq` foldr (seq . rnfTypeRep) () as
+rnfTypeRep (MkRep s as _ _) = rnfString s `seq` foldr (seq . rnfTypeRep) () as
 
 showsTypeRep :: TypeRep -> ShowS
 showsTypeRep = shows
 
 mkFunTy :: TypeRep -> TypeRep -> TypeRep
-mkFunTy a b = case typeRep (Proxy :: Proxy (->)) of MkRep f _ -> MkRep f [a, b]
+mkFunTy a b = case typeRep (Proxy :: Proxy (->)) of MkRep f _ _ _ -> mkRep f [a, b]
 
 funResultTy :: TypeRep -> TypeRep -> Maybe TypeRep
-funResultTy (MkRep f [a, b]) x | TyCon f == typeRepTyCon (typeRep (Proxy :: Proxy (->))) && a == x = Just b
+funResultTy (MkRep f [a, b] _ _) x | TyCon f == typeRepTyCon (typeRep (Proxy :: Proxy (->))) && a == x = Just b
 funResultTy _ _ = Nothing
 
 splitTyConApp :: TypeRep -> (TyCon, [TypeRep])
-splitTyConApp (MkRep s as) = (TyCon s, as)
+splitTyConApp (MkRep s as _ _) = (TyCon s, as)
 
 typeRepArgs :: TypeRep -> [TypeRep]
-typeRepArgs (MkRep _ as) = as
+typeRepArgs (MkRep _ as _ _) = as
 
 typeRepTyCon :: TypeRep -> TyCon
-typeRepTyCon (MkRep s _) = TyCon s
+typeRepTyCon (MkRep s _ _ _) = TyCon s
 
 trLiftedRep :: TypeRep
-trLiftedRep = MkRep "GHC.Types|LiftedRep" []
+trLiftedRep = mkRep "GHC.Types|LiftedRep" []
 
 typeOf1 :: forall t a. (Typeable t) => t a -> TypeRep
 typeOf1 _ = typeRep (Proxy :: Proxy t)

@@ -1,0 +1,10 @@
+(Char,(Maybe Char))
+Maybe (Char,[Maybe Char],(Either Int (Maybe Int)))
+((Maybe Int -> Maybe Int),[(Int -> Int) -> Int -> Int])
+((,) Int,(,,),[])
+[(Int,((Maybe ()),Char))]
+("(Maybe Char)","(Char,Char)")
+(True,True)
+(True,False,False)
+((True,True),True,False)
+(EQ,False,False)
