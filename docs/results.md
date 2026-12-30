@@ -24,7 +24,8 @@ need more than 9 GB together, with 0.3.2 as with 0.3.3, so that build was not fi
 
 nofib, run times relative to `ghc -O1`: 1.43 for `shsc build` and 1.16 for `shsc build -O`,
 about the same as in 0.3.1. With 0.3.4 they are 1.27 and 1.08 (30 December 2026, best of 3
-runs, with other work in the VM).
+runs, with other work in the VM). Side by side with 0.3.4 (`tools/speed.py`, CPU time, 70
+programs), 0.3.5 went from 1.07 to 1.03 with `-O`, and from 1.31 to 1.34 without.
 
 ## Version 0.3.1 against GHC, 2026-12-30
 
@@ -693,7 +694,7 @@ The 10 that differ: cabal also wants system libraries (3) and the dependencies o
 executables (6), and one needs a bytestring that was pinned for the comparison only.
 
 "Compiles" means that a program which imports every exposed module builds and runs
-(`tools/packages.py small 150`); measured for 0.3.4. Of the 28 in the
+(`tools/packages.py small 150`); measured for 0.3.5. Of the 28 in the
 sample that do not compile, nearly each has a gap of
 its own, such as names that clash with newer ones in base, missing instances and syntax for
 types that is not read yet.
