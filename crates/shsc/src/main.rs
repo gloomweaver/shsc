@@ -321,8 +321,10 @@ fn compile(file: &str, out: &Path, project: &Option<packages::Project>, o: &Opti
     let code = match p {
         Compiled::Whole(p) => {
             let text = back::c::compile(&p);
+            // clang may need all the memory there is.
+            drop(p);
             time.lap("C");
-            let code = back::link::assemble(&text, out)?;
+            let code = back::link::assemble(text, out)?;
             time.lap("codegen");
             parts::Objects { release: true, code, files: vec![], parts: 1, new: 1, _held: None }
         }
