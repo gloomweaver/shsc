@@ -5,6 +5,8 @@
 300000
 [("n",Just "20")]
 thrown: Status {statusCode = 404, statusMessage = "Not Found"}
+[43894,100000,0]
+("abc",132)
 
 reverse
   gives back the list when done twice [✔]

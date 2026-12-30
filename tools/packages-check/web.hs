@@ -1,6 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# OPTIONS_GHC -threaded #-}
 -- | A server and a client in one program, and tests with hspec.
+import qualified "zlib" Codec.Compression.GZip as Z
 import "async" Control.Concurrent.Async (mapConcurrently)
 import Control.Exception (evaluate, throwIO, try)
 import qualified "bytestring" Data.ByteString.Char8 as B
@@ -43,6 +44,9 @@ main = Warp.testWithApplication (pure app) $ \port -> do
     Left (HttpExceptionRequest _ (StatusCodeException s _)) -> "thrown: " ++ show (responseStatus s)
     Left _ -> "another exception"
     Right _ -> "no exception"
+  -- Each has a stream of its own.
+  print [L.length (Z.decompress (Z.compress x)) | x <- [L.pack (show [1 .. 9000 :: Int]), L.replicate 100000 'x', ""]]
+  print (Z.decompress (Z.compress "abc"), L.length (Z.compress (L.replicate 100000 'x')))
   s <- hspecWithResult defaultConfig { configColorMode = ColorNever, configPrintCpuTime = False } $ do
     describe "reverse" $ do
       it "gives back the list when done twice" $ property (\xs -> reverse (reverse xs) == (xs :: [Int]))
