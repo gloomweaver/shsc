@@ -1,5 +1,7 @@
 # Results
 
+How the run time came down in December 2026, idea by idea: [speed.md](speed.md).
+
 ## Version 0.3.1 against GHC, 2026-12-30
 
 `tools/nofib.py bench`, measured as described in the next section, with more other work
