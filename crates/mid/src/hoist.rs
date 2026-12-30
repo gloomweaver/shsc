@@ -327,7 +327,7 @@ impl Hoist<'_, '_> {
                     tys(t, level);
                     self.c.list(l).all(|a| self.free(a, level, nodes, local))
                 }
-                CE::Prim(p, t, l) if self.c.prims[p.0 as usize].op.effect() == Effect::Pure => {
+                CE::Prim(p, t, l) if self.c.prims[p.0 as usize].op.effect() == Effect::Pure && self.c.prims[p.0 as usize].op != Op::World => {
                     tys(t, level);
                     self.c.list(l).all(|a| self.free(a, level, nodes, local))
                 }
