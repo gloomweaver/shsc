@@ -781,6 +781,7 @@ impl<'a> Renamer<'a> {
             src: src.src.clone(),
             repl: src.repl.is_some(),
             general: src.ast.exts.iter().any(|e| self.names.str(*e) == "NoMonomorphismRestriction"),
+            impredicative: src.ast.exts.iter().any(|e| self.names.str(*e) == "ImpredicativeTypes"),
             deep: src.ast.exts.iter().any(|e| matches!(self.names.str(*e), "DeepSubsumption" | "Haskell2010" | "Haskell98")),
             poly: {
                 let says = |f: fn(&str) -> Option<bool>| src.ast.exts.iter().rev().find_map(|e| f(self.names.str(*e)));

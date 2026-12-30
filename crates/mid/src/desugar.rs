@@ -1599,21 +1599,26 @@ impl Ds<'_> {
             x = self.c.app(x, &[a]);
             vs.push(v);
         }
+        let ends = self.t.eta_ends.get(&e).cloned().unwrap_or_default();
+        x = self.applied(x, ends);
         self.c.lam(&vs, x)
+    }
+    fn applied(&mut self, mut x: E, steps: Vec<Step>) -> E {
+        for s in steps {
+            let tys: Vec<Ty> = s.tys.into_iter().map(|t| self.ty(t)).collect();
+            x = self.c.ty_app(x, &tys);
+            let evs: Vec<E> = s.evs.into_iter().map(|e| self.ev(e)).collect();
+            x = self.c.app(x, &evs);
+        }
+        x
     }
     fn expr2(&mut self, e: EId) -> E {
         let x = self.expr0(e);
         // Results that are themselves polymorphic.
         match self.h.exprs[e.0 as usize] {
             HExpr::App(..) | HExpr::Sig(..) => {
-                let mut x = x;
-                for s in self.t.insts.get(&e).cloned().unwrap_or_default() {
-                    let tys: Vec<Ty> = s.tys.into_iter().map(|t| self.ty(t)).collect();
-                    x = self.c.ty_app(x, &tys);
-                    let evs: Vec<E> = s.evs.into_iter().map(|e| self.ev(e)).collect();
-                    x = self.c.app(x, &evs);
-                }
-                x
+                let steps = self.t.insts.get(&e).cloned().unwrap_or_default();
+                self.applied(x, steps)
             }
             _ => x,
         }
@@ -1633,8 +1638,14 @@ impl Ds<'_> {
                 if let HExpr::Con(c) = self.h.exprs[f.0 as usize] {
                     return self.con_app(ConId(c.0), f, args);
                 }
-                let f = self.expr(f);
-                self.c.app(f, &args)
+                let mut f = self.expr(f);
+                let mut from = 0;
+                for (at, steps) in self.t.app_steps.get(&e).cloned().unwrap_or_default() {
+                    f = self.c.app(f, &args[from..at as usize]);
+                    from = at as usize;
+                    f = self.applied(f, steps);
+                }
+                self.c.app(f, &args[from..])
             }
             HExpr::Lam(ps, b) => {
                 let ps: Vec<PId> = self.h.list(ps).collect();

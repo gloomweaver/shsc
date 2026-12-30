@@ -106,6 +106,10 @@ pub struct Typed {
     /// Arguments of a function that get polymorphic values but want plain ones: their
     /// types, and how each is instantiated.
     pub etas: FxMap<EId, Vec<(Ty, Vec<Step>)>>,
+    /// `f x @t y`: what the function is applied to before one of the arguments.
+    pub app_steps: FxMap<EId, Vec<(u32, Vec<Step>)>>,
+    /// What the result of such a function is applied to.
+    pub eta_ends: FxMap<EId, Vec<Step>>,
     /// Abstraction around an expression checked against a polymorphic type.
     pub gens: FxMap<EId, Abs>,
     /// Abstractions of a binding, outermost first.
@@ -353,6 +357,8 @@ fn start(h: &Hir) -> Checked {
         pat_ty: Vec::new(),
         insts: FxMap::default(),
         etas: FxMap::default(),
+        eta_ends: FxMap::default(),
+        app_steps: FxMap::default(),
         gens: FxMap::default(),
         abs: FxMap::default(),
         con_pats: FxMap::default(),
@@ -2929,7 +2935,24 @@ impl<'a> Checker<'a> {
                 let mut ft = self.expr(f, None);
                 let args: Vec<EId> = self.h.list(args).collect();
                 let mut tys = Vec::with_capacity(args.len());
+                let impredicative = self.h.modules[self.module.0 as usize].impredicative;
+                let mut done = vec![false; args.len()];
                 for i in 0..args.len() {
+                    if impredicative {
+                        // `head ids x`: that this is a function only `ids` tells.
+                        for j in 0..i {
+                            let h = self.head(ft);
+                            if !done[j] && matches!(self.t.tys.node(h), TyNode::Meta(_)) && self.has_inner_forall(args[j]) {
+                                self.expr(args[j], Some(tys[j]));
+                                done[j] = true;
+                            }
+                        }
+                        let mut steps = Vec::new();
+                        ft = self.steps(ft, span, &mut steps);
+                        if !steps.is_empty() {
+                            self.t.app_steps.entry(e).or_default().push((i as u32, steps));
+                        }
+                    }
                     match self.split_fun(ft, span) {
                         Some((a, r)) => {
                             tys.push(a);
@@ -2958,8 +2981,19 @@ impl<'a> Checker<'a> {
                 // Types that are arguments say what others are.
                 let mut args = args;
                 for i in (0..args.len()).rev() {
-                    if self.asked(tys[i]).is_some() {
+                    if done[i] {
+                        args.remove(i);
+                        tys.remove(i);
+                    } else if self.asked(tys[i]).is_some() {
                         self.expr(args.remove(i), Some(tys.remove(i)));
+                    }
+                }
+                // `head ids` has a type with quantifiers, which only the argument tells.
+                if impredicative {
+                    for i in (0..args.len()).rev() {
+                        if self.has_inner_forall(args[i]) {
+                            self.expr(args.remove(i), Some(tys.remove(i)));
+                        }
                     }
                 }
                 let mut r = self.instantiate(e, ft, span);
@@ -3057,9 +3091,14 @@ impl<'a> Checker<'a> {
             // Without the extension only where nothing else fits.
             let deep = self.h.modules[self.module.0 as usize].deep;
             let (mut g, mut w) = (self.head(got), self.head(want));
+            let impredicative = self.h.modules[self.module.0 as usize].impredicative;
             let (mut args, mut plain, mut used) = (Vec::new(), Vec::new(), 0);
             while let (Some((a, r)), Some((b, s))) = (self.t.tys.as_fun(g), self.t.tys.as_fun(w)) {
-                let (a, b) = (self.head(a), self.head(b));
+                let (mut a, b) = (self.head(a), self.head(b));
+                let settles = |s: &mut Self| matches!((s.t.tys.node(a), s.t.tys.node(b)), (TyNode::Meta(_), TyNode::Forall(..))) || s.t.tys.as_fun(b).is_none() && s.inner_forall(b);
+                if impredicative && settles(self) && self.unify(a, b) {
+                    a = b;
+                }
                 let mut steps = Vec::new();
                 let mut p = b;
                 let open = match self.t.tys.node(a) {
@@ -3075,6 +3114,18 @@ impl<'a> Checker<'a> {
                 plain.push(p);
                 (g, w) = (self.head(r), self.head(s));
             }
+            // `id :: (forall a. a -> a) -> forall a. a -> a` where the last quantifier
+            // is expected in front, as it is in all written types.
+            if !args.is_empty() && matches!(self.t.tys.node(g), TyNode::Forall(..)) && !matches!(self.t.tys.node(w), TyNode::Forall(..) | TyNode::Meta(_)) {
+                let mut steps = Vec::new();
+                let r = self.steps(g, span, &mut steps);
+                self.expect(r, w, span);
+                let t = plain.into_iter().rev().fold(g, |r, a| self.t.tys.func(a, r));
+                self.expect(got, t, span);
+                self.t.etas.insert(e, args);
+                self.t.eta_ends.insert(e, steps);
+                return want;
+            }
             if used > 0 {
                 let t = plain.into_iter().rev().fold(w, |r, a| self.t.tys.func(a, r));
                 self.expect(got, t, span);
@@ -3085,6 +3136,30 @@ impl<'a> Checker<'a> {
         }
         self.expect(got, want, span);
         got
+    }
+
+    /// A variable such as `ids :: [forall a. a -> a]`.
+    fn has_inner_forall(&mut self, e: EId) -> bool {
+        let HExpr::Var(v) = self.h.exprs[e.0 as usize] else { return false };
+        let Some(t) = self.t.var_ty.get(v.0 as usize).copied().filter(|t| t.0 != NO_TY) else { return false };
+        self.inner_forall(t)
+    }
+    fn inner_forall(&mut self, t: Ty) -> bool {
+        let t = self.zonk(t);
+        match self.t.tys.node(t) {
+            TyNode::Con(c, _) if c == self.h.known.fun => {
+                let mut t = t;
+                while let Some((a, r)) = self.t.tys.as_fun(t) {
+                    if matches!(self.t.tys.node(a), TyNode::Forall(..)) {
+                        return true;
+                    }
+                    t = r;
+                }
+                false
+            }
+            TyNode::Con(_, l) => self.t.tys.list(l).any(|t: Ty| matches!(self.t.tys.node(t), TyNode::Forall(..))),
+            _ => false,
+        }
     }
 
     /// A function whose first pattern brings equalities or contexts, for a
@@ -3208,7 +3283,7 @@ syntax::save_struct! {
     ConTy { univ, ex, ctx, fields, result, sigma }
     ClassTy { tvs, supers, eqs, defaults, methods }
     Typed {
-        tys, var_ty, expr_ty, pat_ty, insts, etas, gens, abs, con_pats, view_tvs, lit_ev, pat_ev, pat_insts, evs, dict_ty, cons, classes, inst_tys, metas,
+        tys, var_ty, expr_ty, pat_ty, insts, etas, eta_ends, app_steps, gens, abs, con_pats, view_tvs, lit_ev, pat_ev, pat_insts, evs, dict_ty, cons, classes, inst_tys, metas,
     }
     Checked { t, errors, modules, tv_level, by_class, twins, fixed }
 }
