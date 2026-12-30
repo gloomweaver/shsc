@@ -406,7 +406,7 @@ fn program(what: &str, release: bool, file: &str, project: &Option<packages::Pro
         }
         None => vec![load::Unit { dirs: [&[dir], dirs].concat(), ..Default::default() }],
     };
-    let mut saved = packages::saved(&units, inputs.is_some());
+    let mut saved = packages::saved(&units, what.is_empty() || inputs.is_some());
     // Programs that run splices are linked with these.
     LIBS.with(|l| saved.iter_mut().for_each(|s| s.key.push_str(&format!("\n{:?}", l.borrow()))));
     let place = saved.clone();
@@ -414,7 +414,7 @@ fn program(what: &str, release: bool, file: &str, project: &Option<packages::Pro
         file: path,
         units: units.clone(),
         lib: lib_dir(),
-        hash: inputs.as_ref().map(|_| packages::hash as fn(&[u8]) -> String),
+        hash: (what.is_empty() || inputs.is_some()).then_some(packages::hash as fn(&[u8]) -> String),
         saved,
         lap: &mut |pass| time.lap(pass),
         only_names: what == "hir",
