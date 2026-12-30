@@ -1884,7 +1884,8 @@ impl<'a> Checker<'a> {
                         self.t.var_ty[v.0 as usize] = self.fresh();
                         binders.push(v);
                     }
-                    restricted |= !self.h.syn_of.contains_key(&v) && self.h.matches[self.h.nth(ms, 0).0 as usize].pats.is_empty();
+                    // One with errors may have no equations.
+                    restricted |= ms.len > 0 && !self.h.syn_of.contains_key(&v) && self.h.matches[self.h.nth(ms, 0).0 as usize].pats.is_empty();
                 }
                 BindKind::Pat(p, _) => {
                     let mut vs = Vec::new();
