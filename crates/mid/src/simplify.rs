@@ -2542,9 +2542,11 @@ impl<'a, 'b> Simp<'a, 'b> {
         let n = self.args_in(k).0;
         n > 0 && n <= ps.len && self.c.list(ps).take(n as usize).all(|p| self.c.var_rep(p) == Rep::Dict)
     }
-    /// `f = g x` for a `g` that takes more: `f y` is `g x y`.
+    /// `f = g x` for a `g` that takes more: `f y` is `g x y`. For a dictionary `x`, `f` becomes
+    /// a copy of `g`, which is better than `g` in pieces at each call.
     fn partial(&self, e: E) -> bool {
-        matches!(self.c.at(e), CE::App(_, l) if self.c.list(l).all(|a| self.trivial(a)))
+        let plain = |a| self.trivial(a) && !matches!(self.c.at(self.head(a)), CE::Var(v) if self.c.var_rep(v) == Rep::Dict);
+        matches!(self.c.at(e), CE::App(_, l) if self.c.list(l).all(plain))
             && self.spine(e).is_some_and(|(g, m)| self.arity(g) > m)
     }
     /// How much is known about arguments that matter.
