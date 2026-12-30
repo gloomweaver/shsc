@@ -218,7 +218,7 @@ impl Converter<'_> {
     }
 }
 
-/// `true` and `false` are words of YAML where `key` wants no such thing.
+/// A value as TOML. In YAML `true` can be a word; only some keys want a yes or no.
 fn value(key: &str, v: &Node) -> String {
     match &v.v {
         Val::Word(w) if ["optimize", "flags", "allow-newer"].contains(&key) && ["true", "false"].contains(&w.as_str()) => w.clone(),
