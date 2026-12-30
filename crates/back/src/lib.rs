@@ -4,7 +4,7 @@ pub mod clif;
 mod elf;
 pub mod frames;
 pub mod link;
-mod memory;
+pub mod memory;
 pub mod live;
 pub mod merge;
 pub mod stg;

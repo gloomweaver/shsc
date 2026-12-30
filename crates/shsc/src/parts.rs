@@ -46,11 +46,13 @@ pub struct Objects {
 /// all of `c` but the C that it needs.
 pub fn compile(mut c: Core, units: &[Unit], mods: &[Source], place: Option<&Place>, check: bool, there: &mut dyn FnMut(&[u8]) -> bool) -> Result<Option<Objects>, String> {
     let exports = std::mem::take(&mut c.exports);
-    let mut parts = split(&mut c, &mods.iter().map(|m| units.get(m.unit as usize).map_or("", |u| &u.name)).collect::<Vec<_>>());
+    let packages: Vec<&str> = mods.iter().map(|m| units.get(m.unit as usize).map_or("", |u| &u.name)).collect();
+    // The program as a whole is dropped here: the parts have it as text.
+    let (mut parts, names) = (move || (split(&mut c, &packages), c.names))();
+    back::memory::give_back();
     if there(format!("{:x} {exports:?}", parts.digest()).as_bytes()) {
         return Ok(None);
     }
-    let names = c.names;
     parts.give_names(std::mem::take(names));
     let r = all(&parts, place, check, exports);
     *names = parts.take_names();
