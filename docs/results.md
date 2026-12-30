@@ -1,5 +1,28 @@
 # Results
 
+## Large programs, version 0.3.3, 2026-12-30
+
+A build after an edit in the program's own module, in the same VM with other work in it.
+CPU time is that of all cores, memory the peak of the compiler itself, size that of the
+stripped program. `web`, `splices` and `server` are in `tools/packages-check`, `pandoc` is a
+program that converts Markdown to HTML with the library.
+
+| | 0.3.0: CPU, memory, size | 0.3.2 | 0.3.3 |
+| --- | --- | --- | --- |
+| web | 2.9 s, 567 MB, 8.4 MB | 3.8 s, 618 MB, 9.1 MB | 3.0 s, 370 MB, 8.2 MB |
+| splices | 4.4 s, 862 MB, 6.8 MB | 4.0 s, 726 MB, 7.3 MB | 4.0 s, 515 MB, 6.5 MB |
+| server | does not compile | 3.8 s, 747 MB, 6.9 MB | 3.7 s, 530 MB, 5.9 MB |
+| pandoc | does not compile | 24.1 s, 2459 MB, 59.8 MB | 20.7 s, 1443 MB, 50.6 MB |
+| web `-O` | 60 s, 583 MB, 10.8 MB | 69 s, 694 MB, 11.3 MB | 65 s, 529 MB, 11.4 MB |
+| splices `-O` | 42 s, 845 MB, 9.0 MB | 45 s, 817 MB, 9.3 MB | 45 s, 514 MB, 9.3 MB |
+| server `-O` | does not compile | 41 s, 754 MB, 8.4 MB | 40 s, 532 MB, 8.4 MB |
+
+`-O` starts several clangs at a time, whose memory is not counted here. For pandoc they
+need more than 9 GB together, with 0.3.2 as with 0.3.3, so that build was not finished.
+
+nofib, run times relative to `ghc -O1`: 1.43 for `shsc build` and 1.16 for `shsc build -O`,
+about the same as in 0.3.1.
+
 ## Version 0.3.1 against GHC, 2026-12-30
 
 `tools/nofib.py bench`, measured as described in the next section, with more other work
@@ -661,20 +684,20 @@ shsc relative to ghc -O1 over 73 programs (geometric mean): compile 0.121, run 3
 | Well-known packages (aeson, lens, pandoc, text, vector, ...) that resolve and fetch | 30 of 30 |
 | ... whose modules all compile | 30 of 30 |
 | Random packages that need only base, containers, array, split, void or pretty: resolve and fetch | 145 of 150 |
-| ... whose modules all compile | 117 of 150 |
+| ... whose modules all compile | 122 of 150 |
 
 The 10 that differ: cabal also wants system libraries (3) and the dependencies of
 executables (6), and one needs a bytestring that was pinned for the comparison only.
 
 "Compiles" means that a program which imports every exposed module builds and runs
-(`tools/packages.py small 150`); measured for 0.3.2. servant-client,
-which is not among the 30, does not compile yet. Of the 29 in the sample that do not
-compile, nearly each has a gap of
+(`tools/packages.py small 150`); measured for 0.3.3. Of the 28 in the
+sample that do not compile, nearly each has a gap of
 its own, such as names that clash with newer ones in base, missing instances and syntax for
 types that is not read yet.
 
-Six programs that use 29 packages, among them one with a web server, a client and tests
-in hspec, one with lenses, one with splices and JSON, and a server made with servant, print the same as with GHC 9.10.3, also with `-O`: `tools/packages-check/run.sh`.
+Seven programs that use 30 packages, among them one with a web server, a client and tests
+in hspec, one with lenses, one with splices and JSON, and a server and a client made with
+servant, print the same as with GHC 9.10.3, also with `-O`: `tools/packages-check/run.sh`.
 
 ## Builds after a change
 
