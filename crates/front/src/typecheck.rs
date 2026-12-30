@@ -1504,6 +1504,7 @@ impl<'a> Checker<'a> {
                 tvs.push(v);
             }
             let args: Vec<Ty> = inst.args.iter().map(|t| self.ty(*t)).collect();
+            self.span = inst.span;
             let ctx: Vec<Ty> = self.context(&inst.ctx);
             self.annotate(&inst.kinds, &inst.ctx, &tvs);
             let via = inst.via.map(|t| self.ty(t));

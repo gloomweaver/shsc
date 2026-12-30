@@ -11,16 +11,16 @@ digits = \ (n0 :: Int) ->
       (,) (n :: a) (ds :: [a]) -> 
         join next =
           go @a $dIntegral ((,) @a @[a] (quot @a $dIntegral n (fromInteger @a (case case $dIntegral of d
-            D:Integral (m :: Real a) (m_1 :: Enum a) (m_2 :: a -> a -> a) (m_3 :: a -> a -> a) (m_4 :: a -> a -> a) (m_5 :: a -> a -> a) (m_6 :: a -> a -> (a, a)) (m_7 :: a -> a -> (a, a)) (m_8 :: a -> Integer) -> m of d_1
-            D:Real (m_9 :: Num a) (m_10 :: Ord a) (m_11 :: a -> Ratio Integer) -> m_9) (IS 10#))) (: @a (rem @a $dIntegral n (fromInteger @a (case case $dIntegral of d_2
-            D:Integral (m_12 :: Real a) (m_13 :: Enum a) (m_14 :: a -> a -> a) (m_15 :: a -> a -> a) (m_16 :: a -> a -> a) (m_17 :: a -> a -> a) (m_18 :: a -> a -> (a, a)) (m_19 :: a -> a -> (a, a)) (m_20 :: a -> Integer) -> m_12 of d_3
-            D:Real (m_21 :: Num a) (m_22 :: Ord a) (m_23 :: a -> Ratio Integer) -> m_21) (IS 10#))) ds))
+            D:Integral (m :: Real a) (m_1 :: Enum a) (m_2 :: a -> a -> a) (m_3 :: a -> a -> a) (m_4 :: a -> a -> a) (m_5 :: a -> a -> a) (m_6 :: a -> a -> (a, a)) (m_7 :: a -> a -> (a, a)) (m_8 :: a -> Integer) (m_9 :: a -> a -> a) -> m of d_1
+            D:Real (m_10 :: Num a) (m_11 :: Ord a) (m_12 :: a -> Ratio Integer) -> m_10) (IS 10#))) (: @a (rem @a $dIntegral n (fromInteger @a (case case $dIntegral of d_2
+            D:Integral (m_13 :: Real a) (m_14 :: Enum a) (m_15 :: a -> a -> a) (m_16 :: a -> a -> a) (m_17 :: a -> a -> a) (m_18 :: a -> a -> a) (m_19 :: a -> a -> (a, a)) (m_20 :: a -> a -> (a, a)) (m_21 :: a -> Integer) (m_22 :: a -> a -> a) -> m_13 of d_3
+            D:Real (m_23 :: Num a) (m_24 :: Ord a) (m_25 :: a -> Ratio Integer) -> m_23) (IS 10#))) ds))
         case == @a (case case case $dIntegral of d_4
-          D:Integral (m_24 :: Real a) (m_25 :: Enum a) (m_26 :: a -> a -> a) (m_27 :: a -> a -> a) (m_28 :: a -> a -> a) (m_29 :: a -> a -> a) (m_30 :: a -> a -> (a, a)) (m_31 :: a -> a -> (a, a)) (m_32 :: a -> Integer) -> m_24 of d_5
-          D:Real (m_33 :: Num a) (m_34 :: Ord a) (m_35 :: a -> Ratio Integer) -> m_34 of d_6
-          D:Ord (m_36 :: Eq a) (m_37 :: a -> a -> Ordering) (m_38 :: a -> a -> Bool) (m_39 :: a -> a -> Bool) (m_40 :: a -> a -> Bool) (m_41 :: a -> a -> Bool) (m_42 :: a -> a -> a) (m_43 :: a -> a -> a) -> m_36) n (fromInteger @a (case case $dIntegral of d_7
-          D:Integral (m_44 :: Real a) (m_45 :: Enum a) (m_46 :: a -> a -> a) (m_47 :: a -> a -> a) (m_48 :: a -> a -> a) (m_49 :: a -> a -> a) (m_50 :: a -> a -> (a, a)) (m_51 :: a -> a -> (a, a)) (m_52 :: a -> Integer) -> m_44 of d_8
-          D:Real (m_53 :: Num a) (m_54 :: Ord a) (m_55 :: a -> Ratio Integer) -> m_53) (IS 0#)) of c
+          D:Integral (m_26 :: Real a) (m_27 :: Enum a) (m_28 :: a -> a -> a) (m_29 :: a -> a -> a) (m_30 :: a -> a -> a) (m_31 :: a -> a -> a) (m_32 :: a -> a -> (a, a)) (m_33 :: a -> a -> (a, a)) (m_34 :: a -> Integer) (m_35 :: a -> a -> a) -> m_26 of d_5
+          D:Real (m_36 :: Num a) (m_37 :: Ord a) (m_38 :: a -> Ratio Integer) -> m_37 of d_6
+          D:Ord (m_39 :: Eq a) (m_40 :: a -> a -> Ordering) (m_41 :: a -> a -> Bool) (m_42 :: a -> a -> Bool) (m_43 :: a -> a -> Bool) (m_44 :: a -> a -> Bool) (m_45 :: a -> a -> a) (m_46 :: a -> a -> a) -> m_39) n (fromInteger @a (case case $dIntegral of d_7
+          D:Integral (m_47 :: Real a) (m_48 :: Enum a) (m_49 :: a -> a -> a) (m_50 :: a -> a -> a) (m_51 :: a -> a -> a) (m_52 :: a -> a -> a) (m_53 :: a -> a -> (a, a)) (m_54 :: a -> a -> (a, a)) (m_55 :: a -> Integer) (m_56 :: a -> a -> a) -> m_47 of d_8
+          D:Real (m_57 :: Num a) (m_58 :: Ord a) (m_59 :: a -> Ratio Integer) -> m_57) (IS 0#)) of c
           False -> jump next
           True -> (,) @Int @[a] (length @[] $fFoldable[] @a ds) ds
   go @Int $fIntegralInt ((,) @Int @[Int] n0 ([] @Int))
