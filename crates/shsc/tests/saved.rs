@@ -203,6 +203,27 @@ fn wrong_guesses_are_remembered() {
     assert_eq!(w.build().1, "[1,8]\n");
 }
 
+/// The limit is for what was not used lately: a program may need more than that to be linked.
+#[test]
+fn more_than_the_limit() {
+    let w = World::new("limit");
+    w.write("A.hs", "module A where\na :: Int\na = 1\n");
+    w.write("Main.hs", MAIN);
+    // They take no room on the disk.
+    let file = |name: &str, hours: u64| {
+        let p = w.dir.join("home/checked").join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let f = std::fs::File::create(&p).unwrap();
+        f.set_len(500 << 20).unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(hours * 3600)).unwrap();
+        p
+    };
+    let (used, old) = (file("used.o", 0), file("old.o", 2));
+    let (new, all, _) = w.parts();
+    assert!(new == all && used.exists() && !old.exists());
+    assert_eq!(w.of_kind("o").len(), all + 1);
+}
+
 /// Splices run again if a file that they read is another one, and always if they look at
 /// anything else.
 #[test]

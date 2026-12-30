@@ -85,6 +85,8 @@ definitions that the program can reach, also those of the library and packages. 
 optimised, lowered and compiled to an object file by itself, on all cores, and kept in
 `~/.shsc/checked` as `<hash>.part` and `<hash>.o`.
 
+- **The limit** (`saved::KINDS`) does not count for what was used in the last 20 minutes, as a
+  large program needs more than that to be linked.
 - **A kept part cannot change the result.** All that a part needs is written down as bytes
   first: its definitions, the types, classes and instances they mention, and what is known
   of the definitions of other parts that they use. The hash of these bytes is the name of
