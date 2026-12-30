@@ -215,7 +215,7 @@ impl Types {
                 None => {
                     if self.has_kind(v) {
                         let k = self.kind_of(t);
-                        self.fams.unsure |= matches!(self.node(k), TyNode::Var(_));
+                        self.fams.unsure |= matches!(self.node(k), TyNode::Var(_) | TyNode::Meta(_));
                     }
                     s.push((v, t));
                     true

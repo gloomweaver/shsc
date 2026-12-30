@@ -4250,7 +4250,7 @@ pub fn location(file: &str, src: &str, span: Span) -> String {
 
 /// Tarjan's algorithm over the nodes in `only`; components come out with
 /// dependencies first, and each lists its nodes in source order.
-fn scc(edges: &[Vec<usize>], only: &[usize]) -> Vec<Vec<usize>> {
+pub fn scc(edges: &[Vec<usize>], only: &[usize]) -> Vec<Vec<usize>> {
     const NEW: u32 = u32::MAX;
     let mut index = vec![NEW; edges.len()];
     let mut low = vec![0u32; edges.len()];

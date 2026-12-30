@@ -9,7 +9,7 @@ use crate::solve::{InstTy, Scope, Wanted};
 use crate::families::{Equation, Family};
 use crate::types::*;
 use syntax::ast::List;
-use syntax::intern::{FxMap, Interner, Sym};
+use syntax::intern::{FxMap, FxSet, Interner, Sym};
 use syntax::lexer::{Lit, Tok};
 use syntax::span::{Diag, Span};
 
@@ -138,6 +138,14 @@ pub struct Checker<'a> {
     pub t: Typed,
     pub level: u32,
     pub tv_level: Vec<u32>,
+    /// Bound variables whose kinds are not all known yet.
+    pub open_kinds: Vec<TvId>,
+    /// Kind variables by name, of the signature that is looked at.
+    pub kind_scope: Vec<(Sym, TvId)>,
+    /// Those that are written.
+    pub kind_names: FxSet<TvId>,
+    /// What `kind_args` became for an unknown type.
+    pub step_kinds: FxMap<u32, Vec<Ty>>,
     /// What a skolem equals in the current scope, from a given equality.
     pub tv_is: Vec<Option<Ty>>,
     pub active: Vec<TvId>,
@@ -268,6 +276,10 @@ pub fn resume_splices(done: Option<Checked>, h: &Hir, names: &mut Interner, main
         level: 0,
         tv_level: done.tv_level,
         tv_is,
+        open_kinds: vec![],
+        kind_scope: vec![],
+        kind_names: FxSet::default(),
+        step_kinds: FxMap::default(),
         active: Vec::new(),
         fam_is: Vec::new(),
         span: Span::default(),
@@ -677,6 +689,9 @@ impl<'a> Checker<'a> {
             return false;
         }
         self.t.metas[m as usize].sol = Some(t);
+        if !self.t.tys.meta_kinds.is_empty() {
+            self.kind_solved(m, t);
+        }
         true
     }
     /// Occurs check, skolem escape check and level update in one walk.
@@ -771,10 +786,18 @@ impl<'a> Checker<'a> {
                 v
             })
             .collect();
+        self.kind_scope.clear();
         let r = self.ty(t);
         self.tvs.truncate(mark);
         let explicit = matches!(self.h.tys[t.0 as usize], HTy::Forall(..));
         let r = self.quantify(tvs, vec![], r);
+        if !self.kind_scope.is_empty() {
+            let ks: Vec<TvId> = std::mem::take(&mut self.kind_scope).into_iter().map(|k| k.1).collect();
+            self.kinds_first(r, &ks, explicit);
+        }
+        if self.t.tys.has_fam(r) {
+            self.sigma_kinds(r);
+        }
         (r, explicit)
     }
     /// Joins directly nested quantifiers.
@@ -1435,11 +1458,16 @@ impl<'a> Checker<'a> {
             self.t.tys.any = Some(self.t.tys.var(v));
         }
         self.t.tys.lit_kinds = Some([h.known.natural, h.known.symbol].map(|c| self.t.tys.con(c, &[])).into());
+        let (tycons, classes) = (self.t.tys.con_kinds.len(), self.t.tys.class_kinds.len());
         for i in self.t.tys.con_kinds.len()..h.tycons.len() {
             let c = &h.tycons[i];
             self.module = c.module;
             let mut own = Vec::new();
-            let ps = c.kinds.iter().map(|k| self.kind(*k, &mut own)).collect();
+            let mut ps: Vec<Ty> = c.kinds.iter().map(|k| self.kind(*k, &mut own)).collect();
+            if ps.len() < c.vars.len() {
+                let any = self.t.tys.any();
+                ps.resize(c.vars.len(), any);
+            }
             let r = self.kind(c.kind, &mut own);
             self.t.tys.con_kinds.push((ps, r));
         }
@@ -1451,6 +1479,34 @@ impl<'a> Checker<'a> {
             let r = self.constraint_kind();
             self.t.tys.class_kinds.push((ps, r));
         }
+        for i in tycons..h.tycons.len() {
+            if let Kind::Data(d) = h.tycons[i].kind {
+                self.promoted_kind(i, d);
+            }
+        }
+        self.infer_kinds(tycons, classes);
+    }
+    /// `':` is of kind `a -> [a] -> [a]`.
+    fn promoted_kind(&mut self, i: usize, d: TyConId) {
+        let h = self.h;
+        let name = self.names.str(h.tycons[i].name).trim_start_matches('\'');
+        let d = h.tycon(d);
+        let Some(c) = d.cons.iter().map(|c| h.con(*c)).find(|c| self.names.str(c.name) == name) else { return };
+        if c.result.is_some() || !c.ex_vars.is_empty() || !c.ctx.is_empty() {
+            return;
+        }
+        let own: Vec<(Sym, TvId)> = d.vars.iter().map(|v| (*v, self.new_tv(*v))).collect();
+        let (n, saved) = (self.errors.len(), std::mem::replace(&mut self.tvs, own.clone()));
+        let ps: Vec<Ty> = c.args.iter().map(|t| self.ty(*t)).collect();
+        self.tvs = saved;
+        if self.errors.len() > n || ps.iter().any(|p| self.t.tys.has_meta(*p)) {
+            self.errors.truncate(n);
+            return;
+        }
+        let ps = ps.into_iter().map(|p| self.plain_kind(p)).collect();
+        let vs: Vec<Ty> = own.iter().map(|v| self.t.tys.var(v.1)).collect();
+        let r = self.t.tys.con(c.tycon, &vs);
+        self.t.tys.con_kinds[i] = (ps, r);
     }
     /// A type of `Data.Kind`, if that is there.
     fn kind_con(&mut self, name: &str) -> Ty {
@@ -1460,7 +1516,7 @@ impl<'a> Checker<'a> {
             None => self.t.tys.any(),
         }
     }
-    fn type_kind(&mut self) -> Ty {
+    pub fn type_kind(&mut self) -> Ty {
         if let Some(k) = self.t.tys.type_kind {
             return k;
         }
@@ -1470,7 +1526,7 @@ impl<'a> Checker<'a> {
         }
         k
     }
-    fn constraint_kind(&mut self) -> Ty {
+    pub fn constraint_kind(&mut self) -> Ty {
         self.kind_con("Constraint")
     }
     /// The kind that a variable has where it is written.
@@ -1480,15 +1536,18 @@ impl<'a> Checker<'a> {
         }
         let Some(k) = self.h.var_kinds.get(&(at.0, s)).copied() else { return };
         if !self.t.tys.tv_kinds.contains_key(&v) {
+            let n = self.tvs.len();
             let mut own = self.tvs.clone();
+            own.append(&mut self.kind_scope);
             let k = self.kind(k, &mut own);
+            self.kind_scope = own.split_off(n);
             if self.t.tys.any != Some(k) {
                 self.t.tys.tv_kinds.insert(v, k);
             }
         }
     }
     /// A kind as a type. `own` are the kind variables that belong together.
-    fn kind(&mut self, k: Kind, own: &mut Vec<(Sym, TvId)>) -> Ty {
+    pub fn kind(&mut self, k: Kind, own: &mut Vec<(Sym, TvId)>) -> Ty {
         let t = match k {
             Kind::Unknown | Kind::Token => return self.t.tys.any(),
             Kind::Type => return self.type_kind(),
@@ -1504,6 +1563,7 @@ impl<'a> Checker<'a> {
         for s in free {
             if !own.iter().any(|x| x.0 == s) {
                 let v = self.new_tv(s);
+                self.kind_names.insert(v);
                 own.push((s, v));
             }
         }
@@ -1611,6 +1671,14 @@ impl<'a> Checker<'a> {
             let methods: Vec<Ty> = c.sigs.iter().map(|t| self.sigma(*t).0).collect();
             let defaults: Vec<Option<Ty>> = c.default_sigs.iter().map(|t| t.map(|t| self.sigma(t).0)).collect();
             self.tvs.clear();
+            let mut ks = Vec::new();
+            for k in self.t.tys.class_kinds[i as usize].0.clone() {
+                self.t.tys.free_vars(k, &mut ks);
+            }
+            ks.retain(|k| self.kind_names.contains(k));
+            if let (Some(v), false) = (tvs.first(), ks.is_empty()) {
+                self.t.tys.kind_args.insert(*v, ks);
+            }
             let vs: Vec<Ty> = tvs.iter().map(|v| self.t.tys.var(*v)).collect();
             let pred = self.t.tys.dict(ClassId(i), &vs);
             for (m, t) in c.methods.iter().zip(&methods) {
@@ -2322,13 +2390,16 @@ impl<'a> Checker<'a> {
         t
     }
     fn steps(&mut self, mut t: Ty, span: Span, out: &mut Vec<Step>) -> Ty {
-        while let TyNode::Forall(vs, ps, b) = {
+        while let TyNode::Forall(vs, ps, mut b) = {
             t = self.head(t);
             self.t.tys.node(t)
         } {
             let vs = self.t.tys.vec(vs);
             let ps = self.t.tys.vec(ps);
-            let s: Vec<(TvId, Ty)> = vs.into_iter().map(|v| (v, self.fresh())).collect();
+            let mut s: Vec<(TvId, Ty)> = vs.into_iter().map(|v| (v, self.fresh())).collect();
+            if !self.t.tys.tv_kinds.is_empty() {
+                b = self.meta_kinds(&mut s, b);
+            }
             let mut evs = Vec::new();
             for p in ps {
                 let p = self.t.tys.subst(p, &s);
@@ -2624,6 +2695,7 @@ impl<'a> Checker<'a> {
             }
         }
         let steps = self.t.insts.get(&head).map(|v| v.iter().flat_map(|s| s.tys.clone()).collect::<Vec<_>>());
+        let steps = steps.map(|l| if self.step_kinds.is_empty() { l } else { self.with_kinds(l) });
         match steps.and_then(|v| v.get(depth).copied()) {
             Some(m) => self.expect(m, arg, span),
             None => self.err(span, "cannot apply this expression to a type argument"),
@@ -2663,6 +2735,14 @@ pub fn zonk(tys: &mut Types, metas: &mut Vec<Meta>, t: Ty) -> Ty {
 /// `name :: type` for every variable of a module, in source order.
 pub fn dump(h: &Hir, t: &mut Typed, names: &Interner, m: ModId) -> String {
     let mut out = String::new();
+    // Kinds of what the module declares.
+    let known = t.tys.type_kind.is_some();
+    let types = h.tycons.iter().zip(&t.tys.con_kinds.clone()).filter(|(c, _)| c.module == m && !matches!(c.kind, Kind::Data(_))).map(|(c, k)| ("type", c.name, k.clone())).collect::<Vec<_>>();
+    let classes = h.classes.iter().zip(&t.tys.class_kinds.clone()).filter(|(c, _)| c.module == m).map(|(c, k)| ("class", c.name, k.clone())).collect::<Vec<_>>();
+    for (what, name, (ps, r)) in types.into_iter().chain(classes).filter(|_| known) {
+        let k = t.tys.funcs(&ps, r);
+        out += &format!("{what} {} :: {}\n", names.str(name), TyPrinter::new(&t.tys, h, names).show(k));
+    }
     for (i, v) in h.vars.iter().enumerate().filter(|(_, v)| v.module == m) {
         if t.var_ty[i].0 == NO_TY {
             continue;

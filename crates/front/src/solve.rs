@@ -600,7 +600,12 @@ impl Checker<'_> {
                 if found.is_some() {
                     break;
                 }
-                let it = &self.t.inst_tys[self.by_class[c.0 as usize][i].0 as usize];
+                let id = self.by_class[c.0 as usize][i];
+                // One of a later module, which this one cannot see.
+                if h.insts[id.0 as usize].module.0 > self.module.0 {
+                    continue;
+                }
+                let it = &self.t.inst_tys[id.0 as usize];
                 let (tvs, l) = (it.tvs.clone(), it.args.clone());
                 let mut s = Vec::new();
                 if from.iter().all(|i| self.match_ty(l[*i as usize], args[*i as usize], &mut s) == Some(true)) {

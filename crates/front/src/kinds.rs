@@ -1,0 +1,682 @@
+//! Kinds of the parameters of types and classes that are written without one, from
+//! how the declarations use them. This reports nothing: where uses do not fit
+//! together, what was found first stays, and what stays open may be any kind.
+use crate::hir::*;
+use crate::typecheck::Checker;
+use crate::types::*;
+use syntax::intern::{FxMap, Sym};
+
+#[derive(Clone)]
+enum K {
+    Open,
+    Same(u32),
+    Fun(u32, u32),
+    Con(TyConId, Vec<u32>),
+    /// Anything else, which only fits itself.
+    Other(Ty),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Decl {
+    Ty(TyConId),
+    Class(ClassId),
+}
+
+#[derive(Default)]
+struct Infer {
+    nodes: Vec<K>,
+    /// The group: kinds of the parameters and of the result.
+    group: FxMap<Decl, (Vec<u32>, u32)>,
+    env: Vec<(Sym, u32)>,
+    /// Kind variables of the declaration by name.
+    own: Vec<(Sym, TvId)>,
+    vars: FxMap<TvId, u32>,
+    star: u32,
+    constraint: u32,
+}
+
+impl Infer {
+    fn node(&mut self, k: K) -> u32 {
+        self.nodes.push(k);
+        self.nodes.len() as u32 - 1
+    }
+    fn open(&mut self) -> u32 {
+        self.node(K::Open)
+    }
+    fn root(&self, mut n: u32) -> u32 {
+        while let K::Same(m) = self.nodes[n as usize] {
+            n = m;
+        }
+        n
+    }
+    fn funs(&mut self, ps: &[u32], r: u32) -> u32 {
+        ps.iter().rev().fold(r, |r, p| self.node(K::Fun(*p, r)))
+    }
+    /// Is `v` in `n`?
+    fn inside(&self, v: u32, n: u32) -> bool {
+        let n = self.root(n);
+        n == v
+            || match &self.nodes[n as usize] {
+                K::Fun(a, b) => self.inside(v, *a) || self.inside(v, *b),
+                K::Con(_, l) => l.iter().any(|x| self.inside(v, *x)),
+                _ => false,
+            }
+    }
+    fn unify(&mut self, a: u32, b: u32) {
+        let (a, b) = (self.root(a), self.root(b));
+        if a == b {
+            return;
+        }
+        match (self.nodes[a as usize].clone(), self.nodes[b as usize].clone()) {
+            (K::Open, _) if !self.inside(a, b) => self.nodes[a as usize] = K::Same(b),
+            (_, K::Open) if !self.inside(b, a) => self.nodes[b as usize] = K::Same(a),
+            (K::Fun(a, r), K::Fun(b, s)) => {
+                self.unify(a, b);
+                self.unify(r, s);
+            }
+            (K::Con(c, l), K::Con(d, m)) if c == d => l.iter().zip(m).for_each(|(a, b)| self.unify(*a, b)),
+            _ => {}
+        }
+    }
+    /// `k` where nothing else is known about `n`.
+    fn fallback(&mut self, n: u32, k: u32) {
+        let n = self.root(n);
+        if matches!(self.nodes[n as usize], K::Open) && n != self.root(k) {
+            self.nodes[n as usize] = K::Same(k);
+        }
+    }
+    /// The kind of something of kind `f` with an argument of kind `a`.
+    fn apply(&mut self, f: u32, a: u32) -> u32 {
+        let f = self.root(f);
+        match self.nodes[f as usize] {
+            K::Fun(p, r) => {
+                self.unify(p, a);
+                r
+            }
+            K::Open => {
+                let r = self.open();
+                if !self.inside(f, a) {
+                    self.nodes[f as usize] = K::Fun(a, r);
+                }
+                r
+            }
+            _ => self.open(),
+        }
+    }
+}
+
+impl Checker<'_> {
+    /// Fills in the kinds of the declarations from `tycons` and `classes` on.
+    pub fn infer_kinds(&mut self, tycons: usize, classes: usize) {
+        let h = self.h;
+        if Some(self.type_kind()) == self.t.tys.any {
+            return;
+        }
+        let missing = |l: &[Kind]| l.contains(&Kind::Unknown);
+        let mut decls: Vec<Decl> = Vec::new();
+        for (i, c) in h.tycons.iter().enumerate().skip(tycons) {
+            let plain = c.family.is_none() && !matches!(c.kind, Kind::Data(_));
+            if plain && (c.synonym.is_some() || !c.cons.is_empty() && missing(&c.kinds)) {
+                decls.push(Decl::Ty(TyConId(i as u32)));
+            }
+        }
+        for (i, c) in h.classes.iter().enumerate().skip(classes) {
+            if missing(&c.kinds) {
+                decls.push(Decl::Class(ClassId(i as u32)));
+            }
+        }
+        let at: FxMap<Decl, usize> = decls.iter().enumerate().map(|(i, d)| (*d, i)).collect();
+        let edges: Vec<Vec<usize>> = decls
+            .iter()
+            .map(|d| {
+                let mut out = Vec::new();
+                self.parts(*d, &mut |t| self.uses(t, &at, &mut out));
+                out.sort_unstable();
+                out.dedup();
+                out
+            })
+            .collect();
+        let all: Vec<usize> = (0..decls.len()).collect();
+        // The types of the class that a family is declared in.
+        let mut fams: FxMap<ClassId, Vec<TyConId>> = FxMap::default();
+        for (i, c) in h.tycons.iter().enumerate().skip(tycons) {
+            if let Some(f) = c.family.filter(|f| (f.class.0 as usize) < h.classes.len()) {
+                fams.entry(f.class).or_default().push(TyConId(i as u32));
+            }
+        }
+        for group in crate::rename::scc(&edges, &all) {
+            let group: Vec<Decl> = group.into_iter().map(|i| decls[i]).collect();
+            self.infer_group(&group, &fams);
+        }
+    }
+
+    /// All types in a declaration.
+    fn parts(&self, d: Decl, f: &mut dyn FnMut(TId)) {
+        let h = self.h;
+        match d {
+            Decl::Ty(c) => {
+                let c = h.tycon(c);
+                c.synonym.into_iter().for_each(&mut *f);
+                for k in &c.cons {
+                    let k = h.con(*k);
+                    k.args.iter().chain(&k.ctx).copied().chain(k.result).for_each(&mut *f);
+                }
+            }
+            Decl::Class(c) => {
+                let c = &h.classes[c.0 as usize];
+                c.supers.iter().chain(&c.sigs).copied().for_each(f);
+            }
+        }
+    }
+    fn uses(&self, t: TId, at: &FxMap<Decl, usize>, out: &mut Vec<usize>) {
+        let h = self.h;
+        match h.tys[t.0 as usize] {
+            HTy::Con(c) => out.extend(at.get(&Decl::Ty(c))),
+            HTy::Class(c) => out.extend(at.get(&Decl::Class(c))),
+            HTy::App(f, l) => {
+                self.uses(f, at, out);
+                h.list(l).for_each(|t| self.uses(t, at, out));
+            }
+            HTy::Fun(a, b) | HTy::Equal(a, b) => {
+                self.uses(a, at, out);
+                self.uses(b, at, out);
+            }
+            HTy::Forall(_, b) => self.uses(b, at, out),
+            HTy::Qual(l, b) => {
+                h.list(l).for_each(|t| self.uses(t, at, out));
+                self.uses(b, at, out);
+            }
+            HTy::Var(_) | HTy::Star | HTy::Hole => {}
+        }
+    }
+
+    fn infer_group(&mut self, group: &[Decl], fams: &FxMap<ClassId, Vec<TyConId>>) {
+        let h = self.h;
+        let mut s = Infer::default();
+        let star = self.type_kind();
+        s.star = self.kind_node(&mut s, star);
+        let constraint = self.constraint_kind();
+        s.constraint = self.kind_node(&mut s, constraint);
+        let mut members = group.to_vec();
+        for d in group {
+            if let Decl::Class(c) = d {
+                members.extend(fams.get(c).into_iter().flatten().map(|t| Decl::Ty(*t)));
+            }
+        }
+        // Kind variables of one declaration are not those of another.
+        let mut named = FxMap::default();
+        for d in &members {
+            s.vars.clear();
+            let (ps, r) = self.written(*d);
+            let ps = ps.iter().map(|k| self.kind_node(&mut s, *k)).collect();
+            let r = self.kind_node(&mut s, r);
+            named.insert(*d, s.vars.clone());
+            s.group.insert(*d, (ps, r));
+        }
+        for d in &members {
+            s.vars.clear();
+            s.own.clear();
+            s.env.clear();
+            let (ps, r) = s.group[d].clone();
+            match *d {
+                Decl::Ty(c) if h.tycon(c).family.is_some() => {
+                    // Its parameters that are the class's.
+                    let class = h.tycon(c).family.unwrap().class;
+                    let own = s.group[&Decl::Class(class)].0.clone();
+                    for (v, k) in h.tycon(c).vars.iter().zip(ps) {
+                        if let Some(i) = h.classes[class.0 as usize].vars.iter().position(|w| w == v) {
+                            s.unify(k, own[i]);
+                        }
+                    }
+                }
+                Decl::Ty(c) => {
+                    let c = h.tycon(c);
+                    s.env.extend(c.vars.iter().copied().zip(ps));
+                    let n = s.env.len();
+                    if let Some(t) = c.synonym {
+                        let k = self.kind_in(&mut s, t);
+                        s.unify(r, k);
+                    }
+                    for k in &c.cons {
+                        let k = h.con(*k);
+                        let outer = k.result.map(|_| std::mem::take(&mut s.env));
+                        for v in &k.ex_vars {
+                            let o = s.open();
+                            s.env.push((*v, o));
+                        }
+                        for t in &k.ctx {
+                            let x = self.kind_in(&mut s, *t);
+                            s.fallback(x, s.constraint);
+                        }
+                        for t in k.args.iter().copied().chain(k.result) {
+                            let x = self.kind_in(&mut s, t);
+                            s.fallback(x, s.star);
+                        }
+                        match outer {
+                            Some(e) => s.env = e,
+                            None => s.env.truncate(n),
+                        }
+                    }
+                }
+                Decl::Class(c) => {
+                    let c = &h.classes[c.0 as usize];
+                    s.env.extend(c.vars.iter().copied().zip(ps));
+                    let n = s.env.len();
+                    for t in c.supers.iter().chain(&c.sigs) {
+                        self.kind_in(&mut s, *t);
+                        s.env.truncate(n);
+                    }
+                }
+            }
+        }
+        for d in &members {
+            let (ps, r) = s.group[d].clone();
+            // Kind variables that are written stay what they are.
+            let mut names: FxMap<u32, Ty> = FxMap::default();
+            for (v, n) in &named[d] {
+                let v = self.t.tys.var(*v);
+                names.insert(s.root(*n), v);
+            }
+            let (kinds, res) = match *d {
+                Decl::Ty(c) => (&h.tycon(c).kinds, h.tycon(c).kind),
+                Decl::Class(c) => (&h.classes[c.0 as usize].kinds, Kind::Type),
+            };
+            let old = self.written(*d);
+            // With only some of them written, those may share variables with the rest.
+            let new: Vec<Ty> = ps.iter().map(|p| self.kind_from(&s, *p, &mut names)).collect();
+            let r = self.kind_from(&s, r, &mut names);
+            let l = (0..new.len()).map(|i| if kinds.get(i).is_none_or(|k| *k == Kind::Unknown) || self.t.tys.has_var(old.0[i]) && self.t.tys.any != Some(old.0[i]) { new[i] } else { old.0[i] });
+            let l: Vec<Ty> = l.collect();
+            match *d {
+                Decl::Ty(c) => {
+                    let r = if res == Kind::Unknown { r } else { old.1 };
+                    self.t.tys.con_kinds[c.0 as usize] = (l, r);
+                }
+                Decl::Class(c) => self.t.tys.class_kinds[c.0 as usize].0 = l,
+            }
+        }
+    }
+    fn written(&self, d: Decl) -> (Vec<Ty>, Ty) {
+        match d {
+            Decl::Ty(c) => self.t.tys.con_kinds[c.0 as usize].clone(),
+            Decl::Class(c) => self.t.tys.class_kinds[c.0 as usize].clone(),
+        }
+    }
+    fn kind_node(&mut self, s: &mut Infer, k: Ty) -> u32 {
+        if let Some((a, b)) = self.t.tys.as_fun(k) {
+            let (a, b) = (self.kind_node(s, a), self.kind_node(s, b));
+            return s.node(K::Fun(a, b));
+        }
+        match self.t.tys.node(k) {
+            TyNode::Var(_) if self.t.tys.any == Some(k) => s.open(),
+            TyNode::Var(v) => match s.vars.get(&v) {
+                Some(n) => *n,
+                None => {
+                    let n = s.open();
+                    s.vars.insert(v, n);
+                    n
+                }
+            },
+            TyNode::Con(c, l) => {
+                let l = self.t.tys.vec(l).into_iter().map(|t| self.kind_node(s, t)).collect();
+                s.node(K::Con(c, l))
+            }
+            _ if self.t.tys.has_var(k) => s.open(),
+            _ => s.node(K::Other(k)),
+        }
+    }
+    fn kind_from(&mut self, s: &Infer, n: u32, names: &mut FxMap<u32, Ty>) -> Ty {
+        let n = s.root(n);
+        match s.nodes[n as usize].clone() {
+            K::Open | K::Same(_) => {
+                if let Some(t) = names.get(&n) {
+                    return *t;
+                }
+                let k = self.names.intern("k");
+                let v = self.new_tv(k);
+                let t = self.t.tys.var(v);
+                names.insert(n, t);
+                t
+            }
+            K::Fun(a, b) => {
+                let (a, b) = (self.kind_from(s, a, names), self.kind_from(s, b, names));
+                self.t.tys.func(a, b)
+            }
+            K::Con(c, l) => {
+                let l: Vec<Ty> = l.into_iter().map(|x| self.kind_from(s, x, names)).collect();
+                self.t.tys.con(c, &l)
+            }
+            K::Other(t) => t,
+        }
+    }
+    /// The kind of a type that is used, with new variables for those of its kind.
+    fn kind_use(&mut self, s: &mut Infer, d: Decl) -> u32 {
+        let (ps, r) = match s.group.get(&d) {
+            Some(g) => g.clone(),
+            None => {
+                let (ps, r) = self.written(d);
+                let saved = std::mem::take(&mut s.vars);
+                let ps = ps.into_iter().map(|k| self.kind_node(s, k)).collect::<Vec<_>>();
+                let r = self.kind_node(s, r);
+                s.vars = saved;
+                (ps, r)
+            }
+        };
+        s.funs(&ps, r)
+    }
+    fn kind_written(&mut self, s: &mut Infer, t: TId, v: Sym, n: u32) {
+        let Some(k) = self.h.var_kinds.get(&(t.0, v)).copied() else { return };
+        let mut own = std::mem::take(&mut s.own);
+        let k = self.kind(k, &mut own);
+        s.own = own;
+        let k = self.kind_node(s, k);
+        s.unify(n, k);
+    }
+    fn kind_in(&mut self, s: &mut Infer, t: TId) -> u32 {
+        let h = self.h;
+        match h.tys[t.0 as usize] {
+            HTy::Var(v) => {
+                let n = match s.env.iter().rev().find(|x| x.0 == v) {
+                    Some(x) => x.1,
+                    None => {
+                        let n = s.open();
+                        s.env.push((v, n));
+                        n
+                    }
+                };
+                self.kind_written(s, t, v, n);
+                n
+            }
+            HTy::Con(c) => self.kind_use(s, Decl::Ty(c)),
+            HTy::Class(c) => self.kind_use(s, Decl::Class(c)),
+            HTy::App(f, l) => {
+                // `(Show a, Eq a)` is written like a type.
+                let tuple = matches!(h.tys[f.0 as usize], HTy::Con(c) if self.names.str(h.tycon(c).name).starts_with("(,"));
+                let l: Vec<TId> = h.list(l).collect();
+                let l: Vec<u32> = l.into_iter().map(|a| self.kind_in(s, a)).collect();
+                let constraint = s.root(s.constraint);
+                if tuple && l.iter().any(|a| s.is_same_con(*a, constraint)) {
+                    l.iter().for_each(|a| s.fallback(*a, s.constraint));
+                    return s.constraint;
+                }
+                let mut k = self.kind_in(s, f);
+                for a in l {
+                    k = s.apply(k, a);
+                }
+                k
+            }
+            HTy::Fun(a, b) => {
+                for x in [a, b] {
+                    let k = self.kind_in(s, x);
+                    s.fallback(k, s.star);
+                }
+                s.star
+            }
+            HTy::Forall(vs, b) => {
+                let mark = s.env.len();
+                for v in h.list(vs) {
+                    let n = s.open();
+                    s.env.push((v, n));
+                    self.kind_written(s, t, v, n);
+                }
+                let bound = s.env.len();
+                let k = self.kind_in(s, b);
+                // Free variables that were met inside stay.
+                s.env.drain(mark..bound);
+                k
+            }
+            HTy::Qual(l, b) => {
+                for p in h.list(l) {
+                    let k = self.kind_in(s, p);
+                    s.fallback(k, s.constraint);
+                }
+                self.kind_in(s, b)
+            }
+            HTy::Equal(a, b) => {
+                let (a, b) = (self.kind_in(s, a), self.kind_in(s, b));
+                s.unify(a, b);
+                s.constraint
+            }
+            HTy::Star => s.star,
+            HTy::Hole => s.open(),
+        }
+    }
+}
+
+/// Kinds in signatures, and of the unknown types that uses of them make. Only
+/// signatures with type families have them, where a kind can decide.
+impl Checker<'_> {
+    /// Notes the kinds of the variables in a signature.
+    pub fn sigma_kinds(&mut self, t: Ty) {
+        let star = self.type_kind();
+        if Some(star) == self.t.tys.any {
+            return;
+        }
+        let mut s = Infer::default();
+        s.star = self.kind_node(&mut s, star);
+        let constraint = self.constraint_kind();
+        s.constraint = self.kind_node(&mut s, constraint);
+        let mut env = FxMap::default();
+        let mut order = Vec::new();
+        self.kind_ty(&mut s, t, &mut env, &mut order);
+        let mut names = FxMap::default();
+        for v in order {
+            let old = self.t.tys.tv_kinds.get(&v).copied();
+            if old.is_none_or(|k| self.t.tys.has_var(k)) {
+                let k = self.kind_from(&s, env[&v], &mut names);
+                self.t.tys.tv_kinds.insert(v, k);
+            }
+        }
+    }
+    fn kind_ty(&mut self, s: &mut Infer, t: Ty, env: &mut FxMap<TvId, u32>, order: &mut Vec<TvId>) -> u32 {
+        match self.t.tys.node(t) {
+            TyNode::Var(v) => {
+                if let Some(n) = env.get(&v) {
+                    return *n;
+                }
+                let n = match self.t.tys.tv_kinds.get(&v).copied() {
+                    Some(k) => self.kind_node(s, k),
+                    None => s.open(),
+                };
+                env.insert(v, n);
+                order.push(v);
+                n
+            }
+            TyNode::Con(c, l) | TyNode::Fam(c, l) => {
+                let l = self.t.tys.vec(l);
+                if let Some((a, b)) = self.t.tys.as_fun(t) {
+                    for x in [a, b] {
+                        let k = self.kind_ty(s, x, env, order);
+                        s.fallback(k, s.star);
+                    }
+                    return s.star;
+                }
+                let k = self.kind_use(s, Decl::Ty(c));
+                self.kind_args(s, k, l, env, order)
+            }
+            TyNode::Dict(c, l) => {
+                let l = self.t.tys.vec(l);
+                let k = self.kind_use(s, Decl::Class(c));
+                self.kind_args(s, k, l, env, order)
+            }
+            TyNode::App(f, x) => {
+                let k = self.kind_ty(s, f, env, order);
+                self.kind_args(s, k, vec![x], env, order)
+            }
+            TyNode::Eq(a, b) => {
+                let (a, b) = (self.kind_ty(s, a, env, order), self.kind_ty(s, b, env, order));
+                s.unify(a, b);
+                s.constraint
+            }
+            TyNode::Forall(_, ps, b) => {
+                for p in self.t.tys.vec(ps) {
+                    let k = self.kind_ty(s, p, env, order);
+                    s.fallback(k, s.constraint);
+                }
+                self.kind_ty(s, b, env, order)
+            }
+            TyNode::Meta(_) => s.open(),
+            TyNode::Lit(_) => {
+                let k = self.t.tys.kind_of(t);
+                self.kind_node(s, k)
+            }
+        }
+    }
+    fn kind_args(&mut self, s: &mut Infer, mut k: u32, l: Vec<Ty>, env: &mut FxMap<TvId, u32>, order: &mut Vec<TvId>) -> u32 {
+        for a in l {
+            let a = self.kind_ty(s, a, env, order);
+            k = s.apply(k, a);
+        }
+        k
+    }
+
+    /// The kind variables `ks` are the first arguments of `t`; where the signature
+    /// has no `forall`, each is just in front of the first that is of such a kind.
+    pub fn kinds_first(&mut self, t: Ty, ks: &[TvId], explicit: bool) {
+        let TyNode::Forall(vs, ..) = self.t.tys.node(t) else { return };
+        let vs = self.t.tys.vec(vs);
+        for k in ks.iter().filter(|k| !vs.contains(k)) {
+            let mut at = vs[0];
+            if !explicit {
+                let var = self.t.tys.var(*k);
+                let of = |v: &&TvId| self.t.tys.tv_kinds.get(v).is_some_and(|t| self.t.tys.mentions(*t, var));
+                at = vs.iter().find(of).copied().unwrap_or(at);
+            }
+            self.t.tys.kind_args.entry(at).or_default().push(*k);
+        }
+    }
+    /// Type arguments with those that are kinds in between.
+    pub fn with_kinds(&self, l: Vec<Ty>) -> Vec<Ty> {
+        let mut out = Vec::new();
+        for t in l {
+            if let TyNode::Meta(m) = self.t.tys.node(t) {
+                out.extend(self.step_kinds.get(&m).into_iter().flatten());
+            }
+            out.push(t);
+        }
+        out
+    }
+
+    /// Gives the unknown types for the variables in `s` their kinds. What `body`
+    /// binds itself may be of such a kind too; it is returned with that.
+    pub fn meta_kinds(&mut self, s: &mut Vec<(TvId, Ty)>, body: Ty) -> Ty {
+        let kinds: Vec<(Ty, Ty)> = s.iter().filter_map(|(v, m)| Some((*m, *self.t.tys.tv_kinds.get(v)?))).collect();
+        if kinds.is_empty() {
+            return body;
+        }
+        let mut free = Vec::new();
+        kinds.iter().for_each(|k| self.t.tys.free_vars(k.1, &mut free));
+        let mut ks: Vec<(TvId, Ty)> = Vec::new();
+        let any = self.t.tys.any();
+        for v in free {
+            if any == self.t.tys.var(v) || ks.iter().any(|k| k.0 == v) {
+                continue;
+            }
+            let m = s.iter().find(|x| x.0 == v).map(|x| x.1);
+            let m = m.unwrap_or_else(|| self.fresh());
+            ks.push((v, m));
+        }
+        for (v, m) in s.iter() {
+            let (Some(l), TyNode::Meta(m)) = (self.t.tys.kind_args.get(v).cloned(), self.t.tys.node(*m)) else { continue };
+            let mut out = Vec::new();
+            for k in l {
+                match ks.iter().find(|x| x.0 == k) {
+                    Some(x) => out.push(x.1),
+                    None => out.push(self.fresh()),
+                }
+            }
+            self.step_kinds.insert(m, out);
+        }
+        for (m, k) in kinds {
+            let k = self.t.tys.subst(k, &ks);
+            let TyNode::Meta(m) = self.t.tys.node(m) else { continue };
+            self.t.tys.meta_kinds.insert(m, k);
+        }
+        if ks.is_empty() { body } else { self.rebind(body, &ks) }
+    }
+    fn rebind(&mut self, t: Ty, ks: &[(TvId, Ty)]) -> Ty {
+        if let TyNode::Forall(vs, ps, b) = self.t.tys.node(t) {
+            let (vs, ps) = (self.t.tys.vec(vs), self.t.tys.vec(ps));
+            let mut s = Vec::new();
+            let mut ws = Vec::new();
+            for v in vs {
+                let k = self.t.tys.tv_kinds.get(&v).copied();
+                let new = k.map(|k| self.t.tys.subst(k, ks)).filter(|n| Some(*n) != k);
+                let Some(n) = new else {
+                    ws.push(v);
+                    continue;
+                };
+                let w = self.copy_tv(v);
+                self.t.tys.tv_kinds.insert(w, n);
+                self.open_kinds.push(w);
+                s.push((v, self.t.tys.var(w)));
+                ws.push(w);
+            }
+            let ps: Vec<Ty> = ps.into_iter().map(|p| self.rebind(p, ks)).collect();
+            let ps: Vec<Ty> = ps.into_iter().map(|p| self.t.tys.subst(p, &s)).collect();
+            let b = self.rebind(b, ks);
+            let b = self.t.tys.subst(b, &s);
+            return self.t.tys.forall(&ws, &ps, b);
+        }
+        let mut l = Vec::new();
+        self.t.tys.map_children(t, &mut |_, c| {
+            l.push(c);
+            c
+        });
+        let mut l = l.into_iter().map(|c| self.rebind(c, ks)).collect::<Vec<_>>().into_iter();
+        self.t.tys.map_children(t, &mut |_, c| l.next().unwrap_or(c))
+    }
+    /// `m` was found to be `t`, so they are of the same kind.
+    pub fn kind_solved(&mut self, m: u32, t: Ty) {
+        let Some(k) = self.t.tys.meta_kinds.get(&m).copied() else { return };
+        let t = self.zonk(t);
+        if let TyNode::Meta(n) = self.t.tys.node(t) {
+            if !self.t.tys.meta_kinds.contains_key(&n) {
+                self.t.tys.meta_kinds.insert(n, k);
+                return;
+            }
+        }
+        let j = self.t.tys.kind_of(t);
+        if self.same_kind(k, j) {
+            for i in 0..self.open_kinds.len() {
+                let v = self.open_kinds[i];
+                let k = self.zonk(self.t.tys.tv_kinds[&v]);
+                self.t.tys.tv_kinds.insert(v, k);
+            }
+            let open = std::mem::take(&mut self.open_kinds);
+            self.open_kinds = open.into_iter().filter(|v| self.t.tys.has_meta(self.t.tys.tv_kinds[v])).collect();
+        }
+    }
+    /// Makes two kinds the same as far as that is possible. Says whether it found
+    /// something out.
+    fn same_kind(&mut self, a: Ty, b: Ty) -> bool {
+        let (a, b) = (self.zonk(a), self.zonk(b));
+        if a == b || [Some(a), Some(b)].contains(&self.t.tys.any) {
+            return false;
+        }
+        match (self.t.tys.node(a), self.t.tys.node(b)) {
+            (TyNode::Meta(m), _) => self.solve_kind(m, b),
+            (_, TyNode::Meta(m)) => self.solve_kind(m, a),
+            (TyNode::Con(c, l), TyNode::Con(d, m)) if c == d && l.len == m.len => {
+                let (l, m) = (self.t.tys.vec(l), self.t.tys.vec(m));
+                l.into_iter().zip(m).fold(false, |r, (a, b)| self.same_kind(a, b) || r)
+            }
+            _ => false,
+        }
+    }
+    fn solve_kind(&mut self, m: u32, k: Ty) -> bool {
+        let mut ms = Vec::new();
+        self.free_metas(k, &mut ms);
+        if ms.contains(&m) {
+            return false;
+        }
+        self.t.metas[m as usize].sol = Some(k);
+        true
+    }
+}
+
+impl Infer {
+    fn is_same_con(&self, a: u32, b: u32) -> bool {
+        matches!((&self.nodes[self.root(a) as usize], &self.nodes[b as usize]), (K::Con(c, _), K::Con(d, _)) if c == d)
+    }
+}

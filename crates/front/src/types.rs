@@ -80,6 +80,11 @@ pub struct Types {
     pub loose: Vec<bool>,
     /// Kinds of variables of instances and classes, as far as they are known.
     pub tv_kinds: FxMap<TvId, Ty>,
+    /// The same of unknown types, for those from signatures with families.
+    pub meta_kinds: FxMap<u32, Ty>,
+    /// Kind variables that somebody wrote, by the quantified variable that they are
+    /// arguments in front of, as in `f @k @a`.
+    pub kind_args: FxMap<TvId, Vec<TvId>>,
     /// Variables of the kind `ZeroBitType`, as far as something says so.
     pub tokens: syntax::intern::FxSet<TvId>,
     /// How many arguments a quantifier stood behind before it moved to the front.
@@ -188,13 +193,14 @@ impl Types {
 
     /// Whether anything is known about its kind.
     pub fn has_kind(&self, v: TvId) -> bool {
-        self.tv_kinds.get(&v).is_some_and(|k| !matches!(self.node(*k), TyNode::Var(_)))
+        self.tv_kinds.get(&v).is_some_and(|k| !matches!(self.node(*k), TyNode::Var(_) | TyNode::Meta(_)))
     }
     /// The kind of a type, with `any` for what is not known.
     pub fn kind_of(&mut self, t: Ty) -> Ty {
         let any = self.any();
         match self.node(t) {
             TyNode::Var(v) => self.tv_kinds.get(&v).copied().unwrap_or(any),
+            TyNode::Meta(m) => self.meta_kinds.get(&m).copied().unwrap_or(any),
             TyNode::Con(c, l) | TyNode::Fam(c, l) => match self.con_kinds.get(c.0 as usize).cloned() {
                 Some((ps, r)) => self.kind_with(ps, r, l),
                 None => any,
@@ -782,5 +788,5 @@ fn hash(key: &[u32]) -> usize {
 syntax::save_plain!(Ty, TvId, TyNode);
 syntax::save_enum! { TyLit { 0 Num(a), 1 Str(a), 2 Char(a) } }
 syntax::save_struct! {
-    Types { nodes, flags, args, table, reduced, key, tv_names, loose, tv_kinds, tokens, behind, con_kinds, class_kinds, type_kind, lit_kinds, any, fun, world, ret, pair, ev, tuples, cunit, cpair, fams, lits, lit_ids }
+    Types { nodes, flags, args, table, reduced, key, tv_names, loose, tv_kinds, meta_kinds, kind_args, tokens, behind, con_kinds, class_kinds, type_kind, lit_kinds, any, fun, world, ret, pair, ev, tuples, cunit, cpair, fams, lits, lit_ids }
 }
