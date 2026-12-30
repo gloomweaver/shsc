@@ -108,8 +108,9 @@ optimised, lowered and compiled to an object file by itself, on all cores, and k
     have made (`Core::specs`). It only looks at parts that it depends on, so its code does
     not depend on what else is compiled, or on the order.
   - What only one visible definition of a part needs is in sections with it, and the linker
-    drops sections that nothing refers to (`Module::divide` in `back::elf`; not on macOS
-    and x86-64, whose object files have one section for all code).
+    drops sections that nothing refers to (`Module::divide` in `back::elf`). On macOS
+    the linker drops single functions and objects. On x86-64 Linux all code of an object
+    file is in one section, so nothing is dropped.
   - Definitions in the same object file are addressed directly, and programs on Linux are
     linked for a fixed address, so they need no table of addresses.
 - **In both kinds of build** objects that are made one after the other are allocated at once

@@ -328,6 +328,20 @@ fn yaml_becomes_toml() {
     assert!(!w.dir.join("core/shsc.toml").exists());
 }
 
+/// GHC brings this header, so packages do not say that they need it.
+#[test]
+#[cfg(target_os = "macos")]
+fn header_of_libffi() {
+    let mut w = World::new();
+    let lib = format!("{LIB}  exposed-modules: F\n  build-depends: base\n");
+    w.package("f", "1.0", &lib, &[("src/F.hsc", "module F where\n#include <ffi.h>\nok :: Int\nok = #const FFI_OK\n")]);
+    w.write("p/shsc.toml", "name = \"p\"\n[dependencies]\nf = \"*\"\n");
+    w.write("p/Main.hs", "import F\nmain = print ok\n");
+    w.lock = w.lock.replace("[\"two\"]", "[\"f\"]");
+    w.lock();
+    assert_eq!(w.run(), "0\n");
+}
+
 #[test]
 fn needs_a_newer_shsc() {
     let w = World::new();

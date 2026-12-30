@@ -221,7 +221,7 @@ fn copies_are_shared() {
 
 /// What the program does not use is in the object files, but not in the program.
 #[test]
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+#[cfg(any(target_os = "macos", target_arch = "aarch64"))]
 fn unused_code_is_left_out() {
     let w = World::new("unused");
     let f = |n: &str| format!("{{-# NOINLINE {n} #-}}\n{n} :: Int -> IO ()\n{n} x = putStrLn (\"text of {n}\" ++ show x)\n");
