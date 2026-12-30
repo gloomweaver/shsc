@@ -4,13 +4,13 @@ What was tried in December 2026 to make compiled programs faster, what it brough
 was not kept. nofib's programs, side by side in one run of `tools/speed.py`, 70 programs
 over 10 ms, geometric mean of the run time relative to `ghc -O1` (GHC 9.10.3):
 
-| | version 0.3.0 | four ideas and more | the slowest programs |
-| --- | --- | --- | --- |
-| `shsc build` | 1.81 | 1.38 | 1.29 |
-| `shsc build -O` | 1.54 | 1.15 | 1.04 |
+| | version 0.3.0 | four ideas and more | the slowest programs | programs with real libraries |
+| --- | --- | --- | --- | --- |
+| `shsc build` | 1.81 | 1.38 | 1.29 | 1.30 |
+| `shsc build -O` | 1.54 | 1.15 | 1.04 | 0.995 |
 
-With `-O`, 30 of the 70 are faster than with ghc and two take more than twice as long:
-dom-lt 2.6 and cryptarithm2 2.2.
+With `-O`, about half of the 70 are faster than with ghc and one takes twice as long,
+gen_regexps.
 
 The VM was never idle. CPU time, best of 3 to 5 interleaved runs: a few percent for one
 program mean nothing.
@@ -82,8 +82,11 @@ Seven programs took more than twice as long as with ghc. Time with `-O` in secon
 | exact-reals | 0.095 | 0.059 | 0.031 | greatest common divisors of large integers |
 | x2n1 | 0.140 | 0.047 | 0.053 | complex numbers built on the heap |
 | primes | 0.149 | 0.067 | 0.054 | returns that the processor predicts wrongly |
-| cryptarithm2 | 0.170 | 0.127 | 0.057 | loops over lists of one element, in part |
-| dom-lt | 0.241 | 0.256 | 0.099 | many small calls, open |
+| cryptarithm2 | 0.170 | 0.091 | 0.063 | loops over lists of one element; functions that return functions |
+| dom-lt | 0.241 | 0.196 | 0.135 | functions that return functions |
+
+The last two were measured later than the rest, on a busier machine. Before the changes in
+the next section they took 0.133 and 0.298 there.
 
 - **Returns.** Processors remember the last few dozen calls to predict where `ret` goes.
   Lazy evaluation often nests deeper: at 20 levels a program with nested filters was as
@@ -104,7 +107,65 @@ Seven programs took more than twice as long as with ghc. Time with `-O` in secon
 None of this costs compile time that could be measured, and programs grow by 0.5 % at
 most. Two large programs run as fast as before.
 
+## Programs with real libraries
+
+nofib is level with `ghc -O1` by now (0.995 with `-O`, 1.30 in normal builds). Programs that
+are built from libraries are not. Time and allocation with `-O`, relative to `ghc -O1`:
+
+| | time before | time now | allocation before | allocation now |
+| --- | --- | --- | --- | --- |
+| aeson, decode and encode | 1.8 | 1.8 | 2.1 | 2.0 |
+| attoparsec | 2.0 | 1.8 | 2.2 | 1.8 |
+| a formatter, parser in continuation style | 2.2 | 1.7 | 2.6 | 1.9 |
+
+`ghc -O2` is no faster than `-O1` on these three. The machine was busy, so differences
+below 5 % mean nothing. The cause that they share is allocation. Four things
+made up a part of it:
+
+- **Functions that return functions.** `\x -> let k = \y -> .. in \s -> ..` takes `x` and `s`
+  at once, if what is in between costs no more than its memory. Monads made of functions
+  consist of this. It gave the most: a quarter of what the formatter allocated in total went
+  away with this and the next one, and dom-lt and cryptarithm2 became a third faster.
+- **`INLINE` in instances that need other instances**, such as `>>=` of `StateT` over a parser.
+  The pragma was lost when the dictionary was put together.
+- **A box that was taken apart is used again** where the same one would be built.
+- **Partial applications under a name** are seen through.
+
+The formatter's program is 9 % larger, pandoc's generated C 5 % smaller. The optimiser takes
+as long as before. simple is 9 % slower than it was; why is open.
+
+### What a larger change would have to do better
+
+The question was whether an intermediate language of our own below Core would close the rest.
+Seconds before these changes, divided into the collector and everything else:
+
+| | ghc: collector | rest | shsc: collector | rest | share of the collector in the gap |
+| --- | --- | --- | --- | --- | --- |
+| aeson | 0.052 | 0.104 | 0.102 | 0.175 | 41 % |
+| attoparsec | 0.036 | 0.054 | 0.122 | 0.114 | 59 % |
+| formatter | 0.018 | 0.078 | 0.036 | 0.164 | 17 % |
+
+- **It would have to allocate about half as much.** That is decided in Core, before C or
+  Cranelift is chosen. A language below Core that takes over the same closures, thunks and
+  boxes would not change it. In aeson 23 million objects were boxes, 20 million list cells,
+  14 million thunks that were evaluated later (ones that strictness analysis could avoid at
+  best), 12 million functions and 6 million partial applications.
+- **What it could do**: return several fields in registers from functions that are too large to
+  be put in place, and pass numbers without a box to functions that are not known. Both aim
+  at the boxes. How many of them that would remove has not been measured, and should be
+  before anyone starts.
+- **The collector is a separate matter.** It takes about 1.5 times as long as ghc's for each MB
+  that it copies. A shorter path for objects that need no copying gained 5 % at most.
+- In aeson the allocation is spread over dozens of functions, the largest with 6 %. There is
+  no single place left to repair.
+
+So far each gap that was found was a missing step in the optimiser for Core, and closing it
+helped both kinds of builds. That is the cheaper way as long as such gaps turn up.
+
 ## Mistakes worth remembering
+
+- **Programs that are compiled in parts differ.** A function of another part has no body to look
+  at. Only pandoc is large enough to show a mistake there; no test and no package was.
 
 - **nofib is too small to show growth.** Its compile time and size did not change while two
   large programs became 40 and 50 % bigger and took 1.6 and 2.2 times as long to compile
@@ -126,5 +187,5 @@ most. Two large programs run as fast as before.
 - **Merging the parameters of parser steps** across small local functions brought nothing:
   what stands in between is mostly a call that may be expensive and must not be repeated.
 - Open: results with several fields returned in registers where the function is too large to
-  put in place, constants that are never freed, monads in continuation style (a formatter
-  takes 2.2 times as long as with ghc, dom-lt 2.6 times).
+  put in place, constants that are never freed, the collector's time for each MB, and
+  `simple`. If the compiler itself breaks off in one thread, the others wait without end.
