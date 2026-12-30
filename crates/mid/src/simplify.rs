@@ -322,14 +322,14 @@ impl<'a, 'b> Simp<'a, 'b> {
                 continue;
             }
             let before = self.c.tops.len();
-            self.top(v, e, breaker[i]);
+            self.top(v, e, breaker[i], false);
             let same = self.c.tops.len() == before + 1 && self.pending.is_empty() && self.same(e, self.c.tops[before].1);
             news[i] = !same || left[v.0 as usize] != self.left[v.0 as usize] & !SAME;
             if same {
                 left[v.0 as usize] |= SAME;
             }
             while let Some((v, e)) = self.pending.pop() {
-                self.top(v, e, false);
+                self.top(v, e, false, true);
             }
         }
         self.left = left;
@@ -370,7 +370,7 @@ impl<'a, 'b> Simp<'a, 'b> {
         }
     }
 
-    fn top(&mut self, v: V, e: E, breaker: bool) {
+    fn top(&mut self, v: V, e: E, breaker: bool, copy: bool) {
         self.ks.truncate(1);
         let mut e = self.rhs(e, false);
         // Bindings at the front of a constant become constants themselves.
@@ -391,6 +391,9 @@ impl<'a, 'b> Simp<'a, 'b> {
                 _ => break,
             }
         }
+        // A copy made in this round for some types or dictionaries: `order` has not seen it.
+        // Put in place of its own calls, it would double with each of them.
+        let breaker = breaker || copy && self.mentions(e, v);
         self.add_top(v, e, breaker);
     }
     fn add_top(&mut self, v: V, e: E, breaker: bool) {
