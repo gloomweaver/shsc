@@ -118,6 +118,8 @@ pub struct Simp<'a, 'b> {
     large: u32,
     /// Finished loops that go through a list or the like.
     walks: FxMap<V, Walk>,
+    /// By first field: what was taken apart to get it, and the constructor with its fields.
+    boxes: FxMap<V, (V, E)>,
     /// Size of the rounds of such loops that are being written out.
     written: u32,
 }
@@ -218,6 +220,7 @@ impl<'a, 'b> Simp<'a, 'b> {
             last: false,
             large: 0,
             walks: FxMap::default(),
+            boxes: FxMap::default(),
             written: 0,
         }
     }
@@ -272,6 +275,7 @@ impl<'a, 'b> Simp<'a, 'b> {
         self.unf.clear();
         self.ren.clear();
         self.walks.clear();
+        self.boxes.clear();
     }
 
     fn round(&mut self) {
@@ -1042,6 +1046,9 @@ impl<'a, 'b> Simp<'a, 'b> {
                     return self.known_con(c, tys, args, b, alts, dup, n);
                 }
                 let args: Vec<E> = self.c.vec(l).into_iter().map(|a| self.arg(a)).collect();
+                if let Some(v) = self.taken_apart(c, tys, &args) {
+                    return self.c.var(v);
+                }
                 let l = self.c.mk(&args);
                 self.c.e(CE::Con(c, tys, l))
             }
@@ -1063,6 +1070,14 @@ impl<'a, 'b> Simp<'a, 'b> {
                 self.jump(j, l, t, k)
             }
         }
+    }
+    /// `case x of b { K u -> .. K u .. }`: the second `K u` is `b`.
+    fn taken_apart(&self, c: ConId, tys: List<Ty>, args: &[E]) -> Option<V> {
+        let CE::Var(u) = self.c.at(*args.first()?) else { return None };
+        let (b, x) = *self.boxes.get(&u)?;
+        let CE::Con(k, ts, l) = self.c.at(x) else { return None };
+        let same = |(a, b): (&E, E)| matches!((self.c.at(*a), self.c.at(b)), (CE::Var(v), CE::Var(w)) if v == w);
+        (k == c && self.c.list(ts).eq(self.c.list(tys)) && l.len as usize == args.len() && args.iter().zip(self.c.list(l)).all(same)).then_some(b)
     }
     /// Do the type arguments of `f` use any of the variables?
     fn free_in(&self, vs: List<TvId>, mut f: E) -> bool {
@@ -1766,6 +1781,10 @@ impl<'a, 'b> Simp<'a, 'b> {
                 for a in self.c.alts(alts).to_vec() {
                     let vs = self.c.vec(a.vars);
                     self.alt_def(&a, b, bt, None);
+                    if let (false, Some(u)) = (bocc, vs.first()) {
+                        // The join point gets the fields only.
+                        self.boxes.remove(u);
+                    }
                     let body = self.simp(a.body, n);
                     if self.size(body, 6) <= 3 && !bocc {
                         out.push(Alt { body, ..a });
@@ -1874,7 +1893,11 @@ impl<'a, 'b> Simp<'a, 'b> {
                     tys.extend(self.c.vec(a.tvs).into_iter().map(|v| self.c.tys.var(v)));
                     let args: Vec<E> = vs.iter().map(|v| self.c.var(*v)).collect();
                     let (tys, args) = (self.c.mk_tys(&tys), self.c.mk(&args));
-                    Def::Value(self.c.e(CE::Con(k, tys, args)))
+                    let e = self.c.e(CE::Con(k, tys, args));
+                    if let Some(u) = vs.first() {
+                        self.boxes.insert(*u, (b, e));
+                    }
+                    Def::Value(e)
                 } else {
                     Def::Evaluated
                 }
@@ -2376,7 +2399,8 @@ impl<'a, 'b> Simp<'a, 'b> {
         if u.arity == 0 {
             // Constants keep their identity; aliases do not.
             return self.trivial(u.rhs) && !matches!(self.c.at(u.rhs), CE::Con(..))
-                || matches!(self.c.at(u.rhs), CE::TyLam(..)) && self.trivial(self.peel(u.rhs).2);
+                || matches!(self.c.at(u.rhs), CE::TyLam(..)) && self.trivial(self.peel(u.rhs).2)
+                || n > 0 && self.partial(self.peel(u.rhs).2);
         }
         let inline = self.c.vars[v.0 as usize].inline;
         if n < u.arity {
@@ -2410,6 +2434,11 @@ impl<'a, 'b> Simp<'a, 'b> {
         let looked_at = matches!(self.ks[after.0 as usize], K::Sel(..));
         let gain = if u.builds && looked_at { BUILDS } else if sel { 6 } else { 0 } + self.gain(u, k);
         u.size <= SMALL + gain
+    }
+    /// `f = g x` for a `g` that takes more: `f y` is `g x y`.
+    fn partial(&self, e: E) -> bool {
+        matches!(self.c.at(e), CE::App(_, l) if self.c.list(l).all(|a| self.trivial(a)))
+            && self.spine(e).is_some_and(|(g, m)| self.arity(g) > m)
     }
     /// How much is known about arguments that matter.
     fn gain(&self, u: &Unf, k: KId) -> u32 {
