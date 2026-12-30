@@ -51,10 +51,11 @@ fn cached(name: &str, ext: &str, text: &str, opts: &[&str], libs: &[&str]) -> Re
     Ok(obj)
 }
 
+/// Links a program. `release` is for optimised builds.
 ///
 /// `parts` are more of its object files, `helpers` are objects with C functions of which the program may use a few,
 /// `libs` are flags for its C libraries.
-pub fn link(code: &[Vec<u8>], parts: &[PathBuf], out: &Path, helpers: &[PathBuf], libs: &[String]) -> Result<(), String> {
+pub fn link(release: bool, code: &[Vec<u8>], parts: &[PathBuf], out: &Path, helpers: &[PathBuf], libs: &[String]) -> Result<(), String> {
     let rt = runtime()?;
     let objs: Vec<PathBuf> = (0..code.len()).map(|i| out.with_extension(format!("{}.{i}.o", std::process::id()))).collect();
     let mut done = Ok(());
@@ -63,8 +64,13 @@ pub fn link(code: &[Vec<u8>], parts: &[PathBuf], out: &Path, helpers: &[PathBuf]
     }
     let mut cc = Command::new("cc");
     cc.arg("-o").arg(out).args(&objs).args(parts).args(helpers).arg(rt).args(libs);
-    if !helpers.is_empty() {
-        // Helpers that are not used may need libraries that are not there.
+    if !release && cfg!(target_os = "linux") {
+        // At a fixed address there is no table of all addresses in the program, which is large
+        // and has to be gone through at each start.
+        cc.arg("-no-pie");
+    }
+    if !release || !helpers.is_empty() {
+        // Parts have much that the program does not use. Helpers that are not used may need libraries that are not there.
         cc.arg(if cfg!(target_os = "macos") { "-Wl,-dead_strip" } else { "-Wl,--gc-sections" });
     }
     let done = done.and_then(|()| run(cc.args(rpaths(libs)).arg("-lm")));

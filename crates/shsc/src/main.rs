@@ -324,7 +324,7 @@ fn compile(file: &str, out: &Path, project: &Option<packages::Project>, o: &Opti
             time.lap("C");
             let code = back::link::assemble(&text, out)?;
             time.lap("codegen");
-            parts::Objects { code, files: vec![], parts: 1, new: 1, _held: None }
+            parts::Objects { release: true, code, files: vec![], parts: 1, new: 1, _held: None }
         }
         Compiled::Parts(o) => o,
     };

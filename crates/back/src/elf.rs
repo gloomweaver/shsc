@@ -20,6 +20,8 @@ struct Section {
     name: &'static str,
     /// The function or object starts at the number.
     fixes: Vec<(u64, ModuleReloc)>,
+    /// Alignment of each function or object, in the order of their places.
+    aligns: Vec<(u64, u64)>,
 }
 /// Section, offset and size.
 type Place = (u32, u64, u64);
@@ -35,7 +37,7 @@ pub struct Module {
 
 impl Module {
     pub fn new(isa: Arc<dyn TargetIsa>) -> Module {
-        let part = |name, kind| Section { bytes: vec![], align: 16, kind, name, fixes: vec![] };
+        let part = |name, kind| Section { bytes: vec![], align: 16, kind, name, fixes: vec![], aligns: vec![] };
         // Linkers keep one of equal strings, also from different files. Programs that compare
         // addresses of literals can tell.
         let strings = Section { align: 1, ..part(".rodata.str1.1", SectionKind::ReadOnlyString) };
@@ -53,13 +55,105 @@ impl Module {
         p.align = p.align.max(align);
         p.bytes.resize(p.bytes.len().next_multiple_of(align as usize), 0);
         let at = p.bytes.len() as u64;
+        p.aligns.push((at, align));
         p.bytes.extend_from_slice(bytes);
         p.fixes.extend(fixes.map(|f| (at, f)));
         (part as u32, at, bytes.len() as u64)
     }
 
+    /// Puts what only one of the visible definitions needs into sections with it, so that the
+    /// linker can leave out what the program does not use.
+    fn divide(&mut self) {
+        // Functions first, then objects.
+        let nf = self.funcs.len();
+        let place = |i: usize| if i < nf { self.funcs[i] } else { self.datas[i - nf] };
+        let n = nf + self.datas.len();
+        let at: std::collections::HashMap<(u32, u64), u32> = (0..n).filter_map(|i| place(i).map(|p| ((p.0, p.1), i as u32))).collect();
+        let mut uses = vec![vec![]; n];
+        for (k, p) in self.parts.iter().enumerate() {
+            for (start, f) in &p.fixes {
+                let to = match f.name {
+                    ModuleRelocTarget::User { namespace: 0, index } => index as usize,
+                    ModuleRelocTarget::User { index, .. } => nf + index as usize,
+                    ModuleRelocTarget::FunctionOffset(id, _) => id.as_u32() as usize,
+                    _ => continue,
+                };
+                uses[at[&(k as u32, *start)] as usize].push(to as u32);
+            }
+        }
+        const NOBODY: u32 = u32::MAX;
+        const MANY: u32 = 0;
+        // An object and its code go together, `name` and `name.c`.
+        let mut groups: std::collections::HashMap<String, u32> = Default::default();
+        let mut owner = vec![NOBODY; n];
+        let mut roots = vec![];
+        let names = self.decls.get_functions().map(|(id, d)| (id.as_u32() as usize, d.linkage_name(id), d.linkage));
+        let names = names.chain(self.decls.get_data_objects().map(|(id, d)| (nf + id.as_u32() as usize, d.linkage_name(id), d.linkage)));
+        for (i, name, link) in names {
+            if i < n && link != Linkage::Local && place(i).is_some() {
+                let new = groups.len() as u32 + 1;
+                owner[i] = *groups.entry(name.strip_suffix(".c").unwrap_or(&name).to_string()).or_insert(new);
+                roots.push(i);
+            }
+        }
+        let own = owner.clone();
+        for r in roots {
+            let mut todo = vec![(r, own[r])];
+            while let Some((i, by)) = todo.pop() {
+                for u in &uses[i] {
+                    let u = *u as usize;
+                    if own.get(u).is_none_or(|o| *o != NOBODY) || owner[u] == by || owner[u] == MANY || place(u).is_none() {
+                        continue;
+                    }
+                    owner[u] = if owner[u] == NOBODY { by } else { MANY };
+                    todo.push((u, owner[u]));
+                }
+            }
+        }
+        // Constants without addresses stay together.
+        let mut new: Vec<Section> = Vec::new();
+        let mut moved: std::collections::HashMap<(u32, u64), Option<(u32, u64)>> = Default::default();
+        let mut section: std::collections::HashMap<(u32, u32), usize> = Default::default();
+        for (k, p) in std::mem::take(&mut self.parts).into_iter().enumerate() {
+            if k == 0 || k == 3 {
+                moved.extend(p.aligns.iter().map(|a| ((k as u32, a.0), Some((new.len() as u32, a.0)))));
+                new.push(p);
+                continue;
+            }
+            for (start, align) in &p.aligns {
+                let i = at[&(k as u32, *start)] as usize;
+                if owner[i] == NOBODY {
+                    moved.insert((k as u32, *start), None);
+                    continue;
+                }
+                let t = *section.entry((k as u32, owner[i])).or_insert_with(|| {
+                    new.push(Section { bytes: vec![], align: 4, kind: p.kind, name: p.name, fixes: vec![], aligns: vec![] });
+                    new.len() - 1
+                });
+                let q = &mut new[t];
+                q.align = q.align.max(*align);
+                q.bytes.resize(q.bytes.len().next_multiple_of(*align as usize), 0);
+                moved.insert((k as u32, *start), Some((t as u32, q.bytes.len() as u64)));
+                let size = if i < nf { self.funcs[i] } else { self.datas[i - nf] }.unwrap().2;
+                q.bytes.extend_from_slice(&p.bytes[*start as usize..(*start + size) as usize]);
+            }
+            for (start, f) in p.fixes {
+                if let Some((t, at)) = moved[&(k as u32, start)] {
+                    new[t as usize].fixes.push((at, f));
+                }
+            }
+        }
+        self.parts = new;
+        for p in self.funcs.iter_mut().chain(&mut self.datas) {
+            if let Some((k, start, size)) = *p {
+                *p = moved[&(k, start)].map(|(t, at)| (t, at, size));
+            }
+        }
+    }
+
     /// `also` has more names for functions.
-    pub fn finish(self, also: &[(String, FuncId)]) -> Result<Vec<u8>, String> {
+    pub fn finish(mut self, also: &[(String, FuncId)]) -> Result<Vec<u8>, String> {
+        self.divide();
         let mut o = Object::new(BinaryFormat::Elf, Architecture::Aarch64, Endianness::Little);
         // Also stands for what is declared and not used.
         let none = o.add_file_symbol(b"hs".to_vec());
@@ -71,8 +165,32 @@ impl Module {
                 _ => false,
             };
         }
+        // What is in this file is not far: its address needs no entry in the table of addresses.
+        // The load from there becomes an addition.
+        let here = |n: &ModuleRelocTarget| match n {
+            ModuleRelocTarget::User { namespace: 0, index } => self.funcs.get(*index as usize).is_some_and(|p| p.is_some()),
+            ModuleRelocTarget::User { index, .. } => self.datas.get(*index as usize).is_some_and(|p| p.is_some()),
+            _ => false,
+        };
+        for p in &mut self.parts {
+            for (at, f) in &mut p.fixes {
+                match f.kind {
+                    Reloc::Aarch64AdrGotPage21 if here(&f.name) => f.kind = Reloc::Aarch64AdrPrelPgHi21,
+                    Reloc::Aarch64Ld64GotLo12Nc if here(&f.name) => {
+                        f.kind = Reloc::Aarch64AddAbsLo12Nc;
+                        let i = (*at + f.offset as u64) as usize;
+                        let code: &mut [u8; 4] = (&mut p.bytes[i..i + 4]).try_into().unwrap();
+                        let load = u32::from_le_bytes(*code);
+                        assert_eq!(load & !0x3ff, 0xf940_0000, "not a load from the table of addresses");
+                        *code = (load & 0x3ff | 0x9100_0000).to_le_bytes();
+                    }
+                    _ => {}
+                }
+            }
+        }
         let mut ids: Vec<SectionId> = Vec::new();
         let mut fixes = Vec::new();
+        let strings = self.parts.iter().position(|p| p.kind == SectionKind::ReadOnlyString).unwrap() as u32;
         for p in self.parts {
             let id = o.add_section(vec![], p.name.into(), p.kind);
             o.set_section_data(id, p.bytes, p.align);
@@ -106,11 +224,18 @@ impl Module {
         for (name, id) in also {
             symbol(&mut o, name, Linkage::Hidden, SymbolKind::Text, self.funcs[id.as_u32() as usize]);
         }
-        let mut datas: Vec<SymbolId> = Vec::new();
+        // Objects that only this file knows go without a name: there are very many.
+        let mut datas: Vec<(SymbolId, i64)> = Vec::new();
         for (id, d) in self.decls.get_data_objects() {
             let at = self.datas.get(id.as_u32() as usize).copied().flatten();
             let unused = at.is_none() && !used.contains(&(1, id.as_u32()));
-            datas.push(if unused { none } else { symbol(&mut o, &d.linkage_name(id), d.linkage, SymbolKind::Data, at) });
+            datas.push(match at {
+                _ if unused => (none, 0),
+                // Equal strings are merged by their symbols. Linkers leave out names like this.
+                Some(p) if p.0 == strings => (symbol(&mut o, ".L", d.linkage, SymbolKind::Data, at), 0),
+                Some(p) if d.linkage == Linkage::Local => (o.section_symbol(ids[p.0 as usize]), p.1 as i64),
+                _ => (symbol(&mut o, &d.linkage_name(id), d.linkage, SymbolKind::Data, at), 0),
+            });
         }
         let lib = default_libcall_names();
         let mut calls: std::collections::HashMap<String, SymbolId> = Default::default();
@@ -118,7 +243,7 @@ impl Module {
             for (at, f) in l {
                 let (symbol, more) = match f.name {
                     ModuleRelocTarget::User { namespace: 0, index } => (funcs[index as usize], 0),
-                    ModuleRelocTarget::User { index, .. } => (datas[index as usize], 0),
+                    ModuleRelocTarget::User { index, .. } => datas[index as usize],
                     ModuleRelocTarget::FunctionOffset(id, n) => (funcs[id.as_u32() as usize], n as i64),
                     ModuleRelocTarget::LibCall(l) => {
                         let name = lib(l);
@@ -185,7 +310,7 @@ impl cranelift_module::Module for Module {
     }
     fn define_function_bytes(&mut self, f: FuncId, align: u64, bytes: &[u8], relocs: &[ModuleReloc]) -> ModuleResult<()> {
         if self.parts.last().unwrap().bytes.len() + bytes.len() > FULL {
-            self.parts.push(Section { bytes: vec![], align: 16, kind: SectionKind::Text, name: ".text", fixes: vec![] });
+            self.parts.push(Section { bytes: vec![], align: 16, kind: SectionKind::Text, name: ".text", fixes: vec![], aligns: vec![] });
         }
         let p = self.put(self.parts.len() - 1, align.max(4), bytes, relocs.iter().cloned());
         set(&mut self.funcs, f.as_u32(), p);

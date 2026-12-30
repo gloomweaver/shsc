@@ -32,6 +32,7 @@ struct Work {
 
 /// Object files of a program.
 pub struct Objects {
+    pub release: bool,
     pub code: Vec<Vec<u8>>,
     pub files: Vec<PathBuf>,
     /// How many parts there are, and how many had to be made.
@@ -131,7 +132,7 @@ fn all(parts: &Parts, place: Option<&Place>, check: bool, exports: Vec<(usize, S
     let symbol = |l: &_| shown.symbol(*l).to_string();
     let exports: Vec<_> = exports.into_iter().map(|(at, name, kinds)| (symbol(&parts.keep[at]), name, kinds)).collect();
     let most = work.done.iter().flatten().map(|d| d.1).max().unwrap_or(0);
-    let mut o = Objects { code: vec![back::clif::glue(&symbol(&parts.main), &exports, most)], files: vec![], parts: n, new: work.new, _held: held };
+    let mut o = Objects { release: false, code: vec![back::clif::glue(&symbol(&parts.main), &exports, most)], files: vec![], parts: n, new: work.new, _held: held };
     for (d, _) in work.done.into_iter().flatten() {
         match d {
             Object::File(f) => o.files.push(f),
@@ -178,5 +179,5 @@ fn one(parts: &Parts, p: usize, shown: &RwLock<Shown>, place: Option<(&Place, &H
 
 /// Links the objects.
 pub fn link(o: &Objects, out: &Path, helpers: &[PathBuf], libs: &[String]) -> Result<(), String> {
-    back::link::link(&o.code, &o.files, out, helpers, libs)
+    back::link::link(o.release, &o.code, &o.files, out, helpers, libs)
 }
