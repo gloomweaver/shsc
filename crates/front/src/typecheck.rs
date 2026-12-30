@@ -372,6 +372,9 @@ impl<'a> Checker<'a> {
     /// A variable like `v`.
     pub fn copy_tv(&mut self, v: TvId) -> TvId {
         let w = self.new_tv(self.t.tys.tv_names[v.0 as usize]);
+        if let Some(k) = self.t.tys.tv_kinds.get(&v).copied() {
+            self.t.tys.tv_kinds.insert(w, k);
+        }
         if self.t.tys.tokens.contains(&v) {
             self.t.tys.tokens.insert(w);
         }
@@ -796,6 +799,7 @@ impl<'a> Checker<'a> {
                     if !self.h.tokens.is_empty() && self.h.tokens.contains(&t.0) {
                         self.t.tys.tokens.insert(v);
                     }
+                    self.note_kind(t, s, v);
                     match self.tv_alias.iter().rev().find(|a| a.0 == v) {
                         Some(a) => a.1,
                         None => self.t.tys.var(v),
@@ -847,6 +851,7 @@ impl<'a> Checker<'a> {
                     let v = self.new_tv(s);
                     self.tvs.push((s, v));
                     tvs.push(v);
+                    self.note_kind(t, s, v);
                 }
                 let b = self.ty(b);
                 self.tvs.truncate(mark);
@@ -867,10 +872,8 @@ impl<'a> Checker<'a> {
             }
             HTy::Star => {
                 // As in `Proxy (a * b)`, which is `a` applied to `*` and `b`.
-                let is = |m: ModId| self.names.str(self.h.modules[m.0 as usize].name) == "Data.Kind";
-                let c = self.h.tycons.iter().position(|c| self.names.str(c.name) == "Type" && is(c.module));
-                let c = c.map_or(self.h.known.any, |c| TyConId(c as u32));
-                self.con_ty(c, vec![], span)
+                let k = self.type_kind();
+                if Some(k) == self.t.tys.any { self.con_ty(self.h.known.any, vec![], span) } else { k }
             }
             HTy::Hole if self.wild => {
                 let v = self.new_tv(self.s_t);
@@ -1077,11 +1080,6 @@ impl<'a> Checker<'a> {
     /// Equations of type families, and data family instances as equations.
     fn families(&mut self, a: Mark, z: Mark) {
         let h = self.h;
-        self.t.tys.lit_kinds = (Kind::Con(h.known.natural), Kind::Con(h.known.symbol));
-        for i in self.t.tys.con_kinds.len()..h.tycons.len() {
-            let c = &h.tycons[i];
-            self.t.tys.con_kinds.push((c.kinds.len() as u32, self.plain_kind(c.kind)));
-        }
         for i in a.tycons..z.tycons {
             let c = &h.tycons[i as usize];
             if let Some(f) = c.family {
@@ -1089,6 +1087,7 @@ impl<'a> Checker<'a> {
                 self.t.tys.fams.map.insert(TyConId(i), f);
             }
         }
+        self.decl_kinds();
         // Classes of earlier modules may have defaults for new instances.
         let (old, new) = h.eqns[..z.eqns as usize].split_at(a.eqns as usize);
         let late = |e: &&TyEqn| {
@@ -1426,35 +1425,166 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// A kind without synonyms.
-    pub fn plain_kind(&self, k: Kind) -> Kind {
-        let Kind::Con(c) = k else { return k };
-        let Some(t) = self.h.tycon(c).synonym.filter(|t| *t != TId::NONE) else { return k };
-        match self.h.tys[t.0 as usize] {
-            HTy::Con(d) => self.plain_kind(Kind::Con(d)),
-            HTy::Star => Kind::Type,
-            HTy::Fun(..) => Kind::Arrow,
-            _ => Kind::Unknown,
+    /// The kinds of the types and classes that are new.
+    fn decl_kinds(&mut self) {
+        let h = self.h;
+        if self.t.tys.any.is_none() {
+            // Made here, as the checker keeps notes on every variable.
+            let v = self.new_tv(self.s_t);
+            self.t.tys.loose[v.0 as usize] = true;
+            self.t.tys.any = Some(self.t.tys.var(v));
         }
+        self.t.tys.lit_kinds = Some([h.known.natural, h.known.symbol].map(|c| self.t.tys.con(c, &[])).into());
+        for i in self.t.tys.con_kinds.len()..h.tycons.len() {
+            let c = &h.tycons[i];
+            self.module = c.module;
+            let mut own = Vec::new();
+            let ps = c.kinds.iter().map(|k| self.kind(*k, &mut own)).collect();
+            let r = self.kind(c.kind, &mut own);
+            self.t.tys.con_kinds.push((ps, r));
+        }
+        for i in self.t.tys.class_kinds.len()..h.classes.len() {
+            let c = &h.classes[i];
+            self.module = c.module;
+            let mut own = Vec::new();
+            let ps = c.kinds.iter().map(|k| self.kind(*k, &mut own)).collect();
+            let r = self.constraint_kind();
+            self.t.tys.class_kinds.push((ps, r));
+        }
+    }
+    /// A type of `Data.Kind`, if that is there.
+    fn kind_con(&mut self, name: &str) -> Ty {
+        let is = |m: ModId| self.names.str(self.h.modules[m.0 as usize].name) == "Data.Kind";
+        match self.h.tycons.iter().position(|c| self.names.str(c.name) == name && is(c.module)) {
+            Some(c) => self.t.tys.con(TyConId(c as u32), &[]),
+            None => self.t.tys.any(),
+        }
+    }
+    fn type_kind(&mut self) -> Ty {
+        if let Some(k) = self.t.tys.type_kind {
+            return k;
+        }
+        let k = self.kind_con("Type");
+        if Some(k) != self.t.tys.any {
+            self.t.tys.type_kind = Some(k);
+        }
+        k
+    }
+    fn constraint_kind(&mut self) -> Ty {
+        self.kind_con("Constraint")
+    }
+    /// The kind that a variable has where it is written.
+    fn note_kind(&mut self, at: TId, s: Sym, v: TvId) {
+        if self.h.var_kinds.is_empty() {
+            return;
+        }
+        let Some(k) = self.h.var_kinds.get(&(at.0, s)).copied() else { return };
+        if !self.t.tys.tv_kinds.contains_key(&v) {
+            let mut own = self.tvs.clone();
+            let k = self.kind(k, &mut own);
+            if self.t.tys.any != Some(k) {
+                self.t.tys.tv_kinds.insert(v, k);
+            }
+        }
+    }
+    /// A kind as a type. `own` are the kind variables that belong together.
+    fn kind(&mut self, k: Kind, own: &mut Vec<(Sym, TvId)>) -> Ty {
+        let t = match k {
+            Kind::Unknown | Kind::Token => return self.t.tys.any(),
+            Kind::Type => return self.type_kind(),
+            Kind::Data(c) => {
+                let any = self.t.tys.any();
+                return self.t.tys.con(c, &vec![any; self.h.tycon(c).vars.len()]);
+            }
+            Kind::Rep(s) => return self.rep_kind(s),
+            Kind::Of(t) => t,
+        };
+        let mut free = Vec::new();
+        self.free_names(t, &mut Vec::new(), &mut free);
+        for s in free {
+            if !own.iter().any(|x| x.0 == s) {
+                let v = self.new_tv(s);
+                own.push((s, v));
+            }
+        }
+        let (n, saved) = (self.errors.len(), std::mem::replace(&mut self.tvs, own.clone()));
+        let k = self.ty(t);
+        self.tvs = saved;
+        if self.errors.len() > n || self.t.tys.has_meta(k) {
+            self.errors.truncate(n);
+            return self.t.tys.any();
+        }
+        self.plain_kind(k)
+    }
+    /// `TYPE r` for another `r` than `LiftedRep`, by the name of `r`. Such a kind is
+    /// a literal, which no other kind is.
+    fn rep_kind(&mut self, rep: Sym) -> Ty {
+        let s = self.names.str(rep).chars().map(u32::from).collect();
+        self.t.tys.lit(TyLit::Str(s))
+    }
+    /// `TYPE r` as `Type`, as one of the other representations or as unknown.
+    fn plain_kind(&mut self, k: Ty) -> Ty {
+        if let TyNode::Con(c, l) = self.t.tys.node(k) {
+            match self.names.str(self.h.tycon(c).name) {
+                "TYPE" if l.len == 1 => {
+                    let mut r = self.t.tys.vec(l)[0];
+                    if let TyNode::Con(_, l) = self.t.tys.node(r) {
+                        if l.len == 1 {
+                            r = self.t.tys.vec(l)[0];
+                        }
+                    }
+                    let TyNode::Con(c, l) = self.t.tys.node(r) else { return self.t.tys.any() };
+                    if l.len > 0 {
+                        return self.t.tys.any();
+                    }
+                    return match self.names.str(self.h.tycon(c).name).trim_start_matches('\'') {
+                        "Lifted" => self.type_kind(),
+                        "Unlifted" => {
+                            let s = self.names.intern("UnliftedRep");
+                            self.rep_kind(s)
+                        }
+                        s => {
+                            let s = s.to_string();
+                            let s = self.names.intern(&s);
+                            self.rep_kind(s)
+                        }
+                    };
+                }
+                "TYPE" | "CONSTRAINT" => return self.t.tys.any(),
+                _ => {}
+            }
+        }
+        let mut l = Vec::new();
+        self.t.tys.map_children(k, &mut |_, c| {
+            l.push(c);
+            c
+        });
+        let l: Vec<(Ty, Ty)> = l.into_iter().map(|c| (c, self.plain_kind(c))).collect();
+        let mut l = l.into_iter();
+        self.t.tys.map_children(k, &mut |_, c| l.next().map_or(c, |x| x.1))
     }
     /// Notes the kinds of an instance's variables: those that are written and
     /// those that follow from classes in the context.
     fn annotate(&mut self, kinds: &[(Sym, Kind)], ctx: &[TId], tvs: &[TvId]) {
         let h = self.h;
-        let mut set = |s: Sym, k: Kind| {
-            let k = self.plain_kind(k);
-            let v = tvs.iter().find(|v| self.t.tys.tv_names[v.0 as usize] == s);
-            if let (Some(v), true) = (v, k != Kind::Unknown) {
-                self.t.tys.tv_kinds.entry(*v).or_insert(k);
+        let mut own: Vec<(Sym, TvId)> = tvs.iter().map(|v| (self.t.tys.tv_names[v.0 as usize], *v)).collect();
+        let set = |me: &mut Self, s: Sym, k: Ty| {
+            let v = tvs.iter().find(|v| me.t.tys.tv_names[v.0 as usize] == s);
+            if let (Some(v), false) = (v, me.t.tys.any == Some(k)) {
+                me.t.tys.tv_kinds.entry(*v).or_insert(k);
             }
         };
-        kinds.iter().for_each(|(s, k)| set(*s, *k));
+        for (s, k) in kinds {
+            let k = self.kind(*k, &mut own);
+            set(self, *s, k);
+        }
         for t in ctx {
             let HTy::App(f, l) = h.tys[t.0 as usize] else { continue };
             let HTy::Class(c) = h.tys[f.0 as usize] else { continue };
-            for (a, k) in h.list(l).zip(&h.class(c).kinds) {
+            let ps = self.t.tys.class_kinds[c.0 as usize].0.clone();
+            for (a, k) in h.list(l).zip(ps) {
                 if let HTy::Var(s) = h.tys[a.0 as usize] {
-                    set(s, *k);
+                    set(self, s, k);
                 }
             }
         }
@@ -1469,6 +1599,12 @@ impl<'a> Checker<'a> {
                 let v = self.new_tv(*s);
                 self.tvs.push((*s, v));
                 tvs.push(v);
+            }
+            let kinds = self.t.tys.class_kinds[i as usize].0.clone();
+            for (v, k) in tvs.iter().zip(kinds) {
+                if self.t.tys.any != Some(k) {
+                    self.t.tys.tv_kinds.insert(*v, k);
+                }
             }
             let supers: Vec<Ty> = self.context(&c.supers);
             let (eqs, supers) = supers.into_iter().partition(|p| matches!(self.t.tys.node(*p), TyNode::Eq(..)));

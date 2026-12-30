@@ -62,9 +62,11 @@ pub struct Families {
     pub builtin: FxMap<TyConId, Builtin>,
     depth: u32,
     steps: u32,
+    /// Something matched whose kind is not known.
+    unsure: bool,
 }
 
-type Bind = Vec<(Ty, Ty)>;
+pub(crate) type Bind = Vec<(Ty, Ty)>;
 
 impl Types {
     /// Application of a family.
@@ -178,8 +180,12 @@ impl Types {
             }
             let (lhs, rhs, after) = (e.lhs.clone(), e.rhs, e.after.clone());
             let mut s = Vec::new();
+            self.fams.unsure = false;
             if !lhs.iter().zip(args).all(|(p, t)| self.match_pat(*p, *t, &mut s)) {
                 continue;
+            }
+            if self.fams.unsure && self.other_match(c, i, args) {
+                return None;
             }
             for j in after {
                 let lhs = self.fams.map[&c].eqs[j as usize].lhs.clone();
@@ -193,12 +199,24 @@ impl Types {
         None
     }
 
+    /// Whether another equation than `i` would do as well.
+    fn other_match(&mut self, c: TyConId, i: usize, args: &[Ty]) -> bool {
+        (0..self.fams.map[&c].eqs.len()).filter(|j| *j != i).any(|j| {
+            let lhs = self.fams.map[&c].eqs[j].lhs.clone();
+            let mut s = Vec::new();
+            args.len() >= lhs.len() && lhs.iter().zip(args).all(|(p, t)| self.match_pat(*p, *t, &mut s))
+        })
+    }
     fn match_pat(&mut self, pat: Ty, t: Ty, s: &mut Vec<(TvId, Ty)>) -> bool {
         match (self.node(pat), self.node(t)) {
             (TyNode::Var(v), _) => match s.iter().find(|(w, _)| *w == v) {
                 Some((_, u)) => *u == t,
                 None if self.unlike(v, t) => false,
                 None => {
+                    if self.has_kind(v) {
+                        let k = self.kind_of(t);
+                        self.fams.unsure |= matches!(self.node(k), TyNode::Var(_));
+                    }
                     s.push((v, t));
                     true
                 }
@@ -271,9 +289,9 @@ impl Types {
     }
     /// Unification without an occurs check, for all kinds of variables. Says
     /// yes when in doubt.
-    fn unifiable(&mut self, a: Ty, b: Ty, s: &mut Bind) -> bool {
+    pub(crate) fn unifiable(&mut self, a: Ty, b: Ty, s: &mut Bind) -> bool {
         let (a, b) = (self.walk(a, s), self.walk(b, s));
-        if a == b {
+        if a == b || [Some(a), Some(b)].contains(&self.any) {
             return true;
         }
         let all = |me: &mut Self, xs: Vec<Ty>, ys: Vec<Ty>, s: &mut Bind| {
@@ -323,7 +341,7 @@ impl Types {
         }
     }
     /// Stops after `left` steps: a variable may stand for a type it is part of.
-    fn resolve(&mut self, t: Ty, s: &Bind, left: &mut u32) -> Ty {
+    pub(crate) fn resolve(&mut self, t: Ty, s: &Bind, left: &mut u32) -> Ty {
         let t = self.walk(t, s);
         if *left == 0 || !self.has_var(t) {
             return t;
@@ -423,5 +441,5 @@ syntax::save_plain!(Builtin);
 syntax::save_struct! {
     Equation { tvs, lhs, rhs, after }
     Family { data, arity, closed, inj, eqs }
-    Families { map, reps, doubt, ready, too_deep, builtin, depth, steps }
+    Families { map, reps, doubt, ready, too_deep, builtin, depth, steps, unsure }
 }

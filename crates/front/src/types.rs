@@ -1,6 +1,5 @@
 //! Hash-consed types, shared by the type checker and Core. Equal types have
 //! equal ids, so most comparisons are one integer comparison.
-use crate::hir::Kind;
 use crate::hir::{ClassId, Hir, TyConId};
 use syntax::ast::List;
 use syntax::intern::{FxMap, Interner, Sym};
@@ -79,17 +78,20 @@ pub struct Types {
     /// Variables that some context equates with another type; Core leaves such
     /// equalities implicit.
     pub loose: Vec<bool>,
-    /// What is known about variables of instances and classes.
-    pub tv_kinds: FxMap<TvId, Kind>,
+    /// Kinds of variables of instances and classes, as far as they are known.
+    pub tv_kinds: FxMap<TvId, Ty>,
     /// Variables of the kind `ZeroBitType`, as far as something says so.
     pub tokens: syntax::intern::FxSet<TvId>,
     /// How many arguments a quantifier stood behind before it moved to the front.
     pub behind: syntax::intern::FxMap<TvId, u32>,
-    /// By type constructor: how many arguments it takes and what it is then.
-    pub con_kinds: Vec<(u32, Kind)>,
-    /// Of literals.
-    pub lit_kinds: (Kind, Kind),
-    any: Option<Ty>,
+    /// By type constructor and by class: the kinds of the parameters and of the
+    /// whole. What is not known is `any`.
+    pub con_kinds: Vec<(Vec<Ty>, Ty)>,
+    pub class_kinds: Vec<(Vec<Ty>, Ty)>,
+    /// `Type`, and those of literals.
+    pub type_kind: Option<Ty>,
+    pub lit_kinds: Option<(Ty, Ty)>,
+    pub(crate) any: Option<Ty>,
     /// `->`, set once at the start.
     pub fun: u32,
     /// `World#`, `Ret#` and `(#,#)`, set once at the start.
@@ -184,30 +186,73 @@ impl Types {
         TvId(self.tv_names.len() as u32 - 1)
     }
 
-    pub fn kind_of(&self, t: Ty) -> Kind {
+    /// Whether anything is known about its kind.
+    pub fn has_kind(&self, v: TvId) -> bool {
+        self.tv_kinds.get(&v).is_some_and(|k| !matches!(self.node(*k), TyNode::Var(_)))
+    }
+    /// The kind of a type, with `any` for what is not known.
+    pub fn kind_of(&mut self, t: Ty) -> Ty {
+        let any = self.any();
         match self.node(t) {
-            TyNode::Var(v) => self.tv_kinds.get(&v).copied().unwrap_or_default(),
-            TyNode::Con(c, l) => match self.con_kinds.get(c.0 as usize) {
-                Some((n, _)) if l.len < *n => Kind::Arrow,
-                Some((n, k)) if l.len == *n => *k,
-                _ => Kind::Unknown,
+            TyNode::Var(v) => self.tv_kinds.get(&v).copied().unwrap_or(any),
+            TyNode::Con(c, l) | TyNode::Fam(c, l) => match self.con_kinds.get(c.0 as usize).cloned() {
+                Some((ps, r)) => self.kind_with(ps, r, l),
+                None => any,
             },
-            TyNode::Lit(_) => match self.as_lit(t) {
-                Some(TyLit::Num(_)) => self.lit_kinds.0,
-                Some(TyLit::Str(_)) => self.lit_kinds.1,
-                _ => Kind::Unknown,
+            TyNode::Dict(c, l) => match self.class_kinds.get(c.0 as usize).cloned() {
+                Some((ps, r)) => self.kind_with(ps, r, l),
+                None => any,
             },
-            _ => Kind::Unknown,
+            TyNode::App(f, _) => {
+                let k = self.kind_of(f);
+                self.as_fun(k).map_or(any, |k| k.1)
+            }
+            TyNode::Lit(_) => match (self.as_lit(t), self.lit_kinds) {
+                (Some(TyLit::Num(_)), Some(k)) => k.0,
+                (Some(TyLit::Str(_)), Some(k)) => k.1,
+                _ => any,
+            },
+            _ => any,
         }
     }
-    /// Whether the kinds of a variable and a type are known to differ.
-    pub fn unlike(&self, v: TvId, t: Ty) -> bool {
-        match self.tv_kinds.get(&v) {
-            None => false,
-            // Types are of kind `Type' if nothing else is known.
-            Some(k @ (Kind::Rep(_) | Kind::Unlifted)) => self.kind_of(t) != *k,
-            Some(k) => ![Kind::Unknown, *k].contains(&self.kind_of(t)),
+    /// What is left of a kind after the arguments.
+    fn kind_with(&mut self, ps: Vec<Ty>, r: Ty, args: List<Ty>) -> Ty {
+        let args = self.vec(args);
+        let n = args.len().min(ps.len());
+        let mut k = self.funcs(&ps[n..], r);
+        if self.has_var(k) {
+            let mut s = Vec::new();
+            for (p, a) in ps.iter().zip(&args) {
+                if self.has_var(*p) && Some(*p) != self.any {
+                    let a = self.kind_of(*a);
+                    self.unifiable(*p, a, &mut s);
+                }
+            }
+            k = self.resolve(k, &s, &mut 1000);
+            // The other variables may be anything at every use.
+            let mut free = Vec::new();
+            self.free_vars(k, &mut free);
+            let any = self.any();
+            let s: Vec<(TvId, Ty)> = free.into_iter().map(|v| (v, any)).collect();
+            k = self.subst(k, &s);
         }
+        for _ in n..args.len() {
+            match self.as_fun(k) {
+                Some((_, r)) => k = r,
+                None => return self.any(),
+            }
+        }
+        k
+    }
+    /// Whether the kinds of a variable and a type are known to differ.
+    pub fn unlike(&mut self, v: TvId, t: Ty) -> bool {
+        let Some(k) = self.tv_kinds.get(&v).copied() else { return false };
+        let j = self.kind_of(t);
+        if matches!(self.node(k), TyNode::Lit(_)) {
+            // Types are of kind `Type' if nothing else is known.
+            return k != j;
+        }
+        k != j && !self.unifiable(k, j, &mut Vec::new())
     }
 
     /// Interns the type spelled by `self.key`; children start at `kids`.
@@ -737,5 +782,5 @@ fn hash(key: &[u32]) -> usize {
 syntax::save_plain!(Ty, TvId, TyNode);
 syntax::save_enum! { TyLit { 0 Num(a), 1 Str(a), 2 Char(a) } }
 syntax::save_struct! {
-    Types { nodes, flags, args, table, reduced, key, tv_names, loose, tv_kinds, tokens, behind, con_kinds, lit_kinds, any, fun, world, ret, pair, ev, tuples, cunit, cpair, fams, lits, lit_ids }
+    Types { nodes, flags, args, table, reduced, key, tv_names, loose, tv_kinds, tokens, behind, con_kinds, class_kinds, type_kind, lit_kinds, any, fun, world, ret, pair, ev, tuples, cunit, cpair, fams, lits, lit_ids }
 }

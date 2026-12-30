@@ -1,2 +1,8 @@
-users/5/:id/*/get
-([1,2],[])
+type
+type -> type
+type -> type -> type
+type -> type
+(type -> type) -> type
+bool -> type
+bool
+(0,1,2)

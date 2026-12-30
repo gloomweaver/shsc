@@ -63,25 +63,23 @@ pub struct DCon {
     pub span: Span,
 }
 
-/// What is known about the kind of a type. There is no kind inference: this
-/// only tells instances apart that would be the same without it.
+/// What is known about the kind of a type.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Kind {
     #[default]
     Unknown,
     Type,
-    Constraint,
-    /// Takes arguments.
-    Arrow,
-    Con(TyConId),
     /// `ZeroBitType`: of `State# s` and `Proxy# a`.
     Token,
-    /// `TYPE r` for another `r` than `LiftedRep`: the name of its constructor.
+    /// Of a data constructor in a type: this type with some arguments.
+    Data(TyConId),
+    /// As it is written.
+    Of(TId),
+    /// `TYPE r` for another `r` than `LiftedRep`: the name of its constructor, or
+    /// `UnliftedRep`.
     Rep(Sym),
-    /// `TYPE UnliftedRep`.
-    Unlifted,
 }
-syntax::save_enum! { Kind { 0 Unknown, 1 Type, 2 Constraint, 3 Arrow, 4 Con(a), 5 Token, 6 Rep(a), 7 Unlifted } }
+syntax::save_enum! { Kind { 0 Unknown, 1 Type, 2 Token, 3 Data(a), 4 Of(a), 5 Rep(a) } }
 
 #[derive(Clone)]
 pub struct TyCon {
@@ -357,6 +355,9 @@ pub struct Hir {
     pub over_strs: syntax::intern::FxSet<u32>,
     /// Variables in `tys` that are written with the kind `ZeroBitType`.
     pub tokens: syntax::intern::FxSet<u32>,
+    /// Kinds that are written in a type: of a variable there, or of one that a
+    /// `forall` there binds.
+    pub var_kinds: syntax::intern::FxMap<(u32, Sym), Kind>,
     /// Splices that were not run may have given instances.
     pub loose: bool,
     pub lits: Vec<Lit>,
@@ -518,7 +519,7 @@ save_struct! {
     PatSyn { builder, matcher, con, none, both }
     Hir {
         marks, syns, pat_tys, syn_of, mono, modules, vars, cons, tycons, classes, insts, eqns, foreigns, sigs, top, defaults, exprs, espans,
-        pats, pspans, tys, tspans, stmts, matches, mspans, rhss, binds, groups, over_strs, tokens, loose, lits, extra, known,
+        pats, pspans, tys, tspans, stmts, matches, mspans, rhss, binds, groups, over_strs, tokens, var_kinds, loose, lits, extra, known,
     }
 }
 /// Without what only modules of the prompt and C headers have; those are never saved.
