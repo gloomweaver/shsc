@@ -3,7 +3,7 @@
 
 Builds with every compiler in $HOWS first, then runs all versions of a program in turns
 and takes the lowest CPU time of $RUNS, which other work in the machine disturbs least.
-A way to build is ghc, or NAME=PATH of a shsc, with -O added as NAME=PATH,-O.
+A way to build is ghc for `ghc -O1`, ghc-O2, or NAME=PATH of a shsc, with -O added as NAME=PATH,-O.
 """
 import concurrent.futures as cf, importlib.util, math, os, re, resource, shutil, subprocess, sys
 
@@ -19,9 +19,11 @@ RUNS = int(os.environ.get("RUNS", "5"))
 
 def build(p, how):
     name, _, rest = how.partition("=")
-    if name == "ghc":
-        exe, d, _ = n.build(p, "-O1") if not os.path.exists(os.path.join(n.builds(), "-O1", p["name"], "prog.exe")) else (os.path.join(n.builds(), "-O1", p["name"], "prog.exe"), os.path.join(n.builds(), "-O1", p["name"]), 0)
-        return exe, d
+    if name.startswith("ghc"):
+        flag = name[3:] or "-O1"
+        d = os.path.join(n.builds(), flag, p["name"])
+        exe = os.path.join(d, "prog.exe")
+        return (exe, d) if os.path.exists(exe) else n.build(p, flag)[:2]
     shsc, *flags = rest.split(",")
     d = os.path.join(n.builds(), "speed-" + name, p["name"])
     shutil.rmtree(d, ignore_errors=True)
@@ -59,7 +61,7 @@ def measure(p):
             got[h].append(once(p, *p["built"][h])[0])
     row = []
     for h in HOWS:
-        text = once(p, *p["built"][h], stats=True)[1] if h.partition("=")[0] != "ghc" else ""
+        text = once(p, *p["built"][h], stats=True)[1] if not h.startswith("ghc") else ""
         gc = re.search(r"collections, ([\d.]+) s", text)
         mb = re.search(r"allocated (\d+) MB", text)
         row.append((min(got[h]), float(gc.group(1)) if gc else 0, int(mb.group(1)) if mb else 0))

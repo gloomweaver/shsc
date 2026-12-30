@@ -65,6 +65,12 @@ Programs with packages, CPU time in seconds:
 | aeson, decode to records | 0.99 | 0.56 | 0.26 | |
 | aeson, encode | 0.80 | 0.38 | 0.19 | |
 
+`ghc -O2` is the highest level that ghc has. On the same 70 programs it takes 0.95 of the
+time of `-O1`: 46 are within 5 %, and treejoin (0.63), mate (0.7), kahan and queens (0.8)
+gain most. What it adds is mainly call patterns, which `shsc build -O` does as well.
+Against `-O2`, `shsc build -O` takes 1.10 and is faster in 24 programs. In both cases ghc's
+libraries are the ones that come with it. `HOWS="ghc ghc-O2 ..." tools/speed.py` repeats this.
+
 ## The slowest programs
 
 Seven programs took more than twice as long as with ghc. Time with `-O` in seconds:
