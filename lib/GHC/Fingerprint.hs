@@ -31,7 +31,7 @@ fingerprintData p n = md5 <$> mapM (peekElemOff p) [0 .. n - 1]
 
 getFileHash :: FilePath -> IO Fingerprint
 getFileHash f = do
-  h <- openFile f ReadMode
+  h <- openBinaryFile f ReadMode
   s <- hGetContents h
   r <- return $! md5 (map (fromIntegral . ord) s)
   hClose h
