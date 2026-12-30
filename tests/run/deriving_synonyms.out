@@ -1,0 +1,4 @@
+D (Right (1,[Just 4,Nothing])) (3,[Just 8])
+(6,2)
+Just (D (Right (1,[Just "2",Nothing])) (3,[Just "4"]))
+("abc!","4")

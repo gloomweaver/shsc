@@ -27,6 +27,9 @@ pub struct Scope {
     /// Equalities of something that nobody knows yet with hidden types. They say more
     /// once it is known.
     pub late: Vec<(Ty, Ty)>,
+    /// Equalities that cannot hold, so that the code is never reached. They still make it
+    /// well typed.
+    pub never: Vec<(Ty, Ty)>,
 }
 
 pub struct Wanted {
@@ -90,7 +93,7 @@ impl Checker<'_> {
             let ev = self.new_ev(Ev::Given(*d));
             self.add_given(p, ev, &mut givens);
         }
-        let (mark, fam_mark) = (self.active.len(), self.fam_is.len());
+        let (mark, fam_mark, never) = (self.active.len(), self.fam_is.len(), self.never.len());
         let more = givens.iter().flat_map(|(p, _)| self.super_eqs(*p)).collect::<Vec<_>>();
         self.assume_all(preds.iter().chain(&more), mark, fam_mark);
         let mut open = self.scopes[self.scope.0 as usize].open || givens.iter().any(|(p, _)| self.is_open(*p));
@@ -108,12 +111,13 @@ impl Checker<'_> {
         let fams = self.fam_is[fam_mark..].to_vec();
         let late = std::mem::take(&mut self.late);
         self.any_late |= !late.is_empty();
-        let any_eq = !eqs.is_empty() || !late.is_empty() || !fams.is_empty() || self.scopes[self.scope.0 as usize].any_eq;
+        let never = self.never[never..].to_vec();
+        let any_eq = !never.is_empty() || !eqs.is_empty() || !late.is_empty() || !fams.is_empty() || self.scopes[self.scope.0 as usize].any_eq;
         let local = any_eq || self.scopes[self.scope.0 as usize].local || givens.iter().any(|(p, _)| !self.t.tys.has_var(*p));
         // An equality for a type variable of the same pattern says nothing about others.
         let outer = !fams.is_empty() || !late.is_empty() || eqs.iter().any(|(v, _)| self.tv_level[v.0 as usize] < self.level);
         let closed_to = if outer { self.level } else { self.scopes[self.scope.0 as usize].closed_to };
-        self.scopes.push(Scope { parent: self.scope, givens, eqs, fams, closed_to, any_eq, open, quantified, local, late });
+        self.scopes.push(Scope { parent: self.scope, givens, eqs, fams, closed_to, any_eq, open, quantified, local, late, never });
         self.scope = ScopeId(self.scopes.len() as u32 - 1);
     }
     /// A constraint that may turn out to be any other.
@@ -190,6 +194,7 @@ impl Checker<'_> {
             self.tv_is[v.0 as usize] = None;
         }
         self.fam_is.clear();
+        self.never.clear();
         let mut s = &self.scopes[s.0 as usize];
         while s.any_eq {
             for (v, t) in &s.eqs {
@@ -197,6 +202,7 @@ impl Checker<'_> {
                 self.active.push(*v);
             }
             self.fam_is.extend(&s.fams);
+            self.never.extend(&s.never);
             s = &self.scopes[s.parent.0 as usize];
         }
     }
@@ -222,7 +228,7 @@ impl Checker<'_> {
             s = self.scopes[s.0 as usize].parent;
         }
         for s in around.into_iter().rev() {
-            let (mark, fam_mark) = (self.active.len(), self.fam_is.len());
+            let (mark, fam_mark, never) = (self.active.len(), self.fam_is.len(), self.never.len());
             let late = std::mem::take(&mut self.scopes[s.0 as usize].late);
             let level = std::mem::replace(&mut self.level, self.scopes[s.0 as usize].closed_to);
             late.into_iter().for_each(|(a, b)| self.assume(a, b));
@@ -233,6 +239,7 @@ impl Checker<'_> {
             let sc = &mut self.scopes[s.0 as usize];
             sc.eqs.extend(eqs);
             sc.fams.extend(&self.fam_is[fam_mark..]);
+            sc.never.extend(&self.never[never..]);
             sc.late = late;
         }
     }
@@ -336,7 +343,7 @@ impl Checker<'_> {
                 }
             }
             // Anything else can never hold: the code is unreachable.
-            _ => {}
+            _ => self.never.push((a, b)),
         }
     }
     /// Takes `F a ~ t` as given.
@@ -1859,7 +1866,9 @@ impl Checker<'_> {
                 for x in &l {
                     self.around(c, *x, v, out);
                 }
-                if let Some((_, rest)) = l.split_last() {
+                // The code for tuples goes into them by itself.
+                let tuple = self.names.str(self.h.tycon(k).name).starts_with("(#") || self.names.str(self.h.tycon(k).name).starts_with("(,");
+                if let Some((_, rest)) = l.split_last().filter(|_| !tuple) {
                     head = Some(self.t.tys.con(k, rest));
                 }
             }

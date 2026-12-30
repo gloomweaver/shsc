@@ -2304,6 +2304,21 @@ impl<'a> Renamer<'a> {
         self.t(node, span)
     }
 
+    /// `instance C (# #)` in a module that also has `instance C ()`: here both are the same
+    /// type, and the second one counts.
+    fn unit_twin(&self, head: TypeId) -> bool {
+        let parts = |t: TypeId| {
+            let (c, args) = self.split_head(t);
+            match (self.a[c], args.last().map(|t| self.a[*t])) {
+                (Type::Con(c), Some(t)) => Some((c, t)),
+                _ => None,
+            }
+        };
+        let Some((class, Type::Unboxed(l))) = parts(head) else { return false };
+        l.is_empty()
+            && self.a.inst.iter().any(|i| matches!(parts(i.head), Some((c, Type::TupleCon(0))) if c == class))
+    }
+
     fn con_bodies(&mut self, d: DataDecl, tc: TyConId, span: Span) {
         let ids = self.h.tycon(tc).cons.clone();
         for (c, id) in self.a.list(d.cons).zip(ids) {
@@ -2661,6 +2676,7 @@ impl<'a> Renamer<'a> {
                         }
                     }
                     // Kept even when broken, so that bodies line up by index.
+                    let class = class.filter(|_| !self.unit_twin(head));
                     let class = class.unwrap_or(ClassId::NONE);
                     let n = if class == ClassId::NONE { 0 } else { self.h.class(class).methods.len() };
                     self.h.insts.push(Inst {

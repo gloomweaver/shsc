@@ -3,12 +3,15 @@ module GHC.Fingerprint (Fingerprint (..), fingerprint0, fingerprintData, fingerp
 
 import Data.Bits
 import Data.Char (ord)
-import Data.List (foldl')
 import Data.Word
+import Foreign.Marshal.Alloc (allocaBytes)
+import Foreign.Marshal.Array (withArrayLen)
+import Foreign.Marshal.Utils (copyBytes, fillBytes)
 import Foreign.Ptr
 import Foreign.Storable
 import Numeric (showHex)
 import System.IO
+import System.IO.Unsafe (unsafeDupablePerformIO)
 
 data Fingerprint = Fingerprint {-# UNPACK #-} !Word64 {-# UNPACK #-} !Word64 deriving (Eq, Ord)
 
@@ -27,61 +30,44 @@ fingerprintFingerprints :: [Fingerprint] -> Fingerprint
 fingerprintFingerprints = md5 . concatMap (\(Fingerprint a b) -> bytes 8 a ++ bytes 8 b)
 
 fingerprintData :: Ptr Word8 -> Int -> IO Fingerprint
-fingerprintData p n = md5 <$> mapM (peekElemOff p) [0 .. n - 1]
+fingerprintData p n = hashing $ \s -> end s 0 p n
 
 getFileHash :: FilePath -> IO Fingerprint
-getFileHash f = do
-  h <- openFile f ReadMode
-  s <- hGetContents h
-  r <- return $! md5 (map (fromIntegral . ord) s)
-  hClose h
-  return r
+getFileHash f = withBinaryFile f ReadMode $ \h -> allocaBytes size $ \p -> hashing $ \s ->
+  let go done = do
+        n <- hGetBuf h p size
+        if n < size then end s done p n else blocks s p (fromIntegral (n `quot` 64)) >> go (done + n)
+   in go 0
+  where
+    size = 65536
 
 -- | The bytes of a number, the highest first.
 bytes :: Int -> Word64 -> [Word8]
 bytes n w = [fromIntegral (w `shiftR` (8 * i)) | i <- [n - 1, n - 2 .. 0]]
 
-data S = S !Word32 !Word32 !Word32 !Word32
-
 md5 :: [Word8] -> Fingerprint
-md5 = go 0 (S 0x67452301 0xefcdab89 0x98badcfe 0x10325476)
+md5 l = unsafeDupablePerformIO (withArrayLen l (flip fingerprintData))
+
+-- | Gives the action the state of a new sum, and what it is in the end.
+hashing :: (Ptr Word32 -> IO ()) -> IO Fingerprint
+hashing f = allocaBytes 16 $ \s -> do
+  mapM_ (uncurry (pokeElemOff s)) (zip [0 ..] [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476])
+  f s
+  Fingerprint <$> word s 0 <*> word s 2
   where
-    go :: Int -> S -> [Word8] -> Fingerprint
-    go n s xs = case splitAt 64 xs of
-      (b, rest)
-        | length b == 64 -> let s' = block s (word32s b) in s' `seq` go (n + 64) s' rest
-        | otherwise ->
-            let len = n + length b
-                pad = 0x80 : replicate ((55 - length b) `mod` 64) 0
-                end = b ++ pad ++ reverse (bytes 8 (fromIntegral len * 8))
-             in finish (chunks s end)
-    chunks s [] = s
-    chunks s ys = let (a, r) = splitAt 64 ys in chunks (block s (word32s a)) r
-    finish (S a b c d) = Fingerprint (join a b) (join c d)
-    join a b = fromIntegral (byteSwap32 a) `shiftL` 32 .|. fromIntegral (byteSwap32 b)
+    word s i = (\a b -> fromIntegral (byteSwap32 a) `shiftL` 32 .|. fromIntegral (byteSwap32 b)) <$> peekElemOff s i <*> peekElemOff s (i + 1)
 
-word32s :: [Word8] -> [Word32]
-word32s (a : b : c : d : r) = (w a .|. w b `shiftL` 8 .|. w c `shiftL` 16 .|. w d `shiftL` 24) : word32s r
-  where
-    w = fromIntegral
-word32s _ = []
+-- | Adds the last @n@ bytes, after @done@ others, and the padding.
+end :: Ptr Word32 -> Int -> Ptr Word8 -> Int -> IO ()
+end s done p n = do
+  blocks s p (fromIntegral (n `quot` 64))
+  let rest = n `rem` 64
+      len = if rest < 56 then 64 else 128
+  allocaBytes 128 $ \b -> do
+    fillBytes b 0 128
+    copyBytes b (p `plusPtr` (n - rest)) rest
+    pokeElemOff b rest 0x80
+    mapM_ (uncurry (pokeElemOff b)) (zip [len - 1, len - 2 ..] (bytes 8 (fromIntegral (done + n) * 8)))
+    blocks s b (fromIntegral (len `quot` 64))
 
-block :: S -> [Word32] -> S
-block s0@(S a0 b0 c0 d0) m = case foldl' step s0 (zip3 [0 ..] shifts sines) of
-  S a b c d -> S (a0 + a) (b0 + b) (c0 + c) (d0 + d)
-  where
-    step (S a b c d) (i, r, k) =
-      let (f, g) = pick i b c d
-       in S d (b + (a + f + k + m !! g) `rotateL` r) b c
-    pick :: Int -> Word32 -> Word32 -> Word32 -> (Word32, Int)
-    pick i b c d
-      | i < 16 = ((b .&. c) .|. (complement b .&. d), i)
-      | i < 32 = ((d .&. b) .|. (complement d .&. c), (5 * i + 1) .&. 15)
-      | i < 48 = (b `xor` c `xor` d, (3 * i + 5) .&. 15)
-      | otherwise = (c `xor` (b .|. complement d), (7 * i) .&. 15)
-
-shifts :: [Int]
-shifts = concatMap (concat . replicate 4) [[7, 12, 17, 22], [5, 9, 14, 20], [4, 11, 16, 23], [6, 10, 15, 21]]
-
-sines :: [Word32]
-sines = [floor (4294967296 * abs (sin i) :: Double) | i <- [1 .. 64]]
+foreign import ccall unsafe "hs_md5_blocks" blocks :: Ptr Word32 -> Ptr Word8 -> Word64 -> IO ()
