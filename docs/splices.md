@@ -39,6 +39,11 @@ As in GHC, a splice can use what other modules define, but not what its own modu
 quotes and names (`'f`, `''T`). `reify` knows the declarations above the last splice of declarations
 (such as `return []`) before it.
 
+The result is kept, so splices only run again if their module changes, a module that it
+imports, or a file that they read. That needs no `addDependentFile`. Splices that do anything else
+outside of the program run in each build: look at the time or the environment, write files, print
+something or start programs.
+
 ## Differences from GHC
 
 - Names from the base library say `Shsc.Base` where GHC says `GHC.Types` or `GHC.Base`,

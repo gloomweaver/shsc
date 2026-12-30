@@ -15,7 +15,7 @@ import Data.IORef
 import Foreign.C.String (peekCString)
 import Foreign.C.Types (CChar, CSize (..))
 import Foreign.Marshal.Alloc (allocaBytes)
-import Foreign.Ptr (Ptr)
+import Foreign.Ptr (Ptr, nullPtr)
 import GHC.IO.Handle.FD (fdToHandle)
 import Language.Haskell.TH.LanguageExtensions (Extension)
 import Language.Haskell.TH.Syntax
@@ -109,13 +109,19 @@ run from ss = do
   hSetEncoding inp utf8
   writeIORef pipes (out, inp)
   writeIORef unique from
+  _ <- c_looked_at 1
   forM_ (zip [0 ..] ss) $ \(i, s) -> do
     writeIORef current i
     splice i s
   fs <- readIORef finalizers
   mapM_ (\f -> splice (-1) ("" <$ runQ f)) (reverse fs)
   hFlush stdout
+  -- The files that were read, if the results depend on nothing else.
+  p <- c_looked_at 0
+  unless (p == nullPtr) $ peekCString p >>= \l -> send (unwords ("used" : map enc (lines l)))
   send "end"
+
+foreign import ccall "hs_looked_at" c_looked_at :: Int -> IO (Ptr CChar)
 
 splice :: Int -> Splice -> IO ()
 splice i (M m) = do

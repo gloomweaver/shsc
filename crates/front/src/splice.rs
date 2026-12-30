@@ -450,6 +450,15 @@ pub fn placed<T>(scopes: &[Scope], mods: &[Source], names: &Interner, (p, m): (S
     i.and_then(scope).or_else(all)
 }
 
+/// What a run of splices depends on besides what is in the key of their program.
+#[derive(Default)]
+struct Seen {
+    /// The files that were read or not there, if that is all.
+    read: Option<Vec<PathBuf>>,
+    /// Those that the splices told about.
+    watch: Vec<PathBuf>,
+}
+
 struct Folder(PathBuf);
 impl Drop for Folder {
     fn drop(&mut self) {
@@ -507,15 +516,44 @@ impl Loader<'_> {
         let Some(build) = BUILD.get() else { return Err(at(splices[0].span, "splices cannot be run here".into())) };
         let own = Arc::new(own(&ast, &splices));
         let exts: Vec<String> = ast.exts.iter().map(|e| self.names.str(*e).to_string()).collect();
-        self.advance()?;
-
         program(&mut ast, &splices, self.names);
         let s = self.source(m, m.src.into(), ast, None, Some(own.clone()));
         self.mods.push(s);
-        let r = self.build(*build);
+        let key = self.program_key();
+        let s = self.mods.pop().unwrap();
+        // All that they can ask for is in the key as well.
+        let place = self.kept.as_ref().map(|k| k.0.clone());
+        let kept = key.as_ref().zip(place.as_ref());
+        if let Some((text, watch)) = kept.and_then(|(k, p)| p.spliced(k)) {
+            watch.iter().for_each(|p| self.watched(p));
+            self.show(m, &text);
+            return Ok(text);
+        }
+        self.advance()?;
+        self.mods.push(s);
+        let r = self.build(*build, &key);
         self.mods.pop();
         let (folder, types) = r?;
-        self.run(m, &splices, &own, &exts, &folder, &types)
+        let start = std::time::SystemTime::now();
+        let mut seen = Seen::default();
+        let text = self.run(m, &splices, &own, &exts, &folder, &types, &mut seen)?;
+        if let (Some((k, p)), Some(read)) = (kept, seen.read) {
+            p.keep_spliced(k, &text, &seen.watch, &read, start);
+        }
+        self.show(m, &text);
+        Ok(text)
+    }
+
+    fn watched(&mut self, p: &Path) {
+        if let Some(w) = &mut self.watch {
+            w(p, std::fs::read(p).ok().as_deref());
+        }
+    }
+    /// For looking at what splices give.
+    fn show(&self, m: &Module, text: &str) {
+        if let Some(d) = std::env::var_os("SHSC_SPLICES") {
+            let _ = std::fs::write(Path::new(&d).join(format!("{}.hs", self.names.str(m.name))), text);
+        }
     }
 
     /// Renames and checks all modules so far.
@@ -572,14 +610,13 @@ impl Loader<'_> {
     }
 
     /// The program, and the types of typed splices that say all, with their places.
-    fn build(&mut self, build: Build) -> Result<(Folder, FxMap<u32, String>), String> {
+    fn build(&mut self, build: Build, key: &Option<String>) -> Result<(Folder, FxMap<u32, String>), String> {
         let n = self.mods.len();
         let dir = cimport::private_folder("splice").map_err(|e| format!("a folder for temporary files: {e}"))?;
         let folder = Folder(dir);
         let exe = folder.0.join("splices");
-        let key = self.program_key();
         let place = self.kept.as_ref().map(|k| k.0.clone());
-        if let (Some(k), Some(p)) = (&key, &place) {
+        if let (Some(k), Some(p)) = (key, &place) {
             if let Some(types) = p.program(k, &exe) {
                 return Ok((folder, types));
             }
@@ -608,20 +645,22 @@ impl Loader<'_> {
             code = Some((k, there));
             there
         })?;
-        if let (Some(k), Some(p), Some((code, there))) = (&key, &place, code) {
+        if let (Some(k), Some(p), Some((code, there))) = (key, &place, code) {
             p.keep_program(k, &types, &code, (!there).then_some(&exe));
         }
         Ok((folder, types))
     }
 
-    fn run(&mut self, m: &Module, splices: &[Splice], own: &Own, exts: &[String], folder: &Folder, types: &FxMap<u32, String>) -> Result<String, String> {
+    fn run(&mut self, m: &Module, splices: &[Splice], own: &Own, exts: &[String], folder: &Folder, types: &FxMap<u32, String>, seen: &mut Seen) -> Result<String, String> {
         let fail = |i: usize, e: String| Diag::new(splices[i.min(splices.len() - 1)].span, e).show(m.file, m.src);
         let mut c = Command::new(folder.0.join("splices"));
         c.stdin(Stdio::piped()).stdout(Stdio::piped());
         // As with cabal, files are looked up from the folder of the package.
-        if let Some(d) = self.units.get(self.unit as usize).map(|u| &u.parts.dir).filter(|d| d.is_dir()) {
+        let dir = self.units.get(self.unit as usize).map(|u| u.parts.dir.clone()).filter(|d| d.is_dir());
+        if let Some(d) = &dir {
             c.current_dir(d);
         }
+        let mut told = false;
         let mut child = c.spawn().map_err(|e| fail(0, format!("cannot run splices: {e}")))?;
         let (mut to, from) = (child.stdin.take().unwrap(), BufReader::new(child.stdout.take().unwrap()));
         let mut r = Results::default();
@@ -649,7 +688,15 @@ impl Loader<'_> {
                     errors.push(fail(index(0), dec(words.get(1).unwrap_or(&"%"))));
                     continue;
                 }
+                "used" => {
+                    let at = |w: &&str| dir.as_deref().unwrap_or(Path::new("")).join(dec(w));
+                    let read: Vec<PathBuf> = words.iter().filter(|w| !w.is_empty()).map(at).collect();
+                    read.iter().for_each(|p| self.watched(p));
+                    seen.read = Some(read);
+                    continue;
+                }
                 "warning" => {
+                    told = true;
                     let (l, c) = syntax::span::line_col(m.src, splices[index(0).min(splices.len() - 1)].span.lo);
                     eprintln!("{}:{l}:{c}: warning: {}", m.file, dec(words.get(1).unwrap_or(&"%")));
                     continue;
@@ -673,13 +720,13 @@ impl Loader<'_> {
                 }
                 "depend" => {
                     let p = PathBuf::from(dec(rest));
-                    if let Some(w) = &mut self.watch {
-                        w(&p, std::fs::read(&p).ok().as_deref());
-                    }
+                    self.watched(&p);
+                    seen.watch.push(p);
                     continue;
                 }
                 "temp" => {
                     temps += 1;
+                    told = true;
                     // In a folder of their own, where nobody else can put a file of that name first.
                     static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
                     match DIR.get_or_init(|| cimport::private_folder("files").ok()) {
@@ -732,9 +779,8 @@ impl Loader<'_> {
             text.push_str(&r.renamed(&r.last));
             text.push_str("{-#SPLICED 1#-}\n");
         }
-        if let Some(d) = std::env::var_os("SHSC_SPLICES") {
-            // For looking at what splices give.
-            let _ = std::fs::write(Path::new(&d).join(format!("{}.hs", self.names.str(m.name))), &text);
+        if told {
+            seen.read = None;
         }
         Ok(text)
     }

@@ -64,6 +64,20 @@ impl<'a> Asked<'a> {
         Asked { out, h: &out.hir, typed, names, mods }
     }
 
+    /// The modules whose instances the module sees: those that it imports, and what they import.
+    fn near(&self) -> Vec<bool> {
+        let n = self.mods.len();
+        let (mut near, mut todo) = (vec![false; n], vec![n - 1]);
+        while let Some(i) = todo.pop() {
+            if !std::mem::replace(&mut near[i], true) {
+                let m = &self.mods[i];
+                todo.extend(m.deps.iter().chain(&m.also).copied());
+                todo.extend((0..n).filter(|&j| self.mods[j].of_boot == Some(i) || m.of_boot == Some(j)));
+            }
+        }
+        near
+    }
+
     pub fn answer(&self, what: &str, words: &[&str], ty: Option<&Ast>) -> R {
         let mut w = words.iter().copied();
         match what {
@@ -556,7 +570,8 @@ impl<'a> Asked<'a> {
                 decls.extend(self.h.tycons.iter().enumerate().filter(own).map(|t| self.head(TyConId(t.0 as u32))));
                 let vars = |l: &[u32]| count(l.iter().map(|i| self.local(k.vars[*i as usize])).collect());
                 let deps = k.deps.iter().map(|(a, b)| format!("{} {}", vars(a), vars(b))).collect();
-                let insts = self.h.insts.iter().filter(|i| i.class == c).map(|i| self.inst(i)).collect();
+                let near = self.near();
+                let insts = self.h.insts.iter().filter(|i| i.class == c && near[i.module.0 as usize]).map(|i| self.inst(i)).collect();
                 Ok(format!(
                     "class class {} {} {} {} {} {}",
                     self.many(&k.supers), self.class_name(c), self.params(Named::Class(c), &k.vars), count(deps), count(decls), count(insts)
@@ -565,7 +580,8 @@ impl<'a> Asked<'a> {
             Thing::Ty(Named::Con(c)) => {
                 let t = self.h.tycon(c);
                 if t.family.is_some() {
-                    let eqs = self.h.eqns.iter().filter(|e| e.fam == c && !e.default).map(|e| self.eqn(e)).collect();
+                    let near = self.near();
+                    let eqs = self.h.eqns.iter().filter(|e| e.fam == c && !e.default && near[e.module.0 as usize]).map(|e| self.eqn(e)).collect();
                     let closed = t.family.is_some_and(|f| f.closed);
                     return Ok(format!("family {} {}", self.head(c), if closed { "0".into() } else { count(eqs) }));
                 }
@@ -621,9 +637,10 @@ impl<'a> Asked<'a> {
             let mut s = Vec::new();
             l.len() == args.len() && l.iter().zip(&args).all(|(x, y)| unify(&self.plain(*x, "i"), y, &mut s))
         };
+        let near = self.near();
         Ok(count(match t {
-            Named::Class(c) => self.h.insts.iter().filter(|i| i.class == c && fits(&i.args)).map(|i| self.inst(i)).collect(),
-            Named::Con(c) if self.h.tycon(c).family.is_some() => self.h.eqns.iter().filter(|e| e.fam == c && !e.default && fits(&e.lhs)).map(|e| self.eqn(e)).collect(),
+            Named::Class(c) => self.h.insts.iter().filter(|i| i.class == c && near[i.module.0 as usize] && fits(&i.args)).map(|i| self.inst(i)).collect(),
+            Named::Con(c) if self.h.tycon(c).family.is_some() => self.h.eqns.iter().filter(|e| e.fam == c && !e.default && near[e.module.0 as usize] && fits(&e.lhs)).map(|e| self.eqn(e)).collect(),
             _ => return Err("only classes and type families have instances".into()),
         }))
     }

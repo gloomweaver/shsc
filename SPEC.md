@@ -59,8 +59,16 @@ instead: 10 to 15 ms rather than 100 to 250 with packages.
   packages, the library files and the text of all own modules that they can reach
   (`Loader::program_key`). If one of these changed, the module is desugared, and the
   program is only made if the definitions that it really uses are other ones
-  (`Parts::digest`). They still run in each build, since a splice may read files.
+  (`Parts::digest`).
   With C headers or C libraries built from source in play, they are made each time.
+- **What splices give** is kept too, under the same hash: the text of the module with the
+  splices replaced. It covers all that they can ask the compiler for, as `reify` only shows
+  instances of modules that are imported, directly or not. The runtime notes the files that
+  the splices read (`hs_looked_at`), and they run again if one is not as it was. Compiled
+  code sets `hs_outside` before it calls any C function that is not in `QUIET` in `clif.rs`.
+  If that is set, because a splice used the clock, the environment, another program, or
+  wrote something, nothing is kept and it runs in each build. A new C function counts as
+  one of these until it is put into the list.
 - **Own modules** are all parsed, checked and desugared in each build. This takes less than a millisecond for
   small programs.
 - `rename::resume` and `typecheck::resume` go on after any module; the prompt and the

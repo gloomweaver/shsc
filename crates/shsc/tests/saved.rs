@@ -203,6 +203,75 @@ fn wrong_guesses_are_remembered() {
     assert_eq!(w.build().1, "[1,8]\n");
 }
 
+/// Splices run again if a file that they read is another one, and always if they look at
+/// anything else.
+#[test]
+fn what_splices_read() {
+    let w = World::new("read");
+    w.write("shsc.yaml", "name: p\n");
+    let gen = |io: &str| {
+        let head = "{-# LANGUAGE TemplateHaskell, ForeignFunctionInterface #-}\nmodule Gen where\nimport Control.Exception\nimport Language.Haskell.TH\nimport System.CPUTime\nimport System.Environment\nimport System.IO\nforeign import ccall \"getppid\" parent :: IO Int\n";
+        w.write("Gen.hs", &format!("{head}gen :: Q Exp\ngen = runIO ({io}) >>= stringE\n"));
+    };
+    w.write("Main.hs", "{-# LANGUAGE TemplateHaskell #-}\nmodule Main where\nimport Gen\nmain :: IO ()\nmain = putStrLn $(gen)\n");
+    let kept = || w.of_kind("text").len();
+    let wait = || std::thread::sleep(std::time::Duration::from_millis(120));
+    w.write("data.txt", "one");
+    gen("readFile \"data.txt\"");
+    wait();
+    assert_eq!((w.build().1.as_str(), kept()), ("one\n", 1));
+    assert_eq!((w.build().1.as_str(), kept()), ("one\n", 1));
+    w.write("data.txt", "two");
+    assert_eq!(w.build().1, "two\n");
+    wait();
+    assert_eq!(w.build().1, "two\n");
+    std::fs::remove_file(w.dir.join("data.txt")).unwrap();
+    gen("either (\\e -> const \"none\" (e :: IOException)) id <$> try (readFile \"data.txt\")");
+    let n = kept();
+    assert_eq!((w.build().1.as_str(), kept()), ("none\n", n + 1));
+    assert_eq!(w.build().1, "none\n");
+    w.write("data.txt", "three");
+    assert_eq!(w.build().1, "three\n");
+    // Nothing of this is kept.
+    wait();
+    let n = kept();
+    for io in [
+        "show . (>= 0) <$> getCPUTime",
+        "maybe \"no\" (const \"yes\") <$> lookupEnv \"PATH\"",
+        "show . (> 0) <$> parent",
+        "\"written\" <$ writeFile \"new.txt\" \"x\"",
+        "\"said\" <$ putStrLn \"hello\"",
+        "\"said\" <$ hPutStrLn stderr \"hello\"",
+        "show <$> hIsTerminalDevice stdin",
+        "show . null <$> readFile \"/proc/self/stat\"",
+    ] {
+        gen(io);
+        w.shsc(true, "with/program");
+        w.shsc(true, "with/program");
+        assert_eq!(kept(), n, "{io}");
+    }
+    gen("pure (show (sum [1 .. 10 :: Int]))");
+    assert_eq!((w.build().1.as_str(), kept()), ("55\n", n + 1));
+}
+
+/// Splices see the instances of modules that theirs imports, and of no others.
+#[test]
+fn instances_that_splices_see() {
+    let w = World::new("near");
+    w.write("shsc.yaml", "name: p\n");
+    w.write("C.hs", "module C where\nclass C a where c :: a -> Int\ninstance C Int where c = id\n");
+    let far = |n: &str| w.write("Far.hs", &format!("module Far where\nimport C\ninstance C {n} where c _ = 1\n"));
+    far("Bool");
+    w.write("Use.hs", "{-# LANGUAGE TemplateHaskell #-}\nmodule Use where\nimport C\nimport Language.Haskell.TH\nuse :: Int\nuse = $(do { ClassI _ l <- reify ''C; m <- reifyInstances ''C [VarT (mkName \"a\")]; litE (integerL (fromIntegral (10 * length l + length m))) })\n");
+    w.write("Main.hs", "module Main where\nimport Far\nimport Use\nimport C\nmain :: IO ()\nmain = print (use, c True)\n");
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    assert_eq!(w.build().1, "(11,1)\n");
+    let n = w.of_kind("text").len();
+    w.write("Far.hs", "module Far where\nimport C\ninstance C Bool where c _ = 2\ninstance C Char where c _ = 1\n");
+    assert_eq!(w.build().1, "(11,2)\n");
+    assert_eq!(w.of_kind("text").len(), n);
+}
+
 /// The programs that run splices are made again only if something went into them that
 /// is not as it was.
 #[test]

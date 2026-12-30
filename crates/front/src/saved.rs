@@ -39,10 +39,12 @@ type Stamp = Option<Vec<u64>>;
 /// Length and checksum of each of the five parts, and a checksum of these.
 const HEAD: usize = 88;
 const DAYS: u64 = 30;
+/// A file that changed so shortly before it was read could change again without a trace.
+const MARGIN: Duration = Duration::from_millis(50);
 
-/// Results of the first phase, better guesses, which program runs the splices of a module,
+/// What splices gave, results of the first phase, better guesses, which program runs the splices of a module,
 /// these programs, parts of programs and their object files, and how many bytes to keep of each. With many packages a result takes more than 100 MB.
-const KINDS: [(&str, u64); 6] = [("mods", 1 << 30), ("set", 16 << 20), ("run", 16 << 20), ("prog", 400 << 20), ("part", 100 << 20), ("o", 400 << 20)];
+const KINDS: [(&str, u64); 7] = [("text", 50 << 20), ("mods", 1 << 30), ("set", 16 << 20), ("run", 16 << 20), ("prog", 400 << 20), ("part", 100 << 20), ("o", 400 << 20)];
 
 /// Files are written while the compiler goes on.
 static WRITING: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec::new());
@@ -130,6 +132,32 @@ impl Place {
         code.to_string().put(&mut o);
         self.put(&self.dir.join(key).with_extension("run"), &o.bytes);
         trim(&self.dir);
+    }
+
+    /// The module that splices have made, and the files that they read or told to watch, if
+    /// all that they read are as they were.
+    pub fn spliced(&self, key: &str) -> Option<(String, Vec<PathBuf>)> {
+        let b = self.get(&self.dir.join(key).with_extension("text"))?;
+        let (text, watch, read) = <(String, Vec<PathBuf>, Vec<(PathBuf, Option<String>)>)>::get(&mut In::new(&b));
+        let same = read.iter().all(|(p, h)| self.now(p) == *h);
+        same.then(|| (text, watch.into_iter().chain(read.into_iter().map(|r| r.0)).collect()))
+    }
+    fn now(&self, p: &Path) -> Option<String> {
+        std::fs::read(p).ok().map(|b| (self.hash)(&b))
+    }
+    /// Keeps what `spliced` tells. `start` is from before the splices ran: a file that is
+    /// newer may have been another one when they read it.
+    pub fn keep_spliced(&self, key: &str, text: &str, watch: &[PathBuf], read: &[PathBuf], start: SystemTime) {
+        let old = |p: &Path| match std::fs::metadata(p) {
+            Ok(m) => m.is_file() && m.modified().is_ok_and(|t| t + MARGIN < start) && SystemTime::UNIX_EPOCH + Duration::new(m.ctime().max(0) as u64, m.ctime_nsec() as u32) + MARGIN < start,
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        };
+        if read.iter().all(|p| old(p)) {
+            let mut o = Out::default();
+            let read: Vec<_> = read.iter().map(|p| (p.clone(), self.now(p))).collect();
+            (text.to_string(), watch.to_vec(), read).put(&mut o);
+            self.put(&self.dir.join(key).with_extension("text"), &o.bytes);
+        }
     }
 
     fn part_file(&self, key: u128) -> PathBuf {
@@ -230,7 +258,7 @@ impl Place {
         }
         // A file that changed just now may have done so after it was read. Clocks of file
         // systems are a little behind.
-        let start = start - Duration::from_millis(50);
+        let start = start - MARGIN;
         let start = start.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
         let mut stamps = Vec::new();
         for (p, was) in &done.reads {

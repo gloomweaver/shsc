@@ -1254,8 +1254,43 @@ typedef struct File {
 static File std[3], *open_files;
 static W default_enc;
 
+// ----- what a program has seen of the world -----
+
+// The compiler keeps what splices give, and has to know what else that depends on: the
+// files that were read, or anything at all, like the time or the environment. Compiled
+// code sets `hs_outside` before it calls a C function that is not known to be harmless.
+char hs_outside;
+static char *looked;  // names of files, each with a newline behind
+static size_t looked_len;
+static void look(const char *name) {
+  size_t n = strlen(name);
+  for (size_t i = 0; i < n; i++)
+    if (name[i] < ' ' || name[i] > '~') hs_outside = 1;
+  if (!strncmp(name, "/proc/", 6) || !strncmp(name, "/sys/", 5) || !strncmp(name, "/dev/", 5)) hs_outside = 1;
+  char *to = hs_outside ? 0 : realloc(looked, looked_len + n + 2);
+  if (!to) {
+    hs_outside = 1;
+    return;
+  }
+  looked = to;
+  memcpy(looked + looked_len, name, n);
+  looked_len += n;
+  looked[looked_len++] = '\n', looked[looked_len] = 0;
+}
+// 1 forgets all so far. Otherwise the names, or 0 if there was something else.
+W hs_looked_at(W start) {
+  if (start) hs_outside = 0, looked_len = 0;
+  if (hs_outside || threads > 1) return 0;
+  return (W)(looked_len ? looked : "");
+}
+// Before reading or writing. The standard files belong to someone else.
+static void standard(File *f) {
+  if (f->fd <= 2) hs_outside = 1;
+}
+
 static W put_out(File *f) {
   unsigned at = 0;
+  if (f->out) standard(f);
   while (f->busy) cur->wake = now() + 1000000, cur->state = ON_DELAY, reschedule();
   while (at < f->out) {
     size_t most = f->out - at;
@@ -1378,6 +1413,7 @@ static int byte(File *f) {
     ssize_t n;
     // Commands and the program's input share stdin when it is not a terminal.
     size_t most = serving && f->fd == 0 && f->mode == 2 ? 1 : sizeof f->in;
+    standard(f);
     await_fd(f->fd, POLLIN, 0);
     while ((n = read(f->fd, f->in, most)) < 0 && errno == EINTR)
       if (interrupted) preempt();
@@ -1519,9 +1555,16 @@ static void file(File *f, int fd, int r, int w) {
 W hs_open(P name, W mode) {
   static const int how[] = {O_RDONLY, O_WRONLY | O_CREAT, O_WRONLY | O_CREAT | O_APPEND, O_RDWR | O_CREAT};
   int fd = open((char *)(name + 2), how[mode] | O_CLOEXEC, 0666);
+  if (mode || (fd < 0 && errno != ENOENT)) hs_outside = 1;
+  else {
+    int e = errno;
+    look((char *)(name + 2));
+    errno = e;
+  }
   if (fd < 0) return 0;
   struct stat st;
   if (fstat(fd, &st)) st.st_mode = 0;
+  if (!S_ISREG(st.st_mode)) hs_outside = 1;
   if (S_ISDIR(st.st_mode) || (S_ISREG(st.st_mode) && locked(&st, mode != 0))) {
     close(fd);
     errno = S_ISDIR(st.st_mode) ? -2 : -1;
@@ -1538,6 +1581,7 @@ W hs_open(P name, W mode) {
   return (W)f;
 }
 W hs_open_fd(W fd, W mode) {
+  hs_outside = 1;
   File *f = calloc(1, sizeof *f);
   file(f, fd, mode == 0 || mode == 3, mode != 0);
   return (W)f;
@@ -1583,6 +1627,7 @@ W hs_file_write(File *f, unsigned char *from, W n) {
   if (!f->can_write) return WRONG;
   if (f->can_read) unread(f);
   if (f->out + n > sizeof f->buf && put_out(f)) return WRONG;
+  standard(f);
   if (n <= sizeof f->buf) {
     memcpy(f->buf + f->out, from, n);
     f->out += n;
@@ -1599,6 +1644,7 @@ W hs_file_write(File *f, unsigned char *from, W n) {
 W hs_duplicate(File *f) {
   if (f->can_write) put_out(f);
   if (f->can_read) unread(f);
+  standard(f);
   int fd = fcntl(f->fd, F_DUPFD_CLOEXEC, 3);
   if (fd < 0) return 0;
   File *g = calloc(1, sizeof *g);
@@ -1610,6 +1656,7 @@ W hs_duplicate(File *f) {
 W hs_duplicate_to(File *f, File *g) {
   if (f->can_write) put_out(f);
   if (f->can_read) unread(f);
+  standard(f), standard(g);
   int fd = g->fd;
   if (g->state == CLOSED) {
     fd = fcntl(f->fd, F_DUPFD_CLOEXEC, 3);
@@ -1649,6 +1696,7 @@ W hs_view_put(File *f, W pos, W len, W out) {
 W hs_fd_read(File *f, void *to, W n) {
   ssize_t r;
   if (f->out && f->can_read) put_out(f);
+  standard(f);
   await_fd(f->fd, POLLIN, 0);
   while ((r = read(f->fd, to, n)) < 0 && errno == EINTR)
     if (interrupted) preempt();
@@ -1727,6 +1775,7 @@ W hs_seek(File *f, W mode, W off) {
 // 0 size, 1 whether it can seek, 2 whether it is a terminal, 3 descriptor.
 W hs_file(File *f, W what) {
   struct stat st;
+  standard(f);
   switch (what) {
   case 0:
     if (f->out) put_out(f);
@@ -1757,6 +1806,7 @@ W hs_ready(File *f, W ms) {
   W s = readable(f);
   if (s) return s;
   if (f->back != -2 || f->pos < f->len) return 1;
+  standard(f);
   U until = now() + (U)ms * 1000000;
   for (;;) {
     struct pollfd p = {f->fd, POLLIN, 0};

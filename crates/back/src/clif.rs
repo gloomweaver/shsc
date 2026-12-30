@@ -89,6 +89,8 @@ struct Ids {
     heap: DataId,
     /// Set by the timer that switches threads.
     tick: DataId,
+    /// Set before calls of C functions that are not `QUIET`.
+    outside: DataId,
 }
 
 /// How to reach a C function.
@@ -374,7 +376,8 @@ pub fn emit<M: Module + ?Sized>(
         .collect();
     let heap = m.declare_data("hs_heap", Linkage::Import, true, false).unwrap();
     let tick = m.declare_data("hs_tick", Linkage::Import, true, false).unwrap();
-    let ids = Ids { codes, rt, cfuns, eval, apply, paps, statics, nullary, strs, heap, tick };
+    let outside = m.declare_data("hs_outside", Linkage::Import, true, false).unwrap();
+    let ids = Ids { codes, rt, cfuns, eval, apply, paps, statics, nullary, strs, heap, tick, outside };
 
     // Code, on several threads.
     let mut jobs: Vec<(FuncId, Job)> = Vec::new();
@@ -500,6 +503,32 @@ fn tail_sig(n: usize) -> Signature {
     s.returns.push(AbiParam::new(I64));
     s
 }
+/// C functions whose results depend on nothing but the program and files that it reads,
+/// and that change nothing else; `rt.c` looks after files itself. All others are noted in
+/// `hs_outside`, so one that is missing here only means that splices run more often.
+const QUIET: &[&str] = &[
+    "&free", "acos", "acosh", "asin", "asinh", "atan", "atan2", "atanh", "calloc", "cos", "cosh", "exp", "expm1",
+    "fma", "free", "hs_add_finalizer", "hs_big_add", "hs_big_and", "hs_big_cmp", "hs_big_fits", "hs_big_from_double",
+    "hs_big_from_hex", "hs_big_from_int", "hs_big_from_limbs", "hs_big_from_word", "hs_big_gcd", "hs_big_limbs",
+    "hs_big_mul", "hs_big_negative", "hs_big_or", "hs_big_quot", "hs_big_rem", "hs_big_shl", "hs_big_show",
+    "hs_big_shr", "hs_big_sub", "hs_big_to_double", "hs_big_to_int", "hs_big_xor", "hs_c_length", "hs_clone_array",
+    "hs_close", "hs_compare", "hs_copy_array", "hs_decode", "hs_decoded", "hs_default_text", "hs_deref_stable_ptr",
+    "hs_double_digits", "hs_double_exp", "hs_duplicate", "hs_duplicate_to", "hs_encode", "hs_errno", "hs_exit",
+    "hs_fd_read", "hs_file", "hs_file_read", "hs_file_write", "hs_finalize", "hs_float_bits", "hs_float_digits",
+    "hs_float_exp", "hs_float_from_bits", "hs_flush", "hs_fork", "hs_free_stable_ptr", "hs_gencat", "hs_get_mask",
+    "hs_getc", "hs_handle_get", "hs_handle_set", "hs_hold", "hs_is_null", "hs_is_pinned", "hs_iswalnum",
+    "hs_iswalpha", "hs_iswlower", "hs_iswprint", "hs_iswspace", "hs_iswupper", "hs_linux_errno", "hs_lock",
+    "hs_looked_at", "hs_move", "hs_mvar_full", "hs_my_thread", "hs_new_bytes", "hs_new_mvar", "hs_new_pinned",
+    "hs_new_raw", "hs_new_stable_ptr", "hs_open", "hs_open_fd", "hs_out_begin", "hs_out_char", "hs_out_end",
+    "hs_pdep", "hs_peekc", "hs_pext", "hs_put_mvar", "hs_putc", "hs_read_double", "hs_read_mvar", "hs_ready",
+    "hs_same", "hs_seek", "hs_set_bytes", "hs_set_errno", "hs_set_exception", "hs_set_mask", "hs_set_text",
+    "hs_shrink", "hs_std_handle", "hs_stm_lock", "hs_stm_unlock", "hs_strerror", "hs_take_mvar", "hs_tell",
+    "hs_thread_died", "hs_thread_id", "hs_thread_status", "hs_throw_to", "hs_towlower", "hs_towupper",
+    "hs_try_put_mvar", "hs_unread", "hs_view_get", "hs_view_put", "hs_wide_quot", "hs_wide_rem", "hs_yield", "log",
+    "log1p", "malloc", "memcmp", "memcpy", "memmove", "memset", "pow", "realloc", "sin", "sinh", "strlen", "tan",
+    "tanh",
+];
+
 const C_CALLS: CallConv = if cfg!(target_os = "macos") { CallConv::AppleAarch64 } else { CallConv::SystemV };
 fn c_sig(args: &[bool], ret: bool) -> Signature {
     let t = |d: bool| AbiParam::new(if d { F64 } else { I64 });
@@ -1189,6 +1218,11 @@ impl Gen<'_> {
         }
         let kinds = l.iter().map(|a| a.1);
         let all = self.ids;
+        if !QUIET.contains(&self.p.cfuns[f as usize].as_str()) {
+            let at = self.data(all.outside, false);
+            let one = self.b.ins().iconst(I8, 1);
+            self.b.ins().store(MEM, one, at, 0);
+        }
         let i = match &all.cfuns[f as usize] {
             CFun::Direct(f) => {
                 let f = self.func(*f, call_sig(kinds, ret));
