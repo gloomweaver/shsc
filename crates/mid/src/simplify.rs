@@ -2534,6 +2534,10 @@ impl<'a, 'b> Simp<'a, 'b> {
         u.size <= SMALL + gain
     }
     fn only_dicts(&self, u: &Unf, k: KId) -> bool {
+        if u.rhs.0 == NONE {
+            // The function of another part.
+            return false;
+        }
         let (_, ps, _) = self.peel(u.rhs);
         let n = self.args_in(k).0;
         n > 0 && n <= ps.len && self.c.list(ps).take(n as usize).all(|p| self.c.var_rep(p) == Rep::Dict)
