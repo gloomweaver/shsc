@@ -401,7 +401,8 @@ static void roots(void);
 // Frames of code made by clang have words that are not in use, with leftovers
 // that may point to anything. `frames.rs` says which: a bit for each word below
 // the frame pointer, for the return address in that frame.
-typedef const struct { int at, pad; U dead; } Frame_info;
+// If the highest bit is set, the bits take the place of the next entry.
+typedef const struct { int at; unsigned dead; } Frame_info;
 extern Frame_info hs_frames[] FRAMES_START, hs_frames_end[] FRAMES_END;
 static Frame_info **frame_table;
 static U frame_mask;
@@ -417,10 +418,14 @@ static U dead_words(U address) {
       U i = returns_to(f) >> 2 & frame_mask;
       while (frame_table[i]) i = (i + 1) & frame_mask;
       frame_table[i] = f;
+      if (f->dead >> 31) f++;
     }
   }
   for (U i = address >> 2 & frame_mask; frame_table[i]; i = (i + 1) & frame_mask)
-    if (returns_to(frame_table[i]) == address) return frame_table[i]->dead;
+    if (returns_to(frame_table[i]) == address) {
+      Frame_info *f = frame_table[i];
+      return f->dead >> 31 ? *(const U *)(f + 1) : f->dead;
+    }
   return 0;
 }
 // `f` is the innermost frame: the address of the next one, and a return address.

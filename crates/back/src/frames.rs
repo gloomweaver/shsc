@@ -57,7 +57,12 @@ pub fn annotate(asm: &str) -> String {
                     writeln!(o, "\t.alt_entry\tlhs_r{calls}").unwrap();
                 }
                 writeln!(o, "{LOCAL}hs_r{calls}:").unwrap();
-                writeln!(table, "\t.long\t{LOCAL}hs_r{calls} - .\n\t.long\t0\n\t.quad\t{d:#x}").unwrap();
+                // Most frames are small. What does not fit follows by itself.
+                match d >> 31 {
+                    0 => writeln!(table, "\t.long\t{LOCAL}hs_r{calls} - .\n\t.long\t{d:#x}"),
+                    _ => writeln!(table, "\t.long\t{LOCAL}hs_r{calls} - .\n\t.long\t0x80000000\n\t.quad\t{d:#x}"),
+                }
+                .unwrap();
                 calls += 1;
             }
         }
