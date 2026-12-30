@@ -109,17 +109,17 @@ most. Two large programs run as fast as before.
 
 ## Programs with real libraries
 
-nofib is level with `ghc -O1` by now (0.995 with `-O`, 1.30 in normal builds). Programs that
+nofib is level with `ghc -O1` by now (0.994 with `-O`, 1.31 in normal builds). Programs that
 are built from libraries are not. Time and allocation with `-O`, relative to `ghc -O1`:
 
 | | time before | time now | allocation before | allocation now |
 | --- | --- | --- | --- | --- |
-| aeson, decode and encode | 1.8 | 1.8 | 2.1 | 2.0 |
-| attoparsec | 2.0 | 1.8 | 2.2 | 1.8 |
-| a formatter, parser in continuation style | 2.2 | 1.7 | 2.6 | 1.9 |
+| aeson, decode and encode | 1.8 | 1.6 | 2.1 | 1.8 |
+| attoparsec | 2.0 | 1.6 | 2.2 | 1.4 |
+| a formatter, parser in continuation style | 2.2 | 1.5 | 2.6 | 1.8 |
 
 `ghc -O2` is no faster than `-O1` on these three. The machine was busy, so differences
-below 5 % mean nothing. The cause that they share is allocation. Four things
+below 5 % mean nothing. The cause that they share is allocation. Six things
 made up a part of it:
 
 - **Functions that return functions.** `\x -> let k = \y -> .. in \s -> ..` takes `x` and `s`
@@ -129,10 +129,24 @@ made up a part of it:
 - **`INLINE` in instances that need other instances**, such as `>>=` of `StateT` over a parser.
   The pragma was lost when the dictionary was put together.
 - **A box that was taken apart is used again** where the same one would be built.
-- **Partial applications under a name** are seen through.
+- **Partial applications under a name** are seen through. Not so if an argument is a
+  dictionary: a default method such as `index` for pairs then came apart into two calls at each
+  use, which made simple 9 % slower until it was found.
+- **Strictness analysis runs a second time**, after lambda sets and call patterns with `-O`.
+  What these two take apart leaves loops that pass numbers in boxes. It gave 2 % on nofib,
+  solid a quarter. A third run gained in aeson what it lost elsewhere.
+- **Functions behind a type parameter, or behind a binding.** A text builder is
+  `/\r -> \k -> ..`, often with something bound first. Neither was put where it is used, so
+  each builder was made in memory and called as an unknown function. aeson and the formatter
+  became 7 % faster.
 
-The formatter's program is 9 % larger, pandoc's generated C 5 % smaller. The optimiser takes
-as long as before. simple is 9 % slower than it was; why is open.
+The last two make programs smaller, by 2 to 10 % in these three. The formatter's is 7 % larger
+than before all of this. Up to C, the optimiser takes 3 to 4 % longer.
+
+Results of `IO` functions without their box (`Ret# (I# n)` as `Ret# n`) changed nothing in the
+70 programs of nofib nor here, and were dropped. What is left in attoparsec: parsers joined
+with `<$>` and `<*>` may store a delayed call of a function in place of the finished pair,
+depending on the order of inlining. That costs 14 % more memory in the test program.
 
 ### What a larger change would have to do better
 
@@ -156,8 +170,9 @@ Seconds before these changes, divided into the collector and everything else:
   before anyone starts.
 - **The collector is a separate matter.** It takes about 1.5 times as long as ghc's for each MB
   that it copies. A shorter path for objects that need no copying gained 5 % at most.
-- In aeson the allocation is spread over dozens of functions, the largest with 6 %. There is
-  no single place left to repair.
+- In aeson the allocation is spread over dozens of functions, the largest with 6 %. Gaps still
+  turned up when its phases were compared with ghc's one by one: encoding, which hardly needs
+  the collector, was the furthest behind.
 
 So far each gap that was found was a missing step in the optimiser for Core, and closing it
 helped both kinds of builds. That is the cheaper way as long as such gaps turn up.
@@ -187,5 +202,4 @@ helped both kinds of builds. That is the cheaper way as long as such gaps turn u
 - **Merging the parameters of parser steps** across small local functions brought nothing:
   what stands in between is mostly a call that may be expensive and must not be repeated.
 - Open: results with several fields returned in registers where the function is too large to
-  put in place, constants that are never freed, the collector's time for each MB, and
-  `simple`.
+  put in place, constants that are never freed, and the collector's time for each MB.
