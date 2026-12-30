@@ -24,7 +24,7 @@ Early, and not a replacement for GHC. For recreational coding.
 
 - It handles Haskell 2010 and a growing part of `GHC2024`, with type families,
   `Generic` and [Template Haskell](docs/splices.md).
-- **Packages:** all of 30 well-known Hackage packages compile completely, such as `text`,
+- **Packages:** 279 of 291 popular Hackage packages compile completely, such as `text`,
   `vector`, `aeson`, `lens`, `conduit`, `hspec`, `warp` and `pandoc`. Of 150 random
   packages with few dependencies, 122 compile.
   Measured on 2026-12-30 by importing all modules, not by running the packages' own tests.
@@ -39,6 +39,15 @@ With [Homebrew](https://brew.sh), on macOS and Linux:
 ```bash
 brew tap gloomweaver/tap && brew trust --formula gloomweaver/tap/shsc && brew install gloomweaver/tap/shsc
 ```
+
+That is the newest version. From 0.3.7 on, each version also stays in the tap under a name
+of its own, such as `shsc@0.3.7`, which can be installed next to `shsc`:
+
+```bash
+brew trust --formula gloomweaver/tap/shsc@0.3.7 && brew install gloomweaver/tap/shsc@0.3.7
+```
+
+[How to switch between them](https://github.com/gloomweaver/homebrew-tap#a-certain-version).
 
 Or unpack an archive from the
 [releases](https://github.com/gloomweaver/shsc/releases/latest) anywhere and run `shsc`

@@ -24,10 +24,11 @@ Homebrew tap, `gloomweaver/homebrew-tap`, is updated by hand for now.
    made on a Mac from a clean checkout of the tag, and `SHA256SUMS`.
 
 3. **Homebrew tap**, once the release is there. In a checkout of the tap, this takes the
-   checksums from the release and writes them into `Formula/shsc.rb`:
+   checksums from the release, writes them into `Formula/shsc.rb`, and adds
+   `Formula/shsc@VERSION.rb`, which stays at this version. Never remove one of those:
 
    ```bash
-   ./update.sh 0.3.0 && git commit -am "shsc 0.3.0" && git push
+   ./update.sh 0.3.0 && git add Formula && git commit -m "shsc 0.3.0" && git push
    ```
 
 People get it with `brew update && brew upgrade shsc`.
