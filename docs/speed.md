@@ -109,7 +109,7 @@ most. Two large programs run as fast as before.
 
 ## Programs with real libraries
 
-nofib is level with `ghc -O1` by now (0.994 with `-O`, 1.31 in normal builds). Programs that
+nofib is level with `ghc -O1` by now (0.98 with `-O`, 1.31 in normal builds). Programs that
 are built from libraries are not. Time and allocation with `-O`, relative to `ghc -O1`:
 
 | | time before | time now | allocation before | allocation now |
@@ -120,7 +120,7 @@ are built from libraries are not. Time and allocation with `-O`, relative to `gh
 
 `ghc -O2` is no faster than `-O1` on these three. The machine was busy, so differences
 below 5 % mean nothing. The cause that they share is allocation. Six things
-made up a part of it:
+made up a part of it, and three more follow below:
 
 - **Functions that return functions.** `\x -> let k = \y -> .. in \s -> ..` takes `x` and `s`
   at once, if what is in between costs no more than its memory. Monads made of functions
@@ -144,9 +144,25 @@ The last two make programs smaller, by 2 to 10 % in these three. The formatter's
 than before all of this. Up to C, the optimiser takes 3 to 4 % longer.
 
 Results of `IO` functions without their box (`Ret# (I# n)` as `Ret# n`) changed nothing in the
-70 programs of nofib nor here, and were dropped. What is left in attoparsec: parsers joined
-with `<$>` and `<*>` may store a delayed call of a function in place of the finished pair,
-depending on the order of inlining. That costs 14 % more memory in the test program.
+70 programs of nofib nor here, and were dropped.
+
+Three more steps, the second one in normal builds too, measured with `-O` against the state
+after the ones above:
+
+- **What a known function captures, in place of the function, for local functions too.** The
+  pass for functions at the top level (Lambda Set Specialization) did not look at local ones.
+  Parsers joined with `<$>` and `<*>` consist of them, and stored a delayed call in each
+  record. attoparsec became 9 % faster.
+- **Join points take a parameter apart also after some arithmetic**, not only as the first
+  thing they do. aeson allocates 3 % less.
+- **Lambda lifting** (Graf and Peyton Jones, "Selective Lambda Lifting"). A local function that
+  is only called, with all its arguments, becomes one at the top level that gets what it
+  captured as parameters. Not if they do not fit into seven registers, or if another object
+  would have to hold more. aeson and the formatter became 2 % faster, and programs a little
+  smaller. queens allocates a quarter less, but takes 5 % longer. A limit of five, as in ghc,
+  was no better.
+
+nofib went from 0.987 to 0.979 with these three, in one run side by side.
 
 ### What a larger change would have to do better
 

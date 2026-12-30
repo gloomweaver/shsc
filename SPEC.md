@@ -131,10 +131,13 @@ parser with bracket and keyword matching, so the pass can be tested alone.
   to the top level. Cheap arithmetic on evaluated numbers is never delayed.
 - Dictionaries are passed evaluated.
 - Both kinds of build run the same passes (`mid::optimise`), except that
-  lambda set specialisation, call-pattern specialisation and leaving out `assert`
-  are for `-O` only. Code for splices runs without those as well.
+  lambda set specialisation, call-pattern specialisation, lambda lifting and leaving
+  out `assert` are for `-O` only. Code for splices runs without those as well.
 - `lambdas` (lambda sets) makes copies of small global functions for the functions
   they are given, when that is one known function per call.
+- `lift` (lambda lifting) is the last pass. Local functions that are only called become
+  global ones that take what they captured, if all of it fits into seven registers and no
+  other object has to hold more. Types are not looked at after it.
 - `sink` moves bindings into the only branch, join point or lazy binding that uses
   them, and copies slight ones into several branches if another one does without. It
   never moves anything into a function.
